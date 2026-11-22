@@ -121,6 +121,7 @@ class _AgentMethodSpec:
     region_identification: Mapping[str, Any] | None = None
     task_requirements: Mapping[str, tuple[str, ...]] | None = None
     toolset: str | None = None
+    locate_service: str | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -294,11 +295,22 @@ def _resolve_toolset_capabilities(
 
     assert config.driver is not None and config.evaluation_profile is not None
     options = config.driver.options
-    if options["toolset"] != default_toolset.TOOLSET_ID:
+    if options["toolset"] not in default_toolset.TOOLSET_IDS:
         raise ConfigError(
-            f"driver.options.toolset must be {default_toolset.TOOLSET_ID!r}, "
+            f"driver.options.toolset must be one of {list(default_toolset.TOOLSET_IDS)}, "
             f"got {options['toolset']!r}"
         )
+    single_view = options["toolset"] == default_toolset.TOOLSET_SINGLE_VIEW_ID
+    service = options.get("locate_service")
+    if single_view != (service is not None):
+        raise ConfigError(
+            "driver.options.locate_service is required by, and only allowed with, "
+            f"toolset {default_toolset.TOOLSET_SINGLE_VIEW_ID!r}"
+        )
+    if service is not None and (
+        not isinstance(service, str) or not service.startswith(("http://", "https://"))
+    ):
+        raise ConfigError("driver.options.locate_service must be an http(s) URL")
     if config.evaluation_profile.benchmark != "robodojo":
         raise ConfigError(f"{default_toolset.TOOLSET_ID} requires the RoboDojo backend")
     clashing = sorted(
@@ -307,7 +319,6 @@ def _resolve_toolset_capabilities(
             "system_prompt",
             "perception",
             "locate_policy",
-            "workspace",
             "prompt_layers",
             "task_requirements",
             "action_feedback",
@@ -322,8 +333,17 @@ def _resolve_toolset_capabilities(
             f"{default_toolset.TOOLSET_ID} sends only the official task description; "
             "remove cross-episode memory"
         )
+    # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.
+    workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
+    if bool(workspace_tools) != (options.get("workspace") is not None):
+        raise ConfigError(
+            "the toolset grants workspace file tools only together with driver.options.workspace "
+            f"(tools {list(workspace_tools)})"
+        )
     try:
-        granted = default_toolset.validate_tool_ids(tools)
+        granted = default_toolset.validate_tool_ids(
+            [t for t in tools if t not in workspace_tools], options["toolset"]
+        )
     except ValueError as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
     backend_options = config.environment.options.get("backend", {}).get("options", {})
@@ -335,7 +355,12 @@ def _resolve_toolset_capabilities(
         raise ConfigError(
             "the default toolset uses RGB and calibration only; disable simulator depth"
         )
-    return _AgentCapabilities(tool_ids=granted, perception=None, arm_names=("left", "right"))
+    return _AgentCapabilities(
+        tool_ids=granted,
+        perception=None,
+        arm_names=("left", "right"),
+        workspace_tool_ids=workspace_tools,
+    )
 
 
 # Opt-in in-episode memory aids, each switchable for ablations:
@@ -571,6 +596,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "prompt_layers",
             "task_requirements",
             "toolset",
+            "locate_service",
         },
         required=(
             {"runtime"}
@@ -682,9 +708,9 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
     )
     prompt_layers = None
     if toolset is not None:
-        from alphaapollo.domains.robotics.tools.default_toolset import SYSTEM_PROMPT
+        from alphaapollo.domains.robotics.tools.default_toolset import SYSTEM_PROMPT_BY_TOOLSET
 
-        effective_system_prompt = SYSTEM_PROMPT
+        effective_system_prompt = SYSTEM_PROMPT_BY_TOOLSET[toolset]
     else:
         effective_system_prompt = driver_options["system_prompt"]
     if "prompt_layers" in driver_options:
@@ -724,6 +750,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         region_identification=region_identification,
         task_requirements=task_requirements,
         toolset=toolset,
+        locate_service=driver_options.get("locate_service"),
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -1327,7 +1354,7 @@ def _agent_method_identity(
     if spec.toolset is not None:
         from alphaapollo.domains.robotics.tools.default_toolset import toolset_identity
 
-        method_identity["toolset"] = toolset_identity()
+        method_identity["toolset"] = toolset_identity(spec.toolset)
     if spec.task_requirements:
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()
@@ -1455,6 +1482,7 @@ def _build_robotics_workflow_method(
         ),
         task_requirements=single_agent.task_requirements if single_agent else None,
         toolset=single_agent.toolset if single_agent else None,
+        locate_service=single_agent.locate_service if single_agent else None,
         action_feedback=single_agent.action_feedback if single_agent else False,
         act_motion_policies=single_agent.act_motion_policies if single_agent else False,
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,

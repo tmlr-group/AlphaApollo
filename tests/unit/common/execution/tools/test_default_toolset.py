@@ -92,10 +92,10 @@ def rig(tmp_path):
     episode.close()
 
 
-def call(tools, tool_id, budget=None, **arguments):
+def call(tools, tool_id, budget=None, timeout_s=None, **arguments):
     response = tools.execute(
         ToolRequest(call_id="t", tool_id=tool_id, arguments=arguments),
-        ExecutionContext(session_id="t", max_steps=budget),
+        ExecutionContext(session_id="t", max_steps=budget, timeout_s=timeout_s),
     )
     return response, response.public_receipt
 
@@ -388,6 +388,585 @@ def test_locate_names_an_unseen_point_and_flags_repeats(rig, monkeypatch):
     moved = [marks[0], {"camera": "left_wrist", "x": 300, "y": 240}]
     _, third = call(tools, "locate", points=moved)
     assert "repeated" not in third
+
+
+def _single_view_rig(rig, monkeypatch, client):
+    from types import SimpleNamespace
+
+    _, episode, _ = rig
+    tools = dt.DefaultToolset(episode, single_view=client)
+    tools._start()
+    head = _calibration("fixed_camera", [0, -0.4, 1.3], [0, 0.1, 0.75])
+    meta = {
+        "fixed_camera": {
+            "width": 640,
+            "height": 480,
+            "intrinsics": [[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]],
+            "extrinsics": np.asarray(head.camera_to_world).tolist(),
+        }
+    }
+    view = SimpleNamespace(name="fixed_camera", orientation="upright", artifact_ref="png")
+    monkeypatch.setattr(type(episode), "camera_metadata", lambda self: meta)
+    monkeypatch.setattr(type(episode), "observe", lambda self: SimpleNamespace(rgb_views=[view]))
+    tools.bind_artifact_loader(lambda ref: _png())
+    tools._delivered = {"head": tools._steps_used()}
+    return tools
+
+
+def test_single_view_locate_sends_only_image_calibration_pixel_and_table(rig, monkeypatch):
+    seen = {}
+
+    def client(**kwargs):
+        seen.update(kwargs)
+        return {"valid": True, "point": [0.01, 0.12, 0.78]}
+
+    tools = _single_view_rig(rig, monkeypatch, client)
+    _, receipt = call(tools, "locate", points=[{"camera": "head", "x": 300, "y": 200}])
+    assert receipt["valid"] is True and receipt["method"] == "single_view"
+    assert receipt["point"] == [0.01, 0.12, 0.78]
+    # timeout_s is the client's transport limit; the service is sent the other six.
+    assert set(seen) == {*_SERVICE_INPUTS, "timeout_s"}
+    assert seen["pixel"] == [300, 200] and seen["table_height_m"] == dt.TABLE_HEIGHT_M
+
+
+_SERVICE_INPUTS = {"image_png", "intrinsics", "extrinsics", "pixel", "table_height_m", "cache_key"}
+_ONE_MARK = [{"camera": "head", "x": 300, "y": 200}]
+
+
+def _refused(**kwargs):
+    raise OSError("connection refused")
+
+
+@pytest.mark.parametrize(
+    ("client", "fragment"),
+    [
+        (_refused, "single-view depth is unavailable (OSError); use two cameras"),
+        # Valid JSON that is not an object (an HTTP 200 with body null, a proxy page ...).
+        (lambda **kwargs: None, "unusable reply; use two cameras"),
+        (lambda **kwargs: [], "unusable reply; use two cameras"),
+        (lambda **kwargs: "oops", "unusable reply; use two cameras"),
+        (lambda **kwargs: 3, "unusable reply; use two cameras"),
+        # An object that claims a measurement it does not carry.
+        (lambda **kwargs: {"valid": True}, "unusable point"),
+        (lambda **kwargs: {"valid": True, "point": "abc"}, "unusable point"),
+        (lambda **kwargs: {"valid": True, "point": [math.nan, 0, 0.8]}, "unusable point"),
+        (lambda **kwargs: {"valid": True, "point": [0.1, 0.2, True]}, "unusable point"),
+        (lambda **kwargs: {"valid": "yes", "point": [0.1, 0.2, 0.8]}, "no depth at this pixel"),
+        (lambda **kwargs: {}, "no depth at this pixel"),
+        (lambda **kwargs: {"valid": False, "reason": "pixel outside"}, "pixel outside"),
+        # Finite numbers far from the table are a broken depth, not a point.
+        (lambda **kwargs: {"valid": True, "point": [1e30, 0, 0]}, "outside the workspace"),
+        (lambda **kwargs: {"valid": True, "point": [0.1, 0.2, -3.0]}, "outside the workspace"),
+    ],
+)
+def test_single_view_failure_is_a_measurement_not_an_episode_error(
+    rig, monkeypatch, client, fragment
+):
+    tools = _single_view_rig(rig, monkeypatch, client)
+    response, receipt = call(tools, "locate", points=_ONE_MARK)
+    assert response.exit_code == 0 and receipt["valid"] is False
+    assert receipt["method"] == "single_view" and "point" not in receipt
+    assert fragment in receipt["reason"]
+
+
+@pytest.mark.parametrize(
+    ("remaining_s", "low", "high"),
+    [(None, 60.0, 60.0), (5.0, 4.0, 5.0), (0.2, 1.0, 1.0)],
+)
+def test_single_view_request_waits_no_longer_than_the_episode_has_left(
+    rig, monkeypatch, remaining_s, low, high
+):
+    seen = {}
+
+    def client(**kwargs):
+        seen.update(kwargs)
+        return {"valid": True, "point": [0.01, 0.12, 0.78]}
+
+    tools = _single_view_rig(rig, monkeypatch, client)
+    call(tools, "locate", timeout_s=remaining_s, points=_ONE_MARK)
+    assert low <= seen["timeout_s"] <= high
+
+
+@pytest.fixture
+def locate_service():
+    """A loopback HTTP server; ``state`` picks its reply and records what it was sent."""
+
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    state = {"body": b"null", "delay_s": 0.0, "requests": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            state["requests"].append((self.path, sent))
+            time.sleep(state["delay_s"])
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(state["body"])))
+            self.end_headers()
+            self.wfile.write(state["body"])
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state["url"] = f"http://127.0.0.1:{server.server_address[1]}"
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def test_single_view_client_goes_straight_to_the_service(rig, monkeypatch, locate_service):
+    # A proxy from the environment would receive the image and cannot reach loopback.
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    locate_service["body"] = json.dumps({"valid": True, "point": [0.01, 0.12, 0.78]}).encode()
+    tools = _single_view_rig(rig, monkeypatch, dt.SingleViewClient(locate_service["url"]))
+    _, receipt = call(tools, "locate", points=_ONE_MARK)
+    assert receipt["valid"] is True and receipt["point"] == [0.01, 0.12, 0.78]
+    ((path, sent),) = locate_service["requests"]
+    assert path == "/locate"
+    assert set(sent) == {
+        "image_png_b64",
+        "intrinsics",
+        "extrinsics",
+        "pixel",
+        "table_height_m",
+        "cache_key",
+    }
+    # HTTP 200 with a JSON body that is not an object is a failed measurement.
+    locate_service["body"] = b"null"
+    response, receipt = call(tools, "locate", points=_ONE_MARK)
+    assert response.exit_code == 0 and receipt["valid"] is False
+    assert "unusable reply" in receipt["reason"]
+
+
+def test_single_view_client_timeout_follows_the_caller(locate_service):
+    import time
+
+    locate_service["delay_s"] = 1.5
+    client = dt.SingleViewClient(locate_service["url"])
+    assert client.timeout_s == 60.0
+    arguments = dict(
+        image_png=_png(),
+        intrinsics=np.eye(3),
+        extrinsics=np.eye(4),
+        pixel=[1, 1],
+        table_height_m=dt.TABLE_HEIGHT_M,
+        cache_key="head@0",
+    )
+    started = time.monotonic()
+    with pytest.raises(OSError):
+        client(**arguments, timeout_s=0.2)
+    assert time.monotonic() - started < 1.2
+
+
+def test_one_mark_is_refused_without_single_view(rig):
+    _, _, tools = rig
+    tools._start()
+    _, receipt = call(tools, "locate", points=[{"camera": "head", "x": 300, "y": 200}])
+    assert receipt["error"] == "bad_argument: points must list exactly two marks"
+
+
+def _pick_place_tools(rig):
+    _, episode, _ = rig
+    tools = dt.DefaultToolset(episode)
+    tools._start()
+    return tools
+
+
+def test_pick_and_place_runs_every_stage_and_counts_steps(rig):
+    rpc, episode, _ = rig
+    tools = _pick_place_tools(rig)
+    rpc.object_width_m["left"] = 0.04
+    _, start = call(tools, "observe")
+    x, y, z = start["arms"]["left"]["pose"][:3]
+    before = episode.status().episode_steps_used
+    response, receipt = call(
+        tools,
+        "pick_and_place",
+        arm="left",
+        pick=[x, y, z - 0.10],
+        place=[x + 0.05, y, z - 0.10],
+        yaw=0.0,
+        object_height_m=0.04,
+    )
+    assert response.exit_code == 0
+    assert receipt["result"] == "placed", receipt
+    assert receipt["contact_at_grasp"] is True
+    stages = [stage["stage"] for stage in receipt["stages"]]
+    assert stages[:4] == ["open", "approach_pick", "descend_pick", "grasp"]
+    assert stages[-2:] == ["release", "retreat"]
+    assert receipt["steps_used"] == episode.status().episode_steps_used - before
+    assert list(response.cameras) == ["head", "left_wrist"]
+
+
+def test_pick_and_place_without_contact_opens_and_rises(rig):
+    _, _, _ = rig
+    tools = _pick_place_tools(rig)
+    _, start = call(tools, "observe")
+    x, y, z = start["arms"]["left"]["pose"][:3]
+    _, receipt = call(
+        tools,
+        "pick_and_place",
+        arm="left",
+        pick=[x, y, z - 0.10],
+        place=[x, y + 0.05, z - 0.10],
+        yaw=0.0,
+    )
+    assert receipt["result"] == "grasp" and receipt["contact_at_grasp"] is False
+    assert [stage["stage"] for stage in receipt["stages"]][-2:] == ["recover_open", "recover_rise"]
+
+
+class ScriptedRPC(GripperRPC):
+    """GripperRPC that ends the episode, or loses the held object, at a control step."""
+
+    def __init__(self, end_at=None, kind="terminated", slip_at=None):
+        super().__init__()
+        self.object_width_m["left"] = 0.04
+        self.end_at, self.kind, self.slip_at = end_at, kind, slip_at
+        self.chunks = 0
+
+    def request(self, op, **kwargs):
+        if op == "chunk_step":
+            self.chunks += 1
+            if self.slip_at is not None and self.chunks >= self.slip_at:
+                self.object_width_m["left"] = None
+        reply = super().request(op, **kwargs)
+        if op == "chunk_step" and self.numeric is not None:
+            # The object blocks a numeric close command as it blocks a boolean one.
+            for index, arm in enumerate(("left", "right")):
+                width = self.object_width_m[arm]
+                if self.numeric[arm] == 0.0 and width is not None:
+                    self.gripper[index] = width / dt.GRIPPER_MAX_OPENING_M
+        if op == "chunk_step" and self.end_at is not None and self.chunks >= self.end_at:
+            # RoboDojo ends the episode on the very step the task succeeds.
+            reply["steps"][0].update({self.kind: True, "success": self.kind == "terminated"})
+        return reply
+
+
+def _scripted(tmp_path, **script):
+    rpc = ScriptedRPC(**script)
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    return rpc, episode
+
+
+def _pick_place_call(tools, budget=None, place_drop=0.10, **extra):
+    _, start = call(tools, "observe")
+    x, y, z = start["arms"]["left"]["pose"][:3]
+    arguments = dict(
+        arm="left",
+        pick=[x, y, z - 0.10],
+        place=[x + 0.05, y, z - place_drop],
+        yaw=0.0,
+        object_height_m=0.04,
+    )
+    return call(tools, "pick_and_place", budget=budget, **{**arguments, **extra})
+
+
+def _stage_rows(receipt):
+    return [(row["stage"], row["stop_reason"], row["steps"]) for row in receipt["stages"]]
+
+
+# The undisturbed macro: open 1-10, approach_pick 11-18, descend_pick 19-30, grasp 31-40,
+# lift 41-45, carry 46-48, descend_place 49-58, release 59-68, retreat 69-70.
+@pytest.mark.parametrize(
+    ("end_at", "kind", "stage"),
+    [
+        (5, "terminated", "open"),
+        (25, "terminated", "descend_pick"),
+        (35, "terminated", "grasp"),
+        (35, "truncated", "grasp"),
+        (43, "terminated", "lift"),
+        (45, "terminated", "lift"),
+        (47, "terminated", "carry"),
+        (62, "terminated", "release"),
+    ],
+)
+def test_pick_and_place_sends_nothing_after_the_episode_ended(tmp_path, end_at, kind, stage):
+    rpc, episode = _scripted(tmp_path, end_at=end_at, kind=kind)
+    episode.reset()
+    tools = dt.DefaultToolset(episode)
+    try:
+        response, receipt = _pick_place_call(tools)
+        assert response.exit_code == 0
+        assert (receipt["result"], receipt["reason"]) == (stage, "episode_ended")
+        rows = _stage_rows(receipt)
+        assert rows[-1][:2] == (stage, "episode_ended")
+        assert not [row for row in rows if row[0].startswith("recover")]
+        # Not one control step after the one that ended the episode.
+        assert rpc.chunks == end_at == receipt["steps_used"] == sum(row[2] for row in rows)
+        # The gap of fingers that were still closing says nothing about contact.
+        assert ("contact_at_grasp" in receipt) == (end_at > 40)
+        assert episode.status().done
+    finally:
+        episode.close()
+
+
+@pytest.mark.parametrize("end_at", [25, 45])
+def test_environment_keeps_a_success_that_ends_the_episode_inside_the_macro(tmp_path, end_at):
+    import time
+
+    from alphaapollo.domains.robotics.environment.environment import RobotEnvironment
+    from alphaapollo.domains.robotics.tools import RoboticsToolExecutor
+    from alphaapollo.tool_execution.environments import EnvironmentContext
+    from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
+    from alphaapollo.tool_execution.tools import ToolCatalog
+
+    rpc, episode = _scripted(tmp_path, end_at=end_at)
+    toolset = dt.DefaultToolset(episode)
+    tool_ids = dt.TOOL_IDS_BY_TOOLSET[dt.TOOLSET_PICK_PLACE_ID]
+    specs = dt.SPECS_BY_TOOLSET[dt.TOOLSET_PICK_PLACE_ID]
+    executors = {tool_id: toolset for tool_id in tool_ids if tool_id != "finish"}
+    png = _png()
+    env = RobotEnvironment(
+        episode=episode,
+        instruction=dt.task_message("Stack the blocks."),
+        task_id="tower-3",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+        ),
+        catalog=ToolCatalog(tuple(specs[tool_id] for tool_id in tool_ids)),
+        max_episode_steps=400,
+        deadline_monotonic=time.monotonic() + 600,
+        load_artifact=lambda ref: png,
+        toolset=toolset,
+        toolset_finish_spec=dt.FINISH_SPEC,
+    )
+    try:
+        start = env.init(
+            EnvironmentContext(
+                session_id="toolset",
+                actor="solver",
+                task_id="tower-3",
+                user_prompt=dt.task_message("Stack the blocks."),
+                task_payload={},
+            )
+        )
+        first = json.loads([b["text"] for b in start.observation if b.get("type") == "text"][1])
+        x, y, z = first["arms"]["left"]["pose"][:3]
+        arguments = dict(
+            arm="left",
+            pick=[x, y, z - 0.10],
+            place=[x + 0.05, y, z - 0.10],
+            yaw=0.0,
+            object_height_m=0.04,
+        )
+        transition = env.step(
+            {
+                "id": "macro",
+                "type": "function",
+                "function": {"name": "pick_and_place", "arguments": json.dumps(arguments)},
+            }
+        )
+        assert transition.done and transition.success is True
+        assert transition.metadata["termination_reason"] == "task_success"
+        assert "internal_error" not in transition.metadata
+        assert rpc.chunks == end_at
+    finally:
+        env.close()
+        episode.close()
+
+
+def test_tools_report_a_finished_episode_instead_of_raising(tmp_path):
+    rpc, episode = _scripted(tmp_path, end_at=2)
+    episode.reset()
+    tools = dt.DefaultToolset(episode)
+    try:
+        _, receipt = call(tools, "wait", steps=5)
+        assert (receipt["stop_reason"], receipt["steps_used"]) == ("episode_ended", 2)
+        _, start = call(tools, "observe")
+        pose = start["arms"]["left"]["pose"]
+        target = [pose[0], pose[1], pose[2] - 0.05, *pose[3:]]
+        for tool_id, arguments in [
+            ("move", {"targets": [{"arm": "left", "pose": target}]}),
+            ("grasp", {"arms": ["left"]}),
+            ("release", {"arms": ["left"]}),
+            ("wait", {"steps": 3}),
+        ]:
+            response, receipt = call(tools, tool_id, **arguments)
+            assert response.exit_code == 0, tool_id
+            assert (receipt["stop_reason"], receipt["steps_used"]) == ("episode_ended", 0)
+            assert receipt["executed"] is False
+        response, receipt = _pick_place_call(tools)
+        assert (receipt["result"], receipt["reason"]) == ("open", "episode_ended")
+        assert rpc.chunks == 2
+    finally:
+        episode.close()
+
+
+def test_other_backend_errors_still_raise(rig, monkeypatch):
+    _, episode, tools = rig
+    tools._start()
+
+    def broken(self, action):
+        raise RuntimeError("worker connection lost")
+
+    monkeypatch.setattr(type(episode), "execute", broken)
+    with pytest.raises(RuntimeError, match="worker connection lost"):
+        call(tools, "wait", steps=1)
+
+
+@pytest.mark.parametrize("budget", [30, 35])
+def test_pick_and_place_stops_where_the_step_limit_runs_out(rig, budget):
+    rpc, episode, _ = rig
+    tools = _pick_place_tools(rig)
+    rpc.object_width_m["left"] = 0.04
+    before = episode.status().episode_steps_used
+    response, receipt = _pick_place_call(tools, budget=budget)
+    assert response.exit_code == 0
+    # As for grasp itself, an episode whose step limit is used up is over; fingers that
+    # did not finish closing (or never started) say nothing about contact.
+    assert (receipt["result"], receipt["reason"]) == ("grasp", "episode_ended")
+    assert "contact_at_grasp" not in receipt
+    rows = _stage_rows(receipt)
+    assert rows[3:] == [("grasp", "episode_ended", budget - 30)]
+    assert sum(row[2] for row in rows) == receipt["steps_used"] == budget
+    assert episode.status().episode_steps_used - before == budget
+
+
+def test_pick_and_place_does_not_call_an_unfinished_grasp_no_contact(rig, monkeypatch):
+    rpc, _, _ = rig
+    tools = _pick_place_tools(rig)
+    rpc.object_width_m["left"] = 0.04
+
+    def timed_out(request, *, deadline, remaining_steps):
+        receipt = {"executed": False, "stop_reason": "timeout", "steps_used": 0, "arms": {}}
+        return dt.ToolsetResponse(request, receipt)
+
+    monkeypatch.setattr(tools, "_grasp", timed_out)
+    _, receipt = _pick_place_call(tools)
+    assert receipt["result"] == "grasp"
+    assert receipt["reason"] == (
+        "the gripper did not finish closing (timeout), so contact was not measured"
+    )
+    assert "contact_at_grasp" not in receipt
+    assert [row[0] for row in _stage_rows(receipt)][-2:] == ["recover_open", "recover_rise"]
+
+
+def test_pick_and_place_keeps_the_other_arm_partly_open(tmp_path):
+    rpc, episode = _scripted(tmp_path)
+    episode.reset()
+    tools = dt.DefaultToolset(episode)
+    try:
+        call(tools, "release", arms=["left", "right"], opening_m=0.03)
+        assert set(tools._partial) == {"left", "right"}
+        response, receipt = _pick_place_call(tools)
+        assert receipt["result"] == "placed", receipt
+        assert receipt["contact_at_grasp"] is True
+        # The macro's own arm opened fully, closed on the object and opened again; the
+        # other arm kept the opening it was released to through every step.
+        assert tools._partial == {"right": pytest.approx(0.03 / dt.GRIPPER_MAX_OPENING_M)}
+        assert receipt["arms"]["right"]["opening_m"] == 0.03
+        assert receipt["arms"]["left"]["opening_m"] == dt.GRIPPER_MAX_OPENING_M
+    finally:
+        episode.close()
+
+
+def test_pick_and_place_counts_every_move_call_of_a_stage(rig):
+    rpc, episode, _ = rig
+    tools = _pick_place_tools(rig)
+    rpc.object_width_m["left"] = 0.04
+    before = episode.status().episode_steps_used
+    _, receipt = _pick_place_call(tools, place_drop=0.35)
+    assert receipt["result"] == "placed", receipt
+    steps = {row[0]: row[2] for row in _stage_rows(receipt)}
+    # 0.35 m at 0.01 m per step needs more than one move call (24 steps each).
+    assert steps["descend_place"] > dt.MOVE_MAX_STEPS
+    total = sum(row[2] for row in _stage_rows(receipt))
+    assert total == receipt["steps_used"] == episode.status().episode_steps_used - before
+
+
+def test_pick_and_place_recovers_when_the_object_slips_during_the_lift(tmp_path):
+    rpc, episode = _scripted(tmp_path, slip_at=42)
+    episode.reset()
+    tools = dt.DefaultToolset(episode)
+    try:
+        response, receipt = _pick_place_call(tools)
+        assert response.exit_code == 0
+        assert receipt["result"] == "lift"
+        assert receipt["reason"] == "the object slipped out during the lift"
+        assert receipt["contact_at_grasp"] is True
+        rows = _stage_rows(receipt)
+        assert [row[0] for row in rows[-3:]] == ["lift", "recover_open", "recover_rise"]
+        assert rows[-2][1] == "completed" and rows[-1][1] == "reached"
+        assert receipt["arms"]["left"]["opening_m"] == dt.GRIPPER_MAX_OPENING_M
+    finally:
+        episode.close()
+
+
+def test_variant_identities_differ_and_none_of_them_moved():
+    identities = {toolset: dt.toolset_identity(toolset)["sha256"] for toolset in dt.TOOLSET_IDS}
+    # Results were measured with exactly these texts: a new hash is a new method.
+    assert identities == {
+        dt.TOOLSET_ID: "624dbb12b614ff90495aa6f4e228f43e9b1f2fe70b9bcaa5c8d451b6feeecdcd",
+        dt.TOOLSET_SINGLE_VIEW_ID: (
+            "9e182005cbe36f958e279992b1a5762648ea781c5a0ca3ed42a4eaeef2f1c29e"
+        ),
+        dt.TOOLSET_PICK_PLACE_ID: (
+            "14c09b07e6bebc7920b68cce752b85c52c996d73a518a7a323b7cec211f904fd"
+        ),
+    }
+    assert len(set(identities.values())) == 3
+    assert dt.toolset_identity() == dt.toolset_identity(dt.TOOLSET_ID)
+
+
+def test_a_variant_cannot_be_granted_without_its_own_tool():
+    with pytest.raises(ValueError, match="needs the tools \\['pick_and_place'\\]"):
+        dt.validate_tool_ids(dt.TOOL_IDS, dt.TOOLSET_PICK_PLACE_ID)
+    without_locate = [tool_id for tool_id in dt.TOOL_IDS if tool_id != "locate"]
+    with pytest.raises(ValueError, match="needs the tools \\['locate'\\]"):
+        dt.validate_tool_ids(without_locate, dt.TOOLSET_SINGLE_VIEW_ID)
+    # The base toolset keeps accepting any subset of its tools.
+    assert dt.validate_tool_ids(without_locate) == tuple(without_locate)
+
+
+def test_pick_and_place_refuses_bad_arguments_and_is_not_in_the_default_grant(rig):
+    tools = _pick_place_tools(rig)
+    _, receipt = call(tools, "pick_and_place", arm="left", pick=[0, 0], place=[0, 0, 0.8], yaw=0.0)
+    assert receipt["error"] == "bad_argument: pick must be three numbers [x, y, z] in metres"
+    _, receipt = call(
+        tools,
+        "pick_and_place",
+        arm="left",
+        pick=[0, 0, 0.8],
+        place=[0, 0, 0.8],
+        yaw=0.0,
+        grasp_depth_m=0.5,
+    )
+    assert receipt["error"].startswith("bad_argument: grasp_depth_m = 0.5")
+    with pytest.raises(ValueError, match="pick_and_place"):
+        dt.validate_tool_ids([*dt.TOOL_IDS, "pick_and_place"])
+    assert dt.validate_tool_ids([*dt.TOOL_IDS, "pick_and_place"], dt.TOOLSET_PICK_PLACE_ID)
+
+
+def test_projection_keeps_workspace_file_text(rig):
+    from alphaapollo.tool_execution.tools import ToolResponse
+
+    _, _, tools = rig
+    tools._start()
+    outcome = ToolResponse(
+        call_id="w", tool_id="read", stdout="cup at [0.1, 0.2, 0.8]", exit_code=0
+    )
+    text = tools.project(
+        {
+            "tool": {"result": {"text": "cup at [0.1, 0.2, 0.8]"}},
+            "remaining_steps": 9,
+            "remaining_time_s": 30,
+        },
+        outcome,
+    )
+    assert text["result"] == "cup at [0.1, 0.2, 0.8]" and "error" not in text
+    failed = tools.project({"tool": {"error": "no such file", "isError": True}}, outcome)
+    assert failed["error"] == "no such file"
 
 
 def test_locate_refuses_stale_wrist_image(rig):

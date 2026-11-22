@@ -125,3 +125,111 @@ def test_vla_free_agent_composes_without_a_policy_service(prepared, monkeypatch)
     raw["runtimes"]["robot_agent"]["options"]["tools"].append("vla_act")
     with pytest.raises(ConfigError):
         validate_composition_config(parse_robotics_run_config(raw))
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "robodojo_default_toolset_v0_single_view.yaml",
+        "robodojo_default_toolset_v0_single_view_gpt.yaml",
+    ),
+)
+def test_single_view_ablation_adds_only_the_locate_service(prepared, monkeypatch, tmp_path, name):
+    monkeypatch.setenv("ALPHAAPOLLO_LOCATE_SERVICE_URL", "http://127.0.0.1:18990")
+    raw, config = _compose(monkeypatch, tmp_path, name)
+    base, _ = _compose(monkeypatch, tmp_path, name.replace("_single_view", ""))
+    assert not raw["environment"]["options"]["backend"]["options"].get("enable_depth")
+    spec = _validate_agent_method_options(config)
+    assert spec.toolset == default_toolset.TOOLSET_SINGLE_VIEW_ID
+    assert spec.locate_service == "http://127.0.0.1:18990"
+    assert spec.system_prompt == default_toolset.SYSTEM_PROMPT
+    locate = default_toolset.SPECS_BY_TOOLSET[spec.toolset]["locate"]
+    assert locate.parameters["properties"]["points"]["minItems"] == 1
+    trimmed = [deepcopy(x) for x in (raw, base)]
+    for side in trimmed:
+        side["execution"].pop("run_id")
+        side["driver"]["options"].pop("locate_service", None)
+        side["driver"]["options"].pop("toolset")
+    assert trimmed[0] == trimmed[1]
+    missing = deepcopy(raw)
+    missing["driver"]["options"].pop("locate_service")
+    with pytest.raises(ConfigError, match="locate_service"):
+        _validate_agent_method_options(parse_robotics_run_config(missing))
+    extra = deepcopy(base)
+    extra["driver"]["options"]["locate_service"] = "http://127.0.0.1:1"
+    with pytest.raises(ConfigError, match="locate_service"):
+        _validate_agent_method_options(parse_robotics_run_config(extra))
+    # The variant is about locate: without it the run would be the base toolset under
+    # the single-view identity.
+    unlocated = deepcopy(raw)
+    unlocated["runtimes"]["robot_agent"]["options"]["tools"].remove("locate")
+    with pytest.raises(ConfigError, match="needs the tools \\['locate'\\]"):
+        _validate_agent_method_options(parse_robotics_run_config(unlocated))
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "robodojo_default_toolset_v0_pick_place.yaml",
+        "robodojo_default_toolset_v0_pick_place_gpt.yaml",
+    ),
+)
+def test_pick_place_ablation_adds_one_tool_and_one_prompt_line(
+    prepared, monkeypatch, tmp_path, name
+):
+    raw, config = _compose(monkeypatch, tmp_path, name)
+    base, _ = _compose(monkeypatch, tmp_path, name.replace("_pick_place", ""))
+    spec = _validate_agent_method_options(config)
+    assert spec.toolset == default_toolset.TOOLSET_PICK_PLACE_ID
+    assert "pick_and_place" in spec.capabilities.tool_ids
+    assert spec.system_prompt != default_toolset.SYSTEM_PROMPT
+    assert (
+        spec.system_prompt.replace(
+            "pick_and_place runs steps 1 to 6 in one call for an ordinary pick-and-place; use\n"
+            "move, grasp and release yourself when it fails or the motion is different.\n",
+            "",
+        )
+        == default_toolset.SYSTEM_PROMPT
+    )
+    trimmed = [deepcopy(x) for x in (raw, base)]
+    for side in trimmed:
+        side["execution"].pop("run_id")
+        side["driver"]["options"].pop("toolset")
+        side["runtimes"]["robot_agent"]["options"].pop("tools")
+    assert trimmed[0] == trimmed[1]
+    # The added prompt line names pick_and_place, so the grant must contain it.
+    ungranted = deepcopy(raw)
+    ungranted["runtimes"]["robot_agent"]["options"]["tools"].remove("pick_and_place")
+    with pytest.raises(ConfigError, match="needs the tools \\['pick_and_place'\\]"):
+        _validate_agent_method_options(parse_robotics_run_config(ungranted))
+
+
+def test_workspace_ablation_adds_only_the_workspace(prepared, monkeypatch, tmp_path):
+    from alphaapollo.workflows.setup.robotics import methods
+
+    # The Pi package itself is checked on the host that runs the episodes.
+    monkeypatch.setattr(methods, "PiFileTools", lambda node, package: None)
+    package = tmp_path / "pi-coding-agent"
+    package.mkdir()
+    monkeypatch.setenv("ALPHAAPOLLO_WORKSPACE_IMAGE", "sha256:" + "a" * 64)
+    monkeypatch.setenv("ALPHAAPOLLO_WORKSPACE_NODE", "/usr/bin/node")
+    monkeypatch.setenv("ALPHAAPOLLO_WORKSPACE_PI_PACKAGE", str(package))
+    monkeypatch.setenv("ALPHAAPOLLO_ROBOTICS_RUN_DIR", str(tmp_path / "run"))
+    raw, config = _compose(monkeypatch, tmp_path, "robodojo_default_toolset_v0_workspace.yaml")
+    base, _ = _compose(monkeypatch, tmp_path, "robodojo_default_toolset_v0.yaml")
+    spec = _validate_agent_method_options(config)
+    assert spec.toolset == default_toolset.TOOLSET_ID
+    assert spec.system_prompt == default_toolset.SYSTEM_PROMPT
+    assert spec.capabilities.tool_ids == default_toolset.TOOL_IDS
+    assert spec.capabilities.workspace_tool_ids == ("read", "ls", "grep", "find", "write")
+    workspace = raw["driver"]["options"]["workspace"]
+    assert workspace["file_tools"] == "pi"
+    # The largest allowed limit: a slow container start must not cost the episode.
+    assert workspace["timeout_s"] == 30
+    assert all(workspace["memory_aids"].values()) and len(workspace["memory_aids"]) == 4
+    trimmed = [deepcopy(x) for x in (raw, base)]
+    for side in trimmed:
+        side["execution"].pop("run_id")
+        side["driver"]["options"].pop("workspace", None)
+        side["runtimes"]["robot_agent"]["options"].pop("tools")
+    assert trimmed[0] == trimmed[1]

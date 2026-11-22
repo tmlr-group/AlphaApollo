@@ -23,7 +23,7 @@ import io
 import json
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -42,9 +42,29 @@ if TYPE_CHECKING:
     from scipy.spatial.transform import Rotation
 
 TOOLSET_ID = "robodojo_default_v0"
-TOOLSET_VERSION = "v0"
+# Ablation: locate also measures one marked pixel from a single camera (monocular metric
+# depth from RGB, scaled by the table plane). Everything else is the default toolset.
+TOOLSET_SINGLE_VIEW_ID = "robodojo_default_v0_single_view"
+# Ablation: one pick_and_place call runs approach, descent, grasp, lift check, carry,
+# placement and release with the same motion and gripper handlers.
+TOOLSET_PICK_PLACE_ID = "robodojo_default_v0_pick_place"
+TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID, TOOLSET_PICK_PLACE_ID)
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
-EXECUTABLE_TOOL_IDS = TOOL_IDS[:-1]
+PICK_PLACE_TOOL_ID = "pick_and_place"
+TOOL_IDS_BY_TOOLSET = {
+    TOOLSET_ID: TOOL_IDS,
+    TOOLSET_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_PICK_PLACE_ID: (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, "finish"),
+}
+EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID)
+# The tool an ablation is about. Its variant cannot be granted without it: the prompt and
+# the method identity would then name a tool the model does not have.
+REQUIRED_TOOL_IDS_BY_TOOLSET = {
+    TOOLSET_ID: (),
+    TOOLSET_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_PICK_PLACE_ID: (PICK_PLACE_TOOL_ID,),
+}
+TOOLSET_VERSION = "v0"
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -64,6 +84,10 @@ IMAGE_HEIGHT = 480
 # GRASP_SITE_LOCAL_M from the link6 origin (runtime/backends/robodojo/grasp_geometry.py).
 GRIPPER_MAX_OPENING_M = 0.088
 ARM_BASE_X_M = {"left": -0.30, "right": 0.30}
+# The arm bases stand on the table top (dual_x5.yml z = 0.765): the table height is a
+# robot-configuration constant. It fixes the scale of single-view depth and gives
+# pick_and_place its default object height (pick point above the table).
+TABLE_HEIGHT_M = 0.765
 GRASP_SITE_LOCAL_M = (0.1493, 0.0, -0.00085)
 
 # Motion profiles: largest commanded change per control step and arrival tolerance.
@@ -84,10 +108,23 @@ GRIPPER_MAX_STEPS = 12
 # A gripper that stops above this measured gap has something between the pads.
 CONTACT_MIN_OPENING_M = 0.004
 WAIT_MAX_STEPS = 40
+PICK_CLEARANCE_M = 0.10  # approach and retreat height above the pick and place points
+PICK_DEFAULT_DEPTH_M = 0.02  # grasp site below the measured top surface
+PICK_MAX_DEPTH_M = 0.08
+PICK_LIFT_M = 0.05
+PICK_MOVE_CALLS = 3  # move calls per stage while it stops at max_steps
 LOCATE_MAX_REPROJECTION_PX = 3.0
 # Reported poses within this angle of fingers-straight-down/up use the vertical form.
 VERTICAL_SNAP_RAD = PROFILES["precision"]["tol_rad"]
 LOCATE_MIN_RAY_ANGLE_DEG = 1.0
+# A single-view point outside this box around the table is a broken depth reply, not a
+# measurement: |x|, |y| at most 2 m from the world origin and z between the floor and 2 m.
+SINGLE_VIEW_MAX_XY_M = 2.0
+SINGLE_VIEW_Z_RANGE_M = (0.0, 2.0)
+# Single-view service request: at most this long, never longer than the episode has left
+# (but long enough for one reply when almost no time is left).
+SINGLE_VIEW_TIMEOUT_S = 60.0
+SINGLE_VIEW_MIN_TIMEOUT_S = 1.0
 
 
 def _fmt(value: float) -> str:
@@ -152,6 +189,34 @@ Returns:
   suggestion and the reason says so: use a camera that sees the point.
 - The same marks on the same images always give the same result; such a repeat is
   reported with repeated and a note.
+
+The point lies on a visible surface. It is not the centre of the object and it is not
+a grasp pose. Add your own offset for the size of the object."""
+
+LOCATE_SINGLE_VIEW_DESCRIPTION = f"""Measure the 3D world position of one physical point. Mark it in one camera, or in
+two cameras for a triangulated measurement. No control steps are used.
+
+When to use: before any move that depends on where something is. Never estimate
+coordinates from an image by eye.
+
+One camera: {{"points": [{{"camera": "head", "x": 430, "y": 290}}]}}
+- The depth along that pixel comes from a monocular depth model on the RGB image,
+  scaled so that the table top lies at its known height. Typical error is about 1 cm,
+  a few cm at object edges and on thin or tall objects.
+- Mark the middle of the object's visible top surface, not an edge.
+Two cameras: {{"points": [{{"camera": "head", "x": 430, "y": 290}},
+                         {{"camera": "left_wrist", "x": 185, "y": 400}}]}}
+- Both marks must be on the SAME physical point (a corner, an edge crossing or a
+  printed mark). Use this when the one-camera result looks wrong.
+- x is the column (0 to {IMAGE_WIDTH - 1}, left to right), y is the row (0 to {IMAGE_HEIGHT - 1}, top to bottom).
+- Images must be from the latest result for that camera.
+
+Returns:
+- valid: true or false; method: "single_view" or "two_view".
+- point: [x, y, z] in metres. Present only when valid is true.
+- Two cameras: reprojection_error_px (valid needs at most {_fmt(LOCATE_MAX_REPROJECTION_PX)} px in both) and,
+  when valid is false, a suggestion in the second camera, as before.
+- The marked image(s). Check that each mark sits on the feature you meant.
 
 The point lies on a visible surface. It is not the centre of the object and it is not
 a grasp pose. Add your own offset for the size of the object."""
@@ -234,6 +299,29 @@ there is nothing to wait for: it uses up control steps.
 Call: {{"steps": 20}}. 1 to {WAIT_MAX_STEPS} control steps.
 
 Returns the head image after waiting, steps_used and stop_reason."""
+
+PICK_PLACE_DESCRIPTION = f"""Pick up one object and put it down somewhere else in a single call, with one arm.
+The fingers point straight down for the whole call.
+
+Call: {{"arm": "left", "pick": [x, y, z], "place": [x, y, z], "yaw": 1.57}}
+- pick: a measured point on the top surface of the object (from locate).
+- place: a measured point on the surface the object should stand on (from locate).
+- yaw: the gripper heading in radians; the fingers close along the gripper's local y,
+  so choose the yaw that closes them across the object's narrow side.
+- Optional: grasp_depth_m (default {_fmt(PICK_DEFAULT_DEPTH_M)}, at most {_fmt(PICK_MAX_DEPTH_M)}): how far below the
+  pick point to hold the object. object_height_m: height of the object; by default the
+  pick point's height above the table. place_yaw: heading at the destination
+  (default yaw).
+
+What it does: open; move {_fmt(PICK_CLEARANCE_M)} m above the pick point; descend; close; lift {_fmt(PICK_LIFT_M)} m and
+check that the fingers still hold something; carry {_fmt(PICK_CLEARANCE_M)} m above the place point; descend
+until the object would touch the surface; open; rise {_fmt(PICK_CLEARANCE_M)} m.
+
+Returns: result ("placed" or the stage that failed: approach_pick, descend_pick,
+grasp, lift, carry, descend_place, release, retreat), reason, each stage's stop_reason
+and steps, steps_used, the measured arm state, and current images of the head and that
+arm's wrist camera. On a failed grasp or lift it opens the gripper and rises again
+before returning. It does not check where the object ended up: look at the images."""
 
 FINISH_DESCRIPTION = """End the episode.
 
@@ -358,6 +446,52 @@ FINISH_SPEC = ToolSpec(
 )
 SPECS_BY_ID = {spec.tool_id: spec for spec in (*TOOL_SPECS, FINISH_SPEC)}
 
+
+def _single_view_locate_spec() -> ToolSpec:
+    base = SPECS_BY_ID["locate"]
+
+    def thaw(value):
+        if isinstance(value, Mapping):
+            return {key: thaw(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [thaw(item) for item in value]
+        return value
+
+    parameters = thaw(base.parameters)
+    parameters["properties"]["points"]["minItems"] = 1
+    return ToolSpec(
+        tool_id="locate",
+        description=LOCATE_SINGLE_VIEW_DESCRIPTION,
+        parameters=parameters,
+        source=_SOURCE,
+    )
+
+
+_POINT = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+PICK_PLACE_SPEC = ToolSpec(
+    tool_id=PICK_PLACE_TOOL_ID,
+    description=PICK_PLACE_DESCRIPTION,
+    parameters=_schema(
+        {
+            "arm": _ARM,
+            "pick": _POINT,
+            "place": _POINT,
+            "yaw": {"type": "number"},
+            "place_yaw": {"type": "number"},
+            "grasp_depth_m": {"type": "number"},
+            "object_height_m": {"type": "number"},
+        },
+        ("arm", "pick", "place", "yaw"),
+    ),
+    source=_SOURCE,
+)
+
+SPECS_BY_TOOLSET = {
+    TOOLSET_ID: SPECS_BY_ID,
+    TOOLSET_SINGLE_VIEW_ID: {**SPECS_BY_ID, "locate": _single_view_locate_spec()},
+    TOOLSET_PICK_PLACE_ID: {**SPECS_BY_ID, PICK_PLACE_TOOL_ID: PICK_PLACE_SPEC},
+}
+
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
 # ---------------------------------------------------------------------------
@@ -434,6 +568,19 @@ asks for.
 
 TASK_PREFIX = "Task (official description):\n"
 
+SYSTEM_PROMPT_BY_TOOLSET = {
+    TOOLSET_ID: SYSTEM_PROMPT,
+    # The prompt is unchanged; only the locate description differs.
+    TOOLSET_SINGLE_VIEW_ID: SYSTEM_PROMPT,
+    # One added line: the macro is the default for ordinary pick-and-place.
+    TOOLSET_PICK_PLACE_ID: SYSTEM_PROMPT.replace(
+        "Pushing, pressing and folding do not follow these steps.",
+        "pick_and_place runs steps 1 to 6 in one call for an ordinary pick-and-place; use\n"
+        "move, grasp and release yourself when it fails or the motion is different.\n"
+        "Pushing, pressing and folding do not follow these steps.",
+    ),
+}
+
 
 def task_message(official_description: str) -> str:
     """The one user message: the official Detail Description, unmodified."""
@@ -443,27 +590,33 @@ def task_message(official_description: str) -> str:
     return TASK_PREFIX + official_description
 
 
-def validate_tool_ids(tool_ids: Sequence[str]) -> tuple[str, ...]:
+def validate_tool_ids(tool_ids: Sequence[str], toolset: str = TOOLSET_ID) -> tuple[str, ...]:
     selected = tuple(tool_ids)
     if not selected or len(set(selected)) != len(selected):
         raise ValueError("the default toolset grant must be a non-empty list without duplicates")
-    unknown = sorted(set(selected) - set(TOOL_IDS))
+    allowed = TOOL_IDS_BY_TOOLSET[toolset]
+    unknown = sorted(set(selected) - set(allowed))
     if unknown:
-        raise ValueError(
-            f"the default toolset has no tools {unknown}; choose from {list(TOOL_IDS)}"
-        )
+        raise ValueError(f"the default toolset has no tools {unknown}; choose from {list(allowed)}")
+    missing = [
+        tool_id for tool_id in REQUIRED_TOOL_IDS_BY_TOOLSET[toolset] if tool_id not in selected
+    ]
+    if missing:
+        raise ValueError(f"toolset {toolset!r} needs the tools {missing} in its grant")
     return selected
 
 
-def toolset_identity() -> dict[str, Any]:
+def toolset_identity(toolset: str = TOOLSET_ID) -> dict[str, Any]:
     """Method identity: the exact descriptions, prompt and constants a run used."""
 
     import hashlib
 
-    texts = {spec.tool_id: spec.description for spec in (*TOOL_SPECS, FINISH_SPEC)}
-    blob = json.dumps({"tools": texts, "system_prompt": SYSTEM_PROMPT}, sort_keys=True)
+    texts = {tool_id: spec.description for tool_id, spec in SPECS_BY_TOOLSET[toolset].items()}
+    blob = json.dumps(
+        {"tools": texts, "system_prompt": SYSTEM_PROMPT_BY_TOOLSET[toolset]}, sort_keys=True
+    )
     return {
-        "toolset": TOOLSET_ID,
+        "toolset": toolset,
         "version": TOOLSET_VERSION,
         "sha256": hashlib.sha256(blob.encode()).hexdigest(),
     }
@@ -569,6 +722,10 @@ class _ModelError(ValueError):
         self.code = code
 
 
+class _EpisodeEnded(Exception):
+    """The episode is over: no further control step may be sent."""
+
+
 @dataclass
 class _Marked:
     camera: str
@@ -583,9 +740,17 @@ class _Marked:
 class DefaultToolset:
     """One episode's tool handler, turn projection and image selection."""
 
-    def __init__(self, episode: Any, *, frame: str = "environment_origin") -> None:
+    def __init__(
+        self,
+        episode: Any,
+        *,
+        frame: str = "environment_origin",
+        single_view: Callable[..., Mapping[str, Any]] | None = None,
+    ) -> None:
         self.episode = episode
         self.frame = frame
+        # Single-view depth client (ablation); None keeps locate two-view only.
+        self._single_view = single_view
         self._home: dict[str, list[float]] = {}
         self._closed: dict[str, bool] = {}
         # Opening fraction (0 closed .. 1 open) an arm keeps after release(opening_m=...),
@@ -618,6 +783,7 @@ class DefaultToolset:
             "grasp": self._grasp,
             "release": self._release,
             "wait": self._wait,
+            PICK_PLACE_TOOL_ID: self._pick_and_place,
         }.get(request.tool_id)
         if handler is None:
             raise ValueError(f"the default toolset does not serve {request.tool_id!r}")
@@ -629,6 +795,10 @@ class DefaultToolset:
             return handler(request, deadline=deadline, remaining_steps=max_steps)
         except _ModelError as error:
             return ToolsetResponse(request, {"executed": False, "error": str(error)}, failed=True)
+        except _EpisodeEnded:
+            # Every sending loop reports this itself; a finished episode must never
+            # become a tool crash, whichever handler asked for one more step.
+            return ToolsetResponse(request, {"executed": False, "stop_reason": "episode_ended"})
 
     def close(self) -> None:
         self._closed_flag = True
@@ -661,6 +831,9 @@ class DefaultToolset:
     def _steps_used(self) -> int:
         return int(self.episode.status().episode_steps_used)
 
+    def _episode_over(self) -> bool:
+        return bool(getattr(self.episode.status(), "done", False))
+
     # -- observe ---------------------------------------------------------------
     def _observe(self, request, *, deadline, remaining_steps):
         cameras = request.arguments.get("cameras") or list(CAMERAS)
@@ -683,8 +856,14 @@ class DefaultToolset:
         )
 
         points = request.arguments.get("points")
-        if not isinstance(points, list) or len(points) != 2:
-            raise _ModelError("bad_argument", "points must list exactly two marks")
+        allowed = (1, 2) if self._single_view is not None else (2,)
+        if not isinstance(points, list) or len(points) not in allowed:
+            raise _ModelError(
+                "bad_argument",
+                "points must list one or two marks"
+                if self._single_view is not None
+                else "points must list exactly two marks",
+            )
         marks = []
         for index, point in enumerate(points):
             if not isinstance(point, Mapping):
@@ -706,7 +885,7 @@ class DefaultToolset:
                         f"(0 to {size - 1}).",
                     )
             marks.append(_Marked(camera, (point["x"], point["y"])))
-        if marks[0].camera == marks[1].camera:
+        if len(marks) == 2 and marks[0].camera == marks[1].camera:
             raise _ModelError("bad_argument", "the two marks must be in two different cameras")
         step = self._steps_used()
         for mark in marks:
@@ -724,6 +903,10 @@ class DefaultToolset:
         observation = self.episode.observe()
         views = {view.name: view for view in observation.rgb_views}
         metadata = self.episode.camera_metadata()
+        if len(marks) == 1:
+            return self._locate_single_view(
+                request, marks[0], views, metadata, step, repeats, deadline
+            )
         calibrations, stored = [], []
         for mark in marks:
             view_name = CAMERAS[mark.camera]
@@ -780,6 +963,8 @@ class DefaultToolset:
                     f"so the {second} camera cannot see that point. Mark it in a camera that sees "
                     "it, or move an arm so that its wrist camera sees it, then observe."
                 )
+        if self._single_view is not None:
+            receipt["method"] = "two_view"
         if repeats:
             receipt["repeated"] = repeats
             receipt["note"] = (
@@ -797,6 +982,60 @@ class DefaultToolset:
                 )
             )
         return ToolsetResponse(request, receipt, annotated=annotated)
+
+    def _locate_single_view(self, request, mark, views, metadata, step, repeats, deadline=None):
+        from alphacore.environments.robotics.orientation import transform_stored_visible_pixel
+
+        view_name = CAMERAS[mark.camera]
+        if view_name not in views or view_name not in metadata:
+            raise RuntimeError(f"camera {mark.camera} has no current calibrated image")
+        view, meta = views[view_name], metadata[view_name]
+        stored = transform_stored_visible_pixel(
+            pixel_x=mark.pixel[0],
+            pixel_y=mark.pixel[1],
+            image_width=meta["width"],
+            image_height=meta["height"],
+            orientation=view.orientation,
+        )
+        if self._load_artifact is None:
+            raise RuntimeError("locate needs the episode artifact loader")
+        receipt: dict[str, Any] = {"method": "single_view"}
+        timeout_s = SINGLE_VIEW_TIMEOUT_S
+        if deadline is not None:
+            timeout_s = max(SINGLE_VIEW_MIN_TIMEOUT_S, min(timeout_s, deadline - time.monotonic()))
+        try:
+            # The stored image and pixel, with the calibration of the stored frame.
+            result = self._single_view(
+                image_png=self._load_artifact(view.artifact_ref),
+                intrinsics=meta["intrinsics"],
+                extrinsics=meta["extrinsics"],
+                pixel=[int(stored[0]), int(stored[1])],
+                table_height_m=TABLE_HEIGHT_M,
+                cache_key=f"{mark.camera}@{step}",
+                timeout_s=timeout_s,
+            )
+        except Exception as error:  # noqa: BLE001 - reported to the model as a failed measurement
+            result = {
+                "valid": False,
+                "reason": f"single-view depth is unavailable ({type(error).__name__}); "
+                "use two cameras",
+            }
+        point, reason = _single_view_point(result)
+        receipt["valid"] = point is not None
+        if point is not None:
+            receipt["point"] = _rounded(point, 4)
+        else:
+            receipt["reason"] = reason
+        if repeats:
+            receipt["repeated"] = repeats
+            receipt["note"] = (
+                "Same mark on the same image as your previous locate call, so the result is "
+                "the same. Change the mark or the camera, or act and observe first."
+            )
+        marked = _mark_image(self._load_view(view), mark.pixel, None)
+        return ToolsetResponse(
+            request, receipt, annotated=[(f"{mark.camera.upper()} (MARKED)", marked)]
+        )
 
     _load_artifact = None
 
@@ -830,6 +1069,10 @@ class DefaultToolset:
 
         if deadline is not None and time.monotonic() >= deadline:
             return None
+        # The simulator may end the episode on any step (success ends it at once). A
+        # backend refuses actions after that, so nothing more is sent.
+        if self._episode_over():
+            raise _EpisodeEnded
         if not self._partial:
             arguments = {
                 arm: {
@@ -862,7 +1105,13 @@ class DefaultToolset:
                 arguments={"targets": arguments},
                 provenance={"provider": TOOLSET_ID},
             )
-        return execute_with_dispatch_guard(self.episode, action, None)
+        try:
+            return execute_with_dispatch_guard(self.episode, action, None)
+        except RuntimeError:
+            # Only the backend's refusal of an action on a finished episode is absorbed.
+            if self._episode_over():
+                raise _EpisodeEnded from None
+            raise
 
     def _hold_targets(self, observation: Any) -> dict[str, tuple[list, list]]:
         return {
@@ -971,7 +1220,11 @@ class DefaultToolset:
                 step_targets[arm] = self._interpolate(
                     observation, arm, goals[arm], goal_rotations[arm], profile
                 )
-            transition = self._send(step_targets, deadline=deadline)
+            try:
+                transition = self._send(step_targets, deadline=deadline)
+            except _EpisodeEnded:
+                stop_reason = "episode_ended"
+                break
             if transition is None:
                 stop_reason = "timeout"
                 break
@@ -1088,7 +1341,11 @@ class DefaultToolset:
         hold = self._hold_targets(start)
         used, stop_reason = 0, "completed"
         while used < steps:
-            transition = self._send(hold, deadline=deadline)
+            try:
+                transition = self._send(hold, deadline=deadline)
+            except _EpisodeEnded:
+                stop_reason = "episode_ended"
+                break
             if transition is None:
                 stop_reason = "timeout"
                 break
@@ -1163,6 +1420,191 @@ class DefaultToolset:
         )
         return ToolsetResponse(request, receipt, cameras=self._action_cameras(arms))
 
+    def _pick_and_place(self, request, *, deadline, remaining_steps):
+        args = request.arguments
+        arm = args.get("arm")
+        if arm not in ARMS:
+            raise _ModelError("bad_argument", "arm must be left or right")
+        points = {}
+        for key in ("pick", "place"):
+            value = args.get(key)
+            if (
+                not isinstance(value, list)
+                or len(value) != 3
+                or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                    for v in value
+                )
+            ):
+                raise _ModelError(
+                    "bad_argument", f"{key} must be three numbers [x, y, z] in metres"
+                )
+            points[key] = [float(v) for v in value]
+        numbers = {}
+        for key, default, low, high in (
+            ("yaw", None, -2 * math.pi, 2 * math.pi),
+            ("place_yaw", args.get("yaw"), -2 * math.pi, 2 * math.pi),
+            ("grasp_depth_m", PICK_DEFAULT_DEPTH_M, 0.0, PICK_MAX_DEPTH_M),
+            ("object_height_m", max(0.01, points["pick"][2] - TABLE_HEIGHT_M), 0.005, 0.5),
+        ):
+            value = args.get(key, default)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not low <= value <= high
+            ):
+                raise _ModelError(
+                    "bad_argument",
+                    f"{key} = {value!r} must be a number from {_fmt(low)} to {_fmt(high)}",
+                )
+            numbers[key] = float(value)
+        px, py, pz = points["pick"]
+        qx, qy, qz = points["place"]
+        yaw, place_yaw = numbers["yaw"], numbers["place_yaw"]
+        grasp_z = pz - numbers["grasp_depth_m"]
+        # Grasp site height when the held object's bottom rests on the place surface.
+        set_z = qz + numbers["object_height_m"] - numbers["grasp_depth_m"]
+        carry_z = max(grasp_z + PICK_LIFT_M, set_z) + PICK_CLEARANCE_M
+        handlers = {"move": self._move, "grasp": self._grasp, "release": self._release}
+        stages: list[dict[str, Any]] = []
+        used = 0
+
+        def run(stage, tool, arguments, calls=1):
+            """One stage: the last call's receipt, the steps of all its calls.
+
+            Nothing is sent once the episode is over. As for wait, grasp and release,
+            an episode whose step limit is used up is over.
+            """
+
+            nonlocal used
+            receipt: dict[str, Any] = {}
+            steps = 0
+            for _ in range(calls):
+                left = None if remaining_steps is None else remaining_steps - used
+                if self._episode_over() or (left is not None and left <= 0):
+                    receipt = {"stop_reason": "episode_ended"}
+                    break
+                sub = ToolRequest(
+                    call_id=f"{request.call_id}:{stage}", tool_id=tool, arguments=arguments
+                )
+                try:
+                    response = handlers[tool](sub, deadline=deadline, remaining_steps=left)
+                    receipt = dict(response.public_receipt)
+                except _ModelError as error:
+                    receipt = {"stop_reason": "refused", "error": str(error)}
+                spent = int(receipt.get("steps_used") or 0)
+                steps += spent
+                used += spent
+                if receipt.get("stop_reason") != "max_steps":
+                    break
+            stages.append(
+                {"stage": stage, "stop_reason": receipt.get("stop_reason"), "steps": steps}
+            )
+            return receipt
+
+        def move(stage, x, y, z, heading, profile="approach"):
+            pose = [x, y, z, 0.0, math.pi / 2, heading]
+            return run(
+                stage,
+                "move",
+                {"targets": [{"arm": arm, "pose": pose}], "profile": profile},
+                calls=PICK_MOVE_CALLS,
+            )
+
+        def ended(receipt):
+            return receipt.get("stop_reason") == "episode_ended" or self._episode_over()
+
+        def why(receipt):
+            if ended(receipt):
+                return "episode_ended"
+            return str(receipt.get("error") or receipt.get("stop_reason"))
+
+        def near(receipt, tolerance):
+            error = receipt.get("arms", {}).get(arm, {}).get("position_error_m")
+            return receipt.get("stop_reason") == "reached" or (
+                receipt.get("stop_reason") == "stalled" and error is not None and error <= tolerance
+            )
+
+        def back_off():
+            """Open and rise above the pick point (run sends nothing after the end)."""
+
+            run("recover_open", "release", {"arms": [arm]})
+            pose = self._arm_pose(self.episode.observe(), arm)
+            move("recover_rise", pose[0], pose[1], pz + PICK_CLEARANCE_M, pose[5])
+
+        contact = None
+
+        def sequence():
+            """(result, reason). After the episode ended nothing more is sent, no recovery.
+
+            A gripper stage the step limit cut short also reports episode_ended.
+            """
+
+            nonlocal contact
+            opened = run("open", "release", {"arms": [arm]})
+            if ended(opened):
+                return "open", "episode_ended"
+            approach = move("approach_pick", px, py, pz + PICK_CLEARANCE_M, yaw)
+            if approach.get("stop_reason") != "reached":
+                return "approach_pick", why(approach)
+            descend = move("descend_pick", px, py, grasp_z, yaw, "precision")
+            if ended(descend):
+                return "descend_pick", "episode_ended"
+            if not near(descend, 0.015):
+                reason = why(descend)
+                back_off()
+                return "descend_pick", reason
+            grasp = run("grasp", "grasp", {"arms": [arm]})
+            if ended(grasp):
+                return "grasp", "episode_ended"
+            if grasp.get("stop_reason") != "completed":
+                # The fingers did not finish closing, so their gap says nothing of contact.
+                back_off()
+                return "grasp", (
+                    f"the gripper did not finish closing ({grasp.get('stop_reason')}), "
+                    "so contact was not measured"
+                )
+            contact = bool(grasp.get("arms", {}).get(arm, {}).get("contact"))
+            if not contact:
+                back_off()
+                return "grasp", "no contact: the fingers closed on nothing"
+            lift = move("lift", px, py, grasp_z + PICK_LIFT_M, yaw, "precision")
+            if ended(lift):
+                return "lift", "episode_ended"
+            if self._opening(self.episode.observe(), arm) <= CONTACT_MIN_OPENING_M:
+                back_off()
+                return "lift", "the object slipped out during the lift"
+            over = move("carry", px, py, carry_z, yaw)
+            if over.get("stop_reason") == "reached":
+                over = move("carry", qx, qy, carry_z, place_yaw)
+            if over.get("stop_reason") != "reached":
+                return "carry", why(over)
+            down = move("descend_place", qx, qy, set_z + 0.005, place_yaw, "precision")
+            if ended(down) or down.get("stop_reason") not in {"reached", "stalled"}:
+                return "descend_place", why(down)
+            opened = run("release", "release", {"arms": [arm]})
+            if opened.get("stop_reason") != "completed":
+                return "release", why(opened)
+            away = move("retreat", qx, qy, set_z + PICK_CLEARANCE_M, place_yaw)
+            if away.get("stop_reason") != "reached":
+                return "retreat", why(away)
+            return "placed", ""
+
+        result, reason = sequence()
+        observation = self.episode.observe()
+        receipt: dict[str, Any] = {
+            "result": result,
+            "stages": stages,
+            "steps_used": used,
+            "arms": self._arms_block(observation),
+        }
+        if reason:
+            receipt["reason"] = reason
+        if contact is not None:
+            receipt["contact_at_grasp"] = contact
+        return ToolsetResponse(request, receipt, cameras=("head", f"{arm}_wrist"))
+
     def _wait(self, request, *, deadline, remaining_steps):
         steps = request.arguments.get("steps")
         if type(steps) is not int or not 1 <= steps <= WAIT_MAX_STEPS:
@@ -1196,6 +1638,14 @@ class DefaultToolset:
             text.update(outcome.public_receipt)
         elif isinstance(tool, Mapping) and tool.get("advisory"):
             text["finish"] = "recorded"
+        elif (
+            isinstance(tool, Mapping)
+            and not tool.get("isError")
+            and isinstance(tool.get("result"), Mapping)
+            and "text" in tool["result"]
+        ):
+            # An episode-workspace file tool (read, ls, grep, find, write) answered.
+            text["result"] = tool["result"]["text"]
         elif outcome is not None:
             text["executed"] = False
             message = getattr(outcome, "message", None)
@@ -1279,6 +1729,36 @@ def _visible_pixel(
         orientation=orientation,
     )
     return int(vx), int(vy)
+
+
+def _single_view_point(result: Any) -> tuple[list[float] | None, str]:
+    """The usable point of a single-view service reply, or why there is none.
+
+    The reply comes from another process: anything but an object with ``valid`` true
+    and three finite coordinates inside the workspace box is a failed measurement.
+    """
+
+    if not isinstance(result, Mapping):
+        return None, "single-view depth returned an unusable reply; use two cameras"
+    point = result.get("point")
+    if result.get("valid") is not True:
+        return None, str(result.get("reason") or "no depth at this pixel")
+    if (
+        not isinstance(point, (list, tuple))
+        or len(point) != 3
+        or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+            for v in point
+        )
+    ):
+        return None, "single-view depth returned an unusable point; use two cameras"
+    low, high = SINGLE_VIEW_Z_RANGE_M
+    if max(abs(point[0]), abs(point[1])) > SINGLE_VIEW_MAX_XY_M or not low <= point[2] <= high:
+        return None, (
+            "the single-view depth result lies outside the workspace, so it is not a "
+            "measurement of this point; use two cameras"
+        )
+    return [float(v) for v in point], ""
 
 
 def triangulate_marks(calibrations, pixels, ray, project) -> dict[str, Any]:
@@ -1367,3 +1847,53 @@ def _mark_image(png: bytes, pixel: tuple[int, int], suggestion: tuple[int, int] 
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
+
+
+class SingleViewClient:
+    """HTTP client of a single-view locate service (``examples/robotics/services``).
+
+    The service receives one RGB image with its calibration, one pixel and the table
+    height, and returns the world point on the line of sight of that pixel. It sees
+    nothing else of the episode.
+    """
+
+    def __init__(self, url: str, *, timeout_s: float = SINGLE_VIEW_TIMEOUT_S) -> None:
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise ValueError("the single-view locate service needs an http(s) URL")
+        self.url = url.rstrip("/")
+        self.timeout_s = timeout_s
+
+    def __call__(
+        self,
+        *,
+        image_png,
+        intrinsics,
+        extrinsics,
+        pixel,
+        table_height_m,
+        cache_key,
+        timeout_s: float | None = None,
+    ):
+        """``timeout_s`` (the episode's remaining time) only shortens the client's own."""
+
+        import urllib.request
+
+        body = json.dumps(
+            {
+                "image_png_b64": base64.b64encode(image_png).decode("ascii"),
+                "intrinsics": np.asarray(intrinsics, dtype=float).tolist(),
+                "extrinsics": np.asarray(extrinsics, dtype=float).tolist(),
+                "pixel": list(pixel),
+                "table_height_m": float(table_height_m),
+                "cache_key": cache_key,
+            }
+        ).encode()
+        request = urllib.request.Request(
+            self.url + "/locate", data=body, headers={"Content-Type": "application/json"}
+        )
+        timeout = self.timeout_s if timeout_s is None else min(self.timeout_s, timeout_s)
+        # The service is addressed directly: an http_proxy in the environment must not
+        # receive the image, and cannot reach a loopback service anyway.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read())
