@@ -480,6 +480,46 @@ def test_without_the_option_the_workspace_and_its_identity_are_unchanged(rigs):
     )
 
 
+def test_the_socket_stays_short_whatever_tmpdir_is(tmp_path, monkeypatch):
+    import os
+    import stat
+    import tempfile
+
+    from alphaapollo.domains.robotics.environment import robot_relay
+
+    # A launcher's TMPDIR on a data disk: far longer than a Unix socket path allows.
+    long_tmp = tmp_path / ("d" * 60) / ("e" * 60)
+    long_tmp.mkdir(parents=True)
+    monkeypatch.setenv("TMPDIR", str(long_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    runtime = tmp_path / "run"
+    runtime.mkdir(mode=0o700)
+    for parent in (None, str(runtime), str(tmp_path / "missing")):
+        if parent is None:
+            monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        else:
+            monkeypatch.setenv("XDG_RUNTIME_DIR", parent)
+        relay = RobotRelay()
+        try:
+            path = relay.socket_path
+            expected = str(runtime) if parent == str(runtime) else "/tmp"
+            assert str(path.parent.parent) == expected
+            assert not str(path).startswith(str(long_tmp))
+            assert len(os.fsencode(path)) <= robot_relay.MAX_SOCKET_PATH_BYTES
+            assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.connect(str(path))
+        finally:
+            relay.close()
+        assert not path.parent.exists()
+    # Still too long (a long XDG_RUNTIME_DIR): a clear error and nothing left behind.
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(long_tmp))
+    with pytest.raises(RuntimeError, match="socket path .* is longer than 107 bytes"):
+        RobotRelay()
+    assert list(long_tmp.iterdir()) == []
+
+
 def test_robot_cli_options_are_validated():
     from alphaapollo.workflows.config import ConfigError
     from alphaapollo.workflows.setup.robotics.methods import _robot_cli_options

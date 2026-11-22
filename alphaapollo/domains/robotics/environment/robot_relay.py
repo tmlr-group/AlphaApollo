@@ -21,10 +21,12 @@ import base64
 import hashlib
 import json
 import math
+import os
 import queue
 import re
 import shutil
 import socket
+import stat
 import tempfile
 import threading
 import time
@@ -59,6 +61,32 @@ _MAX_LABEL_CHARS = 48
 _DATA_URL = re.compile(r"data:(image/(?:png|jpeg));base64,(.+)\Z", re.DOTALL)
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg"}
 _ENDED = object()
+# sun_path holds 108 bytes including the terminating NUL.
+MAX_SOCKET_PATH_BYTES = 107
+
+
+def _socket_parent() -> str:
+    """A short parent for the relay's private directory, independent of ``TMPDIR``.
+
+    A launcher may point ``TMPDIR`` at a long path on a data disk, which would
+    make the socket path longer than a Unix socket allows. ``XDG_RUNTIME_DIR``
+    (private to the user) when it is a writable directory of ours, else /tmp.
+    """
+
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isabs(runtime):
+        try:
+            info = os.stat(runtime)
+        except OSError:
+            info = None
+        if (
+            info is not None
+            and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.getuid()
+            and os.access(runtime, os.W_OK | os.X_OK)
+        ):
+            return runtime
+    return "/tmp"
 
 
 def _terminated_guidance() -> str:
@@ -168,9 +196,10 @@ class RobotRelay:
         self._outside_call = 0
         self._invalid = 0
         self._image_errors = 0
-        # A private directory: other host users cannot reach the socket, and the
-        # container sees only the two mounts below.
-        self._directory = Path(tempfile.mkdtemp(prefix="apollo-robot-"))
+        # A private (0700) directory: other host users cannot reach the socket, and
+        # the container sees only the two mounts below. Its parent is short and
+        # fixed, never TMPDIR, so the socket path fits a Unix socket address.
+        self._directory = Path(tempfile.mkdtemp(prefix="apollo-robot-", dir=_socket_parent()))
         try:
             module = self._directory / "module"
             module.mkdir(mode=0o755)
@@ -179,6 +208,11 @@ class RobotRelay:
             self._tools_file = module / "tools.json"
             self._tools_file.write_text("[]", encoding="utf-8")
             self._socket_path = self._directory / "robot.sock"
+            if len(os.fsencode(self._socket_path)) > MAX_SOCKET_PATH_BYTES:
+                raise RuntimeError(
+                    f"robot relay socket path {str(self._socket_path)!r} is longer than "
+                    f"{MAX_SOCKET_PATH_BYTES} bytes; set XDG_RUNTIME_DIR to a short directory"
+                )
             self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
                 self._server.bind(str(self._socket_path))
