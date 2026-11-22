@@ -408,6 +408,7 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
             "node",
             "pi_package",
             "skills",
+            "robot_cli",
         },
         required={"image"},
         where="driver.options.workspace",
@@ -462,6 +463,9 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
         resolved.update(file_tools="pi", node=options["node"], pi_package=options["pi_package"])
     elif "node" in options or "pi_package" in options:
         raise ConfigError("driver.options.workspace.node and pi_package require file_tools: pi")
+    robot_cli = _robot_cli_options(options)
+    if robot_cli is not None:
+        resolved["robot_cli"] = robot_cli
     if _workspace_skills(options):
         # Absent when off, so earlier configurations resolve exactly as before.
         resolved["skills"] = True
@@ -491,6 +495,39 @@ def _workspace_skills(options: Mapping[str, Any]) -> bool:
                 f"driver.options.workspace.skills requires driver.options.workspace.{name}.enabled"
             )
     return enabled
+
+
+
+def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The opt-in ``robot`` module for programs run by the container ``bash``."""
+
+    if "robot_cli" not in workspace:
+        return None
+    where = "driver.options.workspace.robot_cli"
+    options = _closed_options(
+        workspace["robot_cli"],
+        allowed={"enabled", "bash_timeout_s", "max_actions_per_call"},
+        required={"enabled"},
+        where=where,
+    )
+    if type(options["enabled"]) is not bool:
+        raise ConfigError(f"{where}.enabled must be a boolean")
+    timeout = options.get("bash_timeout_s", 600)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not 0 < timeout <= 3600
+    ):
+        raise ConfigError(f"{where}.bash_timeout_s must be within (0, 3600]")
+    actions = options.get("max_actions_per_call", 64)
+    if type(actions) is not int or not 1 <= actions <= 128:
+        raise ConfigError(f"{where}.max_actions_per_call must be an integer within 1..128")
+    if not options["enabled"]:
+        return None  # Off is the same method as leaving the option out.
+    shell = workspace.get("shell")
+    if not isinstance(shell, Mapping) or shell.get("enabled") is not True:
+        raise ConfigError(f"{where} requires driver.options.workspace.shell.enabled")
+    return {"bash_timeout_s": timeout, "max_actions_per_call": actions}
 
 
 def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | None:
@@ -773,6 +810,11 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         if "workspace" in driver_options
         else None
     )
+    if workspace is not None and "robot_cli" in workspace and tool_timeout is None:
+        # Every action a program relays is bounded by the Environment's tool timeout.
+        raise ConfigError(
+            "driver.options.workspace.robot_cli requires driver.options.tool_timeout_s"
+        )
     runtime_spec = runtime_resources._bind_runtime_tools(
         runtime_name, runtime_spec, capabilities.runtime_tool_ids, environment_backed=True
     )
@@ -1469,6 +1511,11 @@ def _agent_method_identity(
         # The interface digest changes whenever the README or a tool spec does.
         aids = spec.workspace.get("memory_aids", [])
         pi_tools = workspace_pi_tools(spec.workspace)
+        robot_cli = None
+        if spec.workspace.get("robot_cli") is not None:
+            from alphaapollo.domains.robotics.environment.robot_relay import module_identity
+
+            robot_cli = module_identity(**spec.workspace["robot_cli"])
         method_identity["workspace"] = {
             "layout": "episode_workspace_v1",
             "image": spec.workspace["image"],
@@ -1478,6 +1525,7 @@ def _agent_method_identity(
                 pi_tools,
                 facts_guide="facts_guide" in aids,
                 compaction="compaction_guide" in aids,
+                **({} if robot_cli is None else {"robot_cli": robot_cli}),
             ),
         }
         if aids:
@@ -1485,6 +1533,9 @@ def _agent_method_identity(
             method_identity["workspace"]["memory_aids"] = list(aids)
         if pi_tools is not None:
             method_identity["workspace"]["file_tools"] = {"kind": "pi", **pi_tools.identity()}
+        if robot_cli is not None:
+            # Programs can act on the robot: a different method from the same tools.
+            method_identity["workspace"]["robot_cli"] = robot_cli
         if spec.workspace.get("skills"):
             # The mounted skill files are part of the method: a changed skill is another one.
             from alphaapollo.domains.robotics.skills import skills_identity

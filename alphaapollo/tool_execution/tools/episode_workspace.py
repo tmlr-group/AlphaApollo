@@ -144,10 +144,28 @@ def compaction_guide(*, facts_guide: bool = False) -> str:
     return COMPACTION_GUIDE + _COMPACTION_FACTS if facts_guide else COMPACTION_GUIDE
 
 
-def workspace_readme(*, facts_guide: bool = False) -> str:
-    """The README the agent reads, with the opt-in facts guide appended."""
+# Opt-in robot module (driver.options.workspace.robot_cli); the same text for every task.
+ROBOT_MODULE_GUIDE = """
+A program you run with `bash` can act on the robot through the `robot` module:
 
-    return WORKSPACE_README + FACTS_GUIDE if facts_guide else WORKSPACE_README
+    from robot import observe, locate, move, grasp, release, wait
+
+Each function takes the arguments of the tool with the same name and returns the same
+result as a dict. `python -m robot --help` lists them; `python -m robot <tool> --json
+'<arguments>'` calls one from the shell. Every call a program makes is one robot action
+and uses the episode's steps exactly like calling the tool yourself. A program cannot
+call `finish`. Results that come with camera images list the saved files under "images"
+(obs/call_N/...); the program gets paths, not pixels. When the `bash` call returns, its
+result is the program's output followed by the current camera images. A program is
+stopped when the episode ends or after the robot actions allowed in one `bash` call.
+"""
+
+
+def workspace_readme(*, facts_guide: bool = False, robot_cli: bool = False) -> str:
+    """The README the agent reads, with the opt-in guides appended."""
+
+    readme = WORKSPACE_README + FACTS_GUIDE if facts_guide else WORKSPACE_README
+    return readme + ROBOT_MODULE_GUIDE if robot_cli else readme
 
 
 def interface_sha256(
@@ -156,6 +174,7 @@ def interface_sha256(
     *,
     facts_guide: bool = False,
     compaction: bool = False,
+    robot_cli: dict | None = None,
 ) -> str:
     """Digest of what the agent is told: the README, the granted tool specs and,
     with the compaction guide, the focus its context summaries are written with.
@@ -167,7 +186,13 @@ def interface_sha256(
     granted = set(tool_ids)
     specs = EPISODE_SPECS if pi_tools is None else pi_tools.specs
     tools = [spec.to_openai_tool() for spec in specs if spec.tool_id in granted]
-    contract: dict = {"readme": workspace_readme(facts_guide=facts_guide), "tools": tools}
+    contract: dict = {
+        "readme": workspace_readme(facts_guide=facts_guide, robot_cli=robot_cli is not None),
+        "tools": tools,
+    }
+    if robot_cli is not None:
+        # The robot module's identity: its file, protocol and per-call limits.
+        contract["robot_cli"] = dict(robot_cli)
     if pi_tools is not None:
         contract["pi_file_tools"] = pi_tools.identity()
     if compaction:
@@ -320,6 +345,9 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         for name in ("robokit", "skills", "memory"):
             if (data / name).is_dir():
                 self._mounts["/workspace/" + name] = data / name
+        if self._robot is not None:
+            # The robot module and its Unix socket, both read-only (see attach_robot).
+            self._mounts.update(self._robot.mounts)
 
     def _validate_kernel_facts(self, facts):
         if (
@@ -472,3 +500,40 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             with self._image_lock:
                 self._images[self._current_call] = (media, data)
         return text
+
+    # -- robot module (opt-in) -------------------------------------------------
+    # A relay object that owns a Unix socket and the read-only ``robot`` module.
+    # Both are mounted into the container; programs find the module through
+    # PYTHONPATH, which every ``podman exec`` inherits from the container.
+    _robot = None
+
+    def attach_robot(self, relay):
+        """Mount ``relay`` into this workspace's container; call before ``prepare``."""
+
+        with self._lock:
+            if self._container is not None or self._closed or self._robot is not None:
+                raise RuntimeError("the robot module must be attached once, before the container")
+            if not callable(getattr(relay, "during_bash", None)) or not relay.mounts:
+                raise TypeError("attach_robot requires a robot relay")
+            self._robot = relay
+
+    @property
+    def robot_relay(self):
+        return self._robot
+
+    def _extra_container_arguments(self):
+        arguments = list(super()._extra_container_arguments())
+        if self._robot is not None:
+            arguments += [
+                f"--env={name}={value}"
+                for name, value in sorted(self._robot.container_environment.items())
+            ]
+        return arguments
+
+    def _close(self):
+        try:
+            super()._close()
+        finally:
+            if self._robot is not None:
+                # The socket and module directory go with the container.
+                self._robot.close()

@@ -1,0 +1,698 @@
+"""The ``robot`` module: a program's calls are ordinary Environment steps.
+
+The stand-in for the container ``bash`` tool is the workspace ``read`` call: its
+worker runs a real program (a subprocess that imports the real module file and
+talks over the real Unix socket) inside ``RobotRelay.during_bash``, on the thread
+of the enclosing Environment step and under the workspace lock, as the container
+``bash`` does. No Podman is involved; see test_robot_relay_podman.py for that.
+"""
+
+import hashlib
+import json
+import socket
+import subprocess
+import sys
+import time
+
+import pytest
+
+from alphaapollo.domains.robotics.environment.environment import RobotEnvironment
+from alphaapollo.domains.robotics.environment.robot_relay import (
+    CONTAINER_MODULE_DIR,
+    CONTAINER_SOCKET,
+    MAX_REQUEST_BYTES,
+    RobotRelay,
+    module_identity,
+)
+from alphaapollo.domains.robotics.tools import RoboticsToolExecutor
+from alphaapollo.domains.robotics.tools import default_toolset as dt
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import _TERMINATED_GUIDANCE
+from alphaapollo.records.trajectory.recorder import (
+    EnvironmentEventKind,
+    RecordingEnvironmentEventSink,
+)
+from alphaapollo.tool_execution.environments import EnvironmentContext
+from alphaapollo.tool_execution.environments.base import EnvironmentState
+from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
+from alphaapollo.tool_execution.tools import ToolCatalog
+from alphaapollo.tool_execution.tools import episode_workspace as ew
+from tests.unit.common.execution.tools.test_default_toolset import _png, _scripted
+
+README = "robokit/README.md"
+
+
+class Rig:
+    """One episode: default toolset, fake native RPC, workspace without an engine."""
+
+    def __init__(self, tmp_path, monkeypatch, *, relay=64, max_episode_steps=60, **script):
+        self.rpc, self.episode = _scripted(tmp_path, **script)
+        self.sink = RecordingEnvironmentEventSink()
+        self.relay = RobotRelay(max_actions_per_call=relay, bash_timeout_s=120) if relay else None
+        self.outputs = []
+        self._calls = 0
+        (tmp_path / "kit/robokit").mkdir(parents=True)
+        (tmp_path / "kit" / README).write_text("layout")
+        workspace = ew.PodmanEpisodeWorkspaceExecutor(
+            str(tmp_path / "kit"),
+            {README: hashlib.sha256(b"layout").hexdigest()},
+            image="sha256:" + "a" * 64,
+            timeout_s=20,
+        )
+        if self.relay is not None:
+            workspace.attach_robot(self.relay)
+
+        def prepare(deadline):
+            workspace._temporary = tmp_path / "engine"
+            (workspace._temporary / "snapshot").mkdir(parents=True)
+            reader = workspace._temporary / "reader.py"
+            reader.write_bytes(b"")
+            workspace._configure_mounts(
+                workspace._temporary / "snapshot", reader, workspace._temporary / "manifest.json"
+            )
+            workspace._container = "b" * 64
+
+        def worker(tool, arguments, deadline):
+            # ``read`` of the README stands in for ``bash``: it runs the queued program.
+            if tool != "read" or not self._programs:
+                return "layout"
+            source = self._programs.pop(0)
+            return self.relay.during_bash(workspace._current_call, lambda: self._run(source))
+
+        self._programs = []
+        monkeypatch.setattr(workspace, "_prepare", prepare)
+        monkeypatch.setattr(workspace, "_read_worker", worker)
+        self.workspace = workspace
+        toolset = dt.DefaultToolset(self.episode)
+        executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
+        png = _png()
+        self.env = RobotEnvironment(
+            episode=self.episode,
+            instruction=dt.task_message("Stack the blocks."),
+            task_id="tower-3",
+            benchmark="robodojo",
+            tool_bridge=ExecutorToolBridge(
+                RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+            ),
+            catalog=ToolCatalog((*dt.TOOL_SPECS, dt.FINISH_SPEC)),
+            max_episode_steps=max_episode_steps,
+            deadline_monotonic=time.monotonic() + 600,
+            tool_timeout_s=30,
+            load_artifact=lambda ref: png,
+            toolset=toolset,
+            toolset_finish_spec=dt.FINISH_SPEC,
+            workspace=workspace,
+            event_sink=self.sink,
+        )
+        self.env.init(
+            EnvironmentContext(
+                session_id="toolset",
+                actor="solver",
+                task_id="tower-3",
+                user_prompt=dt.task_message("Stack the blocks."),
+                task_payload={},
+            )
+        )
+
+    def _run(self, source):
+        completed = subprocess.run(  # noqa: S603 - the test's own program
+            [sys.executable, "-c", source],
+            env={
+                "PYTHONPATH": str(self.relay.mounts[CONTAINER_MODULE_DIR]),
+                "ROBOT_SOCKET": str(self.relay.socket_path),
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.outputs.append(completed)
+        return f"exit {completed.returncode}"
+
+    def step(self, name, arguments):
+        self._calls += 1
+        return self.env.step(
+            {
+                "id": f"{name}-{self._calls}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+        )
+
+    def bash(self, source):
+        """One ``bash`` call that runs ``source`` as a program in the workspace."""
+
+        self._programs.append(source)
+        return self.step("read", {"path": README})
+
+    def receipts(self):
+        raw = self.workspace._harness.read("receipts.jsonl").decode()
+        return [json.loads(line) for line in raw.splitlines()]
+
+    def close(self):
+        self.env.close()
+        self.episode.close()
+
+
+@pytest.fixture
+def rigs(tmp_path, monkeypatch):
+    made = []
+
+    def make(name="a", **options):
+        (tmp_path / name).mkdir()
+        made.append(Rig(tmp_path / name, monkeypatch, **options))
+        return made[-1]
+
+    yield make
+    for rig in made:
+        rig.close()
+
+
+PROGRAM = """
+import json
+from robot import grasp, wait
+print(json.dumps([wait(steps=2), grasp(arms=["left"])]))
+"""
+# What differs between two runs of the same call: identities, clocks, positions.
+_VOLATILE = {
+    "environment_turn",
+    "request_id",
+    "request_sequence",
+    "session_step_before",
+    "structured_turns_before",
+    "structured_turns_after",
+    "scope",
+    "call_id",
+    "seconds_remaining",
+    "handler_id",
+}
+
+
+def _stable(value):
+    if isinstance(value, dict):
+        return {k: _stable(v) for k, v in value.items() if k not in _VOLATILE}
+    if isinstance(value, list):
+        return [_stable(item) for item in value]
+    if isinstance(value, str) and value.startswith("{"):
+        return _stable(json.loads(value))
+    return value
+
+
+def _events(sink, tool):
+    """The trajectory events of the calls of one tool, without identities."""
+
+    rows = []
+    for event in sink.events:
+        capture = event.capture or {}
+        content = capture.get("content") if isinstance(capture, dict) else None
+        text = json.dumps([event.payload, content], default=str)
+        if f'"{tool}"' in text and event.kind is not EnvironmentEventKind.ACTION_RECEIVED:
+            rows.append((event.kind, _stable(event.payload), _stable(content)))
+    return rows
+
+
+def test_a_program_action_is_recorded_like_a_direct_call_plus_its_origin(rigs):
+    direct, relayed = rigs("direct"), rigs("relayed")
+    first = direct.step("wait", {"steps": 2})
+    second = direct.step("grasp", {"arms": ["left"]})
+    outer = relayed.bash(PROGRAM)
+
+    assert relayed.outputs[0].returncode == 0, relayed.outputs[0].stderr
+    results = json.loads(relayed.outputs[0].stdout)
+    # The program reads what the model reads, plus the saved image paths.
+    for transition, result in zip((first, second), results, strict=True):
+        images = result.pop("images", [])
+        assert _stable(result) == _stable(json.loads(transition.observation))
+        assert all(path.startswith("/workspace/obs/call_") for path in images)
+    assert results[1]["arms"]["left"]["contact"] is True
+
+    # Execution record: the same rows, the relayed ones carrying their origin.
+    a, b = direct.env.execution_evidence["turns"], relayed.env.execution_evidence["turns"]
+    assert [row["request"]["tool_id"] for row in b] == ["read", "wait", "grasp"]
+    assert _stable(a) == _stable(b[1:])
+    assert all(row["scope"] is None for row in a)
+    for row in b[1:]:
+        assert row["scope"]["origin"] == {"via": "bash", "call_id": "read-1"}
+        assert row["scope"]["kind"] == "script_request"
+    assert b[0]["scope"] is None and b[0]["program_actions"] == 2
+    # Steps: each action counted once, the bash call adds none of its own.
+    assert a[-1]["episode_steps_after"] == b[-1]["episode_steps_after"] == direct.rpc.tick
+    assert b[0]["episode_steps_after"] == relayed.rpc.tick == direct.rpc.tick
+    assert b[0]["structured_turns_after"] == 3 and a[-1]["structured_turns_after"] == 2
+
+    # Trajectory events and workspace receipts match as well.
+    for tool in ("wait", "grasp"):
+        assert _events(direct.sink, tool) == _events(relayed.sink, tool) != []
+    plain, programmed = direct.receipts(), relayed.receipts()
+    assert [r["tool"] for r in programmed] == ["wait", "grasp", "read"]
+    for expected, actual in zip(plain, programmed[:2], strict=True):
+        assert actual.pop("origin") == {"via": "bash", "call_id": "read-1"}
+        assert "origin" not in expected
+        for key in ("seq", "call_id", "obs_before", "obs_after"):
+            expected.pop(key), actual.pop(key)
+        assert _stable(expected) == _stable(actual)
+    assert outer.done is False and json.loads(outer.observation)["result"] == "exit 0"
+
+
+def test_the_bash_result_carries_the_newest_images_only_when_the_robot_was_used(rigs):
+    rig = rigs()
+    rig.bash("print('no robot here')")
+    assert rig.env.last_image_blocks() == ()
+    rig.bash("from robot import observe\nprint(observe(cameras=['head']))")
+    labels = [b["text"] for b in rig.env.last_image_blocks() if b["type"] == "text"]
+    assert labels == ["HEAD", "LEFT_WRIST", "RIGHT_WRIST"]
+    # observe wrote its image into the workspace and returned the path, not the bytes.
+    output = rig.outputs[1].stdout
+    assert "base64" not in output and len(output) < 2000
+    path = "obs/call_0003/view_head.png"
+    assert f"'/workspace/{path}'" in output
+    assert rig.workspace.manifest()[path]["bytes"] == len(_png())
+    evidence = rig.env.execution_evidence
+    assert evidence["robot_relay"]["calls"][1]["actions"] == 1
+    assert evidence["robot_relay"]["image_errors"] == 0
+
+
+def test_only_granted_robot_tools_are_admitted(rigs):
+    rig = rigs()
+    transition = rig.bash(
+        """
+import robot
+for tool, arguments in [("finish", {"status": "success", "summary": "done"}),
+                        ("read", {"path": "CONTEXT.md"}), ("bash", {"command": "ls"}),
+                        ("write", {"path": "notes/a", "content": "b"}), ("nope", {})]:
+    try:
+        robot.call(tool, **arguments)
+    except robot.RobotError as error:
+        print(tool, error.code)
+print(sorted(robot.tools), hasattr(robot, "finish"))
+"""
+    )
+    lines = rig.outputs[0].stdout.splitlines()
+    assert lines[:5] == [
+        f"{tool} tool_not_allowed" for tool in ("finish", "read", "bash", "write", "nope")
+    ]
+    assert lines[5] == "['grasp', 'locate', 'move', 'observe', 'release', 'wait'] False"
+    # Nothing was stepped or moved, and the episode goes on.
+    assert len(rig.env.execution_evidence["turns"]) == 1 and rig.rpc.tick == 0
+    assert transition.done is False and rig.env.state is EnvironmentState.ACTIVE
+    assert rig.env.execution_evidence["robot_relay"]["calls"][0]["refused"] == {
+        "tool_not_allowed": 5
+    }
+
+
+def test_actions_per_bash_call_are_capped_and_the_next_call_starts_again(rigs):
+    rig = rigs(relay=2)
+    program = "from robot import wait\nfor _ in range(4):\n    print(wait(steps=1)['steps_used'])"
+    transition = rig.bash(program)
+    stopped = rig.outputs[0]
+    assert stopped.stdout.split() == ["1", "1"] and stopped.returncode == 1
+    assert "has used its 2 robot actions" in stopped.stderr
+    assert transition.done is False and rig.rpc.tick == 2
+    rig.bash(program)
+    assert rig.outputs[1].stdout.split() == ["1", "1"] and rig.rpc.tick == 4
+    turns = rig.env.execution_evidence["turns"]
+    assert [row.get("program_actions") for row in turns] == [2, None, None, 2, None, None]
+
+
+def test_the_step_limit_ends_the_episode_and_stops_the_program(rigs):
+    rig = rigs(max_episode_steps=5)
+    transition = rig.bash(
+        "from robot import wait\n"
+        "for _ in range(4):\n    print(wait(steps=2).get('episode_ended', False))"
+    )
+    program = rig.outputs[0]
+    # 2 + 2 + 1 steps: the third action hits the limit, the fourth is refused.
+    assert program.stdout.split() == ["False", "False", "True"]
+    assert program.returncode == 1 and _TERMINATED_GUIDANCE in program.stderr
+    assert rig.rpc.tick == 5
+    assert transition.done and transition.success is False
+    assert transition.termination_reason == "max_episode_steps_exhausted"
+    assert json.loads(transition.observation)["episode_ended"] is True
+    assert rig.env.state is EnvironmentState.TERMINATED
+    ended = [e for e in rig.sink.events if e.kind is EnvironmentEventKind.TERMINATED]
+    assert len(ended) == 1
+    turns = rig.env.execution_evidence["turns"]
+    assert turns[0]["program_actions"] == 3 and turns[0]["completion"] == "returned"
+    assert rig.env.execution_evidence["robot_relay"]["calls"][0]["ended_episode"] is True
+
+
+def test_a_success_inside_a_program_is_the_result_of_the_bash_call(rigs):
+    rig = rigs(end_at=3)
+    transition = rig.bash("from robot import wait\nprint(wait(steps=5))\nwait(steps=1)")
+    assert "'episode_ended': True" in rig.outputs[0].stdout
+    assert rig.outputs[0].returncode == 1 and _TERMINATED_GUIDANCE in rig.outputs[0].stderr
+    assert transition.done and transition.success is True and transition.reward == 1.0
+    assert transition.termination_reason == "task_success"
+
+
+def _raw(relay, payload):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(10)
+        connection.connect(str(relay.socket_path))
+        connection.sendall(payload)
+        connection.shutdown(socket.SHUT_WR)
+        data = b""
+        while chunk := connection.recv(65536):
+            data += chunk
+    return json.loads(data)
+
+
+def test_malformed_oversized_and_stray_requests_are_refused_without_a_step(rigs):
+    rig = rigs()
+    wait = json.dumps({"tool": "wait", "arguments": {"steps": 1}}).encode() + b"\n"
+    # No bash call is running: the socket answers, the robot does not move.
+    assert _raw(rig.relay, wait)["code"] == "no_active_call"
+    replies = {}
+
+    def probe():
+        replies["garbage"] = _raw(rig.relay, b"not json\n")
+        replies["extra"] = _raw(rig.relay, b'{"tool": "wait", "arguments": {}, "token": "x"}\n')
+        replies["types"] = _raw(rig.relay, b'{"tool": 5, "arguments": []}\n')
+        replies["nan"] = _raw(rig.relay, b'{"tool": "wait", "arguments": {"steps": NaN}}\n')
+        replies["twice"] = _raw(rig.relay, b'{"tool": "wait", "tool": "move", "arguments": {}}\n')
+        replies["empty"] = _raw(rig.relay, b"")
+        big = json.dumps({"tool": "wait", "arguments": {"pad": "x" * (MAX_REQUEST_BYTES + 10)}})
+        replies["big"] = _raw(rig.relay, big.encode() + b"\n")
+        # A schema error is the tool's own answer, exactly as for a direct call.
+        replies["schema"] = _raw(rig.relay, b'{"tool": "wait", "arguments": {"steps": "many"}}\n')
+        replies["good"] = _raw(rig.relay, wait)
+
+    rig.relay.during_bash("probe", probe)
+    for name in ("garbage", "extra", "types", "nan", "twice", "empty"):
+        assert replies[name] == {**replies[name], "ok": False, "code": "invalid_request"}, name
+    assert replies["big"]["code"] == "request_too_large"
+    assert replies["schema"]["ok"] and replies["schema"]["result"]["executed"] is False
+    assert replies["schema"]["result"]["error"].startswith("bad_argument")
+    assert replies["good"]["ok"] and replies["good"]["result"]["steps_used"] == 1
+    assert rig.rpc.tick == 1
+    evidence = rig.relay.execution_evidence
+    assert evidence["invalid_requests"] == 7 and evidence["refused_outside_call"] == 1
+    assert evidence["calls"][0]["actions"] == 2
+    assert _raw(rig.relay, wait)["code"] == "no_active_call"
+
+
+def test_the_module_documents_the_tools_from_their_specs(rigs):
+    rig = rigs()
+    module = rig.relay.mounts[CONTAINER_MODULE_DIR]
+    environment = {"PYTHONPATH": str(module), "ROBOT_SOCKET": str(rig.relay.socket_path)}
+
+    def run(*arguments):
+        return subprocess.run(  # noqa: S603 - the module under test
+            [sys.executable, *arguments], env=environment, capture_output=True, text=True
+        )
+
+    usage = run("-m", "robot", "--help").stdout
+    assert "move(targets, profile=None, max_steps=None)" in usage
+    assert "release(arms, opening_m=None, steps=None)" in usage and "finish" not in usage
+    move = run("-m", "robot", "move", "--help").stdout
+    assert dt.MOVE_DESCRIPTION in move and '"enum": ["approach", "precision"]' in move
+    manual = run(
+        "-c", "import pydoc, robot; print(pydoc.render_doc(robot, renderer=pydoc.plaintext))"
+    )
+    for description in (dt.OBSERVE_DESCRIPTION, dt.LOCATE_DESCRIPTION, dt.WAIT_DESCRIPTION):
+        assert description.splitlines()[0] in manual.stdout
+    helpers = run(
+        "-c",
+        "import robot; print(robot.top_down_pose([1, 2, 3], 0.5), robot.above([1, 2, 3], 0.1),"
+        " robot.distance([0, 0, 0], [3, 4, 0, 9, 9, 9]))",
+    )
+    assert helpers.stdout.split("]")[0] == "[1.0, 2.0, 3.0, 0.0, 1.5707963267948966, 0.5"
+    assert helpers.stdout.strip().endswith("[1.0, 2.0, 3.1] 5.0")
+    # Outside a bash call the shell entry reports the refusal and exits non-zero.
+    stray = run("-m", "robot", "wait", "--json", '{"steps": 1}')
+    assert stray.returncode == 1 and "only answers a program while the bash call" in stray.stderr
+    assert run("-m", "robot", "wait", "--json", "[]").returncode == 2
+
+    rig.bash(
+        "import subprocess, sys\n"
+        "print(subprocess.run([sys.executable, '-m', 'robot', 'wait', '--json',"
+        " '{\"steps\": 1}'], capture_output=True, text=True).stdout)"
+    )
+    assert json.loads(rig.outputs[0].stdout)["steps_used"] == 1
+
+
+def test_the_container_gets_the_module_and_the_socket_and_nothing_else(rigs, tmp_path):
+    rig = rigs()
+    relay, workspace = rig.relay, rig.workspace
+    assert workspace._mounts[CONTAINER_SOCKET] == relay.socket_path
+    assert workspace._mounts[CONTAINER_MODULE_DIR] == relay.socket_path.parent / "module"
+    assert set(relay.mounts) <= set(workspace._mounts) - workspace._writable_mounts
+    assert "--env=PYTHONPATH=/opt/robot" in workspace._extra_container_arguments()
+    files = sorted(p.name for p in relay.socket_path.parent.rglob("*") if not p.is_dir())
+    assert files == ["robot.py", "robot.sock", "tools.json"]
+    assert relay.socket_path.parent.stat().st_mode & 0o077 == 0
+    tools = json.loads((relay.socket_path.parent / "module/tools.json").read_text())
+    assert [tool["name"] for tool in tools] == [spec.tool_id for spec in dt.TOOL_SPECS]
+    shipped = (relay.socket_path.parent / "module/robot.py").read_text()
+    for secret in ("token", "bearer", "endpoint", "127.0.0.1"):
+        assert secret not in shipped.lower() and secret not in json.dumps(tools).lower()
+    assert "session_token" not in json.dumps(rig.env.execution_evidence["robot_relay"])
+    directory = relay.socket_path.parent
+    rig.env.close()
+    assert not directory.exists() and relay.execution_evidence["closed"] is True
+
+
+def test_without_the_option_the_workspace_and_its_identity_are_unchanged(rigs):
+    rig = rigs(relay=False)
+    assert rig.workspace.robot_relay is None
+    assert not set(rig.workspace._mounts) & {CONTAINER_SOCKET, CONTAINER_MODULE_DIR}
+    assert not [a for a in rig.workspace._extra_container_arguments() if a.startswith("--env")]
+    rig.step("wait", {"steps": 1})
+    evidence = rig.env.execution_evidence
+    assert "robot_relay" not in evidence and "program_actions" not in evidence["turns"][0]
+    assert "origin" not in rig.receipts()[0]
+    assert ew.workspace_readme() == ew.WORKSPACE_README
+    tools = ew.WORKSPACE_TOOL_IDS
+    assert ew.interface_sha256(tools) == ew.interface_sha256(tools, robot_cli=None)
+    identity = module_identity(max_actions_per_call=64, bash_timeout_s=600)
+    assert ew.interface_sha256(tools, robot_cli=identity) != ew.interface_sha256(tools)
+    assert ew.ROBOT_MODULE_GUIDE in ew.workspace_readme(robot_cli=True)
+    other = module_identity(max_actions_per_call=32, bash_timeout_s=600)
+    assert ew.interface_sha256(tools, robot_cli=other) != ew.interface_sha256(
+        tools, robot_cli=identity
+    )
+
+
+def test_robot_cli_options_are_validated():
+    from alphaapollo.workflows.config import ConfigError
+    from alphaapollo.workflows.setup.robotics.methods import _robot_cli_options
+
+    shell = {"shell": {"enabled": True}}
+    assert _robot_cli_options({}) is None
+    assert _robot_cli_options({**shell, "robot_cli": {"enabled": False}}) is None
+    assert _robot_cli_options({**shell, "robot_cli": {"enabled": True}}) == {
+        "bash_timeout_s": 600,
+        "max_actions_per_call": 64,
+    }
+    custom = {"enabled": True, "bash_timeout_s": 300, "max_actions_per_call": 128}
+    assert _robot_cli_options({**shell, "robot_cli": custom}) == {
+        "bash_timeout_s": 300,
+        "max_actions_per_call": 128,
+    }
+    for options in (
+        {"robot_cli": {"enabled": True}},
+        {"shell": {"enabled": False}, "robot_cli": {"enabled": True}},
+        {**shell, "robot_cli": {}},
+        {**shell, "robot_cli": {"enabled": "yes"}},
+        {**shell, "robot_cli": {"enabled": True, "max_actions_per_call": 129}},
+        {**shell, "robot_cli": {"enabled": True, "max_actions_per_call": 0}},
+        {**shell, "robot_cli": {"enabled": True, "bash_timeout_s": 0}},
+        {**shell, "robot_cli": {"enabled": True, "port": 1}},
+    ):
+        with pytest.raises(ConfigError):
+            _robot_cli_options(options)
+
+
+# -- real rootless Podman (explicit opt-in, as for the other workspace tests) ----
+_SCAN = """
+import json, os, socket, sys
+token, port = sys.argv[1], int(sys.argv[2])
+needles = [token.encode(), ('"port": %d' % port).encode(), ("127.0.0.1:%d" % port).encode()]
+hits, files = [], 0
+for root, dirs, names in os.walk("/"):
+    dirs[:] = [d for d in dirs if os.path.join(root, d) not in ("/proc", "/sys", "/dev")]
+    for name in names:
+        path = os.path.join(root, name)
+        if name == ".alphaapollo-environment.json":
+            hits.append(path)
+        try:
+            if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 8 << 20:
+                continue
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        files += 1
+        if any(needle in data for needle in needles):
+            hits.append(path)
+environment = [k for k, v in os.environ.items() if token in v or str(port) in v]
+try:
+    socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    reachable = True
+except OSError:
+    reachable = False
+import robot
+reply = json.dumps(robot.wait(steps=1))
+print(json.dumps({"files": files, "hits": hits, "environment": environment,
+                  "reachable": reachable, "in_reply": token in reply or str(port) in reply,
+                  "interfaces": sorted(name for _, name in socket.if_nameindex()),
+                  "uid": os.getuid(), "pythonpath": os.environ.get("PYTHONPATH")}))
+"""
+_ACT = """
+import json
+import numpy
+from robot import grasp, observe, wait
+print(json.dumps({"numpy": numpy.__version__, "wait": wait(steps=2),
+                  "grasp": grasp(arms=["left"]), "observe": observe(cameras=["head"])}))
+"""
+
+
+@pytest.mark.skipif(
+    __import__("os").getenv("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1",
+    reason="explicit real Podman opt-in required",
+)
+def test_real_container_program_drives_the_robot_without_network_or_credentials(
+    tmp_path, monkeypatch
+):
+    import os
+
+    from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
+        RuntimeEnvironmentSocket,
+    )
+
+    rpc, episode = _scripted(tmp_path)
+    relay = RobotRelay(max_actions_per_call=8, bash_timeout_s=120)
+    (tmp_path / "kit/robokit").mkdir(parents=True)
+    (tmp_path / "kit" / README).write_text("layout")
+    workspace = ew.PodmanEpisodeWorkspaceExecutor(
+        str(tmp_path / "kit"),
+        {README: hashlib.sha256(b"layout").hexdigest()},
+        image=os.environ["ALPHAAPOLLO_READONLY_PODMAN_IMAGE"],
+        python_executable=os.getenv("ALPHAAPOLLO_READONLY_PODMAN_PYTHON", "/usr/bin/python3"),
+        timeout_s=20,
+    )
+    workspace.attach_robot(relay)
+    programs, outputs = [], []
+    read_worker = workspace._read_worker
+
+    def run(arguments):
+        # What the container bash does: start the program with the engine's exec.
+        completed = subprocess.run(  # noqa: S603 - fixed engine command
+            [*workspace._engine, "exec", workspace._container, workspace._python, *arguments],
+            env=workspace._env,
+            capture_output=True,
+            text=True,
+            timeout=100,
+        )
+        outputs.append(completed)
+        return f"exit {completed.returncode}"
+
+    def worker(tool, arguments, deadline):
+        if tool == "read" and arguments.get("path") == README and programs:
+            command = programs.pop(0)
+            return relay.during_bash(workspace._current_call, lambda: run(command))
+        return read_worker(tool, arguments, deadline)
+
+    monkeypatch.setattr(workspace, "_read_worker", worker)
+    toolset = dt.DefaultToolset(episode)
+    executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
+    png = _png()
+    env = RobotEnvironment(
+        episode=episode,
+        instruction=dt.task_message("Stack the blocks."),
+        task_id="tower-3",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+        ),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.FINISH_SPEC)),
+        max_episode_steps=60,
+        deadline_monotonic=time.monotonic() + 600,
+        tool_timeout_s=30,
+        load_artifact=lambda ref: png,
+        toolset=toolset,
+        toolset_finish_spec=dt.FINISH_SPEC,
+        workspace=workspace,
+    )
+    calls = iter(range(100))
+
+    def step(name, arguments):
+        return env.step(
+            {
+                "id": f"{name}-{next(calls)}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+        )
+
+    gateway = None
+    try:
+        env.init(
+            EnvironmentContext(
+                session_id="toolset",
+                actor="solver",
+                task_id="tower-3",
+                user_prompt=dt.task_message("Stack the blocks."),
+                task_payload={},
+            )
+        )
+        # The gateway endpoint of a real run: loopback port and bearer token in a 0600 file.
+        gateway = RuntimeEnvironmentSocket(env, tmp_path / ".alphaapollo-environment.json")
+        endpoint = json.loads((tmp_path / ".alphaapollo-environment.json").read_text())
+        for name, source in (("act.py", _ACT), ("scan.py", _SCAN)):
+            written = step("write", {"path": f"scripts/{name}", "content": source})
+            assert json.loads(written.observation).get("result"), written.observation
+
+        programs.append(["scripts/act.py"])
+        acted = step("read", {"path": README})
+        assert outputs[0].returncode == 0, outputs[0].stderr
+        result = json.loads(outputs[0].stdout)
+        assert result["numpy"] and result["wait"]["steps_used"] == 2
+        assert result["grasp"]["arms"]["left"]["contact"] is True
+        assert result["observe"]["images"][0].startswith("/workspace/obs/call_")
+        assert rpc.tick == result["wait"]["steps_used"] + result["grasp"]["steps_used"]
+        turns = env.execution_evidence["turns"]
+        assert [row["request"]["tool_id"] for row in turns[2:]] == [
+            "read",
+            "wait",
+            "grasp",
+            "observe",
+        ]
+        assert turns[2]["program_actions"] == 3
+        assert all(row["scope"]["origin"]["via"] == "bash" for row in turns[3:])
+        labels = [b["text"] for b in env.last_image_blocks() if b["type"] == "text"]
+        assert labels == ["HEAD", "LEFT_WRIST", "RIGHT_WRIST"] and not acted.done
+
+        programs.append(["scripts/scan.py", endpoint["token"], str(endpoint["port"])])
+        step("read", {"path": README})
+        assert outputs[1].returncode == 0, outputs[1].stderr
+        scan = json.loads(outputs[1].stdout)
+        assert scan["files"] > 1000 and scan["hits"] == [] and scan["environment"] == []
+        assert scan["reachable"] is False and scan["in_reply"] is False
+        assert scan["interfaces"] == ["lo"] and scan["uid"] == 65532
+        assert scan["pythonpath"] == "/opt/robot"
+        mounts = workspace._mounts
+        assert mounts[CONTAINER_SOCKET] == relay.socket_path
+        facts = workspace.execution_evidence["kernel_facts"]
+        assert facts["network_interfaces"] == ["lo"] and facts["root_readonly"] is True
+
+        # The module and the socket are read-only inside the container.
+        programs.append(
+            [
+                "-c",
+                "import os\nfor p in ('/opt/robot/robot.py', '/opt/robot/x', '/run/robot.sock'):\n"
+                "    try:\n        open(p, 'a').close(); print('writable', p)\n"
+                "    except OSError as e:\n        print(type(e).__name__)\n"
+                "print(sorted(os.listdir('/opt/robot')))",
+            ]
+        )
+        step("read", {"path": README})
+        lines = outputs[2].stdout.splitlines()
+        assert "writable" not in outputs[2].stdout and len(lines) == 4, outputs[2]
+        assert lines[3] == "['robot.py', 'tools.json']"
+    finally:
+        if gateway is not None:
+            gateway.close()
+        container = workspace._container
+        env.close()
+        episode.close()
+    assert workspace.execution_evidence["container_removed"] is True
+    assert not relay.socket_path.exists() and container is not None

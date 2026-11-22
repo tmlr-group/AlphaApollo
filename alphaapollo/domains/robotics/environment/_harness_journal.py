@@ -230,6 +230,7 @@ class HarnessJournal:
             except Exception as exc:  # noqa: BLE001 - the workspace is an auxiliary record
                 self._record_error(exc)
         request = evidence.get("request", {})
+        scope = evidence.get("scope")
         self._workspace.append(
             "receipts.jsonl",
             {
@@ -243,6 +244,12 @@ class HarnessJournal:
                 "done": bool(transition.done),
                 "obs_before": obs_before,
                 "obs_after": obs_after,
+                # Present only for an action a program relayed (robot module).
+                **(
+                    {"origin": scope["origin"]}
+                    if isinstance(scope, Mapping) and "origin" in scope
+                    else {}
+                ),
             },
         )
         try:

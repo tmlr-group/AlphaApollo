@@ -266,6 +266,16 @@ frames the planner already received, the key frames are chosen only by the
 agent's own notes, and the compaction guide is the same text for every task and
 only shapes the summary of what the agent already saw.
 
+## Robot module for programs (`robot_cli`, opt-in)
+
+With `driver.options.workspace.robot_cli` a program that the container `bash`
+tool starts can act on the robot:
+
+```python
+from robot import observe, locate, move, grasp, release, wait
+result = move(targets=[{"arm": "left", "pose": [...]}], profile="precision")
+```
+
 ## Skills (opt-in)
 
 A skill is a task-independent procedure the agent can run or adapt: a directory
@@ -277,6 +287,50 @@ built on the in-container `robot` module. The source is
 ```yaml
 driver:
   options:
+    tool_timeout_s: 120          # required: bounds every relayed action
+    workspace:
+      shell: {enabled: true}     # required
+      robot_cli: {enabled: true, bash_timeout_s: 600, max_actions_per_call: 64}
+```
+
+- `robot` is one fixed, standard-library file (`_robot_module.py`), mounted
+  read-only at `/opt/robot/robot.py` with `PYTHONPATH=/opt/robot`. Its functions
+  are the robot tools this episode grants (never `finish`, `bash` or a workspace
+  tool), with the tools' own arguments; they return the result the model would
+  read, as a dict. `help(robot)`, `python -m robot --help` and `python -m robot
+  <tool> --help` print each tool's description and parameters from its spec
+  (`/opt/robot/tools.json`); `python -m robot <tool> --json '<arguments>'` calls
+  one tool from a shell. `above`, `distance` and `top_down_pose` are pure helpers.
+- The container has no network. The module writes one JSON line
+  (`{"tool", "arguments"}`, at most 64 KiB) to the Unix socket `/run/robot.sock`,
+  a read-only bind mount of a socket in a private host directory, and reads one
+  JSON line back. The host end (`robot_relay.py`) hands the request to the
+  existing `ScriptRequestBroker`, so the action is an ordinary
+  `RobotEnvironment.step` with the frozen grant set. The gateway endpoint file,
+  port and bearer token are not mounted, exported or sent.
+- Requests are answered only while a `bash` call is running, one at a time, on
+  that call's own thread. Each action is one environment step and uses the
+  episode's native steps and turns exactly like a direct call. Its record is the
+  direct call's record plus `scope.origin = {"via": "bash", "call_id": ...}` in
+  the execution turn and `origin` in `receipts.jsonl`. The `bash` turn records
+  `program_actions`.
+- One `bash` call may relay `max_actions_per_call` actions (1 to 128). After
+  that, or once the episode has ended, a call raises `robot.RobotStop` (a
+  `SystemExit`), so the program stops with a non-zero exit code and the message
+  on stderr; after the end of the episode the message is the same guidance a
+  direct call receives.
+- Images never reach the program as bytes. A result that would carry images for
+  the model lists the files instead (`"images": ["/workspace/obs/call_N/..."]`):
+  the frames the harness stored for that step, or `view_<label>.png` written
+  next to them (for example for `observe`, which moves nothing). When a `bash`
+  call that relayed at least one action returns, the Environment attaches the
+  current camera images to its result, so the model sees the scene the program
+  left. If a program's action ended the episode, the `bash` call returns that
+  end.
+- The method identity records `workspace.robot_cli` (module and relay digests,
+  protocol, limits), and `interface_sha256` then covers the README paragraph
+  about the module. Without the option nothing changes.
+
     workspace:
       skills: {enabled: true}   # requires shell.enabled and robot_cli.enabled
 ```
