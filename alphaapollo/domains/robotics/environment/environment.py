@@ -1119,6 +1119,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     program = self._program_calls.pop(request.call_id, None)
                     if program is not None:
                         evidence["program_actions"] = program[0]
+                        # The program's own steps used these; this call is not an action.
+                        self._pending_action_feedback = None
+                        self._last_action_feedback = None
                     self._publish_execution_turn(evidence)
                 except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode
                     return self._fail_episode(exc, request=request, outcome=outcome)

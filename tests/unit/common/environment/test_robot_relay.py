@@ -499,3 +499,200 @@ def test_robot_cli_options_are_validated():
     ):
         with pytest.raises(ConfigError):
             _robot_cli_options(options)
+
+
+# -- real rootless Podman (explicit opt-in, as for the other workspace tests) ----
+_SCAN = """
+import json, os, socket, sys
+token, port = sys.argv[1], int(sys.argv[2])
+needles = [token.encode(), ('"port": %d' % port).encode(), ("127.0.0.1:%d" % port).encode()]
+hits, files = [], 0
+for root, dirs, names in os.walk("/"):
+    dirs[:] = [d for d in dirs if os.path.join(root, d) not in ("/proc", "/sys", "/dev")]
+    for name in names:
+        path = os.path.join(root, name)
+        if name == ".alphaapollo-environment.json":
+            hits.append(path)
+        try:
+            if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 8 << 20:
+                continue
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        files += 1
+        if any(needle in data for needle in needles):
+            hits.append(path)
+environment = [k for k, v in os.environ.items() if token in v or str(port) in v]
+try:
+    socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    reachable = True
+except OSError:
+    reachable = False
+import robot
+reply = json.dumps(robot.wait(steps=1))
+print(json.dumps({"files": files, "hits": hits, "environment": environment,
+                  "reachable": reachable, "in_reply": token in reply or str(port) in reply,
+                  "interfaces": sorted(name for _, name in socket.if_nameindex()),
+                  "uid": os.getuid(), "pythonpath": os.environ.get("PYTHONPATH")}))
+"""
+_ACT = """
+import json
+import numpy
+from robot import grasp, observe, wait
+print(json.dumps({"numpy": numpy.__version__, "wait": wait(steps=2),
+                  "grasp": grasp(arms=["left"]), "observe": observe(cameras=["head"])}))
+"""
+
+
+@pytest.mark.skipif(
+    __import__("os").getenv("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1",
+    reason="explicit real Podman opt-in required",
+)
+def test_real_container_program_drives_the_robot_without_network_or_credentials(
+    tmp_path, monkeypatch
+):
+    import os
+
+    from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
+        RuntimeEnvironmentSocket,
+    )
+
+    rpc, episode = _scripted(tmp_path)
+    relay = RobotRelay(max_actions_per_call=8, bash_timeout_s=120)
+    (tmp_path / "kit/robokit").mkdir(parents=True)
+    (tmp_path / "kit" / README).write_text("layout")
+    workspace = ew.PodmanEpisodeWorkspaceExecutor(
+        str(tmp_path / "kit"),
+        {README: hashlib.sha256(b"layout").hexdigest()},
+        image=os.environ["ALPHAAPOLLO_READONLY_PODMAN_IMAGE"],
+        python_executable=os.getenv("ALPHAAPOLLO_READONLY_PODMAN_PYTHON", "/usr/bin/python3"),
+        timeout_s=20,
+    )
+    workspace.attach_robot(relay)
+    programs, outputs = [], []
+    read_worker = workspace._read_worker
+
+    def run(arguments):
+        # What the container bash does: start the program with the engine's exec.
+        completed = subprocess.run(  # noqa: S603 - fixed engine command
+            [*workspace._engine, "exec", workspace._container, workspace._python, *arguments],
+            env=workspace._env,
+            capture_output=True,
+            text=True,
+            timeout=100,
+        )
+        outputs.append(completed)
+        return f"exit {completed.returncode}"
+
+    def worker(tool, arguments, deadline):
+        if tool == "read" and arguments.get("path") == README and programs:
+            command = programs.pop(0)
+            return relay.during_bash(workspace._current_call, lambda: run(command))
+        return read_worker(tool, arguments, deadline)
+
+    monkeypatch.setattr(workspace, "_read_worker", worker)
+    toolset = dt.DefaultToolset(episode)
+    executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
+    png = _png()
+    env = RobotEnvironment(
+        episode=episode,
+        instruction=dt.task_message("Stack the blocks."),
+        task_id="tower-3",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+        ),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.FINISH_SPEC)),
+        max_episode_steps=60,
+        deadline_monotonic=time.monotonic() + 600,
+        tool_timeout_s=30,
+        load_artifact=lambda ref: png,
+        toolset=toolset,
+        toolset_finish_spec=dt.FINISH_SPEC,
+        workspace=workspace,
+    )
+    calls = iter(range(100))
+
+    def step(name, arguments):
+        return env.step(
+            {
+                "id": f"{name}-{next(calls)}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+        )
+
+    gateway = None
+    try:
+        env.init(
+            EnvironmentContext(
+                session_id="toolset",
+                actor="solver",
+                task_id="tower-3",
+                user_prompt=dt.task_message("Stack the blocks."),
+                task_payload={},
+            )
+        )
+        # The gateway endpoint of a real run: loopback port and bearer token in a 0600 file.
+        gateway = RuntimeEnvironmentSocket(env, tmp_path / ".alphaapollo-environment.json")
+        endpoint = json.loads((tmp_path / ".alphaapollo-environment.json").read_text())
+        for name, source in (("act.py", _ACT), ("scan.py", _SCAN)):
+            written = step("write", {"path": f"scripts/{name}", "content": source})
+            assert json.loads(written.observation).get("result"), written.observation
+
+        programs.append(["scripts/act.py"])
+        acted = step("read", {"path": README})
+        assert outputs[0].returncode == 0, outputs[0].stderr
+        result = json.loads(outputs[0].stdout)
+        assert result["numpy"] and result["wait"]["steps_used"] == 2
+        assert result["grasp"]["arms"]["left"]["contact"] is True
+        assert result["observe"]["images"][0].startswith("/workspace/obs/call_")
+        assert rpc.tick == result["wait"]["steps_used"] + result["grasp"]["steps_used"]
+        turns = env.execution_evidence["turns"]
+        assert [row["request"]["tool_id"] for row in turns[2:]] == [
+            "read",
+            "wait",
+            "grasp",
+            "observe",
+        ]
+        assert turns[2]["program_actions"] == 3
+        assert all(row["scope"]["origin"]["via"] == "bash" for row in turns[3:])
+        labels = [b["text"] for b in env.last_image_blocks() if b["type"] == "text"]
+        assert labels == ["HEAD", "LEFT_WRIST", "RIGHT_WRIST"] and not acted.done
+
+        programs.append(["scripts/scan.py", endpoint["token"], str(endpoint["port"])])
+        step("read", {"path": README})
+        assert outputs[1].returncode == 0, outputs[1].stderr
+        scan = json.loads(outputs[1].stdout)
+        assert scan["files"] > 1000 and scan["hits"] == [] and scan["environment"] == []
+        assert scan["reachable"] is False and scan["in_reply"] is False
+        assert scan["interfaces"] == ["lo"] and scan["uid"] == 65532
+        assert scan["pythonpath"] == "/opt/robot"
+        mounts = workspace._mounts
+        assert mounts[CONTAINER_SOCKET] == relay.socket_path
+        facts = workspace.execution_evidence["kernel_facts"]
+        assert facts["network_interfaces"] == ["lo"] and facts["root_readonly"] is True
+
+        # The module and the socket are read-only inside the container.
+        programs.append(
+            [
+                "-c",
+                "import os\nfor p in ('/opt/robot/robot.py', '/opt/robot/x', '/run/robot.sock'):\n"
+                "    try:\n        open(p, 'a').close(); print('writable', p)\n"
+                "    except OSError as e:\n        print(type(e).__name__)\n"
+                "print(sorted(os.listdir('/opt/robot')))",
+            ]
+        )
+        step("read", {"path": README})
+        lines = outputs[2].stdout.splitlines()
+        assert "writable" not in outputs[2].stdout and len(lines) == 4, outputs[2]
+        assert lines[3] == "['robot.py', 'tools.json']"
+    finally:
+        if gateway is not None:
+            gateway.close()
+        container = workspace._container
+        env.close()
+        episode.close()
+    assert workspace.execution_evidence["container_removed"] is True
+    assert not relay.socket_path.exists() and container is not None
