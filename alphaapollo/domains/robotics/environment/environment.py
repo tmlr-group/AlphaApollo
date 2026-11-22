@@ -1396,6 +1396,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         return outcome
 
+    def format_turn(self, payload: Mapping[str, Any]) -> str:
+        """Model-visible text of a turn payload, for a wrapper that ends the episode itself."""
+
+        return self._format_turn(payload)
+
     def _format_turn(self, payload: Mapping[str, Any]) -> str:
         """Model-visible text for a turn; an opt-in toolset reduces the payload."""
 

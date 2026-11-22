@@ -28,6 +28,8 @@ FORBIDDEN = re.compile(r"success|score|reward|tier|object_pose|objects|ground_tr
 class GripperRPC(ServoRPC):
     """ServoRPC whose gripper channels follow the commands; an object can block closing."""
 
+    numeric_protocol = True  # False: a worker that takes only open/closed gripper commands
+
     def __init__(self):
         super().__init__()
         self.gripper = [1.0, 1.0]
@@ -59,7 +61,7 @@ class GripperRPC(ServoRPC):
                 ],
             )
         reply = super().request(op, **kwargs)
-        if op == "metadata":
+        if op == "metadata" and self.numeric_protocol:
             reply["gripper_command_protocol"] = "named_gripper_command.v1"
         if op == "chunk_step":
             for index, arm in enumerate(("left", "right")):
@@ -239,11 +241,76 @@ def test_release_partial_opening_uses_numeric_command(rig):
     assert receipt["arms"]["left"]["opening_m"] == pytest.approx(0.044)
 
 
+def test_release_partial_opening_is_kept_until_grasp_or_full_release(rig):
+    rpc, _, tools = rig
+    call(tools, "grasp", arms=["right"], steps=1)
+    _, receipt = call(tools, "release", arms=["left"], opening_m=0.03, steps=2)
+    assert receipt["arms"]["left"]["opening_m"] == pytest.approx(0.03, abs=1e-4)
+    partial = {"left": pytest.approx(0.03 / dt.GRIPPER_MAX_OPENING_M), "right": 0.0}
+
+    pose = receipt["arms"]["left"]["pose"]
+    goal = [*pose[:2], 0.5, *pose[3:]]
+    _, receipt = call(
+        tools, "move", targets=[{"arm": "left", "pose": goal}], profile="precision", max_steps=3
+    )
+    assert receipt["steps_used"] == 3 and rpc.numeric == partial
+    assert receipt["arms"]["left"]["opening_m"] == pytest.approx(0.03, abs=1e-4)
+    _, receipt = call(tools, "wait", steps=2)
+    assert receipt["steps_used"] == 2 and rpc.numeric == partial
+    _, state = call(tools, "observe")
+    assert state["arms"]["left"]["opening_m"] == pytest.approx(0.03, abs=1e-4)
+    assert state["arms"]["right"]["opening_m"] == 0.0  # the other arm is still closed
+
+    _, receipt = call(tools, "release", arms=["left"], steps=1)  # a full release opens fully
+    assert receipt["arms"]["left"]["opening_m"] == pytest.approx(dt.GRIPPER_MAX_OPENING_M)
+    assert rpc.numeric is None and rpc.commanded == {"left": False, "right": True}
+
+    call(tools, "release", arms=["left"], opening_m=0.03, steps=1)
+    _, receipt = call(tools, "grasp", arms=["left"], steps=1)  # a grasp closes
+    assert receipt["arms"]["left"]["opening_m"] == 0.0
+    _, receipt = call(tools, "wait", steps=1)
+    assert rpc.numeric is None and rpc.commanded == {"left": True, "right": True}
+
+
+def test_release_partial_opening_is_refused_without_the_numeric_gripper_protocol(tmp_path):
+    rpc = GripperRPC()
+    rpc.numeric_protocol = False
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    try:
+        tools = dt.DefaultToolset(episode)
+        response, receipt = call(tools, "release", arms=["left"], opening_m=0.03)
+        assert response.exit_code == 1
+        assert receipt == {
+            "executed": False,
+            "error": (
+                "bad_argument: opening_m is not available in this episode: the gripper can "
+                "only open fully or close. Nothing moved. Omit opening_m to open fully."
+            ),
+        }
+        assert episode.status().episode_steps_used == 0
+        # The refusal changes nothing: the episode goes on with open/closed commands.
+        call(tools, "grasp", arms=["left"], steps=1)
+        _, receipt = call(tools, "release", arms=["left"], steps=1)
+        assert receipt["arms"]["left"]["opening_m"] == pytest.approx(dt.GRIPPER_MAX_OPENING_M)
+        assert all(op != "eef_joint_target_numeric" for op, _ in rpc.calls)
+    finally:
+        episode.close()
+
+
 def test_wait_and_step_budget(rig):
     _, episode, tools = rig
-    response, receipt = call(tools, "wait", steps=5, budget=2)
+    response, receipt = call(tools, "wait", steps=2, budget=5)
     assert receipt == {"executed": True, "stop_reason": "completed", "steps_used": 2}
     assert list(response.cameras) == ["head"]
+    # Fewer steps are left in the episode than requested: it ends, the wait did not complete.
+    _, receipt = call(tools, "wait", steps=5, budget=3)
+    assert receipt == {"executed": True, "stop_reason": "episode_ended", "steps_used": 3}
+    _, receipt = call(tools, "grasp", arms=["left"], budget=1)
+    assert (receipt["stop_reason"], receipt["steps_used"]) == ("episode_ended", 1)
     _, receipt = call(tools, "wait", steps=41)
     assert receipt["error"].startswith("bad_argument: steps = 41")
 
@@ -305,9 +372,7 @@ def test_locate_names_an_unseen_point_and_flags_repeats(rig, monkeypatch):
         }
         for c in (head, wrist)
     }
-    views = [
-        SimpleNamespace(name=name, orientation="upright", artifact_ref=None) for name in meta
-    ]
+    views = [SimpleNamespace(name=name, orientation="upright", artifact_ref=None) for name in meta]
     monkeypatch.setattr(type(episode), "camera_metadata", lambda self: meta)
     monkeypatch.setattr(type(episode), "observe", lambda self: SimpleNamespace(rgb_views=views))
     monkeypatch.setattr(tools, "_load_view", lambda view: _png())
@@ -572,6 +637,12 @@ class ScriptedRPC(GripperRPC):
             if self.slip_at is not None and self.chunks >= self.slip_at:
                 self.object_width_m["left"] = None
         reply = super().request(op, **kwargs)
+        if op == "chunk_step" and self.numeric is not None:
+            # The object blocks a numeric close command as it blocks a boolean one.
+            for index, arm in enumerate(("left", "right")):
+                width = self.object_width_m[arm]
+                if self.numeric[arm] == 0.0 and width is not None:
+                    self.gripper[index] = width / dt.GRIPPER_MAX_OPENING_M
         if op == "chunk_step" and self.end_at is not None and self.chunks >= self.end_at:
             # RoboDojo ends the episode on the very step the task succeeds.
             reply["steps"][0].update({self.kind: True, "success": self.kind == "terminated"})
@@ -745,25 +816,59 @@ def test_other_backend_errors_still_raise(rig, monkeypatch):
 
 
 @pytest.mark.parametrize("budget", [30, 35])
-def test_pick_and_place_names_a_grasp_the_step_budget_cut_short(rig, budget):
+def test_pick_and_place_stops_where_the_step_limit_runs_out(rig, budget):
     rpc, episode, _ = rig
     tools = _pick_place_tools(rig)
     rpc.object_width_m["left"] = 0.04
     before = episode.status().episode_steps_used
     response, receipt = _pick_place_call(tools, budget=budget)
     assert response.exit_code == 0
-    assert receipt["result"] == "grasp"
-    assert receipt["reason"] == (
-        "the gripper did not finish closing (step_budget_exhausted), so contact was not measured"
-    )
+    # As for grasp itself, an episode whose step limit is used up is over; fingers that
+    # did not finish closing (or never started) say nothing about contact.
+    assert (receipt["result"], receipt["reason"]) == ("grasp", "episode_ended")
     assert "contact_at_grasp" not in receipt
     rows = _stage_rows(receipt)
-    assert rows[3] == ("grasp", "step_budget_exhausted", budget - 30)
-    assert rows[4:] == [
-        ("recover_open", "step_budget_exhausted", 0),
-        ("recover_rise", "step_budget_exhausted", 0),
-    ]
-    assert receipt["steps_used"] == budget == episode.status().episode_steps_used - before
+    assert rows[3:] == [("grasp", "episode_ended", budget - 30)]
+    assert sum(row[2] for row in rows) == receipt["steps_used"] == budget
+    assert episode.status().episode_steps_used - before == budget
+
+
+def test_pick_and_place_does_not_call_an_unfinished_grasp_no_contact(rig, monkeypatch):
+    rpc, _, _ = rig
+    tools = _pick_place_tools(rig)
+    rpc.object_width_m["left"] = 0.04
+
+    def timed_out(request, *, deadline, remaining_steps):
+        receipt = {"executed": False, "stop_reason": "timeout", "steps_used": 0, "arms": {}}
+        return dt.ToolsetResponse(request, receipt)
+
+    monkeypatch.setattr(tools, "_grasp", timed_out)
+    _, receipt = _pick_place_call(tools)
+    assert receipt["result"] == "grasp"
+    assert receipt["reason"] == (
+        "the gripper did not finish closing (timeout), so contact was not measured"
+    )
+    assert "contact_at_grasp" not in receipt
+    assert [row[0] for row in _stage_rows(receipt)][-2:] == ["recover_open", "recover_rise"]
+
+
+def test_pick_and_place_keeps_the_other_arm_partly_open(tmp_path):
+    rpc, episode = _scripted(tmp_path)
+    episode.reset()
+    tools = dt.DefaultToolset(episode)
+    try:
+        call(tools, "release", arms=["left", "right"], opening_m=0.03)
+        assert set(tools._partial) == {"left", "right"}
+        response, receipt = _pick_place_call(tools)
+        assert receipt["result"] == "placed", receipt
+        assert receipt["contact_at_grasp"] is True
+        # The macro's own arm opened fully, closed on the object and opened again; the
+        # other arm kept the opening it was released to through every step.
+        assert tools._partial == {"right": pytest.approx(0.03 / dt.GRIPPER_MAX_OPENING_M)}
+        assert receipt["arms"]["right"]["opening_m"] == 0.03
+        assert receipt["arms"]["left"]["opening_m"] == dt.GRIPPER_MAX_OPENING_M
+    finally:
+        episode.close()
 
 
 def test_pick_and_place_counts_every_move_call_of_a_stage(rig):
@@ -926,7 +1031,9 @@ def _png():
     return buffer.getvalue()
 
 
-def test_environment_turns_use_toolset_text_images_and_finish(tmp_path):
+def _toolset_environment(tmp_path, *, max_episode_steps=50):
+    """A RobotEnvironment bound to the toolset, as the agent session builds it."""
+
     import time
 
     from alphaapollo.domains.robotics.environment.environment import RobotEnvironment
@@ -951,24 +1058,39 @@ def test_environment_turns_use_toolset_text_images_and_finish(tmp_path):
             RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
         ),
         catalog=ToolCatalog((*dt.TOOL_SPECS, dt.FINISH_SPEC)),
-        max_episode_steps=50,
+        max_episode_steps=max_episode_steps,
         deadline_monotonic=time.monotonic() + 600,
         load_artifact=lambda ref: png,
         toolset=toolset,
         toolset_finish_spec=dt.FINISH_SPEC,
     )
-    try:
-        from alphaapollo.tool_execution.environments import EnvironmentContext
+    return episode, env
 
-        start = env.init(
-            EnvironmentContext(
-                session_id="toolset",
-                actor="solver",
-                task_id="tower-3",
-                user_prompt=dt.task_message("Stack the blocks."),
-                task_payload={},
-            )
-        )
+
+def _toolset_context():
+    from alphaapollo.tool_execution.environments import EnvironmentContext
+
+    return EnvironmentContext(
+        session_id="toolset",
+        actor="solver",
+        task_id="tower-3",
+        user_prompt=dt.task_message("Stack the blocks."),
+        task_payload={},
+    )
+
+
+def _tool_call(name, arguments):
+    return {
+        "id": name,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments)},
+    }
+
+
+def test_environment_turns_use_toolset_text_images_and_finish(tmp_path):
+    episode, env = _toolset_environment(tmp_path)
+    try:
+        start = env.init(_toolset_context())
         content = start.observation
         texts = [b["text"] for b in content if b.get("type") == "text"]
         assert texts[0] == "Task (official description):\nStack the blocks."
@@ -980,13 +1102,7 @@ def test_environment_turns_use_toolset_text_images_and_finish(tmp_path):
         assert finish.description == dt.FINISH_DESCRIPTION
 
         def step(name, args):
-            return env.step(
-                {
-                    "id": name,
-                    "type": "function",
-                    "function": {"name": name, "arguments": json.dumps(args)},
-                }
-            )
+            return env.step(_tool_call(name, args))
 
         moved = step("wait", {"steps": 2})
         text = json.loads(moved.observation)
@@ -1013,6 +1129,46 @@ def test_environment_turns_use_toolset_text_images_and_finish(tmp_path):
         done = step("finish", {"status": "success", "summary": "done"})
         text = json.loads(done.observation)
         assert text["finish"] == "recorded" and "success" not in json.dumps(text)
+    finally:
+        env.close()
+        episode.close()
+
+
+def test_evaluation_finish_turn_is_the_toolset_projection(tmp_path):
+    """The accepted finish that stops an evaluation episode carries no outcome field."""
+
+    from alphaapollo.domains.robotics.planning.methods._agentic.finish_environment import (
+        _EvaluationFinishEnvironment,
+    )
+
+    episode, inner = _toolset_environment(tmp_path)
+    env = _EvaluationFinishEnvironment(inner)
+    try:
+        env.init(_toolset_context())
+        done = env.step(_tool_call("finish", {"status": "success", "summary": "done"}))
+        assert done.done and done.termination_reason == "finish" and done.success is False
+        text = json.loads(done.observation)
+        assert text == {
+            "finish": "recorded",
+            "steps_remaining": 50,
+            "seconds_remaining": text["seconds_remaining"],
+            "episode_ended": True,
+        }
+        assert not FORBIDDEN.search(done.observation)
+    finally:
+        env.close()
+        episode.close()
+
+
+def test_environment_says_episode_ended_when_the_step_limit_cuts_a_wait_short(tmp_path):
+    episode, env = _toolset_environment(tmp_path, max_episode_steps=3)
+    try:
+        env.init(_toolset_context())
+        last = env.step(_tool_call("wait", {"steps": 5}))
+        text = json.loads(last.observation)
+        assert last.done
+        assert (text["stop_reason"], text["steps_used"]) == ("episode_ended", 3)
+        assert text["steps_remaining"] == 0 and text["episode_ended"] is True
     finally:
         env.close()
         episode.close()

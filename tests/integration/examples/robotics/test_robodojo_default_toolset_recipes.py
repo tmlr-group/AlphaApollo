@@ -61,6 +61,22 @@ def test_toolset_refuses_a_second_prompt_and_simulator_depth(prepared, monkeypat
         _validate_agent_method_options(parse_robotics_run_config(with_depth))
 
 
+def test_toolset_refuses_cross_episode_memory(prepared, monkeypatch, tmp_path):
+    raw, _ = _compose(monkeypatch, tmp_path, NAMES[0])
+    raw = deepcopy(raw)
+    raw["memory"] = {"mode": "working", "adapter": "robotics", "profile": "full"}
+    with pytest.raises(ConfigError, match="remove cross-episode memory"):
+        _validate_agent_method_options(parse_robotics_run_config(raw))
+
+
+def test_a_null_toolset_still_requires_a_system_prompt(prepared, monkeypatch, tmp_path):
+    raw, _ = _compose(monkeypatch, tmp_path, NAMES[0])
+    raw = deepcopy(raw)
+    raw["driver"]["options"]["toolset"] = None
+    with pytest.raises(ConfigError, match=r"missing required keys: \['system_prompt'\]"):
+        _validate_agent_method_options(parse_robotics_run_config(raw))
+
+
 def test_vla_free_agent_composes_without_a_policy_service(prepared, monkeypatch):
     import alphaapollo.workflows.setup.runtime as runtime_resources
     from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources

@@ -25,10 +25,9 @@ import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
@@ -36,6 +35,11 @@ from alphaapollo.tool_execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
+
+if TYPE_CHECKING:
+    # scipy is not a base dependency: the functions that rotate import it when called,
+    # so tool ids, specs and response types stay importable without it.
+    from scipy.spatial.transform import Rotation
 
 TOOLSET_ID = "robodojo_default_v0"
 # Ablation: locate also measures one marked pixel from a single camera (monocular metric
@@ -647,12 +651,16 @@ def _euler(rotation: Rotation) -> list[float]:
 def site_pose(position: Sequence[float], quaternion_xyzw: Sequence[float]) -> list[float]:
     """Grasp-site pose [x, y, z, roll, pitch, yaw] from the measured link6 pose."""
 
+    from scipy.spatial.transform import Rotation
+
     rotation = Rotation.from_quat(np.asarray(quaternion_xyzw, dtype=float))
     site = np.asarray(position, dtype=float) + rotation.apply(GRASP_SITE_LOCAL_M)
     return [*map(float, site), *_euler(rotation)]
 
 
 def site_rotation(pose: Sequence[float]) -> Rotation:
+    from scipy.spatial.transform import Rotation
+
     roll, pitch, yaw = (float(v) for v in pose[3:6])
     return Rotation.from_euler("xyz", [roll, pitch, yaw])
 
@@ -745,6 +753,9 @@ class DefaultToolset:
         self._single_view = single_view
         self._home: dict[str, list[float]] = {}
         self._closed: dict[str, bool] = {}
+        # Opening fraction (0 closed .. 1 open) an arm keeps after release(opening_m=...),
+        # until that arm is grasped or fully released.
+        self._partial: dict[str, float] = {}
         # Episode step at which each camera's image last reached the model.
         self._delivered: dict[str, int] = {}
         # (step, marks) of the last locate call and how often it was repeated unchanged.
@@ -885,7 +896,9 @@ class DefaultToolset:
                     "then mark the point in the new image.",
                 )
         key = (step, tuple((mark.camera, mark.pixel) for mark in marks))
-        repeats = self._last_locate[1] + 1 if self._last_locate and self._last_locate[0] == key else 0
+        repeats = (
+            self._last_locate[1] + 1 if self._last_locate and self._last_locate[0] == key else 0
+        )
         self._last_locate = (key, repeats)
         observation = self.episode.observe()
         views = {view.name: view for view in observation.rgb_views}
@@ -1044,8 +1057,12 @@ class DefaultToolset:
             return requested
         return max(0, min(requested, int(remaining_steps)))
 
-    def _send(self, targets: Mapping[str, tuple[list, list]], *, numeric=None, deadline=None):
-        """Send one control step; targets map arm -> (link position, link xyzw)."""
+    def _send(self, targets: Mapping[str, tuple[list, list]], *, deadline=None):
+        """Send one control step; targets map arm -> (link position, link xyzw).
+
+        Every step repeats each gripper's current command: closed or open, or the
+        opening an arm was partly released to.
+        """
 
         from alphaapollo.domains.robotics.runtime import RobotAction
         from alphaapollo.domains.robotics.runtime.episode import execute_with_dispatch_guard
@@ -1056,7 +1073,7 @@ class DefaultToolset:
         # backend refuses actions after that, so nothing more is sent.
         if self._episode_over():
             raise _EpisodeEnded
-        if numeric is None:
+        if not self._partial:
             arguments = {
                 arm: {
                     "position": list(map(float, position)),
@@ -1079,7 +1096,7 @@ class DefaultToolset:
                 arm: {
                     "position": list(map(float, position)),
                     "quaternion_xyzw": list(map(float, quat)),
-                    "gripper_command": float(numeric[arm]),
+                    "gripper_command": self._partial.get(arm, 0.0 if self._closed[arm] else 1.0),
                 }
                 for arm, (position, quat) in targets.items()
             }
@@ -1238,6 +1255,8 @@ class DefaultToolset:
         return ["head", *(f"{arm}_wrist" for arm in ARMS if arm in arms)]
 
     def _errors(self, observation, goals, goal_rotations):
+        from scipy.spatial.transform import Rotation
+
         errors = {}
         for arm, goal in goals.items():
             pose = self._arm_pose(observation, arm)
@@ -1252,6 +1271,8 @@ class DefaultToolset:
 
     def _interpolate(self, observation, arm, goal, goal_rotation, profile):
         """Next link target: at most one profile step from the measured site pose."""
+
+        from scipy.spatial.transform import Rotation
 
         state = observation.arms[arm]
         current = Rotation.from_quat(np.asarray(state.end_effector_quaternion_xyzw, dtype=float))
@@ -1312,13 +1333,16 @@ class DefaultToolset:
             )
         return steps
 
-    def _hold_steps(self, steps, *, deadline, numeric=None):
+    def _hold_steps(self, requested, remaining_steps, *, deadline):
+        """Hold both arms still for ``requested`` steps, or fewer if the episode ends."""
+
+        steps = self._budget(requested, remaining_steps)
         start = self.episode.observe()
         hold = self._hold_targets(start)
         used, stop_reason = 0, "completed"
         while used < steps:
             try:
-                transition = self._send(hold, numeric=numeric, deadline=deadline)
+                transition = self._send(hold, deadline=deadline)
             except _EpisodeEnded:
                 stop_reason = "episode_ended"
                 break
@@ -1329,14 +1353,29 @@ class DefaultToolset:
             if transition.done:
                 stop_reason = "episode_ended"
                 break
+        if stop_reason == "completed" and steps < requested:
+            # The episode had fewer steps left than requested and they are now used up.
+            stop_reason = "episode_ended"
         return used, stop_reason
+
+    def _partial_opening_supported(self) -> bool:
+        """Whether this episode's robot interface takes a numeric gripper opening."""
+
+        read = getattr(self.episode, "gripper_command_specs", None)
+        if not callable(read):
+            return False
+        try:
+            return bool(read())
+        except ValueError:  # the adapter declares no numeric gripper channel
+            return False
 
     def _grasp(self, request, *, deadline, remaining_steps):
         arms = self._arms_argument(request)
-        steps = self._budget(self._gripper_steps(request), remaining_steps)
+        steps = self._gripper_steps(request)
         for arm in arms:
             self._closed[arm] = True
-        used, stop_reason = self._hold_steps(steps, deadline=deadline)
+            self._partial.pop(arm, None)
+        used, stop_reason = self._hold_steps(steps, remaining_steps, deadline=deadline)
         observation = self.episode.observe()
         receipt = self._action_receipt(
             observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
@@ -1349,9 +1388,8 @@ class DefaultToolset:
 
     def _release(self, request, *, deadline, remaining_steps):
         arms = self._arms_argument(request)
-        steps = self._budget(self._gripper_steps(request), remaining_steps)
+        steps = self._gripper_steps(request)
         opening = request.arguments.get("opening_m")
-        numeric = None
         if opening is not None:
             if (
                 isinstance(opening, bool)
@@ -1363,17 +1401,19 @@ class DefaultToolset:
                     "bad_argument",
                     f"opening_m = {opening!r} must be from 0 to {_fmt(GRIPPER_MAX_OPENING_M)}",
                 )
-            numeric = {
-                arm: (
-                    float(opening) / GRIPPER_MAX_OPENING_M
-                    if arm in arms
-                    else (0.0 if self._closed[arm] else 1.0)
+            if not self._partial_opening_supported():
+                raise _ModelError(
+                    "bad_argument",
+                    "opening_m is not available in this episode: the gripper can only open "
+                    "fully or close. Nothing moved. Omit opening_m to open fully.",
                 )
-                for arm in ARMS
-            }
         for arm in arms:
             self._closed[arm] = False
-        used, stop_reason = self._hold_steps(steps, deadline=deadline, numeric=numeric)
+            if opening is None:
+                self._partial.pop(arm, None)
+            else:
+                self._partial[arm] = float(opening) / GRIPPER_MAX_OPENING_M
+        used, stop_reason = self._hold_steps(steps, remaining_steps, deadline=deadline)
         observation = self.episode.observe()
         receipt = self._action_receipt(
             observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
@@ -1433,19 +1473,17 @@ class DefaultToolset:
         def run(stage, tool, arguments, calls=1):
             """One stage: the last call's receipt, the steps of all its calls.
 
-            Nothing is sent once the episode is over or the step budget is used up.
+            Nothing is sent once the episode is over. As for wait, grasp and release,
+            an episode whose step limit is used up is over.
             """
 
             nonlocal used
             receipt: dict[str, Any] = {}
             steps = 0
             for _ in range(calls):
-                if self._episode_over():
-                    receipt = {"stop_reason": "episode_ended"}
-                    break
                 left = None if remaining_steps is None else remaining_steps - used
-                if left is not None and left <= 0:
-                    receipt = {"stop_reason": "step_budget_exhausted"}
+                if self._episode_over() or (left is not None and left <= 0):
+                    receipt = {"stop_reason": "episode_ended"}
                     break
                 sub = ToolRequest(
                     call_id=f"{request.call_id}:{stage}", tool_id=tool, arguments=arguments
@@ -1458,13 +1496,6 @@ class DefaultToolset:
                 spent = int(receipt.get("steps_used") or 0)
                 steps += spent
                 used += spent
-                if (
-                    tool != "move"
-                    and receipt.get("stop_reason") == "completed"
-                    and spent < GRIPPER_DEFAULT_STEPS
-                ):
-                    # The step budget cut the gripper motion short.
-                    receipt["stop_reason"] = "step_budget_exhausted"
                 if receipt.get("stop_reason") != "max_steps":
                     break
             stages.append(
@@ -1505,7 +1536,10 @@ class DefaultToolset:
         contact = None
 
         def sequence():
-            """(result, reason). After the episode ended nothing more is sent, no recovery."""
+            """(result, reason). After the episode ended nothing more is sent, no recovery.
+
+            A gripper stage the step limit cut short also reports episode_ended.
+            """
 
             nonlocal contact
             opened = run("open", "release", {"arms": [arm]})
@@ -1577,9 +1611,7 @@ class DefaultToolset:
             raise _ModelError(
                 "bad_argument", f"steps = {steps!r} must be an integer from 1 to {WAIT_MAX_STEPS}"
             )
-        used, stop_reason = self._hold_steps(
-            self._budget(steps, remaining_steps), deadline=deadline
-        )
+        used, stop_reason = self._hold_steps(steps, remaining_steps, deadline=deadline)
         return ToolsetResponse(
             request,
             {"executed": used > 0, "stop_reason": stop_reason, "steps_used": used},

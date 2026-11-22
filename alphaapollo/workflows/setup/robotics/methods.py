@@ -328,6 +328,11 @@ def _resolve_toolset_capabilities(
     )
     if clashing:
         raise ConfigError(f"driver.options.toolset owns its prompt and tools; remove {clashing}")
+    if config.memory is not None:
+        raise ConfigError(
+            f"{default_toolset.TOOLSET_ID} sends only the official task description; "
+            "remove cross-episode memory"
+        )
     # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.
     workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
     if bool(workspace_tools) != (options.get("workspace") is not None):
@@ -595,7 +600,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         },
         required=(
             {"runtime"}
-            if isinstance(config.driver.options, Mapping) and "toolset" in config.driver.options
+            if isinstance(config.driver.options, Mapping)
+            and config.driver.options.get("toolset") is not None
             else {"runtime", "system_prompt"}
         ),
         where="driver.options",
