@@ -853,7 +853,10 @@ class AgentEpisode:
         from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
 
         aids = set(options.get("memory_aids", ()))
-        readme = workspace_readme(facts_guide="facts_guide" in aids)
+        robot_cli = options.get("robot_cli")
+        readme = workspace_readme(
+            facts_guide="facts_guide" in aids, robot_cli=robot_cli is not None
+        )
         kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
         try:
             (kit / "robokit").mkdir()
@@ -872,6 +875,11 @@ class AgentEpisode:
                     else None
                 ),
             )
+            if robot_cli is not None:
+                # Programs run by the container bash reach the robot through this relay.
+                from alphaapollo.domains.robotics.environment.robot_relay import RobotRelay
+
+                workspace.attach_robot(RobotRelay(**robot_cli))
         finally:
             shutil.rmtree(kit)
         return {

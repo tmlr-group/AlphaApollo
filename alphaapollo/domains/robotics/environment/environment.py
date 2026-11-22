@@ -422,6 +422,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if workspace_compaction_guide is not None and self._harness is None:
             raise ValueError("workspace_compaction_guide requires an episode workspace")
         self._compaction_guide = workspace_compaction_guide
+        # Opt-in robot module: programs in the workspace container act through a
+        # relay (robot_relay.py). The bash call that ran a program reports here how
+        # many actions it relayed and, if one ended the Episode, that transition.
+        self._program_calls: dict[str, tuple[int, EnvironmentTransition | None]] = {}
+        self._robot_relay = getattr(workspace, "robot_relay", None)
+        if self._robot_relay is not None:
+            self._robot_relay.bind(
+                self, tool_specs=executable_catalog.list_specs(), workspace=workspace
+            )
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
         self._execution_lock = Lock()
@@ -518,6 +527,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             evidence["action_feedback"] = self._action_feedback.snapshot()
         if self._readonly_workspace is not None:
             evidence[self._workspace_evidence_key] = self._readonly_workspace.execution_evidence
+        if self._robot_relay is not None:
+            evidence["robot_relay"] = self._robot_relay.execution_evidence
         if self._harness is not None:
             workspace_evidence = evidence[self._workspace_evidence_key]
             workspace_evidence["harness_errors"] = self._harness.errors
@@ -921,6 +932,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         outcome: ToolResponse | ToolError | None = None
         call_id: str | None = None
         image_blocks: tuple[Mapping[str, Any], ...] | None = None
+        program: tuple[int, EnvironmentTransition | None] | None = None
         self._pending_action_feedback = None
         self._last_action_feedback = None
         try:
@@ -1104,9 +1116,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     if self._harness is not None:
                         image_blocks = self._harness.image_blocks(request)
                     evidence["disposition"] = "dispatch_returned"
+                    program = self._program_calls.pop(request.call_id, None)
+                    if program is not None:
+                        evidence["program_actions"] = program[0]
                     self._publish_execution_turn(evidence)
                 except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode
                     return self._fail_episode(exc, request=request, outcome=outcome)
+                if program is not None and program[1] is not None:
+                    return self._end_after_program(program[1], request=request, outcome=outcome)
 
         # A single status snapshot owns the post-operation step count, including
         # progress made before an observation failure. Text consumes no tool turn.
@@ -1121,6 +1138,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             proposal_only = is_review_proposal(outcome)
             if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
+            elif program is not None:
+                # The program moved the robot: attach the scene as it left it.
+                image_blocks = (
+                    self._toolset.image_blocks(observation, None, self._load_artifact)
+                    if self._toolset is not None
+                    else self._load_images(observation)
+                )
             elif image_blocks is None and self._toolset is not None:
                 image_blocks = self._toolset.image_blocks(observation, outcome, self._load_artifact)
             elif image_blocks is None:
@@ -1194,6 +1218,56 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             image_blocks=image_blocks,
         )
         return transition
+
+    def record_program_actions(
+        self, call_id: str, actions: int, terminal: EnvironmentTransition | None
+    ) -> None:
+        """The robot relay reports the actions a program relayed during one tool call.
+
+        Read once by that call's own step when its dispatch returns: the call then
+        carries the current camera images, or ends with the Episode when one of the
+        program's actions ended it.
+        """
+
+        if actions > 0:
+            self._program_calls[call_id] = (actions, terminal)
+
+    def last_image_blocks(self) -> tuple[Mapping[str, Any], ...]:
+        """Model-visible image blocks of the step that just returned."""
+
+        feedback = self._feedback
+        if feedback is None or feedback.image_blocks is None:
+            return ()
+        return tuple(feedback.image_blocks)
+
+    def _end_after_program(
+        self,
+        terminal: EnvironmentTransition,
+        *,
+        request: ToolRequest,
+        outcome: ToolResponse | ToolError | None,
+    ) -> EnvironmentTransition:
+        """End the call whose program already ended the Episode; that step recorded it."""
+
+        payload = _stop_payload()
+        self._add_budget_context(payload)
+        self._toolset_outcome = None
+        self._feedback = None
+        metadata = self._build_metadata(payload, request=request, outcome=outcome)
+        metadata["termination_reason"] = terminal.termination_reason
+        if "internal_error" in terminal.metadata:
+            metadata["internal_error"] = deepcopy(terminal.metadata["internal_error"])
+        response_format_valid, env_action_valid = _tool_result_validity(outcome)
+        return EnvironmentTransition(
+            observation=self._format_turn(payload),
+            reward=terminal.reward,
+            done=True,
+            success=terminal.success,
+            response_format_valid=response_format_valid,
+            env_action_valid=env_action_valid,
+            termination_reason=terminal.termination_reason,
+            metadata=metadata,
+        )
 
     def terminate(self, reason: str = "runtime_requested") -> None:
         super().terminate(reason)
