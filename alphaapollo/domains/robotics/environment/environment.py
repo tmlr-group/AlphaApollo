@@ -217,6 +217,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         workspace_archive_dir: str | None = None,
         workspace_image_pointers: bool = False,
         workspace_compaction_guide: str | None = None,
+        toolset: Any | None = None,
+        toolset_finish_spec: Any | None = None,
     ) -> None:
         if type(act_motion_intent) is not bool:
             raise TypeError("act_motion_intent must be boolean")
@@ -262,10 +264,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # existing callers that rely on an automatically supplied finish tool.
         finish_spec = None
         if finish_tool_id is not None:
+            base_finish = FINISH_SPEC if toolset_finish_spec is None else toolset_finish_spec
             finish_spec = (
-                FINISH_SPEC
-                if finish_tool_id == FINISH_SPEC.tool_id
-                else replace(FINISH_SPEC, tool_id=finish_tool_id)
+                base_finish
+                if finish_tool_id == base_finish.tool_id
+                else replace(base_finish, tool_id=finish_tool_id)
             )
         # A caller-supplied catalog may legitimately declare the finish tool so
         # the model sees its schema -- `ROBOTICS_TOOL_SPECS` is exactly that,
@@ -442,6 +445,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._tool_timeout_s = tool_timeout_s
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
+        # An opt-in toolset owns the model-visible turn text and images.
+        self._toolset = toolset
+        self._toolset_outcome = None
+        if toolset is not None and load_artifact is not None:
+            toolset.bind_artifact_loader(load_artifact)
         self._load_artifact = load_artifact
         self._feedback_budget = feedback_budget
         self._feedback_artifacts = (
@@ -620,7 +628,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 )
             self._steps_used = reset.status.episode_steps_used
             public_observation = reset.observation
-            image_blocks = self._load_images(public_observation)
+            image_blocks = (
+                self._load_images(public_observation)
+                if self._toolset is None
+                else self._toolset.image_blocks(public_observation, None, self._load_artifact)
+            )
             initial_observation = observation_payload(
                 None,
                 observation=public_observation,
@@ -678,7 +690,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 pointer = self._harness.take_image_pointer()
                 if pointer is not None and image_blocks:
                     image_blocks = (pointer, *image_blocks)
-            observation_text = format_observation(initial_observation)
+            observation_text = format_observation(
+                initial_observation
+                if self._toolset is None
+                else self._toolset.initial_text(public_observation, initial_observation)
+            )
             model_content = initial_model_content(
                 instruction=self._instruction,
                 observation_text=observation_text,
@@ -780,8 +796,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 attach_action_feedback(payload, self._last_action_feedback)
         if self._initial_prompt_context is not None:
             payload["prompt_layers"] = deepcopy(self._initial_prompt_context)
-        observation_text = format_observation(payload)
-        image_blocks = self._load_images(observation)
+        if self._toolset is not None:
+            observation_text = format_observation(self._toolset.initial_text(observation, payload))
+            image_blocks = self._toolset.image_blocks(observation, None, self._load_artifact)
+        else:
+            observation_text = format_observation(payload)
+            image_blocks = self._load_images(observation)
         return EnvironmentInitResult(
             observation=initial_model_content(
                 instruction=self._instruction,
@@ -896,6 +916,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         session.advance()
         self._recorder.record_action(session, action)
         self._feedback = None
+        self._toolset_outcome = None
         request: ToolRequest | None = None
         outcome: ToolResponse | ToolError | None = None
         call_id: str | None = None
@@ -1100,6 +1121,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             proposal_only = is_review_proposal(outcome)
             if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
+            elif image_blocks is None and self._toolset is not None:
+                image_blocks = self._toolset.image_blocks(observation, outcome, self._load_artifact)
             elif image_blocks is None:
                 image_blocks = self._region_overview(observation, outcome)
                 if image_blocks is None:
@@ -1129,6 +1152,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             payload["agent_claim"] = self._agent_claim
         self._add_observation_context(payload, observation, request)
         self._record_action_feedback(payload, observation)
+        self._toolset_outcome = outcome
 
         # An overrun invalidates even backend success; success exactly at the
         # limit is valid. Exhaustion stops only an otherwise live Episode.
@@ -1372,6 +1396,18 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         return outcome
 
+    def format_turn(self, payload: Mapping[str, Any]) -> str:
+        """Model-visible text of a turn payload, for a wrapper that ends the episode itself."""
+
+        return self._format_turn(payload)
+
+    def _format_turn(self, payload: Mapping[str, Any]) -> str:
+        """Model-visible text for a turn; an opt-in toolset reduces the payload."""
+
+        if self._toolset is None:
+            return format_observation(payload)
+        return format_observation(self._toolset.project(payload, self._toolset_outcome))
+
     def _require_session(self) -> EnvironmentSession:
         if self._closed:
             raise EnvironmentLifecycleError("environment is closed")
@@ -1511,7 +1547,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
         response_format_valid, env_action_valid = _tool_result_validity(outcome)
         return EnvironmentTransition(
-            observation=format_observation(payload),
+            observation=self._format_turn(payload),
             reward=0.0,
             done=False,
             response_format_valid=response_format_valid,
@@ -1543,7 +1579,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         session = self._session
         if session is not None and session.state is EnvironmentState.ACTIVE:
             session.terminate(reason)
-        observation = format_observation(payload)
+        observation = self._format_turn(payload)
         self._recorder.record_episode_end(
             session, reason=reason, success=success, observation_text=observation
         )
@@ -1598,7 +1634,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         metadata["termination_reason"] = _TERMINATION_INTERNAL
         response_format_valid, env_action_valid = _tool_result_validity(outcome)
         return EnvironmentTransition(
-            observation=format_observation(payload),
+            observation=self._format_turn(payload),
             reward=0.0,
             done=True,
             success=False,

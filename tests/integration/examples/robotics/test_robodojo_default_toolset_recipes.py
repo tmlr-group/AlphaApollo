@@ -1,0 +1,127 @@
+"""The default-toolset recipes compose, validate and differ only in their runtime."""
+
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.domains.robotics.tools import default_toolset
+from alphaapollo.workflows.config import ConfigError, compose_config_mapping
+from alphaapollo.workflows.setup.robotics.config import parse_robotics_run_config
+from alphaapollo.workflows.setup.robotics.methods import _validate_agent_method_options
+from alphaapollo.workflows.setup.robotics.resources import validate_composition_config
+from tests.integration.workflows.test_robodojo_evaluation import prepared as prepared
+
+RUNS = Path("examples/robotics/configs/runs")
+NAMES = ("robodojo_default_toolset_v0.yaml", "robodojo_default_toolset_v0_gpt.yaml")
+
+
+def _compose(monkeypatch, tmp_path, name):
+    audit = tmp_path / "audit"
+    audit.mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setenv("ALPHAAPOLLO_PI_AUDIT_DIR", str(audit))
+    raw = compose_config_mapping(RUNS / name)
+    config = parse_robotics_run_config(raw)
+    validate_composition_config(config)
+    return raw, config
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_recipe_grants_the_seven_tools_and_owned_prompt(prepared, monkeypatch, tmp_path, name):
+    raw, config = _compose(monkeypatch, tmp_path, name)
+    assert raw["runtimes"]["robot_agent"]["options"]["tools"] == list(default_toolset.TOOL_IDS)
+    assert "system_prompt" not in raw["driver"]["options"]
+    assert raw["environment"]["options"]["backend"]["options"]["enable_calibration"] is True
+    assert not raw["environment"]["options"]["backend"]["options"].get("enable_depth")
+    assert raw.get("deployment") is None and raw.get("policy") is None
+    assert raw["evaluation_profile"]["episode_timeout_s"] == 6000
+    spec = _validate_agent_method_options(config)
+    assert spec.toolset == default_toolset.TOOLSET_ID
+    assert spec.system_prompt == default_toolset.SYSTEM_PROMPT
+    assert spec.capabilities.tool_ids == default_toolset.TOOL_IDS
+
+
+def test_gpt_and_qwen_recipes_differ_only_in_runtime(prepared, monkeypatch, tmp_path):
+    qwen, gpt = (deepcopy(_compose(monkeypatch, tmp_path, name)[0]) for name in NAMES)
+    for raw in (qwen, gpt):
+        raw["execution"].pop("run_id")
+        raw["runtimes"].pop("robot_agent")
+    assert qwen == gpt
+
+
+def test_toolset_refuses_a_second_prompt_and_simulator_depth(prepared, monkeypatch, tmp_path):
+    raw, _ = _compose(monkeypatch, tmp_path, NAMES[0])
+    with_prompt = deepcopy(raw)
+    with_prompt["driver"]["options"]["system_prompt"] = "x"
+    with pytest.raises(ConfigError, match="system_prompt"):
+        _validate_agent_method_options(parse_robotics_run_config(with_prompt))
+    with_depth = deepcopy(raw)
+    with_depth["environment"]["options"]["backend"]["options"]["enable_depth"] = True
+    with pytest.raises(ConfigError, match="depth"):
+        _validate_agent_method_options(parse_robotics_run_config(with_depth))
+
+
+def test_toolset_refuses_cross_episode_memory(prepared, monkeypatch, tmp_path):
+    raw, _ = _compose(monkeypatch, tmp_path, NAMES[0])
+    raw = deepcopy(raw)
+    raw["memory"] = {"mode": "working", "adapter": "robotics", "profile": "full"}
+    with pytest.raises(ConfigError, match="remove cross-episode memory"):
+        _validate_agent_method_options(parse_robotics_run_config(raw))
+
+
+def test_a_null_toolset_still_requires_a_system_prompt(prepared, monkeypatch, tmp_path):
+    raw, _ = _compose(monkeypatch, tmp_path, NAMES[0])
+    raw = deepcopy(raw)
+    raw["driver"]["options"]["toolset"] = None
+    with pytest.raises(ConfigError, match=r"missing required keys: \['system_prompt'\]"):
+        _validate_agent_method_options(parse_robotics_run_config(raw))
+
+
+def test_vla_free_agent_composes_without_a_policy_service(prepared, monkeypatch):
+    import alphaapollo.workflows.setup.runtime as runtime_resources
+    from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
+
+    raw = deepcopy(prepared.raw)
+    raw["deployment"] = None
+    raw["environment"]["options"]["backend"]["options"]["enable_calibration"] = True
+    raw["driver"] = {
+        "type": "agent",
+        "options": {"runtime": "robot_agent", "toolset": default_toolset.TOOLSET_ID},
+    }
+    raw["runtimes"] = {
+        "robot_agent": {
+            "type": "alphaapollo",
+            "options": {
+                "backend": {"type": "fake", "options": {}},
+                "model": "fixture-model",
+                "tools": list(default_toolset.TOOL_IDS),
+            },
+        }
+    }
+    published = []
+    build = runtime_resources._build_runtime
+
+    def capture(spec, **kwargs):
+        published.append(kwargs["tools"])
+        return build(spec, **kwargs)
+
+    monkeypatch.setattr(runtime_resources, "_build_runtime", capture)
+    with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)) as resources:
+        names = [tool["function"]["name"] for tool in published[0]]
+        assert names == list(default_toolset.TOOL_IDS)
+        descriptions = {t["function"]["name"]: t["function"]["description"] for t in published[0]}
+        assert descriptions["move"] == default_toolset.MOVE_DESCRIPTION
+        assert descriptions["finish"] == default_toolset.FINISH_DESCRIPTION
+        from alphaapollo.domains.robotics.policy.serving.robodojo import NoRoboDojoPolicy
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.session import (
+            ManagedRoboDojoBackend,
+        )
+
+        backend = resources.activate_backend()
+        assert isinstance(backend, ManagedRoboDojoBackend)
+        assert isinstance(backend.policy, NoRoboDojoPolicy)
+        assert resources.deployment_identity["type"] == "task_worker_no_policy"
+
+    raw["runtimes"]["robot_agent"]["options"]["tools"].append("vla_act")
+    with pytest.raises(ConfigError):
+        validate_composition_config(parse_robotics_run_config(raw))

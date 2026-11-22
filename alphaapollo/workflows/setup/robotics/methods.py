@@ -120,6 +120,7 @@ class _AgentMethodSpec:
     prompt_layers: Mapping[str, Any] | None = None
     region_identification: Mapping[str, Any] | None = None
     task_requirements: Mapping[str, tuple[str, ...]] | None = None
+    toolset: str | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -186,6 +187,8 @@ def _resolve_agent_capabilities(
     """Resolve robot capabilities after grants are known and before acquiring resources."""
 
     assert config.driver is not None and config.evaluation_profile is not None
+    if config.driver.options.get("toolset") is not None:
+        return _resolve_toolset_capabilities(config, tools, where=where)
     workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
     if workspace_tools and config.driver.options.get("workspace") is None:
         raise ConfigError(
@@ -280,6 +283,59 @@ def _resolve_agent_capabilities(
         arm_names=("left", "right") if benchmark == "robodojo" else (),
         workspace_tool_ids=workspace_tools,
     )
+
+
+def _resolve_toolset_capabilities(
+    config: RoboticsRunConfig, tools: Sequence[str], *, where: str
+) -> _AgentCapabilities:
+    """An opt-in toolset owns its grant vocabulary; it needs calibrated RoboDojo cameras."""
+
+    from alphaapollo.domains.robotics.tools import default_toolset
+
+    assert config.driver is not None and config.evaluation_profile is not None
+    options = config.driver.options
+    if options["toolset"] != default_toolset.TOOLSET_ID:
+        raise ConfigError(
+            f"driver.options.toolset must be {default_toolset.TOOLSET_ID!r}, "
+            f"got {options['toolset']!r}"
+        )
+    if config.evaluation_profile.benchmark != "robodojo":
+        raise ConfigError(f"{default_toolset.TOOLSET_ID} requires the RoboDojo backend")
+    clashing = sorted(
+        key
+        for key in (
+            "system_prompt",
+            "perception",
+            "locate_policy",
+            "workspace",
+            "prompt_layers",
+            "task_requirements",
+            "action_feedback",
+            "vla_review",
+        )
+        if key in options
+    )
+    if clashing:
+        raise ConfigError(f"driver.options.toolset owns its prompt and tools; remove {clashing}")
+    if config.memory is not None:
+        raise ConfigError(
+            f"{default_toolset.TOOLSET_ID} sends only the official task description; "
+            "remove cross-episode memory"
+        )
+    try:
+        granted = default_toolset.validate_tool_ids(tools)
+    except ValueError as exc:
+        raise ConfigError(f"{where} is invalid: {exc}") from exc
+    backend_options = config.environment.options.get("backend", {}).get("options", {})
+    if "locate" in granted and not (
+        backend_options.get("enable_calibration") or backend_options.get("enable_depth")
+    ):
+        raise ConfigError("toolset locate requires backend.options.enable_calibration")
+    if backend_options.get("enable_depth") or backend_options.get("monocular_depth"):
+        raise ConfigError(
+            "the default toolset uses RGB and calibration only; disable simulator depth"
+        )
+    return _AgentCapabilities(tool_ids=granted, perception=None, arm_names=("left", "right"))
 
 
 # Opt-in in-episode memory aids, each switchable for ablations:
@@ -514,12 +570,20 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "workspace",
             "prompt_layers",
             "task_requirements",
+            "toolset",
         },
-        required={"runtime", "system_prompt"},
+        required=(
+            {"runtime"}
+            if isinstance(config.driver.options, Mapping)
+            and config.driver.options.get("toolset") is not None
+            else {"runtime", "system_prompt"}
+        ),
         where="driver.options",
     )
     runtime_name = _non_empty_string_value(driver_options["runtime"], "driver.options.runtime")
-    _non_empty_string(driver_options["system_prompt"], "driver.options.system_prompt")
+    toolset = driver_options.get("toolset")
+    if toolset is None:
+        _non_empty_string(driver_options["system_prompt"], "driver.options.system_prompt")
     max_vla_actions, tool_timeout = _agent_limits(driver_options)
 
     runtime = config.runtimes[runtime_name]
@@ -617,7 +681,12 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         runtime_name, runtime_spec, capabilities.runtime_tool_ids, environment_backed=True
     )
     prompt_layers = None
-    effective_system_prompt = driver_options["system_prompt"]
+    if toolset is not None:
+        from alphaapollo.domains.robotics.tools.default_toolset import SYSTEM_PROMPT
+
+        effective_system_prompt = SYSTEM_PROMPT
+    else:
+        effective_system_prompt = driver_options["system_prompt"]
     if "prompt_layers" in driver_options:
         from alphaapollo.domains.robotics.prompt_layers import (
             check_skill_grant,
@@ -654,6 +723,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         act_motion_policies=act_motion_policies,
         region_identification=region_identification,
         task_requirements=task_requirements,
+        toolset=toolset,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -1254,6 +1324,10 @@ def _agent_method_identity(
     if spec.public_time_budget:
         method_identity["public_time_budget"] = True
     method_identity.update(_grounded_grasp_identity(spec.capabilities.tool_ids))
+    if spec.toolset is not None:
+        from alphaapollo.domains.robotics.tools.default_toolset import toolset_identity
+
+        method_identity["toolset"] = toolset_identity()
     if spec.task_requirements:
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()
@@ -1380,6 +1454,7 @@ def _build_robotics_workflow_method(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
         task_requirements=single_agent.task_requirements if single_agent else None,
+        toolset=single_agent.toolset if single_agent else None,
         action_feedback=single_agent.action_feedback if single_agent else False,
         act_motion_policies=single_agent.act_motion_policies if single_agent else False,
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,

@@ -140,9 +140,13 @@ class RoboticsToolExecutor:
                 "build_robotics_tool_executors"
             )
         materialized = dict(executors)
+        from alphaapollo.domains.robotics.tools.default_toolset import (
+            EXECUTABLE_TOOL_IDS as TOOLSET_TOOL_IDS,
+        )
+
         expected = {
             spec.tool_id for spec in (*ROBOTICS_EXECUTABLE_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
-        }
+        } | set(TOOLSET_TOOL_IDS)
         unexpected = sorted(set(materialized) - expected)
         if unexpected:
             raise ValueError(f"robotics executors contain unknown tool ids: {unexpected}")

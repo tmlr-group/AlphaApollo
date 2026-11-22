@@ -168,6 +168,7 @@ class AgentEpisodeSession:
         prompt_layers=None,
         identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
         task_requirements: Mapping[str, Sequence[str]] | None = None,
+        toolset: str | None = None,
     ) -> None:
         # Declared per-task requirement lines (by native task name), appended to the
         # system prompt as their own section. An opt-in observation condition: the
@@ -177,7 +178,18 @@ class AgentEpisodeSession:
             for name, lines in (task_requirements or {}).items()
         }
         self._identify_regions = identify_regions
-        self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        # An opt-in toolset brings its own tools, descriptions and system prompt.
+        self._toolset = toolset
+        if toolset is not None:
+            from alphaapollo.domains.robotics.tools import default_toolset
+
+            if toolset != default_toolset.TOOLSET_ID:
+                raise ValueError(f"unknown robotics toolset {toolset!r}")
+            self._tool_ids = default_toolset.validate_tool_ids(tool_ids)
+            system_prompt = default_toolset.SYSTEM_PROMPT
+            public_time_budget = True
+        else:
+            self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         # Opt-in per-episode workspace (image, python, timeout_s, archive_dir, memory_aids).
         self._workspace = dict(workspace) if workspace is not None else None
         self._prompt_layers = None
@@ -240,7 +252,7 @@ class AgentEpisodeSession:
         self._public_time_budget = public_time_budget
         self._arm_names = arm_names
         self._image_frame = image_frame
-        if ("locate" in self._tool_ids) != (locate_policy is not None):
+        if toolset is None and ("locate" in self._tool_ids) != (locate_policy is not None):
             raise ValueError("locate requires an explicit grant and operator policy together")
         if locate_policy is not None and not isinstance(locate_policy, LocatePolicy):
             raise TypeError("locate_policy must be LocatePolicy")
@@ -337,12 +349,23 @@ class AgentEpisodeSession:
         else:
             self.settle_episode_memory(episode_id=result.spec.episode_id, accepted=accepted)
 
+    def tool_spec_by_id(self, tool_id: str) -> Any:
+        if self._toolset is not None:
+            from alphaapollo.domains.robotics.tools.default_toolset import SPECS_BY_ID
+
+            return SPECS_BY_ID[tool_id]
+        return None
+
     def tool_specs(self) -> tuple[Any, ...]:
         """Return run-scoped templates; each episode may narrow its schemas."""
 
         return self._tool_specs
 
     def _resolve_tool_specs(self) -> tuple[Any, ...]:
+        if self._toolset is not None:
+            from alphaapollo.domains.robotics.tools.default_toolset import SPECS_BY_ID
+
+            return tuple(SPECS_BY_ID[tool_id] for tool_id in self._tool_ids)
         if self._vla_review:
             from alphaapollo.domains.robotics.tools.review import (
                 reviewed_control_specs,
@@ -497,10 +520,15 @@ class AgentEpisode:
         if task.benchmark == "robodojo":
             from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
 
-            return planner_instruction(
+            text = planner_instruction(
                 task.backend_metadata.get("native_task"),
                 self.interaction.observation.backend_metadata.get("detailed_instruction"),
             )
+            if self._session._toolset is not None:
+                from alphaapollo.domains.robotics.tools.default_toolset import task_message
+
+                return task_message(text)
+            return text
         return task.instruction
 
     def prepare(self) -> None:
@@ -673,35 +701,50 @@ class AgentEpisode:
             overrides.update(control_arm=reviewed, vla_act=reviewed)
             if "control_body" in self._session._tool_ids:
                 overrides["control_body"] = reviewed
-        executors = build_robotics_tool_executors(
-            episode=episode,
-            tool_ids=tuple(t for t in self._session._tool_ids if t != "read_robotics_skill"),
-            vla_provider=provider,
-            perception_provider=(
-                None
-                if self._session._perception_provider is None
-                else _DetachedPerceptionProvider(self._session._perception_provider)
-            ),
-            perception_capabilities=self._session._perception_capabilities,
-            perception_provider_identity=self._session._perception_provider_identity,
-            vla_default_max_actions=self._session._max_vla_actions,
-            vla_max_actions_limit=self._session._max_vla_actions,
-            vla_action_receipts=self._session._vla_action_receipts,
-            vla_min_actions=self._session._min_vla_actions,
-            vla_deadline_monotonic=(
-                interaction.deadline_monotonic if self._session._idle_fallback else None
-            ),
-            vla_stall_policy=self._session._vla_stall_policy,
-            overrides=overrides,
-            locate_policy=self._session._locate_policy,
-            episode_deadline_monotonic=interaction.deadline_monotonic,
-            act_motion_policies=self._session._act_motion_policies,
-            act_episode_deadline_monotonic=interaction.deadline_monotonic,
+        toolset = None
+        if self._session._toolset is not None:
+            from alphaapollo.domains.robotics.tools.default_toolset import DefaultToolset
+
+            toolset = DefaultToolset(episode)
+            toolset_executors = {
+                tool_id: toolset for tool_id in self._session._tool_ids if tool_id != "finish"
+            }
+        executors = (
+            toolset_executors
+            if toolset is not None
+            else build_robotics_tool_executors(
+                episode=episode,
+                tool_ids=tuple(t for t in self._session._tool_ids if t != "read_robotics_skill"),
+                vla_provider=provider,
+                perception_provider=(
+                    None
+                    if self._session._perception_provider is None
+                    else _DetachedPerceptionProvider(self._session._perception_provider)
+                ),
+                perception_capabilities=self._session._perception_capabilities,
+                perception_provider_identity=self._session._perception_provider_identity,
+                vla_default_max_actions=self._session._max_vla_actions,
+                vla_max_actions_limit=self._session._max_vla_actions,
+                vla_action_receipts=self._session._vla_action_receipts,
+                vla_min_actions=self._session._min_vla_actions,
+                vla_deadline_monotonic=(
+                    interaction.deadline_monotonic if self._session._idle_fallback else None
+                ),
+                vla_stall_policy=self._session._vla_stall_policy,
+                overrides=overrides,
+                locate_policy=self._session._locate_policy,
+                episode_deadline_monotonic=interaction.deadline_monotonic,
+                act_motion_policies=self._session._act_motion_policies,
+                act_episode_deadline_monotonic=interaction.deadline_monotonic,
+            )
         )
 
         bridge = ExecutorToolBridge(
             RoboticsToolExecutor(
-                executors, enforce_action_capabilities=interaction.supports_action_capabilities
+                executors,
+                enforce_action_capabilities=(
+                    interaction.supports_action_capabilities and toolset is None
+                ),
             ),
             allowed_tool_ids=tuple(executors),
         )
@@ -750,6 +793,14 @@ class AgentEpisode:
             episode_execution_id=interaction.episode_execution_id,
             **self._episode_workspace(),
             act_motion_policies=self._session._act_motion_policies,
+            **(
+                {
+                    "toolset": toolset,
+                    "toolset_finish_spec": self._session.tool_spec_by_id("finish"),
+                }
+                if toolset is not None
+                else {}
+            ),
             **(
                 {
                     "prompt_layers": self._session._prompt_layers,

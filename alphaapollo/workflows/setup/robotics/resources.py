@@ -562,7 +562,12 @@ def _bind_managed_robodojo_resources(
     worker, policy_options = services
     store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
     shared = {"server_id": robodojo_worker.server_id} if robodojo_worker else {}
-    policy = RoboDojoPolicy(options=policy_options, load_artifact=store.get, **shared)
+    if policy_options is None:
+        from alphaapollo.domains.robotics.policy.serving.robodojo import NoRoboDojoPolicy
+
+        policy = NoRoboDojoPolicy()
+    else:
+        policy = RoboDojoPolicy(options=policy_options, load_artifact=store.get, **shared)
     owned.append(policy)
     backend = ManagedRoboDojoBackend(
         worker={**worker, "port": robodojo_worker.port} if robodojo_worker else worker,
@@ -575,18 +580,24 @@ def _bind_managed_robodojo_resources(
     owned.append(backend)
 
     def backend_factory():
-        if policy_options.get("shared") and robodojo_worker is None:
+        if policy_options and policy_options.get("shared") and robodojo_worker is None:
             raise RuntimeError("Parallel RoboDojo backend requires a scheduler worker assignment")
         return backend
 
-    fatal_adapter = RunScopedVLAAdapter(policy, close_policy=policy.close_transport)
+    fatal_adapter = (
+        None
+        if policy_options is None
+        else RunScopedVLAAdapter(policy, close_policy=policy.close_transport)
+    )
     adapter_identity_dict = {
         "type": "robodojo_native",
         "action_layout": ACTION_LAYOUT.to_dict(),
         "openpi_source_revision": OPENPI_REVISION,
     }
     lifecycle = "task_worker_episode_policy"
-    if policy_options.get("lifecycle") == "external":
+    if policy_options is None:
+        lifecycle = "task_worker_no_policy"
+    elif policy_options.get("lifecycle") == "external":
         lifecycle = "task_worker_shared_policy"
     elif policy_options.get("shared"):
         lifecycle = (
@@ -598,7 +609,7 @@ def _bind_managed_robodojo_resources(
         lifecycle = "task_worker_task_policy"
     deployment_identity = {
         "type": lifecycle,
-        "checkpoint_sha256": policy_options["checkpoint_sha256"],
+        "checkpoint_sha256": policy_options["checkpoint_sha256"] if policy_options else None,
         "checkpoint_identity_verified": False,
         "policy_rng_seed": 0,
         "configuration_sha256": hashlib.sha256(
@@ -767,7 +778,7 @@ def _compose_resources(
     assert config.evaluation_profile is not None
     owned: list[object] = []
     try:
-        if config.deployment is None:
+        if config.deployment is None and spec.robodojo_services is None:
             binding = _bind_provider_resources(
                 config, backend_resource=backend_resource, owned=owned
             )
