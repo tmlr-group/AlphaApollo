@@ -759,6 +759,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             )
         if not configured_default:
             if runtime_options["agent"] not in {
+                "agy",
                 "claude_code",
                 "codex",
                 "codex_app_server",
@@ -766,7 +767,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
                 "served",
             }:
                 raise ConfigError(
-                    "external robotics requires agent 'claude_code', 'codex', "
+                    "external robotics requires agent 'agy', 'claude_code', 'codex', "
                     "'codex_app_server', 'pi' or 'served'"
                 )
             if config.execution.scope != "diagnostic":
@@ -1222,7 +1223,7 @@ def _agent_method_identity(
                 observation_history="episode_files_v1",
             )
             sampling_identity["reasoning"] = session["reasoning_effort"]
-        if runtime_options["agent"] == "claude_code":
+        if runtime_options["agent"] in ("claude_code", "agy"):
             sampling_identity["reasoning"] = session.get("effort") or "provider_default"
     else:
         generation_backend = spec.runtime_spec.backend

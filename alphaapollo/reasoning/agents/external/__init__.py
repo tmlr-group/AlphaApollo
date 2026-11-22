@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from alphaapollo.reasoning.agents.external.agents import (
+    AgySession,
     ClaudeCodeSession,
     CodexAppServerSession,
     CodexSession,
@@ -35,6 +36,7 @@ from alphaapollo.reasoning.agents.external.bridge import (
 from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentSession
 
 __all__ = [
+    "AgySession",
     "ClaudeCodeSession",
     "CodexSession",
     "CodexAppServerSession",
@@ -50,6 +52,7 @@ __all__ = [
 ]
 
 _AGENTS: dict[str, type[Any]] = {
+    "agy": AgySession,
     "claude_code": ClaudeCodeSession,
     "codex": CodexSession,
     "codex_app_server": CodexAppServerSession,
