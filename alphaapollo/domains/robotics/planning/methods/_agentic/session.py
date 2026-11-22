@@ -187,12 +187,20 @@ class AgentEpisodeSession:
 
             if toolset not in default_toolset.TOOLSET_IDS:
                 raise ValueError(f"unknown robotics toolset {toolset!r}")
-            if (toolset == default_toolset.TOOLSET_SINGLE_VIEW_ID) != (locate_service is not None):
+            if (toolset in default_toolset.SINGLE_VIEW_TOOLSET_IDS) != (locate_service is not None):
                 raise ValueError(
                     "locate_service is required by, and only allowed with, single view"
                 )
             self._tool_ids = default_toolset.validate_tool_ids(tool_ids, toolset)
-            system_prompt = default_toolset.SYSTEM_PROMPT_BY_TOOLSET[toolset]
+            if toolset in default_toolset.V1_TOOLSET_IDS:
+                # A v1 prompt depends on the grant (general tools, skills), which the
+                # caller knows; it must still be one the toolset builds.
+                if not default_toolset.is_system_prompt(toolset, system_prompt):
+                    raise ValueError(
+                        f"toolset {toolset!r} needs a prompt from default_toolset.system_prompt"
+                    )
+            else:
+                system_prompt = default_toolset.SYSTEM_PROMPT_BY_TOOLSET[toolset]
             public_time_budget = True
         else:
             self._tool_ids = validate_evaluation_tool_ids(tool_ids)
@@ -711,13 +719,18 @@ class AgentEpisode:
         toolset = None
         if self._session._toolset is not None:
             from alphaapollo.domains.robotics.tools.default_toolset import (
+                TOOLSET_ID,
+                TOOLSET_V1_ID,
+                V1_TOOLSET_IDS,
                 DefaultToolset,
                 SingleViewClient,
             )
 
             service = self._session._locate_service
             toolset = DefaultToolset(
-                episode, single_view=SingleViewClient(service) if service else None
+                episode,
+                single_view=SingleViewClient(service) if service else None,
+                provider=TOOLSET_V1_ID if self._session._toolset in V1_TOOLSET_IDS else TOOLSET_ID,
             )
             toolset_executors = {
                 tool_id: toolset for tool_id in self._session._tool_ids if tool_id != "finish"

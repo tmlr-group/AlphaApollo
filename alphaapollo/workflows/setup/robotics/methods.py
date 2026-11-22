@@ -121,6 +121,8 @@ class _AgentMethodSpec:
     region_identification: Mapping[str, Any] | None = None
     task_requirements: Mapping[str, tuple[str, ...]] | None = None
     toolset: str | None = None
+    # (name, one-line description) of the skills a v1 toolset lists in its prompt.
+    toolset_skills: tuple[tuple[str, str], ...] | None = None
     locate_service: str | None = None
 
     @property
@@ -300,12 +302,12 @@ def _resolve_toolset_capabilities(
             f"driver.options.toolset must be one of {list(default_toolset.TOOLSET_IDS)}, "
             f"got {options['toolset']!r}"
         )
-    single_view = options["toolset"] == default_toolset.TOOLSET_SINGLE_VIEW_ID
+    single_view = options["toolset"] in default_toolset.SINGLE_VIEW_TOOLSET_IDS
     service = options.get("locate_service")
     if single_view != (service is not None):
         raise ConfigError(
             "driver.options.locate_service is required by, and only allowed with, "
-            f"toolset {default_toolset.TOOLSET_SINGLE_VIEW_ID!r}"
+            f"the toolsets {list(default_toolset.SINGLE_VIEW_TOOLSET_IDS)}"
         )
     if service is not None and (
         not isinstance(service, str) or not service.startswith(("http://", "https://"))
@@ -334,12 +336,32 @@ def _resolve_toolset_capabilities(
             "remove cross-episode memory"
         )
     # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.
-    workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
+    v1 = options["toolset"] in default_toolset.V1_TOOLSET_IDS
+    if v1:
+        # v1 owns its general tools: Pi's read, bash, edit and write, all or none.
+        try:
+            workspace_tools = default_toolset.validate_general_tool_ids(
+                tools, options["toolset"], available=WORKSPACE_TOOL_IDS
+            )
+        except ValueError as exc:
+            raise ConfigError(f"{where} is invalid: {exc}") from exc
+    else:
+        workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
     if bool(workspace_tools) != (options.get("workspace") is not None):
         raise ConfigError(
             "the toolset grants workspace file tools only together with driver.options.workspace "
             f"(tools {list(workspace_tools)})"
         )
+    if v1 and workspace_tools:
+        # The v1 prompt tells the model to run programs that import the robot module.
+        workspace = options["workspace"]
+        for name in ("shell", "robot_cli"):
+            entry = workspace.get(name) if isinstance(workspace, Mapping) else None
+            if not isinstance(entry, Mapping) or entry.get("enabled") is not True:
+                raise ConfigError(
+                    f"toolset {options['toolset']!r} with general tools requires "
+                    f"driver.options.workspace.{name}.enabled"
+                )
     try:
         granted = default_toolset.validate_tool_ids(
             [t for t in tools if t not in workspace_tools], options["toolset"]
@@ -448,6 +470,25 @@ def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | Non
     if workspace is None or workspace.get("file_tools") != "pi":
         return None
     return PiFileTools(workspace["node"], workspace["pi_package"])
+
+
+def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...] | None:
+    """The (name, one-line description) of each skill a validated workspace mounts.
+
+    The toolset lists them in its system prompt. Which skills exist is decided by the
+    skills package, not here.
+    """
+
+    if workspace is None or not workspace.get("skills"):
+        return None
+    try:
+        from alphaapollo.domains.robotics.skills import discover_skills
+    except ImportError as exc:
+        raise ConfigError(
+            "driver.options.workspace.skills is enabled, but this build has no "
+            "alphaapollo.domains.robotics.skills.discover_skills to list them"
+        ) from exc
+    return tuple((str(name), str(description)) for name, description in discover_skills())
 
 
 def _grounded_grasp_identity(tool_ids: Sequence[str]) -> dict[str, Any]:
@@ -707,10 +748,20 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         runtime_name, runtime_spec, capabilities.runtime_tool_ids, environment_backed=True
     )
     prompt_layers = None
+    toolset_skills = None
     if toolset is not None:
-        from alphaapollo.domains.robotics.tools.default_toolset import SYSTEM_PROMPT_BY_TOOLSET
+        from alphaapollo.domains.robotics.tools import default_toolset
 
-        effective_system_prompt = SYSTEM_PROMPT_BY_TOOLSET[toolset]
+        toolset_skills = _toolset_skills(workspace)
+        try:
+            # v0 prompts are fixed; a v1 prompt follows the grant (general tools, skills).
+            effective_system_prompt = default_toolset.system_prompt(
+                toolset,
+                general_tools=bool(capabilities.workspace_tool_ids),
+                skills=toolset_skills,
+            )
+        except ValueError as exc:
+            raise ConfigError(f"driver.options.toolset: {exc}") from exc
     else:
         effective_system_prompt = driver_options["system_prompt"]
     if "prompt_layers" in driver_options:
@@ -750,6 +801,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         region_identification=region_identification,
         task_requirements=task_requirements,
         toolset=toolset,
+        toolset_skills=toolset_skills,
         locate_service=driver_options.get("locate_service"),
     )
     if runtime.type == "external":
@@ -1354,7 +1406,11 @@ def _agent_method_identity(
     if spec.toolset is not None:
         from alphaapollo.domains.robotics.tools.default_toolset import toolset_identity
 
-        method_identity["toolset"] = toolset_identity(spec.toolset)
+        method_identity["toolset"] = toolset_identity(
+            spec.toolset,
+            general_tools=bool(spec.capabilities.workspace_tool_ids),
+            skills=spec.toolset_skills,
+        )
     if spec.task_requirements:
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()

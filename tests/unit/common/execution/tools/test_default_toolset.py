@@ -904,7 +904,7 @@ def test_pick_and_place_recovers_when_the_object_slips_during_the_lift(tmp_path)
 
 
 def test_variant_identities_differ_and_none_of_them_moved():
-    identities = {toolset: dt.toolset_identity(toolset)["sha256"] for toolset in dt.TOOLSET_IDS}
+    identities = {toolset: dt.toolset_identity(toolset)["sha256"] for toolset in dt.V0_TOOLSET_IDS}
     # Results were measured with exactly these texts: a new hash is a new method.
     assert identities == {
         dt.TOOLSET_ID: "624dbb12b614ff90495aa6f4e228f43e9b1f2fe70b9bcaa5c8d451b6feeecdcd",
@@ -1172,3 +1172,351 @@ def test_environment_says_episode_ended_when_the_step_limit_cuts_a_wait_short(tm
     finally:
         env.close()
         episode.close()
+
+
+# ---------------------------------------------------------------------------
+# robodojo_default_v1: grants, descriptions, system prompt, identity
+# ---------------------------------------------------------------------------
+
+SKILLS = (("pick_and_place", "Pick one object and place it at a measured point."),)
+
+
+def _sha256(text):
+    import hashlib
+
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_v0_texts_and_identities_are_pinned_whatever_v1_adds():
+    """v0 and v0.1 results stay comparable: their texts and identities are byte-identical."""
+
+    assert dt.TOOLSET_IDS == (*dt.V0_TOOLSET_IDS, *dt.V1_TOOLSET_IDS)
+    assert dt.V0_TOOLSET_IDS == (
+        "robodojo_default_v0",
+        "robodojo_default_v0_single_view",
+        "robodojo_default_v0_pick_place",
+    )
+    prompt = "ba6a3fd03cf8fc02e56a0454af48a803592024a38eec2856cc3793ebc3561179"
+    assert {t: _sha256(dt.SYSTEM_PROMPT_BY_TOOLSET[t]) for t in dt.V0_TOOLSET_IDS} == {
+        dt.TOOLSET_ID: prompt,
+        dt.TOOLSET_SINGLE_VIEW_ID: prompt,
+        dt.TOOLSET_PICK_PLACE_ID: (
+            "6164345d248ae7f8ba99048e4394591056546acc7ef3835b4e327b0e30f610c8"
+        ),
+    }
+    assert set(dt.SYSTEM_PROMPT_BY_TOOLSET) == set(dt.V0_TOOLSET_IDS)
+    base = {
+        "toolset": dt.TOOLSET_ID,
+        "version": "v0",
+        "sha256": "624dbb12b614ff90495aa6f4e228f43e9b1f2fe70b9bcaa5c8d451b6feeecdcd",
+    }
+    # The grant never enters a v0 identity: v0 with the workspace file tools is v0.
+    for general_tools in (True, False):
+        assert dt.toolset_identity(dt.TOOLSET_ID, general_tools=general_tools) == base
+        for toolset in dt.V0_TOOLSET_IDS:
+            assert (
+                dt.system_prompt(toolset, general_tools=general_tools)
+                == (dt.SYSTEM_PROMPT_BY_TOOLSET[toolset])
+            )
+            assert dt.is_system_prompt(toolset, dt.SYSTEM_PROMPT_BY_TOOLSET[toolset])
+    with pytest.raises(ValueError, match="has no skills"):
+        dt.toolset_identity(dt.TOOLSET_ID, skills=SKILLS)
+    assert not dt.is_system_prompt(dt.TOOLSET_ID, dt.build_system_prompt())
+
+
+def test_v1_keeps_the_seven_tools_and_their_schemas():
+    for toolset in dt.V1_TOOLSET_IDS:
+        specs = dt.SPECS_BY_TOOLSET[toolset]
+        assert dt.TOOL_IDS_BY_TOOLSET[toolset] == dt.TOOL_IDS == tuple(specs)
+        v0 = dt.SPECS_BY_TOOLSET[toolset.replace("_v1", "_v0")]
+        for tool_id in dt.TOOL_IDS:
+            assert specs[tool_id].parameters == v0[tool_id].parameters, tool_id
+            assert specs[tool_id].adaptations == v0[tool_id].adaptations
+            assert specs[tool_id].description != v0[tool_id].description
+    single = dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_SINGLE_VIEW_ID]
+    assert single["locate"].parameters["properties"]["points"]["minItems"] == 1
+    assert {k: v for k, v in single.items() if k != "locate"} == {
+        k: v for k, v in dt.V1_SPECS_BY_ID.items() if k != "locate"
+    }
+    assert dt.GENERAL_TOOL_IDS == ("read", "bash", "edit", "write")
+
+
+def test_v1_descriptions_state_one_tool_contract_generated_from_constants():
+    specs = dt.V1_SPECS_BY_ID
+    single = dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_SINGLE_VIEW_ID]["locate"]
+    for spec in (*specs.values(), single):
+        text = spec.description
+        assert "{" not in text.replace('{"', "").replace("{'", ""), spec.tool_id
+        # No cross-tool procedure: the v0 "When to use" paragraphs are gone.
+        assert "When to use" not in text, spec.tool_id
+        assert "Call: " in text or "One camera: " in text
+    move = specs["move"].description
+    assert f"1 to {dt.MOVE_MAX_STEPS} control steps" in move
+    assert f"steps of up to {dt.PROFILES['approach']['step_m']:g} m" in move
+    assert f"to {dt.GRIPPER_MAX_OPENING_M:g} (open)" in specs["observe"].description
+    assert f"1 to {dt.WAIT_MAX_STEPS} control steps" in specs["wait"].description
+    assert f"at most {dt.LOCATE_MAX_REPROJECTION_PX:g} px" in specs["locate"].description
+    # What a stop reason means stays with move; what to do next is the prompt's.
+    assert '"stalled": the arm stopped making progress' in move
+    assert '"unreachable": no joint solution' in move
+    for procedure in ("Move back to clear space", "Try the other arm", "return home"):
+        assert procedure not in move
+    assert "locate the object again" not in specs["grasp"].description
+    assert "home_pose" not in specs["finish"].description
+    assert "Add your own offset" not in specs["locate"].description
+    total = sum(len(spec.description) for spec in specs.values())
+    assert total < sum(len(spec.description) for spec in dt.SPECS_BY_ID.values())
+
+
+def test_v1_prompt_and_descriptions_split_the_text_and_repeat_four_rules():
+    prompt = dt.build_system_prompt()
+    descriptions = "\n".join(spec.description for spec in dt.V1_SPECS_BY_ID.values())
+    # Only in the description of the tool that owns it.
+    for owned in ("Rz(yaw) Ry(pitch) Rx(roll)", "reprojection_error_px", 'profile "approach"'):
+        assert owned in descriptions and owned not in prompt
+    assert "the move tool defines\n  the angle convention" in prompt
+    # Only in the prompt: robot and scene facts, and procedure across tools.
+    for owned in ("The left arm base is at x = -0.30", "## Pick, carry, place", "## Finish"):
+        assert owned in prompt and owned not in descriptions
+    assert "Call finish only after every requirement is confirmed" in prompt
+    # The deliberate duplicates.
+    repeated = {
+        "a call that ran is not a physical effect": (
+            "A tool call or a program that ran is not a physical effect",
+            "It does not mean that it touches or\nholds anything",
+        ),
+        "reaching is not contact, contact is not a secure grasp": (
+            "Reaching a pose is not contact. Contact is not a secure grasp",
+            "contact = true does not prove a secure grasp",
+        ),
+        "no coordinates by eye": (
+            "Do not estimate metric coordinates from an image by eye",
+            "Never estimate coordinates from an image by eye",
+        ),
+        "fingers down": (
+            "pitch = 1.5708 points the fingers straight down",
+            "pitch = 1.5708 points the fingers straight down",
+        ),
+    }
+    for rule, (in_prompt, in_description) in repeated.items():
+        assert in_prompt in prompt, rule
+        assert in_description in descriptions, rule
+
+
+def test_v1_prompt_variants_follow_the_grant():
+    full = dt.build_system_prompt()
+    assert full == dt.build_system_prompt(None) == dt.build_system_prompt([])
+    assert full == dt.build_system_prompt(general_tools=True)
+    assert "{" not in full and "x = -0.30" in full and "x = +0.30" in full
+    assert f"opens to {dt.GRIPPER_MAX_OPENING_M:g} m" in full
+    headings = [line for line in full.splitlines() if line.startswith("## ")]
+    assert headings == [
+        "## Robot and scene",
+        "## Work from evidence",
+        "## Locate",
+        "## Workspace and programs",
+        "## Pick, carry, place",
+        "## Recover",
+        "## Finish",
+    ]
+    for tool_id in dt.GENERAL_TOOL_IDS:
+        assert f"Use {tool_id} " in full
+    assert "from robot import observe, locate, move, grasp, release, wait" in full
+    assert "Keep a short record in notes/ as you go" in full
+    assert "Images from earlier turns stay in your context" in full
+    assert "0.765" not in full and "table height" not in full.lower()
+
+    with_skills = dt.build_system_prompt(SKILLS)
+    assert [line for line in with_skills.splitlines() if line.startswith("## ")] == [
+        *headings[:4],
+        "## Skills",
+        *headings[4:],
+    ]
+    section = with_skills.split("## Skills\n")[1].split("\n\n")[0]
+    assert section.splitlines() == [
+        "Skills are task-independent procedures with scripts that you can run or adapt.",
+        "Read a skill's SKILL.md before you use it for the first time.",
+        "- pick_and_place (skills/pick_and_place/SKILL.md): "
+        "Pick one object and place it at a measured point.",
+    ]
+    # The section is the only difference, and it disappears as a whole.
+    assert with_skills.replace("## Skills\n" + section + "\n\n", "") == full
+    two = dt.build_system_prompt([*SKILLS, ("push", "Push an object along the table.")])
+    assert two.count("/SKILL.md): ") == 2
+    assert two.index("- pick_and_place") < two.index("- push")
+
+    robot_only = dt.build_system_prompt(general_tools=False)
+    assert [line for line in robot_only.splitlines() if line.startswith("## ")] == [
+        *headings[:3],
+        *headings[4:],
+    ]
+    for absent in ("program", "workspace", "notes/", "scripts/", "bash", "robot import", "Skill"):
+        assert absent not in robot_only, absent
+    assert "Act only\nthrough the tools." in robot_only
+    assert "Keep a short record as you go" in robot_only
+    # Everything from the pick procedure on is shared.
+    tail = full[full.index("## Pick, carry, place") :]
+    assert robot_only.endswith(tail) and with_skills.endswith(tail)
+    with pytest.raises(ValueError, match="general tools"):
+        dt.build_system_prompt(SKILLS, general_tools=False)
+    with pytest.raises(TypeError):
+        dt.build_system_prompt(general_tools=1)
+
+
+@pytest.mark.parametrize(
+    "skills",
+    (
+        [("pick and place", "x")],
+        [("../x", "x")],
+        [("", "x")],
+        [("a", "")],
+        [("a", "two\nlines")],
+        [("a", " padded ")],
+        [("a", "x"), ("a", "y")],
+        [("a", "x", "y")],
+        ["ab"],
+    ),
+)
+def test_v1_prompt_refuses_malformed_skills(skills):
+    with pytest.raises(ValueError):
+        dt.build_system_prompt(skills)
+
+
+def test_v1_text_is_the_same_for_every_task():
+    import inspect
+
+    from alphaapollo.domains.robotics.robodojo_requirements import DETAIL_DESCRIPTION_SHA256
+
+    # The prompt is a function of the grant only: nothing about a task can reach it.
+    assert list(inspect.signature(dt.build_system_prompt).parameters) == ["skills", "general_tools"]
+    assert list(inspect.signature(dt.system_prompt).parameters) == [
+        "toolset",
+        "general_tools",
+        "skills",
+    ]
+    prompts = {
+        dt.system_prompt(toolset, general_tools=general_tools)
+        for toolset in dt.V1_TOOLSET_IDS
+        for general_tools in (True, False)
+    }
+    assert prompts == {dt.build_system_prompt(), dt.build_system_prompt(general_tools=False)}
+    texts = [
+        *prompts,
+        dt.build_system_prompt(SKILLS),
+        *(
+            spec.description
+            for toolset in dt.V1_TOOLSET_IDS
+            for spec in dt.SPECS_BY_TOOLSET[toolset].values()
+        ),
+    ]
+    assert len(DETAIL_DESCRIPTION_SHA256) >= 40
+    for text in texts:
+        lowered = text.lower()
+        for task_name in DETAIL_DESCRIPTION_SHA256:
+            assert task_name.lower() not in lowered
+            words = re.escape(task_name.lower().replace("_", " "))
+            assert not re.search(rf"\b{words}\b", lowered), task_name
+    assert dt.task_message("Stack the blocks.") == "Task (official description):\nStack the blocks."
+
+
+def test_v1_identity_differs_per_variant_and_covers_the_grant():
+    identities = {
+        (toolset, general_tools, skills): dt.toolset_identity(
+            toolset, general_tools=general_tools, skills=skills
+        )
+        for toolset in dt.V1_TOOLSET_IDS
+        for general_tools, skills in ((True, None), (False, None), (True, SKILLS))
+    }
+    hashes = {key: identity["sha256"] for key, identity in identities.items()}
+    assert len(set(hashes.values())) == 6
+    v0 = {dt.toolset_identity(toolset)["sha256"] for toolset in dt.V0_TOOLSET_IDS}
+    assert not v0 & set(hashes.values())
+    # The default call is the default system: general tools granted, no skills.
+    assert dt.toolset_identity(dt.TOOLSET_V1_ID) == identities[dt.TOOLSET_V1_ID, True, None]
+    assert identities[dt.TOOLSET_V1_ID, True, None] == {
+        "toolset": "robodojo_default_v1",
+        "version": "v1",
+        "sha256": "fa09bb2629f9c59575ee6cca61948e9364be0693a1543c5e04d0a6ef79a1845e",
+        "general_tools": ["read", "bash", "edit", "write"],
+        "skills": [],
+    }
+    # A new hash is a new method: these texts are what the v1 runs measure.
+    assert hashes[dt.TOOLSET_V1_SINGLE_VIEW_ID, True, None] == (
+        "cafde487b2e612659106f756ea46b0672b90a06cd24debdea47722aec4f35559"
+    )
+    assert hashes[dt.TOOLSET_V1_ID, False, None] == (
+        "8d0751f6f69871e18844a4d27b6ce5403ca6fe2a760283bccfe5d5276621df4a"
+    )
+    assert identities[dt.TOOLSET_V1_ID, False, None]["general_tools"] == []
+    assert identities[dt.TOOLSET_V1_ID, True, SKILLS]["skills"] == ["pick_and_place"]
+    # A reworded skill description is another prompt, so another identity.
+    reworded = dt.toolset_identity(dt.TOOLSET_V1_ID, skills=[("pick_and_place", "Other.")])
+    assert reworded["sha256"] != hashes[dt.TOOLSET_V1_ID, True, SKILLS]
+    assert reworded["skills"] == ["pick_and_place"]
+
+
+def test_v1_grant_is_the_seven_tools_plus_all_or_none_of_the_general_tools():
+    v1 = dt.TOOLSET_V1_ID
+    with_shell = ("read", "ls", "grep", "find", "write", "bash", "edit")
+    robot = list(dt.TOOL_IDS)
+    assert dt.validate_tool_ids(robot, v1) == dt.TOOL_IDS
+    assert dt.validate_general_tool_ids(robot, v1, available=with_shell) == ()
+    # Robot tools only needs nothing from the workspace.
+    assert dt.validate_general_tool_ids(robot, v1, available=()) == ()
+    grant = [*robot, "write", "edit", "bash", "read"]
+    assert dt.validate_general_tool_ids(grant, v1, available=with_shell) == dt.GENERAL_TOOL_IDS
+    # Before the container shell exists the missing tools are named.
+    today = ("read", "ls", "grep", "find", "write")
+    with pytest.raises(ValueError, match=r"needs the workspace tools \['bash', 'edit'\]"):
+        dt.validate_general_tool_ids(grant, v1, available=today)
+    with pytest.raises(ValueError, match=r"all of .* or none of them; missing \['bash', 'edit'\]"):
+        dt.validate_general_tool_ids([*robot, "read", "write"], v1, available=with_shell)
+    for tool_id in dt.UNGRANTED_GENERAL_TOOL_IDS:
+        with pytest.raises(ValueError, match=rf"does not grant \['{tool_id}'\]"):
+            dt.validate_general_tool_ids([*grant, tool_id], v1, available=with_shell)
+    with pytest.raises(ValueError, match="does not own general tools"):
+        dt.validate_general_tool_ids(grant, dt.TOOLSET_ID, available=with_shell)
+    # General tools are the workspace's, never the toolset's own.
+    with pytest.raises(ValueError, match="has no tools"):
+        dt.validate_tool_ids(grant, v1)
+    without_locate = [tool_id for tool_id in robot if tool_id != "locate"]
+    assert dt.validate_tool_ids(without_locate, v1) == tuple(without_locate)
+    with pytest.raises(ValueError, match="needs the tools \\['locate'\\]"):
+        dt.validate_tool_ids(without_locate, dt.TOOLSET_V1_SINGLE_VIEW_ID)
+
+
+def test_v1_session_prompt_must_be_one_the_toolset_builds():
+    for toolset in dt.V1_TOOLSET_IDS:
+        for prompt in (
+            dt.build_system_prompt(),
+            dt.build_system_prompt(general_tools=False),
+            dt.build_system_prompt(SKILLS),
+            dt.build_system_prompt([*SKILLS, ("push", "Push an object along the table.")]),
+        ):
+            assert dt.is_system_prompt(toolset, prompt)
+        for prompt in (
+            dt.SYSTEM_PROMPT,
+            dt.build_system_prompt() + "\nPut the red block on the blue block.",
+            dt.build_system_prompt(SKILLS).replace("## Recover", "## Recover\n- Task hint."),
+            dt.build_system_prompt(general_tools=False).replace("## Finish", "## Skills\n- a: b"),
+            "",
+        ):
+            assert not dt.is_system_prompt(toolset, prompt)
+
+
+def test_actions_record_the_toolset_family_that_sent_them(rig, monkeypatch):
+    rpc, episode, tools = rig
+    assert tools.provider == dt.TOOLSET_ID
+    v1 = dt.DefaultToolset(episode, provider=dt.TOOLSET_V1_ID)
+    seen = []
+    execute = type(episode).execute
+
+    def record(self, action):
+        seen.append(action.provenance["provider"])
+        return execute(self, action)
+
+    monkeypatch.setattr(type(episode), "execute", record)
+    for toolset in (tools, v1):
+        _, receipt = call(toolset, "wait", steps=1)
+        assert receipt["executed"] is True
+    assert seen == [dt.TOOLSET_ID, dt.TOOLSET_V1_ID]

@@ -13,6 +13,12 @@ Only public observations reach the model: RGB, the official 14-dim robot state
 (and the grasp-site pose computed from it), camera calibration and the measured
 effect of actions. No result carries task success, a score or an object pose.
 Existing tools, catalogs and configurations are untouched.
+
+``robodojo_default_v1`` keeps the seven tools (names, schemas, behaviour) and changes
+what the model reads: shorter descriptions that state one tool's contract, and a
+system prompt built by ``build_system_prompt`` that also covers the general tools
+(``GENERAL_TOOL_IDS``, served by the episode workspace) and the installed skills. The
+v0 texts, and therefore the v0 identities, do not change.
 """
 
 # ruff: noqa: E501 - model-facing text keeps the reviewed design wording and breaks.
@@ -22,9 +28,10 @@ import base64
 import io
 import json
 import math
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -48,13 +55,28 @@ TOOLSET_SINGLE_VIEW_ID = "robodojo_default_v0_single_view"
 # Ablation: one pick_and_place call runs approach, descent, grasp, lift check, carry,
 # placement and release with the same motion and gripper handlers.
 TOOLSET_PICK_PLACE_ID = "robodojo_default_v0_pick_place"
-TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID, TOOLSET_PICK_PLACE_ID)
+V0_TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID, TOOLSET_PICK_PLACE_ID)
+# v1: the same seven robot tools with de-duplicated descriptions, the general tools of a
+# coding agent next to them and a system prompt that covers both. Its single-view
+# variant changes locate exactly as the v0 one does.
+TOOLSET_V1_ID = "robodojo_default_v1"
+TOOLSET_V1_SINGLE_VIEW_ID = "robodojo_default_v1_single_view"
+V1_TOOLSET_IDS = (TOOLSET_V1_ID, TOOLSET_V1_SINGLE_VIEW_ID)
+SINGLE_VIEW_TOOLSET_IDS = (TOOLSET_SINGLE_VIEW_ID, TOOLSET_V1_SINGLE_VIEW_ID)
+TOOLSET_IDS = (*V0_TOOLSET_IDS, *V1_TOOLSET_IDS)
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 PICK_PLACE_TOOL_ID = "pick_and_place"
+# General tools of v1: Pi's own four, served by the episode workspace (which owns their
+# descriptions and execution). A v1 grant carries all of them or none (robot tools only).
+GENERAL_TOOL_IDS = ("read", "bash", "edit", "write")
+# Not granted with v1: bash runs these commands in the episode container.
+UNGRANTED_GENERAL_TOOL_IDS = ("grep", "find", "ls")
 TOOL_IDS_BY_TOOLSET = {
     TOOLSET_ID: TOOL_IDS,
     TOOLSET_SINGLE_VIEW_ID: TOOL_IDS,
     TOOLSET_PICK_PLACE_ID: (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, "finish"),
+    TOOLSET_V1_ID: TOOL_IDS,
+    TOOLSET_V1_SINGLE_VIEW_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -63,8 +85,11 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_ID: (),
     TOOLSET_SINGLE_VIEW_ID: ("locate",),
     TOOLSET_PICK_PLACE_ID: (PICK_PLACE_TOOL_ID,),
+    TOOLSET_V1_ID: (),
+    TOOLSET_V1_SINGLE_VIEW_ID: ("locate",),
 }
 TOOLSET_VERSION = "v0"
+TOOLSET_V1_VERSION = "v1"
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -486,10 +511,193 @@ PICK_PLACE_SPEC = ToolSpec(
     source=_SOURCE,
 )
 
+# ---------------------------------------------------------------------------
+# v1 tool descriptions: one tool's contract each
+# ---------------------------------------------------------------------------
+# A v1 description states what the tool does, its parameters, what it returns and what
+# that result does not prove. Procedure across tools and facts about the robot and the
+# scene are in the v1 system prompt only. Four rules that models break most stay in
+# both places on purpose: a call that ran is not a physical effect (every "does not
+# prove" paragraph), reaching is not contact and contact is not a secure grasp (move,
+# grasp), no coordinates by eye (locate), and pitch = 1.5708 points the fingers down
+# (move). Schemas and behaviour are those of v0.
+
+OBSERVE_V1_DESCRIPTION = f"""Take RGB images and read the robot state at the current moment. Nothing moves and no
+control steps are used. Results of move, grasp and release already attach the head
+camera and the wrist camera of each arm that acted: call observe for a camera that
+was not in the last result.
+
+Call: {{"cameras": ["head", "left_wrist"]}}. Omit cameras to get all three
+(head, left_wrist, right_wrist).
+
+Returns one {IMAGE_WIDTH}x{IMAGE_HEIGHT} image per camera, and:
+- arms.left / arms.right:
+  - pose: [x, y, z, roll, pitch, yaw] of the grasp site, the same convention as move.
+  - opening_m: measured gap between the finger pads, from 0 (closed) to {_fmt(GRIPPER_MAX_OPENING_M)} (open).
+  - home_pose: the pose this arm had at the start of the episode.
+- steps_remaining, seconds_remaining.
+
+An image shows the scene at the moment it was taken. After any action, wrist images
+from before that action are out of date, and locate refuses their pixels."""
+
+LOCATE_V1_DESCRIPTION = f"""Measure the 3D world position of one physical point by marking it in two cameras.
+It triangulates from RGB and camera calibration. No control steps are used.
+
+Call: {{"points": [{{"camera": "head", "x": 430, "y": 290}},
+                  {{"camera": "left_wrist", "x": 185, "y": 400}}]}}
+- x is the column (0 to {IMAGE_WIDTH - 1}, left to right), y is the row (0 to {IMAGE_HEIGHT - 1}, top to bottom).
+- Both marks must be on the SAME physical point, for example the same corner of a
+  block, and not just on the same object. Pick a corner, an edge crossing or a
+  printed mark. A point on a plain surface without texture cannot be matched.
+- The two cameras must be different, and both images must be from the latest result
+  for that camera.
+
+Returns:
+- valid: true or false.
+- point: [x, y, z] in metres. Present only when valid is true.
+- reprojection_error_px: valid needs at most {_fmt(LOCATE_MAX_REPROJECTION_PX)} px in both cameras.
+- Both images with your marks drawn on them. Check that each mark sits on the
+  feature you meant.
+- When valid is false, suggestion: the pixel in the second camera that agrees with
+  your first mark and is closest to your second mark. Look at that pixel in the
+  marked image. If it lies on the same feature, call locate again with it. If it does
+  not, the first mark is on something else: choose another feature.
+- When the second camera cannot see the first mark's point at all, there is no
+  suggestion and the reason says so.
+- The same marks on the same images always give the same result; such a repeat is
+  reported with repeated and a note.
+
+The point lies on a visible surface. It is not the centre of the object and it is not
+a grasp pose. Never estimate coordinates from an image by eye."""
+
+LOCATE_V1_SINGLE_VIEW_DESCRIPTION = f"""Measure the 3D world position of one physical point. Mark it in one camera, or in
+two cameras for a triangulated measurement. No control steps are used.
+
+One camera: {{"points": [{{"camera": "head", "x": 430, "y": 290}}]}}
+- The depth along that pixel comes from a monocular depth model on the RGB image,
+  scaled so that the table top lies at its known height. Typical error is about 1 cm,
+  a few cm at object edges and on thin or tall objects.
+- Mark the middle of the object's visible top surface, not an edge.
+Two cameras: {{"points": [{{"camera": "head", "x": 430, "y": 290}},
+                         {{"camera": "left_wrist", "x": 185, "y": 400}}]}}
+- Both marks must be on the SAME physical point (a corner, an edge crossing or a
+  printed mark). Use this when the one-camera result looks wrong.
+- x is the column (0 to {IMAGE_WIDTH - 1}, left to right), y is the row (0 to {IMAGE_HEIGHT - 1}, top to bottom).
+- Images must be from the latest result for that camera.
+
+Returns:
+- valid: true or false; method: "single_view" or "two_view".
+- point: [x, y, z] in metres. Present only when valid is true.
+- Two cameras: reprojection_error_px (valid needs at most {_fmt(LOCATE_MAX_REPROJECTION_PX)} px in both) and, when
+  valid is false, suggestion: the pixel in the second camera that agrees with your
+  first mark and is closest to your second mark.
+- The marked image(s). Check that each mark sits on the feature you meant.
+
+The point lies on a visible surface. It is not the centre of the object and it is not
+a grasp pose. Never estimate coordinates from an image by eye."""
+
+MOVE_V1_DESCRIPTION = f"""Move one or both grippers to absolute target poses. The motion is a straight-line
+interpolation with no collision avoidance.
+
+Call: {{"targets": [{{"arm": "left", "pose": [-0.34, -0.10, 0.94, 0, 1.5708, 1.1]}}],
+       "profile": "approach"}}
+- pose is [x, y, z, roll, pitch, yaw] of the grasp site in the world frame: metres,
+  and fixed-axis XYZ angles in radians, R = Rz(yaw) Ry(pitch) Rx(roll). All six
+  numbers are required.
+- To move without turning, copy roll, pitch, yaw from the arm's current pose. To turn
+  in place, copy x, y, z.
+- pitch = 1.5708 points the fingers straight down. yaw then turns the gripper about
+  the vertical axis.
+- profile "approach" (default): steps of up to {_fmt(_A["step_m"])} m, arrives within {_fmt(_A["tol_m"])} m and
+  {_fmt(_A["tol_rad"])} rad. For free space.
+- profile "precision": steps of up to {_fmt(_P["step_m"])} m, arrives within {_fmt(_P["tol_m"])} m. For motion
+  close to contact or with a load.
+- Two targets in one call move both arms at the same time. An arm that is not listed
+  holds still. Grippers keep their current open or closed command.
+- max_steps: 1 to {MOVE_MAX_STEPS} control steps (default {MOVE_MAX_STEPS}).
+
+Returns for each listed arm: pose_reached, pose (measured), position_error_m,
+orientation_error_rad; and for the call: steps_used, stop_reason.
+- "reached": every listed arm arrived.
+- "max_steps": the budget ran out first. If the error got smaller, the same target
+  can be sent again.
+- "stalled": the arm stopped making progress. This does not prove contact and does
+  not say what is in the way.
+- "unreachable": no joint solution for this pose, and nothing moved.
+- "episode_ended": the episode is over.
+
+pose_reached means the gripper is at the pose. It does not mean that it touches or
+holds anything."""
+
+GRASP_V1_DESCRIPTION = f"""Close the gripper of one or both arms. The arms do not move.
+
+Call: {{"arms": ["left"]}}. Optional steps: 1 to {GRIPPER_MAX_STEPS} control steps (default {GRIPPER_DEFAULT_STEPS}).
+
+Returns for each arm:
+- opening_m: the measured gap after closing.
+- contact: true when the fingers stopped before closing fully, so something is
+  between them; false when they closed fully and nothing was grasped.
+
+contact = true does not prove a secure grasp. Only a short lift in which the object
+leaves its support together with the gripper does."""
+
+RELEASE_V1_DESCRIPTION = f"""Open the gripper of one or both arms. The arms do not move.
+
+Call: {{"arms": ["left"]}}. Optional opening_m (0 to {_fmt(GRIPPER_MAX_OPENING_M)}) opens only that far, for
+tight places; omit it to open fully. Optional steps: 1 to {GRIPPER_MAX_STEPS} (default {GRIPPER_DEFAULT_STEPS}).
+
+Returns for each arm: opening_m, the measured gap after opening.
+
+An open gripper does not prove that the object stayed where it was put."""
+
+WAIT_V1_DESCRIPTION = f"""Let time pass. The robot holds still for a number of control steps while the scene
+keeps moving. The steps count against the episode's step limit, so it is only for
+something that is still moving or settling.
+
+Call: {{"steps": 20}}. 1 to {WAIT_MAX_STEPS} control steps.
+
+Returns the head image after waiting, steps_used and stop_reason."""
+
+FINISH_V1_DESCRIPTION = """End the episode.
+
+Call: {"status": "success", "summary": "<the observations that confirm completion>"}.
+status is "success", "failure" or "stuck".
+
+The environment decides the official outcome. This call does not change it and
+returns no result."""
+
+_V1_SOURCE = "AlphaApollo RoboDojo default toolset v1"
+V1_DESCRIPTIONS = {
+    "observe": OBSERVE_V1_DESCRIPTION,
+    "locate": LOCATE_V1_DESCRIPTION,
+    "move": MOVE_V1_DESCRIPTION,
+    "grasp": GRASP_V1_DESCRIPTION,
+    "release": RELEASE_V1_DESCRIPTION,
+    "wait": WAIT_V1_DESCRIPTION,
+    "finish": FINISH_V1_DESCRIPTION,
+}
+
+
+def _v1_spec(base: ToolSpec, description: str) -> ToolSpec:
+    """The v0 tool (id, schema, adaptations) under its v1 description."""
+
+    return replace(base, description=description, source=_V1_SOURCE)
+
+
+V1_SPECS_BY_ID = {
+    tool_id: _v1_spec(SPECS_BY_ID[tool_id], description)
+    for tool_id, description in V1_DESCRIPTIONS.items()
+}
+
 SPECS_BY_TOOLSET = {
     TOOLSET_ID: SPECS_BY_ID,
     TOOLSET_SINGLE_VIEW_ID: {**SPECS_BY_ID, "locate": _single_view_locate_spec()},
     TOOLSET_PICK_PLACE_ID: {**SPECS_BY_ID, PICK_PLACE_TOOL_ID: PICK_PLACE_SPEC},
+    TOOLSET_V1_ID: V1_SPECS_BY_ID,
+    TOOLSET_V1_SINGLE_VIEW_ID: {
+        **V1_SPECS_BY_ID,
+        "locate": _v1_spec(_single_view_locate_spec(), LOCATE_V1_SINGLE_VIEW_DESCRIPTION),
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -582,6 +790,284 @@ SYSTEM_PROMPT_BY_TOOLSET = {
 }
 
 
+# ---------------------------------------------------------------------------
+# v1 system prompt (identical for every task; built from the grant, never from a config)
+# ---------------------------------------------------------------------------
+# The text is the reviewed design draft. Two sections depend on what the episode
+# grants: "Workspace and programs" exists only with the general tools, "Skills" only
+# with installed skills. Without the general tools the opening, two sentences that
+# mention programs and the record-keeping line use the wording below instead.
+
+_V1_OPENING = {
+    True: """You control one RoboDojo episode with a dual-arm ARX X5 robot at a table. You act
+through the robot tools, and you have a workspace in which you can write and run
+programs that call the same robot operations. Complete the task given by the user.
+Be concise in your responses.""",
+    False: """You control one RoboDojo episode with a dual-arm ARX X5 robot at a table. Act only
+through the tools. Complete the task given by the user. Be concise in your responses.""",
+}
+
+_V1_ROBOT_AND_SCENE = f"""## Robot and scene
+- World frame, metres: +x is the robot's right, +y is forward away from the robot,
+  +z is up.
+- Each arm is controlled at its grasp site, the midpoint between the two finger
+  pads. A pose is [x, y, z, roll, pitch, yaw] of that site; the move tool defines
+  the angle convention. The site's local +x points toward the fingertips and the
+  fingers close along its local y.
+- The initial orientation points the fingers forward. It is not a top-down grasp:
+  pitch = 1.5708 points the fingers straight down.
+- The left arm base is at x = {ARM_BASE_X_M["left"]:+.2f} and the right arm base at x = {ARM_BASE_X_M["right"]:+.2f}. Prefer
+  the arm on the same side as the target.
+- The gripper opens to {_fmt(GRIPPER_MAX_OPENING_M)} m.
+- Cameras: head is fixed and looks down at the table from the robot's side.
+  left_wrist and right_wrist move with their arms. Images are {IMAGE_WIDTH}x{IMAGE_HEIGHT}.
+- Images from earlier turns stay in your context. Each one shows the scene at the
+  moment it was taken; after any action only the newest images are current."""
+
+_V1_EVIDENCE = {
+    True: """## Work from evidence
+- A tool call or a program that ran is not a physical effect. Read stop_reason and
+  the measured numbers, and look at the newest images, before the next action that
+  depends on it.""",
+    False: """## Work from evidence
+- A tool call that ran is not a physical effect. Read stop_reason and the measured
+  numbers, and look at the newest images, before the next action that depends on it.""",
+}
+_V1_EVIDENCE_RULES = """- Reaching a pose is not contact. Contact is not a secure grasp. Confirm a grasp by
+  a short lift: the object must leave its support and follow the gripper.
+- Do not estimate metric coordinates from an image by eye. Measure with locate.
+- A measured point stays usable while the object and its support have not moved.
+  After a slip, a push or a release, measure again.
+- When the same check fails twice, question what you assumed (which object, which
+  point, which arm) before you measure the same thing again."""
+# With a workspace the record goes to notes/ (see _V1_WORKSPACE); without one it stays
+# in the replies, as in v0.
+_V1_RECORD = """- Keep a short record as you go: each object, where it must end up, whether that is
+  confirmed, and the last measured positions."""
+
+_V1_LOCATE = {
+    True: """## Locate
+- Locate the points that the next steps need, for example every object that one
+  program will handle. Do not map objects you will not touch soon.""",
+    False: """## Locate
+- Locate the points that the next steps need. Do not map objects you will not touch
+  soon.""",
+}
+_V1_LOCATE_RULES = """- A wrist camera sees only what is near its gripper. If the feature is not visible
+  or too small in a wrist image, move a free arm for a clearer view and observe
+  again."""
+
+_V1_WORKSPACE = """## Workspace and programs
+- The working directory is /workspace. You can write only under notes/ and
+  scripts/. There is no network.
+- Use read to examine files instead of cat or sed.
+- Use write only for new files or complete rewrites.
+- Use edit for targeted changes. Batch changes to one file in a single call.
+- Use bash for file operations like ls, grep and find, and to run a program:
+  python scripts/<name>.py. Files cannot be executed directly.
+- In a program, `from robot import observe, locate, move, grasp, release, wait`
+  gives functions with the same arguments and the same results as the tools of
+  the same names. Every call uses control steps and time exactly as the tool does.
+  Run `python -c "import robot; help(robot)"` once to see the interface and its
+  geometry helpers.
+- A program sees numbers, not images. When it ends you receive what it printed
+  and the newest camera images.
+- One of your turns takes far longer than one robot operation, and the episode has
+  a time limit as well as a step limit. When the next several operations are
+  already decided by what you have measured, write them as one program instead of
+  calling them one by one: the same pick and place for several objects, another
+  attempt after a failed grasp, a sequence whose branches you can state as
+  conditions on the results.
+- In a program, check the result of every operation that the next one depends on,
+  and stop and print what you found as soon as a result is not what the plan
+  assumed. Do not write the whole task as one program that never checks.
+- Call the tools directly when you must look at the images before you can decide
+  the next step.
+- Keep a short record in notes/ as you go: each object, where it must end up,
+  whether that is confirmed, and the last measured positions."""
+
+_V1_SKILLS = """## Skills
+Skills are task-independent procedures with scripts that you can run or adapt.
+Read a skill's SKILL.md before you use it for the first time."""
+
+_V1_PICK = """## Pick, carry, place
+1. Open the gripper. Move above the object, about 0.10 m higher than the grasp
+   height. Turn to the grasp orientation while still above the object, not during
+   the descent.
+2. Descend with profile "precision". Check that both fingers have room.
+3. grasp. If contact is false, release, locate again and correct the pose.
+4. Lift 0.03 to 0.05 m with profile "precision" and confirm that the object
+   follows.
+5. Carry at a height that clears everything on the table, including the other arm.
+   The whole gripper and forearm need clearance, not only the grasp site.
+6. Move above the destination, descend, release, then lift clear. Confirm that the
+   object stayed in place.
+Build the grasp pose from a located point yourself: the height to hold the object
+at, and a yaw that closes the fingers across its narrow side. Pushing, pressing and
+folding do not follow these steps. Choose the motion the task asks for."""
+
+_V1_RECOVER = """## Recover
+- After "stalled" or "unreachable", do not push to a lower target and do not repeat
+  the call. Move back to clear space, observe, and change the approach, the
+  orientation or the arm.
+- Never repeat an action that just failed without changing something."""
+
+_V1_FINISH = """## Finish
+- When the task is done and no further contact is needed, open the grippers and
+  return each arm you used to its home_pose along a clear route. Check that both
+  arms are clear of the result.
+- Call finish only after every requirement is confirmed by current observations.
+- Keep working until then, or until the steps or the time run out. Difficulty,
+  partial completion and repeated failures are not reasons to stop: change the
+  grasp, the route or the arm, or work on another object first. Do not spend steps
+  on actions that change nothing."""
+
+# Where the episode workspace mounts the read-only skills (relative to /workspace).
+SKILLS_DIRECTORY = "skills"
+_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+def normalize_skills(
+    skills: Sequence[tuple[str, str]] | None,
+) -> tuple[tuple[str, str], ...]:
+    """Validated (name, one-line description) pairs, in the order given."""
+
+    pairs = []
+    for entry in skills or ():
+        if isinstance(entry, (str, bytes)) or len(entry) != 2:
+            raise ValueError("each skill must be a (name, description) pair")
+        name, description = entry
+        if not isinstance(name, str) or not _SKILL_NAME.fullmatch(name):
+            raise ValueError(f"skill name {name!r} must be letters, digits, '_' or '-'")
+        if (
+            not isinstance(description, str)
+            or not description.strip()
+            or description != description.strip()
+            or "\n" in description
+            or "\r" in description
+        ):
+            raise ValueError(f"skill {name!r} needs a one-line description without padding")
+        pairs.append((name, description))
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError("skill names must be unique")
+    return tuple(pairs)
+
+
+def skills_text(skills: Sequence[tuple[str, str]]) -> str:
+    """One prompt line per skill: its name, where its SKILL.md is, what it is for."""
+
+    return "\n".join(
+        f"- {name} ({SKILLS_DIRECTORY}/{name}/SKILL.md): {description}"
+        for name, description in normalize_skills(skills)
+    )
+
+
+def build_system_prompt(
+    skills: Sequence[tuple[str, str]] | None = None, *, general_tools: bool = True
+) -> str:
+    """The v1 system prompt, the same for every task.
+
+    ``skills`` lists the installed skills as (name, one-line description); when it is
+    None or empty the "## Skills" section is left out. ``general_tools`` says whether
+    the episode grants ``GENERAL_TOOL_IDS``; without them the "## Workspace and
+    programs" section is left out and nothing else mentions programs or files.
+    """
+
+    if type(general_tools) is not bool:
+        raise TypeError("general_tools must be a boolean")
+    listed = skills_text(skills or ())
+    if listed and not general_tools:
+        raise ValueError("skills are read and run with the general tools; grant them too")
+    sections = [
+        _V1_OPENING[general_tools],
+        _V1_ROBOT_AND_SCENE,
+        "\n".join(
+            [_V1_EVIDENCE[general_tools], _V1_EVIDENCE_RULES]
+            + ([] if general_tools else [_V1_RECORD])
+        ),
+        f"{_V1_LOCATE[general_tools]}\n{_V1_LOCATE_RULES}",
+    ]
+    if general_tools:
+        sections.append(_V1_WORKSPACE)
+    if listed:
+        sections.append(f"{_V1_SKILLS}\n{listed}")
+    sections += [_V1_PICK, _V1_RECOVER, _V1_FINISH]
+    return "\n\n".join(sections)
+
+
+def system_prompt(
+    toolset: str,
+    *,
+    general_tools: bool = True,
+    skills: Sequence[tuple[str, str]] | None = None,
+) -> str:
+    """The system prompt of one toolset under one grant.
+
+    The v0 prompts are fixed texts: the grant does not change them and they have no
+    skills. A v1 prompt is ``build_system_prompt`` for this grant.
+    """
+
+    if toolset in V1_TOOLSET_IDS:
+        return build_system_prompt(skills, general_tools=general_tools)
+    if skills:
+        raise ValueError(f"toolset {toolset!r} has no skills; use {TOOLSET_V1_ID!r}")
+    return SYSTEM_PROMPT_BY_TOOLSET[toolset]
+
+
+_SKILLS_SECTION = re.compile(re.escape(_V1_SKILLS) + r"(?:\n- [^\n]+)+\n\n")
+
+
+def is_system_prompt(toolset: str, text: str) -> bool:
+    """Whether ``text`` is a prompt this module builds for ``toolset``.
+
+    A session takes the prompt from the caller that knows the grant, never from a
+    configuration; this check is how it refuses any other text.
+    """
+
+    if toolset not in V1_TOOLSET_IDS:
+        return text == SYSTEM_PROMPT_BY_TOOLSET[toolset]
+    if text == build_system_prompt(general_tools=False):
+        return True
+    # Any skill list is accepted: the skills are installed outside this module.
+    return _SKILLS_SECTION.sub("", text, count=1) == build_system_prompt()
+
+
+def validate_general_tool_ids(
+    tool_ids: Sequence[str], toolset: str, *, available: Sequence[str]
+) -> tuple[str, ...]:
+    """The general tools a v1 grant carries: all of ``GENERAL_TOOL_IDS`` or none.
+
+    ``tool_ids`` is the whole runtime grant and ``available`` the tools the episode
+    workspace of this build serves. The v1 prompt names every general tool, so a
+    partial grant, or one the workspace cannot serve, is refused by name.
+    """
+
+    if toolset not in V1_TOOLSET_IDS:
+        raise ValueError(f"toolset {toolset!r} does not own general tools")
+    selected = set(tool_ids)
+    ungranted = [tool_id for tool_id in UNGRANTED_GENERAL_TOOL_IDS if tool_id in selected]
+    if ungranted:
+        raise ValueError(
+            f"toolset {toolset!r} does not grant {ungranted}: bash runs these commands"
+        )
+    if not selected & set(GENERAL_TOOL_IDS):
+        return ()
+    unavailable = [tool_id for tool_id in GENERAL_TOOL_IDS if tool_id not in set(available)]
+    if unavailable:
+        raise ValueError(
+            f"toolset {toolset!r} needs the workspace tools {unavailable}, which the episode "
+            f"workspace of this build does not provide (it serves {list(available)})"
+        )
+    missing = [tool_id for tool_id in GENERAL_TOOL_IDS if tool_id not in selected]
+    if missing:
+        raise ValueError(
+            f"toolset {toolset!r} grants all of {list(GENERAL_TOOL_IDS)} or none of them; "
+            f"missing {missing}"
+        )
+    return GENERAL_TOOL_IDS
+
+
 def task_message(official_description: str) -> str:
     """The one user message: the official Detail Description, unmodified."""
 
@@ -606,19 +1092,42 @@ def validate_tool_ids(tool_ids: Sequence[str], toolset: str = TOOLSET_ID) -> tup
     return selected
 
 
-def toolset_identity(toolset: str = TOOLSET_ID) -> dict[str, Any]:
-    """Method identity: the exact descriptions, prompt and constants a run used."""
+def toolset_identity(
+    toolset: str = TOOLSET_ID,
+    *,
+    general_tools: bool = True,
+    skills: Sequence[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Method identity: the exact descriptions, prompt and constants a run used.
+
+    A v0 identity covers its fixed texts only, whatever the grant. A v1 identity also
+    covers the grant: whether the general tools are granted and which skills the
+    prompt lists (the workspace identity covers the general tools' own descriptions).
+    """
 
     import hashlib
 
     texts = {tool_id: spec.description for tool_id, spec in SPECS_BY_TOOLSET[toolset].items()}
+    prompt = system_prompt(toolset, general_tools=general_tools, skills=skills)
+    if toolset not in V1_TOOLSET_IDS:
+        blob = json.dumps({"tools": texts, "system_prompt": prompt}, sort_keys=True)
+        return {
+            "toolset": toolset,
+            "version": TOOLSET_VERSION,
+            "sha256": hashlib.sha256(blob.encode()).hexdigest(),
+        }
+    granted = list(GENERAL_TOOL_IDS) if general_tools else []
+    listed = [list(pair) for pair in normalize_skills(skills)]
     blob = json.dumps(
-        {"tools": texts, "system_prompt": SYSTEM_PROMPT_BY_TOOLSET[toolset]}, sort_keys=True
+        {"tools": texts, "system_prompt": prompt, "general_tools": granted, "skills": listed},
+        sort_keys=True,
     )
     return {
         "toolset": toolset,
-        "version": TOOLSET_VERSION,
+        "version": TOOLSET_V1_VERSION,
         "sha256": hashlib.sha256(blob.encode()).hexdigest(),
+        "general_tools": granted,
+        "skills": [name for name, _ in listed],
     }
 
 
@@ -746,9 +1255,12 @@ class DefaultToolset:
         *,
         frame: str = "environment_origin",
         single_view: Callable[..., Mapping[str, Any]] | None = None,
+        provider: str = TOOLSET_ID,
     ) -> None:
         self.episode = episode
         self.frame = frame
+        # The toolset family recorded as the provenance of every action it sends.
+        self.provider = provider
         # Single-view depth client (ablation); None keeps locate two-view only.
         self._single_view = single_view
         self._home: dict[str, list[float]] = {}
@@ -1085,7 +1597,7 @@ class DefaultToolset:
             action = RobotAction(
                 kind="eef_pose",
                 arguments={"targets": arguments},
-                provenance={"provider": TOOLSET_ID},
+                provenance={"provider": self.provider},
             )
         else:
             from alphaapollo.domains.robotics.runtime.gripper_commands import (
@@ -1103,7 +1615,7 @@ class DefaultToolset:
             action = RobotAction(
                 kind=NUMERIC_GRIPPER_EEF_KIND,
                 arguments={"targets": arguments},
-                provenance={"provider": TOOLSET_ID},
+                provenance={"provider": self.provider},
             )
         try:
             return execute_with_dispatch_guard(self.episode, action, None)
