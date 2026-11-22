@@ -93,7 +93,23 @@ def _socket_parent() -> str:
 # still print before it is stopped.
 _STOP_GRACE_S = 1.0
 # Refusals after which a program can do nothing more on the robot in this call.
-_FINAL_REFUSALS = frozenset({"episode_ended", "action_limit"})
+_FINAL_REFUSALS = frozenset({"episode_ended", "action_limit", "stopped_after_failure"})
+# Opt-in (stop_after_failure): after the first grasp without contact or move that ends
+# stalled or unreachable, a program may still open and lift clear, then it is stopped.
+_RECOVERY_TOOLS = frozenset({"release", "move"})
+_RECOVERY_ACTIONS = 2
+_FAILURE_STOP = "program stopped after a failed grasp or move; look at the images and measure again"
+
+
+def _failed_action(tool: str, result: Mapping[str, Any]) -> bool:
+    """A grasp that left an arm without contact, or a move that ended stalled or unreachable."""
+
+    if tool == "grasp":
+        arms = result.get("arms")
+        return isinstance(arms, Mapping) and any(
+            isinstance(arm, Mapping) and arm.get("contact") is False for arm in arms.values()
+        )
+    return tool == "move" and result.get("stop_reason") in ("stalled", "unreachable")
 
 
 def _terminated_guidance() -> str:
@@ -121,16 +137,22 @@ def tool_documents(specs: Iterable[Any]) -> list[dict[str, Any]]:
     return documents
 
 
-def module_identity(*, max_actions_per_call: int, bash_timeout_s: float) -> dict[str, Any]:
+def module_identity(
+    *, max_actions_per_call: int, bash_timeout_s: float, stop_after_failure: bool = False
+) -> dict[str, Any]:
     """What changes the method when programs may call the robot."""
 
-    return {
+    identity = {
         "protocol": PROTOCOL_VERSION,
         "module_sha256": hashlib.sha256(MODULE.read_bytes()).hexdigest(),
         "relay_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "max_actions_per_call": max_actions_per_call,
         "bash_timeout_s": bash_timeout_s,
     }
+    if stop_after_failure:
+        # Absent when off, so the identity of a relay without the rule keeps its keys.
+        identity["stop_after_failure"] = True
+    return identity
 
 
 def _strict_object(pairs):
@@ -172,6 +194,8 @@ class _Call:
         self.terminal: Any = None
         self.broken = False
         self.stopped = False
+        # stop_after_failure: actions still admitted after the first failure, or None.
+        self.recovery_left: int | None = None
 
 
 class RobotRelay:
@@ -182,7 +206,11 @@ class RobotRelay:
         *,
         max_actions_per_call: int = DEFAULT_MAX_ACTIONS,
         bash_timeout_s: float = DEFAULT_BASH_TIMEOUT_S,
+        stop_after_failure: bool = False,
     ) -> None:
+        if type(stop_after_failure) is not bool:
+            raise ValueError("stop_after_failure must be a boolean")
+        self._stop_after_failure = stop_after_failure
         if type(max_actions_per_call) is not int or not 1 <= max_actions_per_call <= 128:
             raise ValueError("max_actions_per_call must be within 1..128")
         if (
@@ -288,6 +316,7 @@ class RobotRelay:
                 "allowed_tool_ids": sorted(self._tools),
                 "max_actions_per_call": self._max_actions,
                 "bash_timeout_s": self._bash_timeout_s,
+                **({"stop_after_failure": True} if self._stop_after_failure else {}),
                 "calls": json.loads(json.dumps(self._rows)),
                 "refused_outside_call": self._outside_call,
                 "invalid_requests": self._invalid,
@@ -447,6 +476,10 @@ class RobotRelay:
             or environment.state is not EnvironmentState.ACTIVE
         ):
             return refuse("episode_ended", _terminated_guidance())
+        if call.recovery_left is not None and (
+            tool not in _RECOVERY_TOOLS or call.recovery_left == 0
+        ):
+            return refuse("stopped_after_failure", _FAILURE_STOP)
         # The command may now run up to the robot limit (bash_timeout_s) instead of
         # the shell's plain limit; noted before the step, which may itself be long.
         note = getattr(self._workspace, "note_robot_activity", None)
@@ -473,9 +506,14 @@ class RobotRelay:
             transition = broker.last_transition
             if reply["done"]:
                 call.terminal = transition
+            result = public_payload(reply["observation"])
+            if call.recovery_left is not None:
+                call.recovery_left -= 1
+            elif self._stop_after_failure and _failed_action(tool, result):
+                call.recovery_left = _RECOVERY_ACTIONS
             return {
                 "ok": True,
-                "result": public_payload(reply["observation"]),
+                "result": result,
                 "images": self._save_images(transition),
                 "done": bool(reply["done"]),
             }

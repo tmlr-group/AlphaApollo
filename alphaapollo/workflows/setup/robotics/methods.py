@@ -571,7 +571,7 @@ def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
     where = "driver.options.workspace.robot_cli"
     options = _closed_options(
         workspace["robot_cli"],
-        allowed={"enabled", "bash_timeout_s", "max_actions_per_call"},
+        allowed={"enabled", "bash_timeout_s", "max_actions_per_call", "stop_after_failure"},
         required={"enabled"},
         where=where,
     )
@@ -587,12 +587,19 @@ def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
     actions = options.get("max_actions_per_call", 64)
     if type(actions) is not int or not 1 <= actions <= 128:
         raise ConfigError(f"{where}.max_actions_per_call must be an integer within 1..128")
+    stop_after_failure = options.get("stop_after_failure", False)
+    if type(stop_after_failure) is not bool:
+        raise ConfigError(f"{where}.stop_after_failure must be a boolean")
     if not options["enabled"]:
         return None  # Off is the same method as leaving the option out.
     shell = workspace.get("shell")
     if not isinstance(shell, Mapping) or shell.get("enabled") is not True:
         raise ConfigError(f"{where} requires driver.options.workspace.shell.enabled")
-    return {"bash_timeout_s": timeout, "max_actions_per_call": actions}
+    resolved = {"bash_timeout_s": timeout, "max_actions_per_call": actions}
+    if stop_after_failure:
+        # Absent when off, so earlier configurations resolve (and hash) exactly as before.
+        resolved["stop_after_failure"] = True
+    return resolved
 
 
 def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | None:

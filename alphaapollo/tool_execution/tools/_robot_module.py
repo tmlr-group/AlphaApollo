@@ -34,7 +34,15 @@ _TOOLS_PATH = os.environ.get("ROBOT_TOOLS") or os.path.join(
 _MAX_REPLY_BYTES = 1 << 20
 _HEADER = __doc__
 # Refusals after which a program cannot do anything useful with the robot.
-_STOP_CODES = frozenset({"episode_ended", "action_limit", "no_active_call", "deadline_exhausted"})
+_STOP_CODES = frozenset(
+    {
+        "episode_ended",
+        "action_limit",
+        "no_active_call",
+        "deadline_exhausted",
+        "stopped_after_failure",
+    }
+)
 
 __all__ = ["RobotError", "RobotStop", "above", "call", "distance", "top_down_pose", "tools"]
 
