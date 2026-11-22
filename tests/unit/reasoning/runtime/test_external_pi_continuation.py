@@ -19,6 +19,7 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         capture = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append((self.path, capture))
+        self.server.conversation_ids.append(self.headers.get("X-Conversation-ID"))
         text = json.dumps(capture["messages"])
         if "WRITE-CANDIDATE" in text and "NEW-PUBLIC-FEEDBACK" not in text:
             delta = {
@@ -126,6 +127,13 @@ def _exercise_rounds(server, cli, root):
         assert second.provider_metadata["session_id"] == first.provider_metadata["session_id"]
         assert second.provider_metadata["pi_run_id"] != first.provider_metadata["pi_run_id"]
         assert second.provider_metadata["turn_budget"]["turns"] == 1
+        # Both rounds of the continued conversation carry one gateway routing ID.
+        assert server.conversation_ids == [first.provider_metadata["pi_run_id"]] * 2
+        assert second.provider_metadata["conversation_header"] == {
+            "name": "X-Conversation-ID",
+            "id": first.provider_metadata["pi_run_id"],
+            "requests": 1,
+        }
         assert "FIRST-ROUND-ONLY" in json.dumps(requests[-1][1]["messages"])
         assert "FIRST-ROUND-OUTPUT" in json.dumps(requests[-1][1]["messages"])
         assert "NEW-PUBLIC-FEEDBACK" in json.dumps(requests[-1][1]["messages"])
@@ -137,9 +145,17 @@ def _exercise_rounds(server, cli, root):
                 workspace=new_workspace,
             )
             assert fresh.provider_metadata["session_id"] != first.provider_metadata["session_id"]
+            assert server.conversation_ids[-1] == fresh.provider_metadata["pi_run_id"]
+        assert len(set(server.conversation_ids)) == 3
         assert "FRESH-ROUND-0" not in json.dumps(requests[-1][1]["messages"])
         assert all(path == "/v1/chat/completions" for path, _ in requests)
         assert all(body["top_k"] == 20 and body["seed"] == 0 for _, body in requests)
+        unrouted = PiSession(conversation_header=False, **options).run(
+            AgentTask(task_id="unrouted", system="Solve one task", prompt="UNROUTED-ROUND"),
+            workspace=new_workspace,
+        )
+        assert server.conversation_ids[-1] is None
+        assert "conversation_header" not in unrouted.provider_metadata
     finally:
         session.close()
         baseline.close()
@@ -151,6 +167,7 @@ def test_real_pi_reuses_public_round_history_and_resets_turn_limit(tmp_path: Pat
         pytest.skip("set ALPHAAPOLLO_TEST_PI_CLI to Pi 1.5.0; local fake provider only")
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         server.requests = []
+        server.conversation_ids = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

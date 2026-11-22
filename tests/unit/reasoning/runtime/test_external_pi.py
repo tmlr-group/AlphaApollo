@@ -36,6 +36,7 @@ from alphaapollo.reasoning.agents.external.agents import pi as pi_module
 from alphaapollo.reasoning.agents.external.agents.pi import (
     AUDIT_ENV,
     CONTEXT_ENV,
+    CONVERSATION_ID_ENV,
     EXTENSION_PATH,
     IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
@@ -172,7 +173,7 @@ class TestArgv:
         PiSession(env=stale, runner=plain_recorder).run(_task(), workspace=tmp_path)
 
         current = plain_recorder.kwargs["env"]
-        assert set(current) == {"KEEP_ME", RUN_ID_ENV}
+        assert set(current) == {"KEEP_ME", RUN_ID_ENV, CONVERSATION_ID_ENV}
         assert current["KEEP_ME"] == "yes"
         assert current[RUN_ID_ENV] != "stale-run-id"
 
@@ -1146,6 +1147,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
         FIXTURES / "pi_extension_model_call_contract.mjs",
+        FIXTURES / "pi_extension_conversation_header_contract.mjs",
         FIXTURES / "pi_extension_continuation_contract.mjs",
         FIXTURES / "pi_extension_reasoning_window_contract.mjs",
         FIXTURES / "pi_extension_idle_limit_contract.mjs",
@@ -1549,6 +1551,38 @@ def test_routing_and_exact_prompt_share_one_invocation_environment(tmp_path, too
         assert env["KEEP_ME"] == "yes"
     assert len(set(ids)) == 3
     assert parent == {RUN_ID_ENV: "stale-id", EXACT_SYSTEM_ENV: "stale-prompt", "KEEP_ME": "yes"}
+
+
+def test_conversation_header_id_is_fresh_per_invocation_and_recorded(
+    tmp_path, recorded_tool_stream
+) -> None:
+    ids = []
+
+    def capture(argv, **kwargs):
+        ids.append(kwargs["env"][CONVERSATION_ID_ENV])
+        assert ids[-1] == kwargs["env"][RUN_ID_ENV]
+        acknowledged = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:1\n" * 2
+        return CliRun(recorded_tool_stream, "startup note\n" + acknowledged, 0, timed_out=False)
+
+    parent = {CONVERSATION_ID_ENV: "stale-conversation"}
+    session = PiSession(env=parent, runner=capture)
+    outcomes = [session.run(_task(), workspace=tmp_path) for _ in range(2)]
+    # One episode is one invocation: its turns share the ID, the next episode gets another.
+    assert ids[0] != ids[1] and "stale-conversation" not in ids
+    assert [outcome.provider_metadata["conversation_header"] for outcome in outcomes] == [
+        {"name": "X-Conversation-ID", "id": value, "requests": 2} for value in ids
+    ]
+
+
+def test_conversation_header_can_be_disabled(tmp_path, recorded_tool_stream) -> None:
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    outcome = PiSession(
+        conversation_header=False, env={CONVERSATION_ID_ENV: "stale"}, runner=recorder
+    ).run(_task(), workspace=tmp_path)
+    assert CONVERSATION_ID_ENV not in recorder.kwargs["env"]
+    assert "conversation_header" not in outcome.provider_metadata
+    with pytest.raises(TypeError, match="conversation_header must be a bool"):
+        PiSession(conversation_header="yes")
 
 
 @pytest.mark.parametrize("enabled", [1, "true", None])

@@ -325,21 +325,27 @@ alone does not prove a provider maps that value to its wire protocol.
 ### Pi request routing across episodes
 
 Each `PiSession.run()` exports a fresh opaque `ALPHAAPOLLO_PI_RUN_ID` to its CLI
-child. Operator-owned Pi model files can use it in a gateway header:
+child and records it as `provider_metadata.pi_run_id` (private audit capture also
+writes it to `task.json`). It is separate from Pi's native session ID and from
+the benchmark episode identity, and it never modifies the parent environment.
 
-```json
-{"headers": {"x-conversation-id": "$ALPHAAPOLLO_PI_RUN_ID"}}
-```
+Gateways that balance several replicas keep requests with the same
+`X-Conversation-ID` on one replica, so later turns reuse its prefix cache instead
+of paying a cold prefill of the whole context. With the bundled extension loaded,
+a session therefore sends `X-Conversation-ID: <routing id>` with every model
+request (including its own compaction request) whose model uses the
+`openai-completions` API on an endpoint outside `openai.com`. The routing ID is
+the run ID of the invocation; rounds of a `continuation` session keep the ID of
+their first round because they resend the same conversation. Provider retries
+reuse it. One invocation per episode therefore gives one ID per episode attempt.
 
-The identifier stays fixed for requests, transient retries and compaction within
-that invocation. Reusing a session object or running independent invocations
-concurrently produces distinct IDs without modifying the parent environment.
-The outcome records `provider_metadata.pi_run_id`; private audit capture also
-records it in `task.json`. This is a client routing ID, separate from Pi's native
-session ID and the benchmark episode identity. No header is added automatically;
-the operator must configure the header their gateway accepts. Use one invocation
-per episode when the gateway routes by conversation. A process-wide fixed header
-value would group sequential episodes together even with `--no-session`.
+The header is transport only: prompts, payloads and the model's view are
+unchanged. `provider_metadata.conversation_header` records the header name, the
+ID and the number of model requests the extension sent it with (`0` when the
+extension is not loaded or the provider is not eligible). Set the session option
+`conversation_header: false` to send nothing; an operator-configured
+`x-conversation-id` model header is then left as configured, otherwise the
+session's value replaces it.
 
 ### Other MCP servers
 

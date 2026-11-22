@@ -166,6 +166,28 @@ const MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_BUFFERED_TOOL_IMAGE_RESULTS = 128;
 const OMITTED_IMAGES_TEXT = "[earlier image content omitted]";
 const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
+// Set by PiSession: gateways keep requests sharing this header value on one
+// replica, so a conversation reuses its prefix cache. Transport only.
+const CONVERSATION_ID_ENV_KEY = "ALPHAAPOLLO_PI_CONVERSATION_ID";
+const CONVERSATION_HEADER = "X-Conversation-ID";
+const CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:";
+
+/** Set the routing header for an OpenAI-compatible endpoint; OpenAI's own API never gets it. */
+export function routeConversation(
+  headers: Record<string, string | null>, model: { api?: string; baseUrl?: string } | undefined,
+): boolean {
+  const id = process.env[CONVERSATION_ID_ENV_KEY];
+  if (!id || model?.api !== "openai-completions") return false;
+  let host = "";
+  try { host = new URL(model.baseUrl ?? "").hostname; } catch { /* no usable endpoint */ }
+  if (/(^|\.)openai\.com$/i.test(host)) return false;
+  // Header names are case-insensitive: replace an operator-configured spelling.
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase() === CONVERSATION_HEADER.toLowerCase()) delete headers[name];
+  }
+  headers[CONVERSATION_HEADER] = id;
+  return true;
+}
 const REJECTION_META_KEY = "alphaapollo/rejected-tool-call";
 
 /** vLLM counting follows Core's OpenAI-compatible render contract. No history trimming. */
@@ -878,6 +900,12 @@ export default async function (pi: ExtensionAPI) {
   const tokenizeTimeoutRaw = process.env[TOKENIZE_TIMEOUT_ENV_KEY];
   const tokenizeTimeoutMs = tokenizeTimeoutRaw === undefined ? undefined : Number(tokenizeTimeoutRaw);
   const auditPath = process.env[AUDIT_ENV_KEY];
+  // Pi reuses these headers for its own retries of the same request.
+  if (process.env[CONVERSATION_ID_ENV_KEY]) {
+    pi.on("before_provider_headers", (event, context) => {
+      if (routeConversation(event.headers, context.model)) process.stderr.write(`${CONVERSATION_HEADER_PREFIX}1\n`);
+    });
+  }
   let audit: ReturnType<typeof openAudit> | undefined;
   const reportModelCalls = process.env[MODEL_CALLS_ENV_KEY] === "1";
   let modelCallOpen = false;
@@ -1083,8 +1111,10 @@ export default async function (pi: ExtensionAPI) {
         if (inputs.customInstructions !== event.customInstructions) {
           recordAudit({ type: "compaction_guide", merged_split_turn: inputs.merged }, context);
         }
+        const headers = { ...auth.headers };
+        routeConversation(headers, context.model);
         const compaction = await compact(
-          inputs.preparation as any, context.model, auth.apiKey, auth.headers,
+          inputs.preparation as any, context.model, auth.apiKey, headers,
           inputs.customInstructions, event.signal, pi.getThinkingLevel(),
           async (model, messages, options) => {
             const stream = streamSimple(model, messages, {
