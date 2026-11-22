@@ -407,6 +407,7 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
             "file_tools",
             "node",
             "pi_package",
+            "skills",
         },
         required={"image"},
         where="driver.options.workspace",
@@ -461,7 +462,35 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
         resolved.update(file_tools="pi", node=options["node"], pi_package=options["pi_package"])
     elif "node" in options or "pi_package" in options:
         raise ConfigError("driver.options.workspace.node and pi_package require file_tools: pi")
+    if _workspace_skills(options):
+        # Absent when off, so earlier configurations resolve exactly as before.
+        resolved["skills"] = True
     return resolved
+
+
+# Skills are programs: they need the container shell to run and the robot entry to act.
+WORKSPACE_SKILLS_REQUIRE = ("shell", "robot_cli")
+
+
+def _workspace_skills(options: Mapping[str, Any]) -> bool:
+    """Whether the read-only skills directory is mounted and listed in the prompt."""
+
+    skills = _closed_options(
+        options.get("skills", {}),
+        allowed={"enabled"},
+        required=set(),
+        where="driver.options.workspace.skills",
+    )
+    enabled = skills.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ConfigError("driver.options.workspace.skills.enabled must be a boolean")
+    for name in WORKSPACE_SKILLS_REQUIRE if enabled else ():
+        entry = options.get(name)
+        if not isinstance(entry, Mapping) or entry.get("enabled") is not True:
+            raise ConfigError(
+                f"driver.options.workspace.skills requires driver.options.workspace.{name}.enabled"
+            )
+    return enabled
 
 
 def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | None:
@@ -1456,6 +1485,11 @@ def _agent_method_identity(
             method_identity["workspace"]["memory_aids"] = list(aids)
         if pi_tools is not None:
             method_identity["workspace"]["file_tools"] = {"kind": "pi", **pi_tools.identity()}
+        if spec.workspace.get("skills"):
+            # The mounted skill files are part of the method: a changed skill is another one.
+            from alphaapollo.domains.robotics.skills import skills_identity
+
+            method_identity["workspace"]["skills"] = skills_identity()
     if pi_configured_default:
         method_identity.update(
             agent="pi",
