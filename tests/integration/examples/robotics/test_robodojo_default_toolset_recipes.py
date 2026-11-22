@@ -354,6 +354,7 @@ def integrated(monkeypatch):
     monkeypatch.setattr(methods, "_workspace_options", workspace_options)
     skills = types.ModuleType("alphaapollo.domains.robotics.skills")
     skills.discover_skills = lambda: list(FAKE_SKILLS)
+    skills.skills_identity = lambda: {"names": [name for name, _ in FAKE_SKILLS], "sha256": "0" * 64}
     monkeypatch.setitem(sys.modules, "alphaapollo.domains.robotics.skills", skills)
 
 
