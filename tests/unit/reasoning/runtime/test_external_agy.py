@@ -122,6 +122,7 @@ class TestRunFilesAndArgv:
         assert json.loads(front["commandExecutionPolicy"]) == "off"
         (server,) = json.loads(front["mcpServers"])
         assert server["name"] == "alphaapollo"
+        assert server["cwd"] == str(workspace)
         assert server["enabledTools"] == ["observe", "move"]
         assert server["tools"] == {"observe": {"eager": True}, "move": {"eager": True}}
         assert "Robot system prompt." in agent
@@ -169,6 +170,16 @@ class TestRunFilesAndArgv:
         assert tail[tail.index("--agent") + 1] == "alphaapollo"
         assert tail[tail.index("--effort") + 1] == "low"
         assert "-p" not in tail
+
+    def test_symlinked_import_targets_are_mounted(self, tmp_path: Path) -> None:
+        target = tmp_path / "checkout" / "pkg"
+        target.mkdir(parents=True)
+        site = tmp_path / "site"
+        site.mkdir()
+        (site / "pkg").symlink_to(target)
+        argv = _session(tmp_path, sandbox_read_only=[str(site)]).argv(_task(), tmp_path / "ws")
+        mounts = {argv[i + 1] for i, arg in enumerate(argv) if arg == "--ro-bind"}
+        assert str(site) in mounts and str(target) in mounts
 
     def test_home_is_hidden_except_mounted_paths(self, tmp_path: Path) -> None:
         argv = _session(tmp_path).argv(_task(), tmp_path)

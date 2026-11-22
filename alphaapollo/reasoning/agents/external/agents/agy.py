@@ -289,6 +289,15 @@ class AgySession:
             pythonpath = (server.get("env") or {}).get("PYTHONPATH", "")
             candidates.extend(entry for entry in pythonpath.split(os.pathsep) if entry)
         candidates.extend(self._read_only)
+        # Import directories often hold symlinks to packages kept elsewhere (a
+        # site directory linking to source checkouts); mount their targets too.
+        for candidate in list(candidates):
+            if os.path.isdir(candidate):
+                try:
+                    entries = list(os.scandir(candidate))
+                except OSError:
+                    continue
+                candidates.extend(entry.path for entry in entries if entry.is_symlink())
         selected: list[str] = []
         for candidate in candidates:
             path = os.path.realpath(candidate)
@@ -306,7 +315,9 @@ class AgySession:
         private.mkdir(mode=0o700, exist_ok=True)
         agents = workspace / ".agents" / "agents"
         agents.mkdir(parents=True, exist_ok=True)
-        servers = [self._server_entry(name, spec) for name, spec in self._mcp_servers.items()]
+        servers = [
+            self._server_entry(name, spec, workspace) for name, spec in self._mcp_servers.items()
+        ]
         front = {
             "name": self._agent_name,
             "description": "AlphaApollo episode agent. It may use only the episode's MCP tools.",
@@ -370,9 +381,10 @@ class AgySession:
         )
         return hook_log
 
-    def _server_entry(self, name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+    def _server_entry(self, name: str, spec: Mapping[str, Any], workspace: Path) -> dict[str, Any]:
         tools = list(self._mcp_tools[name])
-        entry: dict[str, Any] = {"name": name, "command": spec["command"]}
+        # The bridge finds its Environment endpoint relative to its working directory.
+        entry: dict[str, Any] = {"name": name, "command": spec["command"], "cwd": str(workspace)}
         if spec.get("args"):
             entry["args"] = list(spec["args"])
         if spec.get("env"):
