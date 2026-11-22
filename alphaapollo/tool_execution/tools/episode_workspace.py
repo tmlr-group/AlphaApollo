@@ -18,6 +18,7 @@ import base64
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -41,6 +42,17 @@ from alphaapollo.tool_execution.tools.bounded_workspace import (
     PodmanBoundedWorkspaceExecutor,
 )
 from alphaapollo.tool_execution.tools.pi_file_tools import OPERATIONS, PiFileTools
+from alphaapollo.tool_execution.tools.pi_shell_tools import (
+    CALL_OVERHEAD_S,
+    FILE_SIZE_LIMIT_BYTES,
+    MAX_COMMAND_BYTES,
+    OUTPUT_LIMIT_BYTES,
+    SHELL_TOOL_IDS,
+    SUPERVISOR,
+    TMP_SIZE,
+    PiShellTools,
+    memory_bytes,
+)
 from alphaapollo.tool_execution.tools.readonly_podman import WorkspaceRefusal
 
 _PATH = {"type": "string", "description": "Workspace path; /workspace is the root."}
@@ -93,7 +105,8 @@ EPISODE_SPECS = (
     ),
     WRITE_SPEC,
 )
-WORKSPACE_TOOL_IDS = ("read", "ls", "grep", "find", "write")
+# ``edit`` and ``bash`` exist only with the opt-in shell (pi_shell_tools.py).
+WORKSPACE_TOOL_IDS = ("read", "ls", "grep", "find", "write", *SHELL_TOOL_IDS)
 # The same text for every task; it describes the layout, never the task.
 WORKSPACE_README = """# Episode workspace
 
@@ -151,10 +164,38 @@ def compaction_guide(*, facts_guide: bool = False) -> str:
     return COMPACTION_GUIDE + _COMPACTION_FACTS if facts_guide else COMPACTION_GUIDE
 
 
-def workspace_readme(*, facts_guide: bool = False) -> str:
+# With the opt-in shell this replaces the README's sentence about writing; like the
+# rest of the README it is the same for every task.
+_WRITE_RULE = (
+    "You may write text to notes/<name> and scripts/<name> with `write`; scripts are never run."
+)
+SHELL_GUIDE = """You may write text to notes/<name> and scripts/<name> with `write` and change it
+with `edit` (at most 16 KiB per file, 32 files and 256 KiB per episode).
+
+`bash` runs a command in this container, starting in /workspace:
+- There is no network. Only notes/, scripts/ and /tmp can be written; /tmp is scratch
+  space of {tmp} that may be emptied when a command is stopped.
+- Files cannot be executed directly. Run `python scripts/x.py` or `sh scripts/x.sh`,
+  not `./scripts/x.py`.
+- A command is stopped after {timeout:g} seconds. Everything it started ends with it:
+  nothing keeps running in the background between calls.
+- After each command, anything in notes/ or scripts/ that is not a plain UTF-8 text file
+  within the limits above is removed, and the result says so. Keep large or binary
+  output in /tmp.
+- When a result is truncated it names a "Full output" file; that file is not kept.
+  Run the command again with a filter such as `| tail -n 50` or `| grep`."""
+
+
+def workspace_readme(*, facts_guide: bool = False, shell: PiShellTools | None = None) -> str:
     """The README the agent reads, with the opt-in facts guide appended."""
 
-    return WORKSPACE_README + FACTS_GUIDE if facts_guide else WORKSPACE_README
+    readme = WORKSPACE_README
+    if shell is not None:
+        guide = SHELL_GUIDE.format(tmp=TMP_SIZE.upper() + "B", timeout=shell.options.timeout_s)
+        if readme.count(_WRITE_RULE) != 1:
+            raise RuntimeError("the workspace README lost its writing rule")
+        readme = readme.replace(_WRITE_RULE, guide)
+    return readme + FACTS_GUIDE if facts_guide else readme
 
 
 def interface_sha256(
@@ -163,20 +204,29 @@ def interface_sha256(
     *,
     facts_guide: bool = False,
     compaction: bool = False,
+    shell: PiShellTools | None = None,
 ) -> str:
     """Digest of what the agent is told: the README, the granted tool specs and,
     with the compaction guide, the focus its context summaries are written with.
 
     With Pi's file tools it also covers the Pi version and our adapter, which
-    together decide what the tools return.
+    together decide what the tools return; with the shell, its adapter and the
+    limits a command runs under.
     """
 
     granted = set(tool_ids)
     specs = EPISODE_SPECS if pi_tools is None else pi_tools.specs
+    if shell is not None:
+        specs = (*specs, *shell.specs)
     tools = [spec.to_openai_tool() for spec in specs if spec.tool_id in granted]
-    contract: dict = {"readme": workspace_readme(facts_guide=facts_guide), "tools": tools}
+    contract: dict = {
+        "readme": workspace_readme(facts_guide=facts_guide, shell=shell),
+        "tools": tools,
+    }
     if pi_tools is not None:
         contract["pi_file_tools"] = pi_tools.identity()
+    if shell is not None:
+        contract["shell"] = shell.identity()
     if compaction:
         contract["compaction_guide"] = compaction_guide(facts_guide=facts_guide)
     return hashlib.sha256(
@@ -202,15 +252,31 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
     _capture_bytes = 65536
 
     def __init__(
-        self, root, files, *, max_calls=256, keep_key_frames=False, pi_tools=None, **options
+        self,
+        root,
+        files,
+        *,
+        max_calls=256,
+        keep_key_frames=False,
+        pi_tools=None,
+        shell=None,
+        **options,
     ):
         if type(keep_key_frames) is not bool:
             raise TypeError("keep_key_frames must be boolean")
         super().__init__(root, files, max_calls=max_calls, **options)
         if pi_tools is not None and not isinstance(pi_tools, PiFileTools):
             raise TypeError("pi_tools must be PiFileTools")
+        if shell is not None and (not isinstance(shell, PiShellTools) or pi_tools is None):
+            raise TypeError("shell must be PiShellTools and requires pi_tools")
         self._pi = pi_tools
-        self.catalog = ToolCatalog(EPISODE_SPECS if pi_tools is None else pi_tools.specs)
+        self._shell = shell
+        specs = EPISODE_SPECS if pi_tools is None else pi_tools.specs
+        self.catalog = ToolCatalog(specs if shell is None else (*specs, *shell.specs))
+        # None until the container exists; then whether the engine enforces cgroup limits.
+        self._cgroup_limits: bool | None = None
+        self._shell_observed: dict = {}
+        self._shell_receipts: dict[str, dict] = {}
         self._keep_key_frames = keep_key_frames
         self._harness: HarnessArea | None = None
         self._images: dict[str, tuple[str, bytes]] = {}
@@ -290,7 +356,59 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
                     "resource_scope": "fixed file worker; no aggregate cgroup quota claim",
                 }
             )
+            if self._shell is not None:
+                evidence.update(self._shell_evidence())
             return evidence
+
+    def _shell_evidence(self):
+        """What bounds a command, as enforced on this engine rather than as configured."""
+
+        options = self._shell.options
+        if self._cgroup_limits is None:
+            enforcement, scope = None, "shell enabled; the container was not created"
+        elif self._cgroup_limits:
+            enforcement = "cgroup"
+            scope = "cgroup limits on the container: pids, memory (no swap), cpus"
+        else:
+            enforcement = "rlimit"
+            scope = (
+                "this engine cannot set cgroup limits (rootless without cgroup v2 controllers): "
+                "per-user process count, per-process address space and CPU affinity instead; "
+                "no aggregate memory or CPU quota"
+            )
+        return {
+            "fixed_file_operations_only": False,
+            "shell_enabled": True,
+            "resource_scope": scope,
+            "resource_limits": {
+                "requested": {
+                    "pids_limit": options.pids_limit,
+                    "memory": options.memory,
+                    "cpus": options.cpus,
+                },
+                "enforcement": enforcement,
+                # As the runner of the last command saw them from inside.
+                "observed": dict(self._shell_observed),
+                "file_size_bytes": FILE_SIZE_LIMIT_BYTES,
+                "tmp_size": TMP_SIZE,
+            },
+        }
+
+    def take_shell_receipt(self, call_id: str) -> dict | None:
+        """What a ``bash`` call did (exit code, time, output sizes), at most once."""
+
+        with self._image_lock:
+            return self._shell_receipts.pop(call_id, None)
+
+    def note_robot_activity(self) -> None:
+        """Tell the running ``bash`` call that its command drove the robot.
+
+        Such a call may run up to ``shell.robot_timeout_s`` instead of
+        ``shell.timeout_s``. Called by the robot relay from its own thread.
+        """
+
+        if self._shell is not None and self._temporary is not None:
+            (self._temporary / "robot-activity").touch()
 
     # -- container layout --------------------------------------------------
     def _configure_mounts(self, data, reader, metadata):
@@ -328,6 +446,54 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         for name in ("robokit", "skills", "memory"):
             if (data / name).is_dir():
                 self._mounts["/workspace/" + name] = data / name
+        self._mounts.update(self._extra_mounts())
+
+    def _extra_mounts(self):
+        """Further read-only mounts as ``{container path: host path}``.
+
+        The one place to add a file or directory to the container; options
+        for ``podman create`` go in :meth:`_extra_container_arguments` and
+        variables for commands in :meth:`_shell_environment`.
+        """
+
+        mounts = {}
+        if self._shell is not None:
+            runner = self._temporary / "shell-runner.py"
+            runner.write_bytes(SUPERVISOR.read_bytes())
+            runner.chmod(0o444)
+            mounts["/opt/shell-runner.py"] = runner
+        return mounts
+
+    def _extra_container_arguments(self):
+        arguments = super()._extra_container_arguments()
+        if self._shell is None:
+            return arguments
+        options = self._shell.options
+        host = self._engine_info.get("host", {})
+        self._cgroup_limits = host.get("cgroupVersion") == "v2" and {
+            "cpu",
+            "memory",
+            "pids",
+        }.issubset(host.get("cgroupControllers") or ())
+        if self._cgroup_limits:
+            arguments += [
+                f"--pids-limit={options.pids_limit}",
+                f"--memory={options.memory}",
+                f"--memory-swap={options.memory}",
+                f"--cpus={options.cpus:g}",
+            ]
+        # Scratch space for commands; the root file system stays read-only.
+        return [*arguments, f"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size={TMP_SIZE}"]
+
+    def _shell_environment(self):
+        """Variables added to the fixed environment of every command."""
+
+        return {}
+
+    def _call_timeout_s(self, request):
+        if self._shell is not None and request.tool_id == "bash":
+            return self._shell.options.max_timeout_s + CALL_OVERHEAD_S
+        return super()._call_timeout_s(request)
 
     def _validate_kernel_facts(self, facts):
         if (
@@ -417,6 +583,13 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
                 or not 0 <= value <= 100000
             ):
                 return self._error(request, "invalid_arguments", "Use a bounded number.")
+        if request.tool_id == "bash":
+            command = request.arguments.get("command")
+            if (
+                not isinstance(command, str)
+                or len(command.encode("utf-8", "replace")) > MAX_COMMAND_BYTES
+            ):
+                return self._error(request, "invalid_arguments", "Use a command of at most 32 KiB.")
         trimmed = {
             k: v for k, v in request.arguments.items() if k not in ("offset", "limit", "context")
         }
@@ -491,29 +664,36 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
     def _pi_call(self, tool, arguments, deadline):
         """Run Pi's own tool; its file operations run in this container."""
 
-        result = self._pi.call(
-            {
-                "tool": tool,
-                "arguments": dict(arguments),
-                "call_id": self._current_call or "prepare",
-                "engine": self._engine,
-                "engine_env": self._env,
-                "container": self._container,
-                "python": self._python,
-                "written": self._written,
-            },
-            timeout_s=max(0.001, deadline - time.monotonic()),
-        )
-        if not result["kernel_facts"]:
+        request = {
+            "tool": tool,
+            "arguments": dict(arguments),
+            "call_id": self._current_call or "prepare",
+            "engine": self._engine,
+            "engine_env": self._env,
+            "container": self._container,
+            "python": self._python,
+            "written": self._written,
+        }
+        tools = self._pi
+        if self._shell is not None and tool in SHELL_TOOL_IDS:
+            tools = self._shell
+            request["shell"] = self._shell_request(deadline)
+        result = tools.call(request, timeout_s=max(0.001, deadline - time.monotonic()))
+        # A command is not a file operation, and Pi refuses a malformed edit before
+        # it reads the file; every other call reports the kernel facts it ran under.
+        if not result["kernel_facts"] and not (
+            tools is self._shell and (tool == "bash" or result["isError"])
+        ):
             raise RuntimeError("Pi file tool made no workspace operation")
         for facts in result["kernel_facts"]:
             self._validate_kernel_facts(facts)
-        self._facts = result["kernel_facts"][-1]
+            self._facts = facts
         for written in result["writes"]:
             path = normalized_path(arguments.get("path", ""))
-            content = arguments.get("content")
+            # Pi's edit computes the new text; the adapter returns it with the receipt.
+            content = written.pop("content", None) if tool == "edit" else arguments.get("content")
             if (
-                tool != "write"
+                tool not in ("write", "edit")
                 or not isinstance(content, str)
                 or written
                 != {
@@ -528,6 +708,8 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         texts = [b["text"] for b in result["content"] if b.get("type") == "text"]
         images = [b for b in result["content"] if b.get("type") == "image"]
         text = "\n".join(t for t in texts if isinstance(t, str))
+        if tool == "bash":
+            text = self._finish_bash(result["shell"], text)
         if len(images) > 1 or len(text.encode("utf-8")) > _PI_OUTPUT_BYTES:
             raise RuntimeError("Pi file tool returned an oversized result")
         if result["isError"]:
@@ -538,4 +720,74 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
                 raise RuntimeError("Pi file tool returned an unexpected image")
             with self._image_lock:
                 self._images[self._current_call] = (media, data)
+        return text
+
+    def _shell_request(self, deadline):
+        """The limits one command runs under, within what is left of this call."""
+
+        options = self._shell.options
+        # The call's deadline leaves CALL_OVERHEAD_S around the command; the limits
+        # shrink only when the Environment gave this call less time than that.
+        budget = max(1, math.floor(deadline - time.monotonic() - CALL_OVERHEAD_S / 2))
+        activity = self._temporary / "robot-activity"
+        activity.unlink(missing_ok=True)
+        limits = {"file_size": FILE_SIZE_LIMIT_BYTES}
+        if not self._cgroup_limits:
+            limits.update(
+                processes=options.pids_limit,
+                address_space=memory_bytes(options.memory),
+                cpu_affinity=max(1, math.ceil(options.cpus)),
+                cpu_offset=int(self._nonce[:8], 16),
+            )
+        return {
+            "timeout_s": min(options.timeout_s, budget),
+            "robot_timeout_s": min(options.max_timeout_s, budget),
+            "activity_file": str(activity),
+            "output_limit": OUTPUT_LIMIT_BYTES,
+            "limits": limits,
+            "threads": max(1, math.ceil(options.cpus)),
+            "env": self._shell_environment(),
+        }
+
+    def _finish_bash(self, facts, text):
+        """Record what the command did and bring the agent's files back under the rules."""
+
+        runner = facts.get("runner") or {}
+        restarted = bool(facts.get("lost") or runner.get("processes_left"))
+        if restarted:
+            # Nothing confirmed that the command and its children ended.
+            super()._recover()
+        self._shell_observed = {
+            key: runner[key] for key in ("limits", "cgroup", "shell") if key in runner
+        }
+        removed = self._resync()
+        if removed:
+            listed = "; ".join(f"{path} ({reason})" for path, reason in removed[:10])
+            more = f" and {len(removed) - 10} more" if len(removed) > 10 else ""
+            text += (
+                f"\n\n[Removed from the workspace: {listed}{more}. notes/<name> and "
+                "scripts/<name> hold plain UTF-8 text files of at most 16 KiB, 32 files and "
+                "256 KiB per episode; use /tmp for anything else.]"
+            )
+        receipt = {
+            key: facts.get(key)
+            for key in (
+                "command_bytes",
+                "exit_code",
+                "duration_s",
+                "timeout_s",
+                "timed_out",
+                "timeout_extended",
+                "output_bytes",
+                "output_capped",
+            )
+        }
+        receipt.update(
+            returned_bytes=len(text.encode("utf-8")),
+            container_restarted=restarted,
+            removed_files=[path for path, _ in removed],
+        )
+        self._calls[-1]["shell"] = receipt
+        with self._image_lock:
+            self._shell_receipts[self._current_call] = receipt
         return text

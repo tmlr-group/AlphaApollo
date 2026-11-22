@@ -49,6 +49,11 @@ from alphaapollo.tool_execution.tools.episode_workspace import (
     interface_sha256 as workspace_interface_sha256,
 )
 from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
+from alphaapollo.tool_execution.tools.pi_shell_tools import (
+    SHELL_TOOL_IDS,
+    PiShellTools,
+    ShellOptions,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -371,8 +376,14 @@ def _resolve_toolset_capabilities(
 WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide", "compaction_guide")
 
 
-def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
-    """Validate the opt-in episode workspace before any resource is built."""
+def _workspace_options(
+    value: object, runtime: ResourceConfig, tools: Sequence[str] | None = None
+) -> dict[str, Any]:
+    """Validate the opt-in episode workspace before any resource is built.
+
+    ``tools`` are the granted workspace tools: ``bash`` and ``edit`` are
+    granted exactly when the shell is enabled.
+    """
 
     options = _closed_options(
         value,
@@ -385,6 +396,7 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
             "file_tools",
             "node",
             "pi_package",
+            "shell",
         },
         required={"image"},
         where="driver.options.workspace",
@@ -439,6 +451,45 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
         resolved.update(file_tools="pi", node=options["node"], pi_package=options["pi_package"])
     elif "node" in options or "pi_package" in options:
         raise ConfigError("driver.options.workspace.node and pi_package require file_tools: pi")
+    shell = _shell_options(options.get("shell"), file_tools)
+    if shell is not None:
+        resolved["shell"] = shell
+    if tools is not None:
+        granted = [tool for tool in SHELL_TOOL_IDS if tool in set(tools)]
+        if granted and shell is None:
+            raise ConfigError(
+                f"granting {granted} requires driver.options.workspace.shell.enabled: true"
+            )
+        if shell is not None and not granted:
+            raise ConfigError(
+                "driver.options.workspace.shell is enabled but neither bash nor edit is granted"
+            )
+    return resolved
+
+
+def _shell_options(value: object, file_tools: str) -> dict[str, Any] | None:
+    """Validate ``workspace.shell``; ``None`` unless it is enabled."""
+
+    where = "driver.options.workspace.shell"
+    if value is None:
+        return None
+    options = _closed_options(
+        value,
+        allowed={"enabled", "timeout_s", "robot_timeout_s", "pids_limit", "memory", "cpus"},
+        required={"enabled"},
+        where=where,
+    )
+    if type(options["enabled"]) is not bool:
+        raise ConfigError(f"{where}.enabled must be a boolean")
+    limits = {key: value for key, value in options.items() if key != "enabled"}
+    try:
+        resolved = asdict(ShellOptions(**limits))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where}: {str(exc).removeprefix('shell.')}") from exc
+    if not options["enabled"]:
+        return None
+    if file_tools != "pi":
+        raise ConfigError(f"{where} requires driver.options.workspace.file_tools: pi")
     return resolved
 
 
@@ -448,6 +499,15 @@ def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | Non
     if workspace is None or workspace.get("file_tools") != "pi":
         return None
     return PiFileTools(workspace["node"], workspace["pi_package"])
+
+
+def workspace_shell_tools(workspace: Mapping[str, Any] | None) -> PiShellTools | None:
+    """Pi's bash and edit, when a validated workspace option enables the shell."""
+
+    pi_tools = workspace_pi_tools(workspace)
+    if pi_tools is None or workspace.get("shell") is None:
+        return None
+    return PiShellTools(pi_tools, ShellOptions(**workspace["shell"]))
 
 
 def _grounded_grasp_identity(tool_ids: Sequence[str]) -> dict[str, Any]:
@@ -699,7 +759,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
     workspace = (
-        _workspace_options(driver_options["workspace"], runtime)
+        _workspace_options(driver_options["workspace"], runtime, capabilities.workspace_tool_ids)
         if "workspace" in driver_options
         else None
     )
@@ -1384,6 +1444,7 @@ def _agent_method_identity(
         # The interface digest changes whenever the README or a tool spec does.
         aids = spec.workspace.get("memory_aids", [])
         pi_tools = workspace_pi_tools(spec.workspace)
+        shell_tools = workspace_shell_tools(spec.workspace)
         method_identity["workspace"] = {
             "layout": "episode_workspace_v1",
             "image": spec.workspace["image"],
@@ -1393,6 +1454,7 @@ def _agent_method_identity(
                 pi_tools,
                 facts_guide="facts_guide" in aids,
                 compaction="compaction_guide" in aids,
+                **({} if shell_tools is None else {"shell": shell_tools}),
             ),
         }
         if aids:
@@ -1400,6 +1462,9 @@ def _agent_method_identity(
             method_identity["workspace"]["memory_aids"] = list(aids)
         if pi_tools is not None:
             method_identity["workspace"]["file_tools"] = {"kind": "pi", **pi_tools.identity()}
+        if shell_tools is not None:
+            # Absent without the shell, so earlier identities stay unchanged.
+            method_identity["workspace"]["shell"] = shell_tools.identity()
     if pi_configured_default:
         method_identity.update(
             agent="pi",
@@ -1512,9 +1577,15 @@ def _build_robotics_workflow_method(
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
     pi_tools = workspace_pi_tools(single_agent.workspace if single_agent is not None else None)
+    shell_tools = workspace_shell_tools(
+        single_agent.workspace if single_agent is not None else None
+    )
     specs.update(
         (workspace_spec.tool_id, workspace_spec)
-        for workspace_spec in (EPISODE_SPECS if pi_tools is None else pi_tools.specs)
+        for workspace_spec in (
+            *(EPISODE_SPECS if pi_tools is None else pi_tools.specs),
+            *(() if shell_tools is None else shell_tools.specs),
+        )
         if workspace_spec.tool_id in capabilities.workspace_tool_ids
     )
     runtimes: dict[str, Any] = {}

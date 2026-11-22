@@ -851,9 +851,20 @@ class AgentEpisode:
             workspace_readme,
         )
         from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
+        from alphaapollo.tool_execution.tools.pi_shell_tools import PiShellTools, ShellOptions
 
         aids = set(options.get("memory_aids", ()))
-        readme = workspace_readme(facts_guide="facts_guide" in aids)
+        pi_tools = (
+            PiFileTools(options["node"], options["pi_package"])
+            if options.get("file_tools") == "pi"
+            else None
+        )
+        shell = (
+            PiShellTools(pi_tools, ShellOptions(**options["shell"]))
+            if options.get("shell") is not None
+            else None
+        )
+        readme = workspace_readme(facts_guide="facts_guide" in aids, shell=shell)
         kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
         try:
             (kit / "robokit").mkdir()
@@ -866,11 +877,8 @@ class AgentEpisode:
                 python_executable=options.get("python", "/usr/local/bin/python"),
                 timeout_s=options.get("timeout_s", 20),
                 keep_key_frames="protect_key_frames" in aids,
-                pi_tools=(
-                    PiFileTools(options["node"], options["pi_package"])
-                    if options.get("file_tools") == "pi"
-                    else None
-                ),
+                pi_tools=pi_tools,
+                shell=shell,
             )
         finally:
             shutil.rmtree(kit)
