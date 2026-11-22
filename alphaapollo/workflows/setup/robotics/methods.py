@@ -40,7 +40,7 @@ from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
 from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT, VLAStallPolicy
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records.values import _freeze_json_mapping, _thaw_json
 from alphaapollo.tool_execution.tools.episode_workspace import (
     EPISODE_SPECS,
     WORKSPACE_TOOL_IDS,
@@ -601,6 +601,29 @@ def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | Non
     if workspace is None or workspace.get("file_tools") != "pi":
         return None
     return PiFileTools(workspace["node"], workspace["pi_package"])
+
+
+def _with_conversation_header(runtime_spec, toolset):
+    """The runtime a RoboDojo default-toolset method runs Pi with: the routing header on.
+
+    Every default toolset (v0, v0.1 and v1 alike, so arms compared in one batch
+    are served alike) sends ``X-Conversation-ID`` so a balancing gateway keeps an
+    episode on one replica's prefix cache. Transport only: the option is added to
+    the options the session is built from, never to the configuration the method
+    and runtime identities (``session_config_sha256``) are computed from.
+    """
+
+    session = runtime_spec.session_options
+    if (
+        toolset is None
+        or session is None
+        or runtime_spec.options.get("agent") not in ("pi", "codex_via_pi")
+    ):
+        return runtime_spec
+    return replace(
+        runtime_spec,
+        session_options=_freeze_json_mapping({**session, "conversation_header": True}, "session"),
+    )
 
 
 def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...] | None:
@@ -1759,7 +1782,9 @@ def _build_robotics_workflow_method(
     runtime_identities: dict[str, Any] = {}
     for name, selected in sorted(spec.runtime_tools.items()):
         runtime, backend = runtime_resources._build_runtime(
-            spec.runtimes[name],
+            _with_conversation_header(
+                spec.runtimes[name], single_agent.toolset if single_agent else None
+            ),
             environment_factory=session.environment_factory,
             verifier_formats=formats.get(name, {}),
             tools=tuple(specs[tool].to_openai_tool() for tool in selected),

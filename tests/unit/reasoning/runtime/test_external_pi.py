@@ -173,7 +173,7 @@ class TestArgv:
         PiSession(env=stale, runner=plain_recorder).run(_task(), workspace=tmp_path)
 
         current = plain_recorder.kwargs["env"]
-        assert set(current) == {"KEEP_ME", RUN_ID_ENV, CONVERSATION_ID_ENV}
+        assert set(current) == {"KEEP_ME", RUN_ID_ENV}
         assert current["KEEP_ME"] == "yes"
         assert current[RUN_ID_ENV] != "stale-run-id"
 
@@ -1565,7 +1565,7 @@ def test_conversation_header_id_is_fresh_per_invocation_and_recorded(
         return CliRun(recorded_tool_stream, "startup note\n" + acknowledged, 0, timed_out=False)
 
     parent = {CONVERSATION_ID_ENV: "stale-conversation"}
-    session = PiSession(env=parent, runner=capture)
+    session = PiSession(conversation_header=True, env=parent, runner=capture)
     outcomes = [session.run(_task(), workspace=tmp_path) for _ in range(2)]
     # One episode is one invocation: its turns share the ID, the next episode gets another.
     assert ids[0] != ids[1] and "stale-conversation" not in ids
@@ -1574,11 +1574,13 @@ def test_conversation_header_id_is_fresh_per_invocation_and_recorded(
     ]
 
 
-def test_conversation_header_can_be_disabled(tmp_path, recorded_tool_stream) -> None:
+@pytest.mark.parametrize("options", [{}, {"conversation_header": False}])
+def test_conversation_header_is_off_unless_enabled(tmp_path, recorded_tool_stream, options) -> None:
+    # Off by default: a Pi session sends no routing header and records none, as on main.
     recorder = _Recorder(stdout=recorded_tool_stream)
-    outcome = PiSession(
-        conversation_header=False, env={CONVERSATION_ID_ENV: "stale"}, runner=recorder
-    ).run(_task(), workspace=tmp_path)
+    outcome = PiSession(env={CONVERSATION_ID_ENV: "stale"}, runner=recorder, **options).run(
+        _task(), workspace=tmp_path
+    )
     assert CONVERSATION_ID_ENV not in recorder.kwargs["env"]
     assert "conversation_header" not in outcome.provider_metadata
     with pytest.raises(TypeError, match="conversation_header must be a bool"):

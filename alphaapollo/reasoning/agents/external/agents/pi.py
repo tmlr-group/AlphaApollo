@@ -430,7 +430,7 @@ class PiSession:
         audit_directory: str | Path | None = None,
         experimental_public_lifecycle_continuation: bool = False,
         continuation: bool = False,
-        conversation_header: bool = True,
+        conversation_header: bool = False,
         max_turns: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,

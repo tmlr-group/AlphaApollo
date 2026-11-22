@@ -658,3 +658,47 @@ def test_v1_recipe_validates_end_to_end(prepared, monkeypatch, tmp_path, name):
     assert spec.workspace["image"] == V1_IMAGE
     assert default_toolset.is_system_prompt(spec.toolset, spec.system_prompt)
     assert ("## Skills" in spec.system_prompt) == ("skills" in name)
+
+
+@pytest.mark.parametrize("toolset", (default_toolset.TOOLSET_ID, default_toolset.TOOLSET_V1_ID))
+def test_default_toolsets_route_pi_by_conversation_outside_the_identity(
+    prepared, monkeypatch, tmp_path, toolset
+):
+    """v0/v0.1 and v1 Pi sessions send X-Conversation-ID; no identity changes."""
+
+    import alphaapollo.workflows.setup.runtime as runtime_resources
+    from alphaapollo.workflows.setup.robotics import methods
+    from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
+
+    composed, _ = _compose(monkeypatch, tmp_path, NAMES[0])
+    raw = deepcopy(prepared.raw)
+    raw["deployment"] = None
+    raw["environment"]["options"]["backend"]["options"]["enable_calibration"] = True
+    raw["driver"] = {"type": "agent", "options": {"runtime": "robot_agent", "toolset": toolset}}
+    raw["runtimes"] = deepcopy(composed["runtimes"])
+    raw["runtimes"]["robot_agent"]["options"]["tools"] = list(default_toolset.TOOL_IDS)
+    built = []
+    build = runtime_resources._build_runtime
+
+    def capture(spec, **kwargs):
+        built.append(spec)
+        return build(spec, **kwargs)
+
+    def identities(with_header):
+        built.clear()
+        monkeypatch.setattr(
+            methods,
+            "_with_conversation_header",
+            methods._with_conversation_header if with_header else lambda spec, _: spec,
+        )
+        with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)) as resources:
+            [spec] = built
+            return spec.session_options, resources.method_identity
+
+    monkeypatch.setattr(runtime_resources, "_build_runtime", capture)
+    routed, identity = identities(True)
+    plain, baseline = identities(False)
+    assert routed["conversation_header"] is True and "conversation_header" not in plain
+    assert {k: v for k, v in routed.items() if k != "conversation_header"} == dict(plain)
+    assert identity == baseline
+    assert "conversation_header" not in repr(identity)

@@ -331,8 +331,11 @@ the benchmark episode identity, and it never modifies the parent environment.
 
 Gateways that balance several replicas keep requests with the same
 `X-Conversation-ID` on one replica, so later turns reuse its prefix cache instead
-of paying a cold prefill of the whole context. With the bundled extension loaded,
-a session therefore sends `X-Conversation-ID: <routing id>` with every model
+of paying a cold prefill of the whole context. With the session option
+`conversation_header: true` (off by default; the robotics runtime turns it on for
+the RoboDojo default toolsets without changing the session configuration or its
+digest) and the bundled extension loaded, a session sends
+`X-Conversation-ID: <routing id>` with every model
 request (including its own compaction request) whose model uses the
 `openai-completions` API on an endpoint outside `openai.com`. The routing ID is
 the run ID of the invocation; rounds of a `continuation` session keep the ID of
@@ -342,8 +345,8 @@ reuse it. One invocation per episode therefore gives one ID per episode attempt.
 The header is transport only: prompts, payloads and the model's view are
 unchanged. `provider_metadata.conversation_header` records the header name, the
 ID and the number of model requests the extension sent it with (`0` when the
-extension is not loaded or the provider is not eligible). Set the session option
-`conversation_header: false` to send nothing; an operator-configured
+extension is not loaded or the provider is not eligible). Without the option the
+session sends nothing and records nothing; an operator-configured
 `x-conversation-id` model header is then left as configured, otherwise the
 session's value replaces it.
 

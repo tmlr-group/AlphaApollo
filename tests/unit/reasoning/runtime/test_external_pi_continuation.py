@@ -107,8 +107,8 @@ def _exercise_rounds(server, cli, root):
         sampling={"temperature": 1, "top_p": 0.95, "top_k": 20, "seed": 0},
         max_turns=1,
     )
-    session = PiSession(continuation=True, **options)
-    baseline = PiSession(**options)
+    session = PiSession(continuation=True, conversation_header=True, **options)
+    baseline = PiSession(conversation_header=True, **options)
     try:
         first = session.run(
             AgentTask(
@@ -150,7 +150,7 @@ def _exercise_rounds(server, cli, root):
         assert "FRESH-ROUND-0" not in json.dumps(requests[-1][1]["messages"])
         assert all(path == "/v1/chat/completions" for path, _ in requests)
         assert all(body["top_k"] == 20 and body["seed"] == 0 for _, body in requests)
-        unrouted = PiSession(conversation_header=False, **options).run(
+        unrouted = PiSession(**options).run(
             AgentTask(task_id="unrouted", system="Solve one task", prompt="UNROUTED-ROUND"),
             workspace=new_workspace,
         )
