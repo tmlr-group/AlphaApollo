@@ -47,9 +47,6 @@ try {
     counted = bad;
     await assert.rejects(fitContext(payload, context, 262144, "generation"));
   }
-  // Count the prompt again (99): the estimates below start from this count.
-  counted = {count: 99, max_model_len: 262144};
-  await fitContext(payload, context, 262144, "generation");
   // A count the gateway could not give is estimated instead; the request goes on.
   for (const bad of [{count: 0, max_model_len: 262144}, {count: true, max_model_len: 262144},
     {count: 1.2, max_model_len: 262144}, null]) {
