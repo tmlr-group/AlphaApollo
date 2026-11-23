@@ -1,0 +1,151 @@
+# Diagnostic observer appended to unchanged candidate source.
+# _wpa_payload is supplied by build_warmed_probes.py. Never publish its timings.
+_wpa_original_run = run
+import json as _wpa_json
+import weakref as _wpa_weakref
+import torch as _wpa_torch
+from flashinfer_bench.bench.config import ResolvedEvalConfig as _wpa_Config
+from flashinfer_bench.bench.utils import compute_error_stats as _wpa_error_stats
+from flashinfer_bench.bench.evaluators.utils import normalize_result as _wpa_normalize
+from flashinfer_bench.data import Definition as _wpa_Definition
+
+_wpa_definition = _wpa_Definition.model_validate(_wpa_payload['definition'])
+_wpa_config = _wpa_Config.model_validate(_wpa_payload['resolved_eval_config'])
+_wpa_reference_namespace = {'__name__': '_wpa_independent_official_reference'}
+exec(compile(_wpa_payload['definition']['reference'],
+             '<official-reference:' + _wpa_payload['reference_sha256'] + '>', 'exec'),
+     _wpa_reference_namespace)
+_wpa_reference_run = _wpa_reference_namespace['run']
+_wpa_names = tuple(_wpa_payload['definition']['inputs'])
+_wpa_output_names = tuple(_wpa_payload['definition']['outputs'])
+_wpa_slots = {}
+_wpa_next_slot = 0
+_wpa_check_calls = frozenset((5, 104))
+
+
+def _wpa_emit(record):
+    record.update(task=_wpa_payload['task'], method=_wpa_payload['method'],
+                  seed=_wpa_payload['seed'], round=_wpa_payload['round'],
+                  original_sha256=_wpa_payload['original_sha256'],
+                  reference_sha256=_wpa_payload['reference_sha256'],
+                  oracle='archived_official_definition_reference',
+                  input_protocol='native_inputs_and_invocation_order_unchanged',
+                  timing_valid=False)
+    print('WARMED_POLICY_AUDIT ' + _wpa_json.dumps(record, allow_nan=False), flush=True)
+
+
+def _wpa_bind(args, kwargs):
+    if len(args) > len(_wpa_names):
+        raise TypeError('WARMED_POLICY_AUDIT: unexpected extra positional inputs')
+    values = dict(zip(_wpa_names, args))
+    for name, value in kwargs.items():
+        if name not in _wpa_names or name in values:
+            raise TypeError('WARMED_POLICY_AUDIT: unexpected or duplicate input ' + name)
+        values[name] = value
+    return tuple(values[name] for name in _wpa_names)
+
+
+def _wpa_slot(inputs):
+    global _wpa_next_slot
+    key = []
+    tensors = []
+    for value in inputs:
+        if isinstance(value, _wpa_torch.Tensor):
+            tensors.append(value)
+            key.append(('tensor', id(value), value.data_ptr(), tuple(value.shape),
+                        tuple(value.stride()), str(value.dtype), str(value.device)))
+        else:
+            key.append(('scalar', type(value).__name__, value))
+    key = tuple(key)
+    entry = _wpa_slots.get(key)
+    if entry is None or any(ref() is not tensor
+                            for ref, tensor in zip(entry['refs'], tensors)):
+        _wpa_next_slot += 1
+        entry = {'slot': _wpa_next_slot, 'calls': 0,
+                 'refs': tuple(_wpa_weakref.ref(tensor) for tensor in tensors)}
+        _wpa_slots[key] = entry
+    entry['calls'] += 1
+    return entry
+
+
+def _wpa_before(inputs, device):
+    # Packaging requires the operator to verify that the reference functions only
+    # read their inputs and return new tensors. Complete the independent oracle
+    # BEFORE invoking the candidate, so the current invocation cannot change its
+    # expected result. No large K/V clones, input reset, value edits, or candidate
+    # substitute tensors are introduced. Earlier natural input mutations stay.
+    _wpa_torch.cuda.synchronize(device)
+    with _wpa_torch.no_grad():
+        value = _wpa_reference_run(*inputs)
+    _wpa_torch.cuda.synchronize(device)
+    expected = _wpa_normalize(_wpa_definition, value, str(device))
+    return tuple(tensor.detach().clone() for tensor in expected)
+
+
+def _wpa_check(value, expected, device):
+    _wpa_torch.cuda.synchronize(device)
+    observed = _wpa_normalize(_wpa_definition, value, str(device))
+    # Snapshot reused output buffers before any subsequent candidate call.
+    observed = tuple(tensor.detach().clone() for tensor in observed)
+    _wpa_torch.cuda.synchronize(device)
+    if len(observed) != len(expected) or len(expected) != len(_wpa_output_names):
+        raise ValueError('Output arity differs from the definition')
+    details = []
+    for name, output, reference in zip(_wpa_output_names, observed, expected):
+        item = {'output': name, 'shape': list(output.shape),
+                'dtype': str(output.dtype), 'pass': False}
+        if output.shape != reference.shape:
+            item['status'] = 'incorrect_shape'
+        elif output.dtype != reference.dtype:
+            item['status'] = 'incorrect_dtype'
+        elif not bool(_wpa_torch.isfinite(output).all().item()):
+            item['status'] = 'incorrect_nonfinite'
+        else:
+            absolute, relative, failed, matched = _wpa_error_stats(
+                output, reference, _wpa_config)
+            item.update(status='incorrect_numerical' if failed else 'passed',
+                        **{'pass': not bool(failed)}, matched_ratio=float(matched),
+                        max_absolute_error=float(absolute),
+                        max_relative_error=float(relative))
+        details.append(item)
+    return details
+
+
+def run(*args, **kwargs):
+    inputs = _wpa_bind(args, kwargs)
+    entry = _wpa_slot(inputs)
+    call = entry['calls']
+    if call not in _wpa_check_calls:
+        # Exactly ONE original invocation per native evaluator invocation.
+        return _wpa_original_run(*args, **kwargs)
+    device = next(value.device for value in inputs
+                  if isinstance(value, _wpa_torch.Tensor))
+    record = {'native_trial_slot': entry['slot'], 'observed_call': call,
+              'stage': 'observed_call_5_after_four_original_invocations' if call == 5
+                       else 'observed_call_104_after_103_original_invocations',
+              'preceding_original_invocations': call - 1,
+              'atol': _wpa_config.atol, 'rtol': _wpa_config.rtol,
+              'required_matched_ratio': _wpa_config.required_matched_ratio or 1.0,
+              'input_shapes': {name: list(value.shape) for name, value in
+                               zip(_wpa_names, inputs)
+                               if isinstance(value, _wpa_torch.Tensor)}}
+    try:
+        expected = _wpa_before(inputs, device)
+    except Exception as error:
+        _wpa_emit(dict(record, status='oracle_error', error=type(error).__name__ + ': ' + str(error)))
+        raise
+    try:
+        value = _wpa_original_run(*args, **kwargs)
+    except Exception as error:
+        _wpa_emit(dict(record, status='candidate_runtime_error', error=type(error).__name__ + ': ' + str(error)))
+        raise
+    try:
+        details = _wpa_check(value, expected, device)
+    except Exception as error:
+        _wpa_emit(dict(record, status='diagnostic_or_output_contract_error', error=type(error).__name__ + ': ' + str(error)))
+        raise
+    passed = all(item['pass'] for item in details)
+    _wpa_emit(dict(record, status='passed' if passed else 'incorrect', outputs=details))
+    if not passed:
+        raise RuntimeError('WARMED_POLICY_AUDIT_INCORRECT: see preceding structured record')
+    return value
