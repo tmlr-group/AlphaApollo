@@ -35,8 +35,11 @@ def main():
     temp.replace(request_path)
     response = a.queue / "outbox" / (identifier + ".json")
     deadline = time.monotonic() + a.wait_seconds
-    while not response.exists() and time.monotonic() < deadline:
-        time.sleep(1)
+    while not response.exists():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(1.0, remaining))
     if response.exists():
         data = json.loads(response.read_text())
         if data.get("id") != identifier or data.get("sha256") != request["sha256"]:

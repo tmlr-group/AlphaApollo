@@ -7,6 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import queue_profile
 
 
 class QueueWaitTests(unittest.TestCase):
@@ -73,6 +76,28 @@ class QueueWaitTests(unittest.TestCase):
         record = json.loads((self.run / "result.json").read_text())
         self.assertEqual(record["status"], "profiling_queue_timeout")
         self.assertIn("not a score", record["reason"])
+
+    def test_poll_sleep_respects_remaining_fractional_deadline(self):
+        self.response.unlink()
+        clock = [0.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        argv = ["queue_profile", "--queue", str(self.queue), "--wait-seconds=1.25", str(self.run)]
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(queue_profile.time, "monotonic", side_effect=lambda: clock[0]),
+            patch.object(queue_profile.time, "sleep", side_effect=sleep),
+        ):
+            queue_profile.main()
+        self.assertEqual(sleeps, [1.0, 0.25])
+        self.assertEqual(clock[0], 1.25)
+        self.assertEqual(
+            json.loads((self.run / "result.json").read_text())["status"], "profiling_queue_timeout"
+        )
 
     def test_crlf_harness_reaches_worker_with_original_identity(self):
         import profile_worker
