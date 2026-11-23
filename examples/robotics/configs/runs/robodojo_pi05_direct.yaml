@@ -23,6 +23,7 @@ driver:
   options: {}
 runtimes: {}
 execution:
+  engine: alphaapollo
   scope: diagnostic
   run_id: robodojo-panel60-direct
   concurrency: 1

@@ -1,0 +1,1899 @@
+"""RoboDojo default agent toolset v0: observe, locate, move, grasp, release, wait, finish.
+
+The toolset is opt-in (``driver.options.toolset``) and owns, for one episode:
+
+* seven tool descriptions written to one template (what, when, call, returns,
+  limits, what a result does not prove), with every number generated from the
+  constants below so the text and the implementation cannot disagree;
+* the per-turn text the model reads (a short state block, see ``project``) and
+  the images attached to it (``image_blocks``);
+* the one system prompt shared by every task (``system_prompt``).
+
+Only public observations reach the model: RGB, the official 14-dim robot state
+(and the grasp-site pose computed from it), camera calibration and the measured
+effect of actions. No result carries task success, a score or an object pose.
+Existing tools, catalogs and configurations are untouched.
+"""
+
+# ruff: noqa: E501 - model-facing text keeps the reviewed design wording and breaks.
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from alphaapollo.tool_execution.tools.base import (
+    ExecutionContext,
+    ToolRequest,
+    ToolResponse,
+    ToolSpec,
+)
+
+if TYPE_CHECKING:
+    # scipy is not a base dependency: the functions that rotate import it when called,
+    # so tool ids, specs and response types stay importable without it.
+    from scipy.spatial.transform import Rotation
+
+TOOLSET_ID = "robodojo_default_v0"
+# Ablation: locate also measures one marked pixel from a single camera (monocular metric
+# depth from RGB, scaled by the table plane). Everything else is the default toolset.
+TOOLSET_SINGLE_VIEW_ID = "robodojo_default_v0_single_view"
+# Ablation: one pick_and_place call runs approach, descent, grasp, lift check, carry,
+# placement and release with the same motion and gripper handlers.
+TOOLSET_PICK_PLACE_ID = "robodojo_default_v0_pick_place"
+TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID, TOOLSET_PICK_PLACE_ID)
+TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
+PICK_PLACE_TOOL_ID = "pick_and_place"
+TOOL_IDS_BY_TOOLSET = {
+    TOOLSET_ID: TOOL_IDS,
+    TOOLSET_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_PICK_PLACE_ID: (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, "finish"),
+}
+EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID)
+# The tool an ablation is about. Its variant cannot be granted without it: the prompt and
+# the method identity would then name a tool the model does not have.
+REQUIRED_TOOL_IDS_BY_TOOLSET = {
+    TOOLSET_ID: (),
+    TOOLSET_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_PICK_PLACE_ID: (PICK_PLACE_TOOL_ID,),
+}
+TOOLSET_VERSION = "v0"
+
+# Public camera names and the environment views they read.
+CAMERAS = {
+    "head": "fixed_camera",
+    "left_wrist": "left_wrist_camera",
+    "right_wrist": "right_wrist_camera",
+}
+_VIEW_TO_CAMERA = {view: name for name, view in CAMERAS.items()}
+ARMS = ("left", "right")
+IMAGE_WIDTH = 640
+IMAGE_HEIGHT = 480
+
+# Robot facts, read from the RoboDojo ARX-X5 assets (fbfbbcb):
+# Assets/Robots/x5/X5A.urdf joint7/joint8 are prismatic 0..0.044 m each, so the
+# pads open to 0.088 m; env_cfg/robot/dual_x5.yml puts the arm bases at
+# x = -0.30 / +0.30, y = -0.45, z = 0.765. The grasp site is the pad midpoint,
+# GRASP_SITE_LOCAL_M from the link6 origin (runtime/backends/robodojo/grasp_geometry.py).
+GRIPPER_MAX_OPENING_M = 0.088
+ARM_BASE_X_M = {"left": -0.30, "right": 0.30}
+# The arm bases stand on the table top (dual_x5.yml z = 0.765): the table height is a
+# robot-configuration constant. It fixes the scale of single-view depth and gives
+# pick_and_place its default object height (pick point above the table).
+TABLE_HEIGHT_M = 0.765
+GRASP_SITE_LOCAL_M = (0.1493, 0.0, -0.00085)
+
+# Motion profiles: largest commanded change per control step and arrival tolerance.
+PROFILES = {
+    "approach": {"step_m": 0.04, "step_rad": 0.20, "tol_m": 0.02, "tol_rad": 0.05},
+    "precision": {"step_m": 0.01, "step_rad": 0.05, "tol_m": 0.005, "tol_rad": 0.05},
+}
+MOVE_MAX_STEPS = 24
+# "stalled": the error has not improved by STALL_PROGRESS for STALL_WINDOW steps.
+STALL_WINDOW = 6
+STALL_PROGRESS_M = 0.002
+STALL_PROGRESS_RAD = 0.01
+# Reach prediction (robot-only, no contact) beyond these errors is "unreachable".
+UNREACHABLE_M = 0.02
+UNREACHABLE_RAD = 0.10
+GRIPPER_DEFAULT_STEPS = 10
+GRIPPER_MAX_STEPS = 12
+# A gripper that stops above this measured gap has something between the pads.
+CONTACT_MIN_OPENING_M = 0.004
+WAIT_MAX_STEPS = 40
+PICK_CLEARANCE_M = 0.10  # approach and retreat height above the pick and place points
+PICK_DEFAULT_DEPTH_M = 0.02  # grasp site below the measured top surface
+PICK_MAX_DEPTH_M = 0.08
+PICK_LIFT_M = 0.05
+PICK_MOVE_CALLS = 3  # move calls per stage while it stops at max_steps
+LOCATE_MAX_REPROJECTION_PX = 3.0
+# Reported poses within this angle of fingers-straight-down/up use the vertical form.
+VERTICAL_SNAP_RAD = PROFILES["precision"]["tol_rad"]
+LOCATE_MIN_RAY_ANGLE_DEG = 1.0
+# A single-view point outside this box around the table is a broken depth reply, not a
+# measurement: |x|, |y| at most 2 m from the world origin and z between the floor and 2 m.
+SINGLE_VIEW_MAX_XY_M = 2.0
+SINGLE_VIEW_Z_RANGE_M = (0.0, 2.0)
+# Single-view service request: at most this long, never longer than the episode has left
+# (but long enough for one reply when almost no time is left).
+SINGLE_VIEW_TIMEOUT_S = 60.0
+SINGLE_VIEW_MIN_TIMEOUT_S = 1.0
+
+
+def _fmt(value: float) -> str:
+    return f"{value:g}"
+
+
+# ---------------------------------------------------------------------------
+# Tool descriptions (template: what / when / call / returns / limits / not-proof)
+# ---------------------------------------------------------------------------
+
+_A = PROFILES["approach"]
+_P = PROFILES["precision"]
+
+OBSERVE_DESCRIPTION = f"""Take RGB images and read the robot state at the current moment. Nothing moves and no
+control steps are used.
+
+When to use: at the start of the episode, and whenever the camera you need was not in
+the last result (action results attach only the head camera and the wrist camera of
+each arm that acted). Do not call it to re-read numbers that the last result already
+gave you.
+
+Call: {{"cameras": ["head", "left_wrist"]}}. Omit cameras to get all three
+(head, left_wrist, right_wrist).
+
+Returns one {IMAGE_WIDTH}x{IMAGE_HEIGHT} image per camera, and:
+- arms.left / arms.right:
+  - pose: [x, y, z, roll, pitch, yaw] of the grasp site in the world frame, metres and
+    radians, the same convention as move.
+  - opening_m: measured gap between the finger pads, from 0 (closed) to {_fmt(GRIPPER_MAX_OPENING_M)} (open).
+  - home_pose: the pose this arm had at the start of the episode.
+- steps_remaining, seconds_remaining.
+
+After any action, wrist images from before that action are out of date. locate
+refuses pixels from an out-of-date image and tells you to observe again."""
+
+LOCATE_DESCRIPTION = f"""Measure the 3D world position of one physical point by marking it in two cameras.
+It triangulates from RGB and camera calibration. No control steps are used.
+
+When to use: before any move that depends on where something is. Never estimate
+coordinates from an image by eye.
+
+Call: {{"points": [{{"camera": "head", "x": 430, "y": 290}},
+                  {{"camera": "left_wrist", "x": 185, "y": 400}}]}}
+- x is the column (0 to {IMAGE_WIDTH - 1}, left to right), y is the row (0 to {IMAGE_HEIGHT - 1}, top to bottom).
+- Both marks must be on the SAME physical point, for example the same corner of a
+  block, and not just on the same object. Pick a corner, an edge crossing or a
+  printed mark. A point on a plain surface without texture cannot be matched.
+- The two cameras must be different, and both images must be from the latest result
+  for that camera.
+
+Returns:
+- valid: true or false.
+- point: [x, y, z] in metres. Present only when valid is true.
+- reprojection_error_px: valid needs at most {_fmt(LOCATE_MAX_REPROJECTION_PX)} px in both cameras.
+- Both images with your marks drawn on them. Check that each mark sits on the
+  feature you meant.
+- When valid is false, suggestion: the pixel in the second camera that agrees with
+  your first mark and is closest to your second mark. Look at that pixel in the
+  marked image. If it lies on the same feature, call locate again with it. If it does
+  not, the first mark is on something else: choose another feature.
+- When the second camera cannot see the first mark's point at all, there is no
+  suggestion and the reason says so: use a camera that sees the point.
+- The same marks on the same images always give the same result; such a repeat is
+  reported with repeated and a note.
+
+The point lies on a visible surface. It is not the centre of the object and it is not
+a grasp pose. Add your own offset for the size of the object."""
+
+LOCATE_SINGLE_VIEW_DESCRIPTION = f"""Measure the 3D world position of one physical point. Mark it in one camera, or in
+two cameras for a triangulated measurement. No control steps are used.
+
+When to use: before any move that depends on where something is. Never estimate
+coordinates from an image by eye.
+
+One camera: {{"points": [{{"camera": "head", "x": 430, "y": 290}}]}}
+- The depth along that pixel comes from a monocular depth model on the RGB image,
+  scaled so that the table top lies at its known height. Typical error is about 1 cm,
+  a few cm at object edges and on thin or tall objects.
+- Mark the middle of the object's visible top surface, not an edge.
+Two cameras: {{"points": [{{"camera": "head", "x": 430, "y": 290}},
+                         {{"camera": "left_wrist", "x": 185, "y": 400}}]}}
+- Both marks must be on the SAME physical point (a corner, an edge crossing or a
+  printed mark). Use this when the one-camera result looks wrong.
+- x is the column (0 to {IMAGE_WIDTH - 1}, left to right), y is the row (0 to {IMAGE_HEIGHT - 1}, top to bottom).
+- Images must be from the latest result for that camera.
+
+Returns:
+- valid: true or false; method: "single_view" or "two_view".
+- point: [x, y, z] in metres. Present only when valid is true.
+- Two cameras: reprojection_error_px (valid needs at most {_fmt(LOCATE_MAX_REPROJECTION_PX)} px in both) and,
+  when valid is false, a suggestion in the second camera, as before.
+- The marked image(s). Check that each mark sits on the feature you meant.
+
+The point lies on a visible surface. It is not the centre of the object and it is not
+a grasp pose. Add your own offset for the size of the object."""
+
+MOVE_DESCRIPTION = f"""Move one or both grippers to absolute target poses. The motion is a straight-line
+interpolation with no collision avoidance.
+
+When to use: for every arm motion (approach above a target, descend, lift, carry,
+return home). Use separate calls when the next part depends on what the first part
+did, for example lift, check the images, then carry.
+
+Call: {{"targets": [{{"arm": "left", "pose": [-0.34, -0.10, 0.94, 0, 1.5708, 1.1]}}],
+       "profile": "approach"}}
+- pose is [x, y, z, roll, pitch, yaw] of the grasp site (the midpoint between the two
+  finger pads) in the world frame: metres, and fixed-axis XYZ angles in radians,
+  R = Rz(yaw) Ry(pitch) Rx(roll). All six numbers are required.
+- To move without turning, copy roll, pitch, yaw from the arm's current pose. To turn
+  in place, copy x, y, z.
+- pitch = 1.5708 points the fingers straight down. yaw then turns the gripper about
+  the vertical axis.
+- profile "approach" (default): steps of up to {_fmt(_A["step_m"])} m, arrives within {_fmt(_A["tol_m"])} m and
+  {_fmt(_A["tol_rad"])} rad. Use it in free space.
+- profile "precision": steps of up to {_fmt(_P["step_m"])} m, arrives within {_fmt(_P["tol_m"])} m. Use it for
+  the last few centimetres before contact and for the first lift with a load.
+- Two targets in one call move both arms at the same time. An arm that is not listed
+  holds still. Grippers keep their current open or closed command.
+- max_steps: 1 to {MOVE_MAX_STEPS} control steps (default {MOVE_MAX_STEPS}).
+
+Returns for each listed arm: pose_reached, pose (measured), position_error_m,
+orientation_error_rad; and for the call: steps_used, stop_reason.
+- "reached": every listed arm arrived.
+- "max_steps": the budget ran out first. If the error got smaller, call again with
+  the same target.
+- "stalled": the arm stopped making progress, so something may be in the way. Do not
+  push harder. Move back to clear space, look, and change the route.
+- "unreachable": no joint solution for this pose, and nothing moved. Try the other
+  arm, a pose closer to that arm's base, or a different orientation.
+- "episode_ended": the episode is over.
+
+pose_reached means the gripper is at the pose. It does not mean that it touches or
+holds anything."""
+
+GRASP_DESCRIPTION = f"""Close the gripper of one or both arms. The arms do not move.
+
+When to use: when the open fingers are on both sides of the object, at the height
+where you want to hold it.
+
+Call: {{"arms": ["left"]}}. Optional steps: 1 to {GRIPPER_MAX_STEPS} control steps (default {GRIPPER_DEFAULT_STEPS}).
+
+Returns for each arm:
+- opening_m: the measured gap after closing.
+- contact: true when the fingers stopped before closing fully, so something is
+  between them; false when they closed fully and nothing was grasped.
+
+contact = true does not prove a secure grasp. Next, lift 0.03 to 0.05 m with
+move profile "precision" and check in the images that the object left its support
+together with the gripper. If contact is false, release, locate the object again
+and correct the pose."""
+
+RELEASE_DESCRIPTION = f"""Open the gripper of one or both arms. The arms do not move.
+
+When to use: to let go of an object once it is in place and supported, and to open
+the gripper before approaching an object.
+
+Call: {{"arms": ["left"]}}. Optional opening_m (0 to {_fmt(GRIPPER_MAX_OPENING_M)}) opens only that far, for
+tight places; omit it to open fully. Optional steps: 1 to {GRIPPER_MAX_STEPS} (default {GRIPPER_DEFAULT_STEPS}).
+
+Returns for each arm: opening_m, the measured gap after opening.
+
+After releasing, move the gripper clear and check in the images that the object
+stayed where you put it."""
+
+WAIT_DESCRIPTION = f"""Let time pass. The robot holds still for a number of control steps while the scene
+keeps moving.
+
+When to use: only when the task requires waiting, for example while another arm or
+a conveyor is moving, or until an object or liquid has settled. Do not use it when
+there is nothing to wait for: it uses up control steps.
+
+Call: {{"steps": 20}}. 1 to {WAIT_MAX_STEPS} control steps.
+
+Returns the head image after waiting, steps_used and stop_reason."""
+
+PICK_PLACE_DESCRIPTION = f"""Pick up one object and put it down somewhere else in a single call, with one arm.
+The fingers point straight down for the whole call.
+
+Call: {{"arm": "left", "pick": [x, y, z], "place": [x, y, z], "yaw": 1.57}}
+- pick: a measured point on the top surface of the object (from locate).
+- place: a measured point on the surface the object should stand on (from locate).
+- yaw: the gripper heading in radians; the fingers close along the gripper's local y,
+  so choose the yaw that closes them across the object's narrow side.
+- Optional: grasp_depth_m (default {_fmt(PICK_DEFAULT_DEPTH_M)}, at most {_fmt(PICK_MAX_DEPTH_M)}): how far below the
+  pick point to hold the object. object_height_m: height of the object; by default the
+  pick point's height above the table. place_yaw: heading at the destination
+  (default yaw).
+
+What it does: open; move {_fmt(PICK_CLEARANCE_M)} m above the pick point; descend; close; lift {_fmt(PICK_LIFT_M)} m and
+check that the fingers still hold something; carry {_fmt(PICK_CLEARANCE_M)} m above the place point; descend
+until the object would touch the surface; open; rise {_fmt(PICK_CLEARANCE_M)} m.
+
+Returns: result ("placed" or the stage that failed: approach_pick, descend_pick,
+grasp, lift, carry, descend_place, release, retreat), reason, each stage's stop_reason
+and steps, steps_used, the measured arm state, and current images of the head and that
+arm's wrist camera. On a failed grasp or lift it opens the gripper and rises again
+before returning. It does not check where the object ended up: look at the images."""
+
+FINISH_DESCRIPTION = """End the episode.
+
+When to use: only after every requirement in the task description is confirmed by
+current observations, the grippers are open and each arm is back at its home_pose.
+Difficulty, partial completion and failed attempts are not reasons to finish.
+
+Call: {"status": "success", "summary": "<the observations that confirm completion>"}.
+status is "success", "failure" or "stuck".
+
+The environment decides the official outcome. This call does not change it and
+returns no result."""
+
+_SOURCE = "AlphaApollo RoboDojo default toolset v0"
+_ARM = {"type": "string", "enum": list(ARMS)}
+_ARMS = {"type": "array", "items": _ARM, "minItems": 1, "maxItems": 2}
+_POSE = {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6}
+
+
+def _schema(properties: Mapping[str, Any], required: Sequence[str] = ()) -> dict[str, Any]:
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": dict(properties),
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
+TOOL_SPECS = (
+    ToolSpec(
+        tool_id="observe",
+        description=OBSERVE_DESCRIPTION,
+        parameters=_schema(
+            {
+                "cameras": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": list(CAMERAS)},
+                    "minItems": 1,
+                    "maxItems": 3,
+                }
+            }
+        ),
+        source=_SOURCE,
+    ),
+    ToolSpec(
+        tool_id="locate",
+        description=LOCATE_DESCRIPTION,
+        parameters=_schema(
+            {
+                "points": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "items": _schema(
+                        {
+                            "camera": {"type": "string", "enum": list(CAMERAS)},
+                            "x": {"type": "integer"},
+                            "y": {"type": "integer"},
+                        },
+                        ("camera", "x", "y"),
+                    ),
+                }
+            },
+            ("points",),
+        ),
+        source=_SOURCE,
+    ),
+    ToolSpec(
+        tool_id="move",
+        description=MOVE_DESCRIPTION,
+        parameters=_schema(
+            {
+                "targets": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": _schema({"arm": _ARM, "pose": _POSE}, ("arm", "pose")),
+                },
+                "profile": {"type": "string", "enum": list(PROFILES)},
+                "max_steps": {"type": "integer"},
+            },
+            ("targets",),
+        ),
+        source=_SOURCE,
+    ),
+    ToolSpec(
+        tool_id="grasp",
+        description=GRASP_DESCRIPTION,
+        parameters=_schema({"arms": _ARMS, "steps": {"type": "integer"}}, ("arms",)),
+        source=_SOURCE,
+    ),
+    ToolSpec(
+        tool_id="release",
+        description=RELEASE_DESCRIPTION,
+        parameters=_schema(
+            {"arms": _ARMS, "opening_m": {"type": "number"}, "steps": {"type": "integer"}},
+            ("arms",),
+        ),
+        source=_SOURCE,
+    ),
+    ToolSpec(
+        tool_id="wait",
+        description=WAIT_DESCRIPTION,
+        parameters=_schema({"steps": {"type": "integer"}}, ("steps",)),
+        source=_SOURCE,
+    ),
+)
+FINISH_SPEC = ToolSpec(
+    tool_id="finish",
+    description=FINISH_DESCRIPTION,
+    parameters=_schema(
+        {
+            "status": {"type": "string", "enum": ["success", "failure", "stuck"]},
+            "summary": {"type": "string"},
+        },
+        ("status", "summary"),
+    ),
+    source=_SOURCE,
+    adaptations=("Handled by RobotEnvironment, not by a model provider.",),
+)
+SPECS_BY_ID = {spec.tool_id: spec for spec in (*TOOL_SPECS, FINISH_SPEC)}
+
+
+def _single_view_locate_spec() -> ToolSpec:
+    base = SPECS_BY_ID["locate"]
+
+    def thaw(value):
+        if isinstance(value, Mapping):
+            return {key: thaw(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [thaw(item) for item in value]
+        return value
+
+    parameters = thaw(base.parameters)
+    parameters["properties"]["points"]["minItems"] = 1
+    return ToolSpec(
+        tool_id="locate",
+        description=LOCATE_SINGLE_VIEW_DESCRIPTION,
+        parameters=parameters,
+        source=_SOURCE,
+    )
+
+
+_POINT = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+PICK_PLACE_SPEC = ToolSpec(
+    tool_id=PICK_PLACE_TOOL_ID,
+    description=PICK_PLACE_DESCRIPTION,
+    parameters=_schema(
+        {
+            "arm": _ARM,
+            "pick": _POINT,
+            "place": _POINT,
+            "yaw": {"type": "number"},
+            "place_yaw": {"type": "number"},
+            "grasp_depth_m": {"type": "number"},
+            "object_height_m": {"type": "number"},
+        },
+        ("arm", "pick", "place", "yaw"),
+    ),
+    source=_SOURCE,
+)
+
+SPECS_BY_TOOLSET = {
+    TOOLSET_ID: SPECS_BY_ID,
+    TOOLSET_SINGLE_VIEW_ID: {**SPECS_BY_ID, "locate": _single_view_locate_spec()},
+    TOOLSET_PICK_PLACE_ID: {**SPECS_BY_ID, PICK_PLACE_TOOL_ID: PICK_PLACE_SPEC},
+}
+
+# ---------------------------------------------------------------------------
+# System prompt (identical for every task)
+# ---------------------------------------------------------------------------
+
+SYSTEM_PROMPT = f"""You control one RoboDojo episode with a dual-arm ARX X5 robot at a table. Act only
+through the tools. Complete the task given by the user.
+
+## Frames and robot
+- World frame, metres: +x is the robot's right, +y is forward away from the robot,
+  +z is up.
+- Each arm is controlled at its grasp site, the midpoint between the two finger
+  pads. A pose is [x, y, z, roll, pitch, yaw] with fixed-axis XYZ angles in radians,
+  R = Rz(yaw) Ry(pitch) Rx(roll). The site's local +x points toward the fingertips
+  and the fingers close along its local y.
+- The initial orientation points the fingers forward. It is not a top-down grasp:
+  pitch = 1.5708 points the fingers straight down. Turn to the grasp orientation
+  while still above the object, not during the descent.
+- The left arm base is at x = {ARM_BASE_X_M["left"]:+.2f} and the right arm base at x = {ARM_BASE_X_M["right"]:+.2f}. Prefer
+  the arm on the same side as the target.
+- The gripper opens to {_fmt(GRIPPER_MAX_OPENING_M)} m.
+- Cameras: head is fixed and looks down at the table from the robot's side.
+  left_wrist and right_wrist move with their arms. Images are {IMAGE_WIDTH}x{IMAGE_HEIGHT}.
+
+## Work from evidence
+- A tool call that ran is not a physical effect. After every action read stop_reason
+  and the measured numbers, and look at the returned images, before the next action
+  that depends on it.
+- Reaching a pose is not contact. Contact is not a secure grasp. Confirm a grasp by
+  a short lift: the object must leave its support and follow the gripper.
+- Do not estimate metric coordinates from an image by eye. Measure with locate.
+- Keep a short record as you go: each object, where it must end up, whether that is
+  confirmed, and the last measured positions.
+
+## Locate targets in the current scene
+- Locate the next object and its destination when you need them. Do not map the
+  whole scene in advance.
+- A measured point stays usable while the object and its support have not moved.
+  After a slip, a push or a release, measure again.
+- A wrist camera sees only what is near its gripper. If the feature is not visible
+  or too small in a wrist image, move a free arm for a clearer view and observe again.
+- A located point is on a visible surface. Build the grasp pose from it yourself:
+  the height to hold the object at, and a yaw that closes the fingers across its
+  narrow side.
+
+## Pick, carry, place
+1. Open the gripper. Move above the object with the grasp orientation, about 0.10 m
+   higher than the grasp height.
+2. Descend with profile "precision". Check that both fingers have room.
+3. grasp. If contact is false, release, locate again and correct the pose.
+4. Lift 0.03 to 0.05 m with profile "precision" and confirm in the images that the
+   object follows.
+5. Carry at a height that clears everything on the table, including the other arm.
+6. Move above the destination, descend, release, then lift clear. Confirm in the
+   images that the object stayed in place.
+Pushing, pressing and folding do not follow these steps. Choose the motion the task
+asks for.
+
+## Recover
+- "stalled" does not prove contact and does not say what is in the way. Do not push
+  to a lower target. Move back to clear space, observe, and change the approach, the
+  orientation or the arm.
+- "unreachable" moved nothing. Change the arm, the orientation or the position.
+- Never repeat an action that just failed without changing something.
+
+## Finish
+- When the task is done and no further contact is needed, open the grippers and
+  return each arm you used to its home_pose, position and orientation, along a clear
+  route. Check that both arms are clear of the result.
+- Call finish only after every requirement is confirmed by current observations.
+- Keep working until then, or until the steps or the time run out. Difficulty,
+  partial completion and repeated failures are not reasons to stop: change the
+  grasp, the route or the arm, or work on another object first. Do not spend steps
+  on actions that change nothing."""
+
+TASK_PREFIX = "Task (official description):\n"
+
+SYSTEM_PROMPT_BY_TOOLSET = {
+    TOOLSET_ID: SYSTEM_PROMPT,
+    # The prompt is unchanged; only the locate description differs.
+    TOOLSET_SINGLE_VIEW_ID: SYSTEM_PROMPT,
+    # One added line: the macro is the default for ordinary pick-and-place.
+    TOOLSET_PICK_PLACE_ID: SYSTEM_PROMPT.replace(
+        "Pushing, pressing and folding do not follow these steps.",
+        "pick_and_place runs steps 1 to 6 in one call for an ordinary pick-and-place; use\n"
+        "move, grasp and release yourself when it fails or the motion is different.\n"
+        "Pushing, pressing and folding do not follow these steps.",
+    ),
+}
+
+
+def task_message(official_description: str) -> str:
+    """The one user message: the official Detail Description, unmodified."""
+
+    if not isinstance(official_description, str) or not official_description.strip():
+        raise ValueError("the official task description must be a non-empty string")
+    return TASK_PREFIX + official_description
+
+
+def validate_tool_ids(tool_ids: Sequence[str], toolset: str = TOOLSET_ID) -> tuple[str, ...]:
+    selected = tuple(tool_ids)
+    if not selected or len(set(selected)) != len(selected):
+        raise ValueError("the default toolset grant must be a non-empty list without duplicates")
+    allowed = TOOL_IDS_BY_TOOLSET[toolset]
+    unknown = sorted(set(selected) - set(allowed))
+    if unknown:
+        raise ValueError(f"the default toolset has no tools {unknown}; choose from {list(allowed)}")
+    missing = [
+        tool_id for tool_id in REQUIRED_TOOL_IDS_BY_TOOLSET[toolset] if tool_id not in selected
+    ]
+    if missing:
+        raise ValueError(f"toolset {toolset!r} needs the tools {missing} in its grant")
+    return selected
+
+
+def toolset_identity(toolset: str = TOOLSET_ID) -> dict[str, Any]:
+    """Method identity: the exact descriptions, prompt and constants a run used."""
+
+    import hashlib
+
+    texts = {tool_id: spec.description for tool_id, spec in SPECS_BY_TOOLSET[toolset].items()}
+    blob = json.dumps(
+        {"tools": texts, "system_prompt": SYSTEM_PROMPT_BY_TOOLSET[toolset]}, sort_keys=True
+    )
+    return {
+        "toolset": toolset,
+        "version": TOOLSET_VERSION,
+        "sha256": hashlib.sha256(blob.encode()).hexdigest(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pose conventions
+# ---------------------------------------------------------------------------
+
+
+def _euler(rotation: Rotation) -> list[float]:
+    """[roll, pitch, yaw] with R = Rz(yaw) Ry(pitch) Rx(roll).
+
+    Near pitch = +-90 degrees the three angles are ill-conditioned: a tilt of a
+    fraction of a degree swings roll and yaw together by large amounts, which
+    reads as a large turn. When the fingers point within VERTICAL_SNAP_RAD of
+    straight down or up (inside move's orientation tolerance), report the
+    vertical pose exactly: roll = 0, pitch = +-90 degrees, and yaw = the heading
+    of the closing direction, so yaw alone carries the turn about the vertical.
+    """
+
+    matrix = rotation.as_matrix()
+    if abs(matrix[2, 0]) >= math.cos(VERTICAL_SNAP_RAD):
+        pitch = math.copysign(math.pi / 2, -matrix[2, 0])
+        return [0.0, pitch, math.atan2(-matrix[0, 1], matrix[1, 1])]
+    pitch = math.asin(max(-1.0, min(1.0, -matrix[2, 0])))
+    roll = math.atan2(matrix[2, 1], matrix[2, 2])
+    yaw = math.atan2(matrix[1, 0], matrix[0, 0])
+    return [roll, pitch, yaw]
+
+
+def site_pose(position: Sequence[float], quaternion_xyzw: Sequence[float]) -> list[float]:
+    """Grasp-site pose [x, y, z, roll, pitch, yaw] from the measured link6 pose."""
+
+    from scipy.spatial.transform import Rotation
+
+    rotation = Rotation.from_quat(np.asarray(quaternion_xyzw, dtype=float))
+    site = np.asarray(position, dtype=float) + rotation.apply(GRASP_SITE_LOCAL_M)
+    return [*map(float, site), *_euler(rotation)]
+
+
+def site_rotation(pose: Sequence[float]) -> Rotation:
+    from scipy.spatial.transform import Rotation
+
+    roll, pitch, yaw = (float(v) for v in pose[3:6])
+    return Rotation.from_euler("xyz", [roll, pitch, yaw])
+
+
+def link_target(site_position: Sequence[float], rotation: Rotation) -> tuple[list, list]:
+    """Link6 position and xyzw quaternion that put the grasp site at a pose."""
+
+    position = np.asarray(site_position, dtype=float) - rotation.apply(GRASP_SITE_LOCAL_M)
+    return position.tolist(), rotation.as_quat().tolist()
+
+
+def _rounded(values: Sequence[float], digits: int = 3) -> list[float]:
+    return [round(float(v), digits) + 0.0 for v in values]
+
+
+# ---------------------------------------------------------------------------
+# Responses
+# ---------------------------------------------------------------------------
+
+
+class ToolsetResponse(ToolResponse):
+    """A model-visible receipt plus the images that go with it.
+
+    ``public_receipt`` is the only tool text the model receives. ``cameras``
+    names the current camera images to attach; ``annotated`` carries
+    (label, PNG bytes) images drawn by the tool (locate marks) instead.
+    """
+
+    __slots__ = ("annotated", "cameras", "public_receipt")
+
+    def __init__(
+        self,
+        request: ToolRequest,
+        receipt: Mapping[str, Any],
+        *,
+        failed: bool = False,
+        cameras: Sequence[str] = (),
+        annotated: Sequence[tuple[str, bytes]] = (),
+        private_error: str = "",
+    ):
+        super().__init__(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout=json.dumps(receipt, sort_keys=True),
+            exit_code=int(failed),
+            stdout_format="json",
+            stderr=private_error,
+        )
+        object.__setattr__(self, "public_receipt", json.loads(json.dumps(receipt)))
+        object.__setattr__(self, "cameras", tuple(cameras))
+        object.__setattr__(self, "annotated", tuple(annotated))
+
+
+class _ModelError(ValueError):
+    """A correctable mistake in the call: reported to the model, nothing moved."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+class _EpisodeEnded(Exception):
+    """The episode is over: no further control step may be sent."""
+
+
+@dataclass
+class _Marked:
+    camera: str
+    pixel: tuple[int, int]
+
+
+# ---------------------------------------------------------------------------
+# Episode-bound handler
+# ---------------------------------------------------------------------------
+
+
+class DefaultToolset:
+    """One episode's tool handler, turn projection and image selection."""
+
+    def __init__(
+        self,
+        episode: Any,
+        *,
+        frame: str = "environment_origin",
+        single_view: Callable[..., Mapping[str, Any]] | None = None,
+    ) -> None:
+        self.episode = episode
+        self.frame = frame
+        # Single-view depth client (ablation); None keeps locate two-view only.
+        self._single_view = single_view
+        self._home: dict[str, list[float]] = {}
+        self._closed: dict[str, bool] = {}
+        # Opening fraction (0 closed .. 1 open) an arm keeps after release(opening_m=...),
+        # until that arm is grasped or fully released.
+        self._partial: dict[str, float] = {}
+        # Episode step at which each camera's image last reached the model.
+        self._delivered: dict[str, int] = {}
+        # (step, marks) of the last locate call and how often it was repeated unchanged.
+        self._last_locate: tuple[Any, int] | None = None
+        self._closed_flag = False
+
+    def _start(self) -> None:
+        """Record home poses and gripper intent at the first post-reset use."""
+
+        if self._home:
+            return
+        observation = self.episode.observe()
+        self._home = {arm: self._arm_pose(observation, arm) for arm in ARMS}
+        # Boolean gripper intent per arm, initialised from the measured opening.
+        self._closed = {arm: float(observation.arms[arm].gripper_opening) < 0.5 for arm in ARMS}
+
+    # -- ToolExecutor -------------------------------------------------------
+    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        if self._closed_flag:
+            raise RuntimeError("default toolset is closed")
+        handler = {
+            "observe": self._observe,
+            "locate": self._locate,
+            "move": self._move,
+            "grasp": self._grasp,
+            "release": self._release,
+            "wait": self._wait,
+            PICK_PLACE_TOOL_ID: self._pick_and_place,
+        }.get(request.tool_id)
+        if handler is None:
+            raise ValueError(f"the default toolset does not serve {request.tool_id!r}")
+        self._start()
+        timeout_s = getattr(context, "timeout_s", None)
+        deadline = None if timeout_s is None else time.monotonic() + float(timeout_s)
+        max_steps = getattr(context, "max_steps", None)
+        try:
+            return handler(request, deadline=deadline, remaining_steps=max_steps)
+        except _ModelError as error:
+            return ToolsetResponse(request, {"executed": False, "error": str(error)}, failed=True)
+        except _EpisodeEnded:
+            # Every sending loop reports this itself; a finished episode must never
+            # become a tool crash, whichever handler asked for one more step.
+            return ToolsetResponse(request, {"executed": False, "stop_reason": "episode_ended"})
+
+    def close(self) -> None:
+        self._closed_flag = True
+
+    # -- state ---------------------------------------------------------------
+    @staticmethod
+    def _arm_pose(observation: Any, arm: str) -> list[float]:
+        state = observation.arms[arm]
+        if state.end_effector_frame != "environment_origin":
+            raise RuntimeError(f"{arm} arm pose is not in the environment_origin frame")
+        return site_pose(state.end_effector_position_m, state.end_effector_quaternion_xyzw)
+
+    @staticmethod
+    def _opening(observation: Any, arm: str) -> float:
+        value = float(observation.arms[arm].gripper_opening)
+        return min(GRIPPER_MAX_OPENING_M, max(0.0, value * GRIPPER_MAX_OPENING_M))
+
+    def _arms_block(self, observation: Any, *, home: bool = False) -> dict[str, Any]:
+        block = {}
+        for arm in ARMS:
+            entry = {
+                "pose": _rounded(self._arm_pose(observation, arm)),
+                "opening_m": round(self._opening(observation, arm), 4),
+            }
+            if home:
+                entry["home_pose"] = _rounded(self._home[arm])
+            block[arm] = entry
+        return block
+
+    def _steps_used(self) -> int:
+        return int(self.episode.status().episode_steps_used)
+
+    def _episode_over(self) -> bool:
+        return bool(getattr(self.episode.status(), "done", False))
+
+    # -- observe ---------------------------------------------------------------
+    def _observe(self, request, *, deadline, remaining_steps):
+        cameras = request.arguments.get("cameras") or list(CAMERAS)
+        if not isinstance(cameras, list) or any(c not in CAMERAS for c in cameras):
+            raise _ModelError("bad_argument", f"cameras must be a list drawn from {list(CAMERAS)}")
+        if len(set(cameras)) != len(cameras):
+            raise _ModelError("bad_argument", "cameras contains duplicates")
+        observation = self.episode.observe()
+        receipt = {"arms": self._arms_block(observation, home=True)}
+        return ToolsetResponse(request, receipt, cameras=cameras)
+
+    # -- locate ----------------------------------------------------------------
+    def _locate(self, request, *, deadline, remaining_steps):
+        from alphacore.environments.robotics.orientation import transform_stored_visible_pixel
+
+        from alphaapollo.domains.robotics.runtime.locate_geometry import (
+            CameraCalibration,
+            _ray,
+            project_point,
+        )
+
+        points = request.arguments.get("points")
+        allowed = (1, 2) if self._single_view is not None else (2,)
+        if not isinstance(points, list) or len(points) not in allowed:
+            raise _ModelError(
+                "bad_argument",
+                "points must list one or two marks"
+                if self._single_view is not None
+                else "points must list exactly two marks",
+            )
+        marks = []
+        for index, point in enumerate(points):
+            if not isinstance(point, Mapping):
+                raise _ModelError("bad_argument", f"points[{index}] must be an object")
+            camera = point.get("camera")
+            if camera not in CAMERAS:
+                raise _ModelError(
+                    "bad_argument", f"points[{index}].camera must be one of {list(CAMERAS)}"
+                )
+            for axis, size in (("x", IMAGE_WIDTH), ("y", IMAGE_HEIGHT)):
+                value = point.get(axis)
+                if type(value) is not int:
+                    raise _ModelError("bad_argument", f"points[{index}].{axis} must be an integer")
+                if not 0 <= value < size:
+                    side = "width" if axis == "x" else "height"
+                    raise _ModelError(
+                        "bad_argument",
+                        f"points[{index}].{axis} = {value} is outside the image {side} "
+                        f"(0 to {size - 1}).",
+                    )
+            marks.append(_Marked(camera, (point["x"], point["y"])))
+        if len(marks) == 2 and marks[0].camera == marks[1].camera:
+            raise _ModelError("bad_argument", "the two marks must be in two different cameras")
+        step = self._steps_used()
+        for mark in marks:
+            if self._delivered.get(mark.camera) != step:
+                raise _ModelError(
+                    "stale_image",
+                    f"the {mark.camera} image is from before the last action. Call observe, "
+                    "then mark the point in the new image.",
+                )
+        key = (step, tuple((mark.camera, mark.pixel) for mark in marks))
+        repeats = (
+            self._last_locate[1] + 1 if self._last_locate and self._last_locate[0] == key else 0
+        )
+        self._last_locate = (key, repeats)
+        observation = self.episode.observe()
+        views = {view.name: view for view in observation.rgb_views}
+        metadata = self.episode.camera_metadata()
+        if len(marks) == 1:
+            return self._locate_single_view(
+                request, marks[0], views, metadata, step, repeats, deadline
+            )
+        calibrations, stored = [], []
+        for mark in marks:
+            view_name = CAMERAS[mark.camera]
+            if view_name not in views or view_name not in metadata:
+                raise RuntimeError(f"camera {mark.camera} has no current calibrated image")
+            meta = metadata[view_name]
+            if (meta["width"], meta["height"]) != (IMAGE_WIDTH, IMAGE_HEIGHT):
+                raise RuntimeError("camera size differs from the published image size")
+            calibrations.append(
+                CameraCalibration(
+                    camera=view_name,
+                    width=meta["width"],
+                    height=meta["height"],
+                    intrinsics=meta["intrinsics"],
+                    camera_to_world=meta["extrinsics"],
+                    frame=self.frame,
+                )
+            )
+            stored.append(
+                transform_stored_visible_pixel(
+                    pixel_x=mark.pixel[0],
+                    pixel_y=mark.pixel[1],
+                    image_width=meta["width"],
+                    image_height=meta["height"],
+                    orientation=views[view_name].orientation,
+                )
+            )
+        result = triangulate_marks(calibrations, stored, _ray, project_point)
+        receipt: dict[str, Any] = {"valid": result["valid"]}
+        if result["valid"]:
+            receipt["point"] = _rounded(result["point"], 4)
+        errors = result["reprojection_error_px"]
+        # Tool results must be finite JSON; a ray that misses a camera has no pixel error.
+        if all(math.isfinite(v) for v in errors):
+            receipt["reprojection_error_px"] = [round(v, 1) for v in errors]
+        suggestion = None
+        if not result["valid"]:
+            receipt["reason"] = result["reason"]
+            if result.get("suggestion") is not None:
+                suggestion = _visible_pixel(
+                    result["suggestion"],
+                    metadata[CAMERAS[marks[1].camera]],
+                    views[CAMERAS[marks[1].camera]].orientation,
+                )
+                receipt["suggestion"] = {
+                    "camera": marks[1].camera,
+                    "x": suggestion[0],
+                    "y": suggestion[1],
+                }
+            else:
+                first, second = marks[0].camera, marks[1].camera
+                receipt["reason"] += (
+                    f"; the line of sight of the {first} mark does not cross the {second} image, "
+                    f"so the {second} camera cannot see that point. Mark it in a camera that sees "
+                    "it, or move an arm so that its wrist camera sees it, then observe."
+                )
+        if self._single_view is not None:
+            receipt["method"] = "two_view"
+        if repeats:
+            receipt["repeated"] = repeats
+            receipt["note"] = (
+                "Same marks on the same images as your previous locate call, so the result is "
+                "the same. Change a mark or the camera, or act and observe first."
+            )
+        annotated = []
+        for index, mark in enumerate(marks):
+            view = views[CAMERAS[mark.camera]]
+            extra = suggestion if index == 1 else None
+            annotated.append(
+                (
+                    f"{mark.camera.upper()} (MARKED)",
+                    _mark_image(self._load_view(view), mark.pixel, extra),
+                )
+            )
+        return ToolsetResponse(request, receipt, annotated=annotated)
+
+    def _locate_single_view(self, request, mark, views, metadata, step, repeats, deadline=None):
+        from alphacore.environments.robotics.orientation import transform_stored_visible_pixel
+
+        view_name = CAMERAS[mark.camera]
+        if view_name not in views or view_name not in metadata:
+            raise RuntimeError(f"camera {mark.camera} has no current calibrated image")
+        view, meta = views[view_name], metadata[view_name]
+        stored = transform_stored_visible_pixel(
+            pixel_x=mark.pixel[0],
+            pixel_y=mark.pixel[1],
+            image_width=meta["width"],
+            image_height=meta["height"],
+            orientation=view.orientation,
+        )
+        if self._load_artifact is None:
+            raise RuntimeError("locate needs the episode artifact loader")
+        receipt: dict[str, Any] = {"method": "single_view"}
+        timeout_s = SINGLE_VIEW_TIMEOUT_S
+        if deadline is not None:
+            timeout_s = max(SINGLE_VIEW_MIN_TIMEOUT_S, min(timeout_s, deadline - time.monotonic()))
+        try:
+            # The stored image and pixel, with the calibration of the stored frame.
+            result = self._single_view(
+                image_png=self._load_artifact(view.artifact_ref),
+                intrinsics=meta["intrinsics"],
+                extrinsics=meta["extrinsics"],
+                pixel=[int(stored[0]), int(stored[1])],
+                table_height_m=TABLE_HEIGHT_M,
+                cache_key=f"{mark.camera}@{step}",
+                timeout_s=timeout_s,
+            )
+        except Exception as error:  # noqa: BLE001 - reported to the model as a failed measurement
+            result = {
+                "valid": False,
+                "reason": f"single-view depth is unavailable ({type(error).__name__}); "
+                "use two cameras",
+            }
+        point, reason = _single_view_point(result)
+        receipt["valid"] = point is not None
+        if point is not None:
+            receipt["point"] = _rounded(point, 4)
+        else:
+            receipt["reason"] = reason
+        if repeats:
+            receipt["repeated"] = repeats
+            receipt["note"] = (
+                "Same mark on the same image as your previous locate call, so the result is "
+                "the same. Change the mark or the camera, or act and observe first."
+            )
+        marked = _mark_image(self._load_view(view), mark.pixel, None)
+        return ToolsetResponse(
+            request, receipt, annotated=[(f"{mark.camera.upper()} (MARKED)", marked)]
+        )
+
+    _load_artifact = None
+
+    def bind_artifact_loader(self, load_artifact) -> None:
+        self._load_artifact = load_artifact
+
+    def _load_view(self, view) -> bytes:
+        from alphaapollo.domains.robotics.environment.projection import _upright_png
+
+        if self._load_artifact is None:
+            raise RuntimeError("locate needs the episode artifact loader")
+        data = self._load_artifact(view.artifact_ref)
+        corrected = _upright_png(data, view.orientation)
+        return corrected if corrected is not None else data
+
+    # -- motion ----------------------------------------------------------------
+    def _budget(self, requested: int, remaining_steps: int | None) -> int:
+        if remaining_steps is None:
+            return requested
+        return max(0, min(requested, int(remaining_steps)))
+
+    def _send(self, targets: Mapping[str, tuple[list, list]], *, deadline=None):
+        """Send one control step; targets map arm -> (link position, link xyzw).
+
+        Every step repeats each gripper's current command: closed or open, or the
+        opening an arm was partly released to.
+        """
+
+        from alphaapollo.domains.robotics.runtime import RobotAction
+        from alphaapollo.domains.robotics.runtime.episode import execute_with_dispatch_guard
+
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        # The simulator may end the episode on any step (success ends it at once). A
+        # backend refuses actions after that, so nothing more is sent.
+        if self._episode_over():
+            raise _EpisodeEnded
+        if not self._partial:
+            arguments = {
+                arm: {
+                    "position": list(map(float, position)),
+                    "quaternion_xyzw": list(map(float, quat)),
+                    "gripper_closed": bool(self._closed[arm]),
+                }
+                for arm, (position, quat) in targets.items()
+            }
+            action = RobotAction(
+                kind="eef_pose",
+                arguments={"targets": arguments},
+                provenance={"provider": TOOLSET_ID},
+            )
+        else:
+            from alphaapollo.domains.robotics.runtime.gripper_commands import (
+                NUMERIC_GRIPPER_EEF_KIND,
+            )
+
+            arguments = {
+                arm: {
+                    "position": list(map(float, position)),
+                    "quaternion_xyzw": list(map(float, quat)),
+                    "gripper_command": self._partial.get(arm, 0.0 if self._closed[arm] else 1.0),
+                }
+                for arm, (position, quat) in targets.items()
+            }
+            action = RobotAction(
+                kind=NUMERIC_GRIPPER_EEF_KIND,
+                arguments={"targets": arguments},
+                provenance={"provider": TOOLSET_ID},
+            )
+        try:
+            return execute_with_dispatch_guard(self.episode, action, None)
+        except RuntimeError:
+            # Only the backend's refusal of an action on a finished episode is absorbed.
+            if self._episode_over():
+                raise _EpisodeEnded from None
+            raise
+
+    def _hold_targets(self, observation: Any) -> dict[str, tuple[list, list]]:
+        return {
+            arm: (
+                list(observation.arms[arm].end_effector_position_m),
+                list(observation.arms[arm].end_effector_quaternion_xyzw),
+            )
+            for arm in ARMS
+        }
+
+    def _action_receipt(self, observation, *, executed, stop_reason, steps_used, extra=None):
+        receipt = {
+            "executed": executed,
+            "stop_reason": stop_reason,
+            "arms": self._arms_block(observation),
+            "steps_used": steps_used,
+        }
+        if extra:
+            receipt.update(extra)
+        return receipt
+
+    def _move(self, request, *, deadline, remaining_steps):
+        args = request.arguments
+        targets = args.get("targets")
+        if not isinstance(targets, list) or not 1 <= len(targets) <= 2:
+            raise _ModelError("bad_argument", "targets must list one or two arm targets")
+        goals: dict[str, list[float]] = {}
+        for index, target in enumerate(targets):
+            if not isinstance(target, Mapping) or target.get("arm") not in ARMS:
+                raise _ModelError("bad_argument", f"targets[{index}].arm must be left or right")
+            pose = target.get("pose")
+            if (
+                not isinstance(pose, list)
+                or len(pose) != 6
+                or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                    for v in pose
+                )
+            ):
+                raise _ModelError(
+                    "bad_argument",
+                    f"targets[{index}].pose must be six numbers [x, y, z, roll, pitch, yaw]",
+                )
+            if target["arm"] in goals:
+                raise _ModelError("bad_argument", "each arm may appear only once in targets")
+            goals[target["arm"]] = [float(v) for v in pose]
+        profile_name = args.get("profile", "approach")
+        if profile_name not in PROFILES:
+            raise _ModelError("bad_argument", f"profile must be one of {list(PROFILES)}")
+        profile = PROFILES[profile_name]
+        max_steps = args.get("max_steps", MOVE_MAX_STEPS)
+        if type(max_steps) is not int or not 1 <= max_steps <= MOVE_MAX_STEPS:
+            raise _ModelError(
+                "bad_argument",
+                f"max_steps = {max_steps!r} must be an integer from 1 to {MOVE_MAX_STEPS}",
+            )
+        budget = self._budget(max_steps, remaining_steps)
+        start = self.episode.observe()
+        goal_rotations = {arm: site_rotation(pose) for arm, pose in goals.items()}
+        unreachable = self._unreachable(goals, goal_rotations)
+        if unreachable:
+            arm = unreachable[0]
+            message = (
+                f"unreachable: no joint solution for the {arm} arm at this pose. Nothing moved. "
+                "Try the other arm, a pose closer to that arm's base, or a different orientation."
+            )
+            return ToolsetResponse(
+                request,
+                self._action_receipt(
+                    start,
+                    executed=False,
+                    stop_reason="unreachable",
+                    steps_used=0,
+                    extra={"error": message, "unreachable_arms": unreachable},
+                ),
+                failed=True,
+                cameras=self._action_cameras(goals),
+            )
+        hold = self._hold_targets(start)
+        used = 0
+        stop_reason = "max_steps"
+        best: dict[str, tuple[float, float]] = {}
+        last_progress = 0
+        while True:
+            observation = self.episode.observe()
+            errors = self._errors(observation, goals, goal_rotations)
+            if all(p <= profile["tol_m"] and r <= profile["tol_rad"] for p, r in errors.values()):
+                stop_reason = "reached"
+                break
+            improved = False
+            for arm, (p, r) in errors.items():
+                bp, br = best.get(arm, (math.inf, math.inf))
+                if p < bp - STALL_PROGRESS_M or r < br - STALL_PROGRESS_RAD:
+                    improved = True
+                best[arm] = (min(p, bp), min(r, br))
+            if improved:
+                last_progress = used
+            elif used - last_progress >= STALL_WINDOW:
+                stop_reason = "stalled"
+                break
+            if used >= budget:
+                stop_reason = "max_steps"
+                break
+            step_targets = dict(hold)
+            for arm in goals:
+                step_targets[arm] = self._interpolate(
+                    observation, arm, goals[arm], goal_rotations[arm], profile
+                )
+            try:
+                transition = self._send(step_targets, deadline=deadline)
+            except _EpisodeEnded:
+                stop_reason = "episode_ended"
+                break
+            if transition is None:
+                stop_reason = "timeout"
+                break
+            used += int(transition.simulator_steps_executed)
+            if transition.done:
+                stop_reason = "episode_ended"
+                break
+        final = self.episode.observe()
+        errors = self._errors(final, goals, goal_rotations)
+        per_arm = {
+            arm: {
+                "pose_reached": errors[arm][0] <= profile["tol_m"]
+                and errors[arm][1] <= profile["tol_rad"],
+                "position_error_m": round(errors[arm][0], 4),
+                "orientation_error_rad": round(errors[arm][1], 3),
+            }
+            for arm in goals
+        }
+        receipt = self._action_receipt(
+            final, executed=used > 0, stop_reason=stop_reason, steps_used=used
+        )
+        for arm, values in per_arm.items():
+            receipt["arms"][arm].update(values)
+        return ToolsetResponse(request, receipt, cameras=self._action_cameras(goals))
+
+    @staticmethod
+    def _action_cameras(arms: Sequence[str]) -> list[str]:
+        return ["head", *(f"{arm}_wrist" for arm in ARMS if arm in arms)]
+
+    def _errors(self, observation, goals, goal_rotations):
+        from scipy.spatial.transform import Rotation
+
+        errors = {}
+        for arm, goal in goals.items():
+            pose = self._arm_pose(observation, arm)
+            current = Rotation.from_quat(
+                np.asarray(observation.arms[arm].end_effector_quaternion_xyzw, dtype=float)
+            )
+            errors[arm] = (
+                float(np.linalg.norm(np.asarray(goal[:3]) - np.asarray(pose[:3]))),
+                float((goal_rotations[arm] * current.inv()).magnitude()),
+            )
+        return errors
+
+    def _interpolate(self, observation, arm, goal, goal_rotation, profile):
+        """Next link target: at most one profile step from the measured site pose."""
+
+        from scipy.spatial.transform import Rotation
+
+        state = observation.arms[arm]
+        current = Rotation.from_quat(np.asarray(state.end_effector_quaternion_xyzw, dtype=float))
+        site = np.asarray(self._arm_pose(observation, arm)[:3])
+        delta = np.asarray(goal[:3]) - site
+        distance = float(np.linalg.norm(delta))
+        if distance > profile["step_m"]:
+            delta *= profile["step_m"] / distance
+        turn = (goal_rotation * current.inv()).as_rotvec()
+        angle = float(np.linalg.norm(turn))
+        if angle > profile["step_rad"]:
+            turn *= profile["step_rad"] / angle
+        rotation = Rotation.from_rotvec(turn) * current
+        return link_target(site + delta, rotation)
+
+    def _unreachable(self, goals, goal_rotations) -> list[str]:
+        """Arms whose target the robot-only reach prediction cannot get to."""
+
+        check = getattr(self.episode, "reach_check", None)
+        if not callable(check):
+            return []
+        failed = []
+        for arm, goal in goals.items():
+            position, quat = link_target(goal[:3], goal_rotations[arm])
+            try:
+                (result,) = check(
+                    arm=arm, waypoints=[{"position": position, "quaternion_xyzw": quat}]
+                )
+            except RuntimeError:
+                return []
+            except ValueError:
+                failed.append(arm)
+                continue
+            if (
+                float(result.get("position_error_m", 0.0)) > UNREACHABLE_M
+                or float(result.get("orientation_error_rad", 0.0)) > UNREACHABLE_RAD
+            ):
+                failed.append(arm)
+        return failed
+
+    def _arms_argument(self, request) -> list[str]:
+        arms = request.arguments.get("arms")
+        if (
+            not isinstance(arms, list)
+            or not 1 <= len(arms) <= 2
+            or any(arm not in ARMS for arm in arms)
+            or len(set(arms)) != len(arms)
+        ):
+            raise _ModelError("bad_argument", "arms must list left and/or right once each")
+        return arms
+
+    def _gripper_steps(self, request) -> int:
+        steps = request.arguments.get("steps", GRIPPER_DEFAULT_STEPS)
+        if type(steps) is not int or not 1 <= steps <= GRIPPER_MAX_STEPS:
+            raise _ModelError(
+                "bad_argument",
+                f"steps = {steps!r} must be an integer from 1 to {GRIPPER_MAX_STEPS}",
+            )
+        return steps
+
+    def _hold_steps(self, requested, remaining_steps, *, deadline):
+        """Hold both arms still for ``requested`` steps, or fewer if the episode ends."""
+
+        steps = self._budget(requested, remaining_steps)
+        start = self.episode.observe()
+        hold = self._hold_targets(start)
+        used, stop_reason = 0, "completed"
+        while used < steps:
+            try:
+                transition = self._send(hold, deadline=deadline)
+            except _EpisodeEnded:
+                stop_reason = "episode_ended"
+                break
+            if transition is None:
+                stop_reason = "timeout"
+                break
+            used += int(transition.simulator_steps_executed)
+            if transition.done:
+                stop_reason = "episode_ended"
+                break
+        if stop_reason == "completed" and steps < requested:
+            # The episode had fewer steps left than requested and they are now used up.
+            stop_reason = "episode_ended"
+        return used, stop_reason
+
+    def _partial_opening_supported(self) -> bool:
+        """Whether this episode's robot interface takes a numeric gripper opening."""
+
+        read = getattr(self.episode, "gripper_command_specs", None)
+        if not callable(read):
+            return False
+        try:
+            return bool(read())
+        except ValueError:  # the adapter declares no numeric gripper channel
+            return False
+
+    def _grasp(self, request, *, deadline, remaining_steps):
+        arms = self._arms_argument(request)
+        steps = self._gripper_steps(request)
+        for arm in arms:
+            self._closed[arm] = True
+            self._partial.pop(arm, None)
+        used, stop_reason = self._hold_steps(steps, remaining_steps, deadline=deadline)
+        observation = self.episode.observe()
+        receipt = self._action_receipt(
+            observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
+        )
+        for arm in arms:
+            receipt["arms"][arm]["contact"] = (
+                self._opening(observation, arm) > CONTACT_MIN_OPENING_M
+            )
+        return ToolsetResponse(request, receipt, cameras=self._action_cameras(arms))
+
+    def _release(self, request, *, deadline, remaining_steps):
+        arms = self._arms_argument(request)
+        steps = self._gripper_steps(request)
+        opening = request.arguments.get("opening_m")
+        if opening is not None:
+            if (
+                isinstance(opening, bool)
+                or not isinstance(opening, (int, float))
+                or not math.isfinite(opening)
+                or not 0 <= opening <= GRIPPER_MAX_OPENING_M
+            ):
+                raise _ModelError(
+                    "bad_argument",
+                    f"opening_m = {opening!r} must be from 0 to {_fmt(GRIPPER_MAX_OPENING_M)}",
+                )
+            if not self._partial_opening_supported():
+                raise _ModelError(
+                    "bad_argument",
+                    "opening_m is not available in this episode: the gripper can only open "
+                    "fully or close. Nothing moved. Omit opening_m to open fully.",
+                )
+        for arm in arms:
+            self._closed[arm] = False
+            if opening is None:
+                self._partial.pop(arm, None)
+            else:
+                self._partial[arm] = float(opening) / GRIPPER_MAX_OPENING_M
+        used, stop_reason = self._hold_steps(steps, remaining_steps, deadline=deadline)
+        observation = self.episode.observe()
+        receipt = self._action_receipt(
+            observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
+        )
+        return ToolsetResponse(request, receipt, cameras=self._action_cameras(arms))
+
+    def _pick_and_place(self, request, *, deadline, remaining_steps):
+        args = request.arguments
+        arm = args.get("arm")
+        if arm not in ARMS:
+            raise _ModelError("bad_argument", "arm must be left or right")
+        points = {}
+        for key in ("pick", "place"):
+            value = args.get(key)
+            if (
+                not isinstance(value, list)
+                or len(value) != 3
+                or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                    for v in value
+                )
+            ):
+                raise _ModelError(
+                    "bad_argument", f"{key} must be three numbers [x, y, z] in metres"
+                )
+            points[key] = [float(v) for v in value]
+        numbers = {}
+        for key, default, low, high in (
+            ("yaw", None, -2 * math.pi, 2 * math.pi),
+            ("place_yaw", args.get("yaw"), -2 * math.pi, 2 * math.pi),
+            ("grasp_depth_m", PICK_DEFAULT_DEPTH_M, 0.0, PICK_MAX_DEPTH_M),
+            ("object_height_m", max(0.01, points["pick"][2] - TABLE_HEIGHT_M), 0.005, 0.5),
+        ):
+            value = args.get(key, default)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not low <= value <= high
+            ):
+                raise _ModelError(
+                    "bad_argument",
+                    f"{key} = {value!r} must be a number from {_fmt(low)} to {_fmt(high)}",
+                )
+            numbers[key] = float(value)
+        px, py, pz = points["pick"]
+        qx, qy, qz = points["place"]
+        yaw, place_yaw = numbers["yaw"], numbers["place_yaw"]
+        grasp_z = pz - numbers["grasp_depth_m"]
+        # Grasp site height when the held object's bottom rests on the place surface.
+        set_z = qz + numbers["object_height_m"] - numbers["grasp_depth_m"]
+        carry_z = max(grasp_z + PICK_LIFT_M, set_z) + PICK_CLEARANCE_M
+        handlers = {"move": self._move, "grasp": self._grasp, "release": self._release}
+        stages: list[dict[str, Any]] = []
+        used = 0
+
+        def run(stage, tool, arguments, calls=1):
+            """One stage: the last call's receipt, the steps of all its calls.
+
+            Nothing is sent once the episode is over. As for wait, grasp and release,
+            an episode whose step limit is used up is over.
+            """
+
+            nonlocal used
+            receipt: dict[str, Any] = {}
+            steps = 0
+            for _ in range(calls):
+                left = None if remaining_steps is None else remaining_steps - used
+                if self._episode_over() or (left is not None and left <= 0):
+                    receipt = {"stop_reason": "episode_ended"}
+                    break
+                sub = ToolRequest(
+                    call_id=f"{request.call_id}:{stage}", tool_id=tool, arguments=arguments
+                )
+                try:
+                    response = handlers[tool](sub, deadline=deadline, remaining_steps=left)
+                    receipt = dict(response.public_receipt)
+                except _ModelError as error:
+                    receipt = {"stop_reason": "refused", "error": str(error)}
+                spent = int(receipt.get("steps_used") or 0)
+                steps += spent
+                used += spent
+                if receipt.get("stop_reason") != "max_steps":
+                    break
+            stages.append(
+                {"stage": stage, "stop_reason": receipt.get("stop_reason"), "steps": steps}
+            )
+            return receipt
+
+        def move(stage, x, y, z, heading, profile="approach"):
+            pose = [x, y, z, 0.0, math.pi / 2, heading]
+            return run(
+                stage,
+                "move",
+                {"targets": [{"arm": arm, "pose": pose}], "profile": profile},
+                calls=PICK_MOVE_CALLS,
+            )
+
+        def ended(receipt):
+            return receipt.get("stop_reason") == "episode_ended" or self._episode_over()
+
+        def why(receipt):
+            if ended(receipt):
+                return "episode_ended"
+            return str(receipt.get("error") or receipt.get("stop_reason"))
+
+        def near(receipt, tolerance):
+            error = receipt.get("arms", {}).get(arm, {}).get("position_error_m")
+            return receipt.get("stop_reason") == "reached" or (
+                receipt.get("stop_reason") == "stalled" and error is not None and error <= tolerance
+            )
+
+        def back_off():
+            """Open and rise above the pick point (run sends nothing after the end)."""
+
+            run("recover_open", "release", {"arms": [arm]})
+            pose = self._arm_pose(self.episode.observe(), arm)
+            move("recover_rise", pose[0], pose[1], pz + PICK_CLEARANCE_M, pose[5])
+
+        contact = None
+
+        def sequence():
+            """(result, reason). After the episode ended nothing more is sent, no recovery.
+
+            A gripper stage the step limit cut short also reports episode_ended.
+            """
+
+            nonlocal contact
+            opened = run("open", "release", {"arms": [arm]})
+            if ended(opened):
+                return "open", "episode_ended"
+            approach = move("approach_pick", px, py, pz + PICK_CLEARANCE_M, yaw)
+            if approach.get("stop_reason") != "reached":
+                return "approach_pick", why(approach)
+            descend = move("descend_pick", px, py, grasp_z, yaw, "precision")
+            if ended(descend):
+                return "descend_pick", "episode_ended"
+            if not near(descend, 0.015):
+                reason = why(descend)
+                back_off()
+                return "descend_pick", reason
+            grasp = run("grasp", "grasp", {"arms": [arm]})
+            if ended(grasp):
+                return "grasp", "episode_ended"
+            if grasp.get("stop_reason") != "completed":
+                # The fingers did not finish closing, so their gap says nothing of contact.
+                back_off()
+                return "grasp", (
+                    f"the gripper did not finish closing ({grasp.get('stop_reason')}), "
+                    "so contact was not measured"
+                )
+            contact = bool(grasp.get("arms", {}).get(arm, {}).get("contact"))
+            if not contact:
+                back_off()
+                return "grasp", "no contact: the fingers closed on nothing"
+            lift = move("lift", px, py, grasp_z + PICK_LIFT_M, yaw, "precision")
+            if ended(lift):
+                return "lift", "episode_ended"
+            if self._opening(self.episode.observe(), arm) <= CONTACT_MIN_OPENING_M:
+                back_off()
+                return "lift", "the object slipped out during the lift"
+            over = move("carry", px, py, carry_z, yaw)
+            if over.get("stop_reason") == "reached":
+                over = move("carry", qx, qy, carry_z, place_yaw)
+            if over.get("stop_reason") != "reached":
+                return "carry", why(over)
+            down = move("descend_place", qx, qy, set_z + 0.005, place_yaw, "precision")
+            if ended(down) or down.get("stop_reason") not in {"reached", "stalled"}:
+                return "descend_place", why(down)
+            opened = run("release", "release", {"arms": [arm]})
+            if opened.get("stop_reason") != "completed":
+                return "release", why(opened)
+            away = move("retreat", qx, qy, set_z + PICK_CLEARANCE_M, place_yaw)
+            if away.get("stop_reason") != "reached":
+                return "retreat", why(away)
+            return "placed", ""
+
+        result, reason = sequence()
+        observation = self.episode.observe()
+        receipt: dict[str, Any] = {
+            "result": result,
+            "stages": stages,
+            "steps_used": used,
+            "arms": self._arms_block(observation),
+        }
+        if reason:
+            receipt["reason"] = reason
+        if contact is not None:
+            receipt["contact_at_grasp"] = contact
+        return ToolsetResponse(request, receipt, cameras=("head", f"{arm}_wrist"))
+
+    def _wait(self, request, *, deadline, remaining_steps):
+        steps = request.arguments.get("steps")
+        if type(steps) is not int or not 1 <= steps <= WAIT_MAX_STEPS:
+            raise _ModelError(
+                "bad_argument", f"steps = {steps!r} must be an integer from 1 to {WAIT_MAX_STEPS}"
+            )
+        used, stop_reason = self._hold_steps(steps, remaining_steps, deadline=deadline)
+        return ToolsetResponse(
+            request,
+            {"executed": used > 0, "stop_reason": stop_reason, "steps_used": used},
+            cameras=["head"],
+        )
+
+    # -- turn projection (called by RobotEnvironment) --------------------------
+    def initial_text(self, observation: Any, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """The first state the model reads: the result of a full observe."""
+
+        self._start()
+        return {
+            "arms": self._arms_block(observation, home=True),
+            "steps_remaining": payload.get("remaining_steps"),
+            "seconds_remaining": payload.get("remaining_time_s"),
+        }
+
+    def project(self, payload: Mapping[str, Any], outcome: Any) -> dict[str, Any]:
+        """Reduce the environment payload to the state block the model reads."""
+
+        text: dict[str, Any] = {}
+        tool = payload.get("tool")
+        if isinstance(outcome, ToolsetResponse):
+            text.update(outcome.public_receipt)
+        elif isinstance(tool, Mapping) and tool.get("advisory"):
+            text["finish"] = "recorded"
+        elif (
+            isinstance(tool, Mapping)
+            and not tool.get("isError")
+            and isinstance(tool.get("result"), Mapping)
+            and "text" in tool["result"]
+        ):
+            # An episode-workspace file tool (read, ls, grep, find, write) answered.
+            text["result"] = tool["result"]["text"]
+        elif outcome is not None:
+            text["executed"] = False
+            message = getattr(outcome, "message", None)
+            code = getattr(outcome, "code", None)
+            if code == "invalid_arguments" and message:
+                text["error"] = f"bad_argument: {message}"
+            elif isinstance(tool, Mapping) and tool.get("error"):
+                text["error"] = str(tool["error"])
+            else:
+                text["error"] = "the call failed; nothing is known to have moved"
+        text["steps_remaining"] = payload.get("remaining_steps")
+        text["seconds_remaining"] = payload.get("remaining_time_s")
+        if payload.get("environment_terminated"):
+            text["episode_ended"] = True
+        return text
+
+    def image_blocks(self, observation: Any, outcome: Any, load_artifact) -> tuple:
+        """Images for this turn: tool-drawn images, or the named current cameras."""
+
+        self._start()
+        step = self._steps_used()
+        if isinstance(outcome, ToolsetResponse) and outcome.annotated:
+            for label, _ in outcome.annotated:
+                camera = label.split(" ", 1)[0].lower()
+                if camera in CAMERAS:
+                    self._delivered[camera] = step
+            return tuple(
+                block for label, data in outcome.annotated for block in _blocks(label, data)
+            )
+        if outcome is None:
+            cameras = list(CAMERAS)
+        elif isinstance(outcome, ToolsetResponse):
+            cameras = list(outcome.cameras)
+        else:
+            cameras = []
+        return self.camera_blocks(observation, cameras, load_artifact, step)
+
+    def camera_blocks(self, observation, cameras, load_artifact, step=None) -> tuple:
+        from alphaapollo.domains.robotics.environment.projection import _upright_png
+
+        if step is None:
+            step = self._steps_used()
+        views = {view.name: view for view in observation.rgb_views}
+        blocks: list[Mapping[str, Any]] = []
+        for camera in cameras:
+            view = views.get(CAMERAS[camera])
+            if view is None:
+                continue
+            data = load_artifact(view.artifact_ref)
+            corrected = _upright_png(data, view.orientation)
+            blocks.extend(_blocks(camera.upper(), corrected if corrected is not None else data))
+            self._delivered[camera] = step
+        return tuple(blocks)
+
+
+def _blocks(label: str, png: bytes) -> tuple[Mapping[str, Any], ...]:
+    encoded = base64.b64encode(png).decode("ascii")
+    media = "image/png" if png[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+    return (
+        {"type": "text", "text": label},
+        {"type": "image_url", "image_url": {"url": f"data:{media};base64,{encoded}"}},
+    )
+
+
+def _visible_pixel(
+    stored: Sequence[float], meta: Mapping[str, Any], orientation
+) -> tuple[int, int]:
+    """Inverse of transform_stored_visible_pixel for the supported orientations."""
+
+    from alphacore.environments.robotics.orientation import transform_stored_visible_pixel
+
+    x = int(round(min(max(stored[0], 0), meta["width"] - 1)))
+    y = int(round(min(max(stored[1], 0), meta["height"] - 1)))
+    # The orientation maps are involutions (identity, flips, 180 degree turn),
+    # so applying the visible->stored map to a stored pixel inverts it.
+    vx, vy = transform_stored_visible_pixel(
+        pixel_x=x,
+        pixel_y=y,
+        image_width=meta["width"],
+        image_height=meta["height"],
+        orientation=orientation,
+    )
+    return int(vx), int(vy)
+
+
+def _single_view_point(result: Any) -> tuple[list[float] | None, str]:
+    """The usable point of a single-view service reply, or why there is none.
+
+    The reply comes from another process: anything but an object with ``valid`` true
+    and three finite coordinates inside the workspace box is a failed measurement.
+    """
+
+    if not isinstance(result, Mapping):
+        return None, "single-view depth returned an unusable reply; use two cameras"
+    point = result.get("point")
+    if result.get("valid") is not True:
+        return None, str(result.get("reason") or "no depth at this pixel")
+    if (
+        not isinstance(point, (list, tuple))
+        or len(point) != 3
+        or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+            for v in point
+        )
+    ):
+        return None, "single-view depth returned an unusable point; use two cameras"
+    low, high = SINGLE_VIEW_Z_RANGE_M
+    if max(abs(point[0]), abs(point[1])) > SINGLE_VIEW_MAX_XY_M or not low <= point[2] <= high:
+        return None, (
+            "the single-view depth result lies outside the workspace, so it is not a "
+            "measurement of this point; use two cameras"
+        )
+    return [float(v) for v in point], ""
+
+
+def triangulate_marks(calibrations, pixels, ray, project) -> dict[str, Any]:
+    """Two-view midpoint triangulation with a per-camera reprojection check.
+
+    On failure, ``suggestion`` is the point of the first mark's epipolar line in
+    the second camera that is closest to the second mark (stored pixels).
+    """
+
+    first, second = calibrations
+    a, u = ray(first, pixels[0])
+    b, v = ray(second, pixels[1])
+    sine = float(np.linalg.norm(np.cross(u, v)))
+    result: dict[str, Any] = {"valid": False, "reprojection_error_px": [math.inf, math.inf]}
+    if sine < math.sin(math.radians(LOCATE_MIN_RAY_ANGLE_DEG)):
+        result["reason"] = "the two camera rays are almost parallel"
+        return result
+    distances = np.linalg.lstsq(np.column_stack((u, -v)), b - a, rcond=None)[0]
+    point = None
+    if min(distances) > 0:
+        point = (a + distances[0] * u + b + distances[1] * v) / 2
+        errors = []
+        for calibration, pixel in ((first, pixels[0]), (second, pixels[1])):
+            try:
+                projected = project(calibration, point)
+                errors.append(float(np.hypot(projected[0] - pixel[0], projected[1] - pixel[1])))
+            except ValueError:
+                errors.append(math.inf)
+        result["reprojection_error_px"] = errors
+        if max(errors) <= LOCATE_MAX_REPROJECTION_PX:
+            result.update(valid=True, point=point.tolist())
+            return result
+        result["reason"] = "the two marks are not on the same physical point"
+    else:
+        result["reason"] = "the two rays meet behind a camera"
+    result["suggestion"] = _epipolar_suggestion(first, a, u, second, pixels[1], project)
+    return result
+
+
+def _epipolar_suggestion(first, origin, direction, second, pixel, project):
+    """Closest pixel to ``pixel`` on the image of the first ray in the second camera."""
+
+    samples = []
+    for depth in np.geomspace(0.05, 5.0, 400):
+        try:
+            x, y = project(second, origin + depth * direction)
+        except ValueError:
+            continue
+        if 0 <= x < second.width and 0 <= y < second.height:
+            samples.append((x, y))
+    if not samples:
+        return None
+    points = np.asarray(samples)
+    # Refine on the segment between the two nearest samples (the line is straight).
+    distances = np.hypot(points[:, 0] - pixel[0], points[:, 1] - pixel[1])
+    best = int(np.argmin(distances))
+    candidates = [points[best]]
+    for neighbour in (best - 1, best + 1):
+        if 0 <= neighbour < len(points):
+            p, q = points[best], points[neighbour]
+            segment = q - p
+            length = float(segment @ segment)
+            if length > 0:
+                t = float(np.clip((np.asarray(pixel) - p) @ segment / length, 0, 1))
+                candidates.append(p + t * segment)
+    chosen = min(candidates, key=lambda c: math.hypot(c[0] - pixel[0], c[1] - pixel[1]))
+    return float(chosen[0]), float(chosen[1])
+
+
+def _mark_image(png: bytes, pixel: tuple[int, int], suggestion: tuple[int, int] | None) -> bytes:
+    """Draw the model's mark (red cross in a circle) and a suggestion (green ring)."""
+
+    from PIL import Image, ImageDraw
+
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    x, y = pixel
+    draw.ellipse((x - 9, y - 9, x + 9, y + 9), outline=(255, 0, 0), width=2)
+    draw.line((x - 14, y, x - 4, y), fill=(255, 0, 0), width=2)
+    draw.line((x + 4, y, x + 14, y), fill=(255, 0, 0), width=2)
+    draw.line((x, y - 14, x, y - 4), fill=(255, 0, 0), width=2)
+    draw.line((x, y + 4, x, y + 14), fill=(255, 0, 0), width=2)
+    if suggestion is not None:
+        sx, sy = suggestion
+        draw.ellipse((sx - 8, sy - 8, sx + 8, sy + 8), outline=(0, 255, 0), width=2)
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
+class SingleViewClient:
+    """HTTP client of a single-view locate service (``examples/robotics/services``).
+
+    The service receives one RGB image with its calibration, one pixel and the table
+    height, and returns the world point on the line of sight of that pixel. It sees
+    nothing else of the episode.
+    """
+
+    def __init__(self, url: str, *, timeout_s: float = SINGLE_VIEW_TIMEOUT_S) -> None:
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise ValueError("the single-view locate service needs an http(s) URL")
+        self.url = url.rstrip("/")
+        self.timeout_s = timeout_s
+
+    def __call__(
+        self,
+        *,
+        image_png,
+        intrinsics,
+        extrinsics,
+        pixel,
+        table_height_m,
+        cache_key,
+        timeout_s: float | None = None,
+    ):
+        """``timeout_s`` (the episode's remaining time) only shortens the client's own."""
+
+        import urllib.request
+
+        body = json.dumps(
+            {
+                "image_png_b64": base64.b64encode(image_png).decode("ascii"),
+                "intrinsics": np.asarray(intrinsics, dtype=float).tolist(),
+                "extrinsics": np.asarray(extrinsics, dtype=float).tolist(),
+                "pixel": list(pixel),
+                "table_height_m": float(table_height_m),
+                "cache_key": cache_key,
+            }
+        ).encode()
+        request = urllib.request.Request(
+            self.url + "/locate", data=body, headers={"Content-Type": "application/json"}
+        )
+        timeout = self.timeout_s if timeout_s is None else min(self.timeout_s, timeout_s)
+        # The service is addressed directly: an http_proxy in the environment must not
+        # receive the image, and cannot reach a loopback service anyway.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read())

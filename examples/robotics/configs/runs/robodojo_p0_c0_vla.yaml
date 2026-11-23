@@ -23,14 +23,14 @@ runtimes:
         cli: ${oc.env:ALPHAAPOLLO_PI_CLI,pi}
         model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,qwen3.8-27b}
         provider: ${oc.env:ALPHAAPOLLO_PI_PROVIDER,harness-qwen}
-        thinking: xhigh
+        thinking: medium
         timeout_s: 6000
         image_history_messages: 4
-        context_limit: 262144
+        context_limit: 131072
         sampling:
-          temperature: 0
-          top_p: 1
-          seed: 7
+          temperature: 1
+          top_p: 0.95
+          seed: 0
         audit_directory: ${oc.env:ALPHAAPOLLO_PI_AUDIT_DIR}
 
 driver:

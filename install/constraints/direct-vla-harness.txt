@@ -1,0 +1,5 @@
+# Coordinated first-party source revisions for the native Direct VLA migration.
+# Benchmark/model extras remain owned by their pinned execution environments.
+alphacore @ git+https://github.com/tmlr-group/AlphaCore.git@0c9c6b7e363ab98a3476ca064b31a5fd58ae28ab
+alphacore-cli @ git+https://github.com/tmlr-group/AlphaCore.git@f06b773ed05ae8c443a8d081818351fa7fe54c55#subdirectory=apps/cli
+alphadiana @ git+https://github.com/tmlr-group/AlphaDiana.git@41bab2efe1205bd072e04a927b6a91ca5015e8b0

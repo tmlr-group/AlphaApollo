@@ -1,0 +1,17 @@
+# Ablation 4 of the RoboDojo default toolset: one pick_and_place call runs approach,
+# descent, grasp, lift check, carry, placement and release with the toolset's own
+# motion and gripper handlers. The other seven tools, the observations and the budgets
+# are those of robodojo_default_toolset_v0.yaml; the system prompt gains one line.
+defaults:
+  - robodojo_default_toolset_v0
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      tools: [observe, locate, move, grasp, release, wait, pick_and_place, finish]
+driver:
+  options:
+    toolset: robodojo_default_v0_pick_place
+execution:
+  run_id: robodojo-default-toolset-v0-pick-place

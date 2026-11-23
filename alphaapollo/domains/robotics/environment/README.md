@@ -57,6 +57,75 @@ submitted public arguments. Full tool responses remain in transition metadata
 and trajectory captures; internal failures additionally retain `internal_error`
 in private transition metadata and the failed event.
 
+
+## VLA action receipts
+
+Receipts are opt-in: set `driver.options.vla_action_receipts: true` on a
+single-Agent method that grants `vla_act` (not with `vla_review`). The option
+is recorded in method identity. When it is off, the raw and public `vla_act`
+results are unchanged and `stop_reason` appears only for a
+`stop_on_gripper_change` request.
+
+With receipts enabled, for a confirmed `vla_act` segment, `tool.result`
+includes the requested and effective action limits and the cumulative steps before and after execution.
+Their difference equals `simulator_steps_executed`. The stop reason is
+`episode_terminal`, a requested gripper command transition, `timeout` after
+partial execution, `step_limit` for a narrower environment allowance, or
+`action_limit` for the call's own cap. The environment owns the task verdict.
+
+Each `measured_motion` row gives the arm, coordinate frame and net end-effector
+translation in metres between the two endpoint observations. Named arms
+report normalized gripper opening (0 closed, 1 open); legacy single-arm
+observations report finger joint positions in metres. Gripper readings are
+ordered before/after. Missing readings are null and missing or incompatible
+arm pairs have no row; endpoint positions of different lengths report a null
+`eef_delta_m`, and an unreadable endpoint pair omits `measured_motion`
+without failing the executed segment. When the public receipt exceeds the feedback limit,
+`measured_motion_truncated` counts the omitted trailing rows. Step counts and
+the stop reason remain available. Net translation does not measure path length, object
+motion or grasp success. A lost backend response retains the existing
+`progress_uncertain` error without an inferred endpoint.
+
+With the opt-in `driver.options.min_vla_actions` (positive integer, at most
+`max_vla_actions`; requires `vla_act` without `vla_review`), a `vla_act`
+request below the floor is raised to it and the result carries
+`min_vla_actions`. With `vla_action_receipts` enabled, `requested_max_actions`
+keeps the Agent's request and `effective_max_actions` reports the raised limit.
+
+With the opt-in `driver.options.idle_fallback`
+(`{max_idle_turns, min_steps_per_turn}`), every Agent turn that advanced the
+native Environment by fewer than `min_steps_per_turn` steps counts as idle and
+any other turn resets the count. When `max_idle_turns` consecutive idle turns
+accumulate, the harness runs `vla_act` with the original instruction and
+`max_vla_actions` per chunk through the same Environment path until the
+Episode terminates (native terminal or step limit), the Episode deadline has
+passed (stop `idle_fallback_deadline`), or a chunk advances no step (stop
+`idle_fallback_no_progress`). An in-flight prediction can finish after the
+deadline, but its actions are discarded. The Agent's triggering
+turn is returned as terminal, so no further Agent turn runs, and the episode
+evidence records `idle_fallback` (Agent turn index, steps at handoff, chunks,
+final steps and stop). Each chunk is an Environment turn and counts toward
+`max_turns` when one is configured. The same handoff also runs when an external
+Agent returns a final or truncated generation while the Episode is still live
+(for example, a final turn with no tool call) and before the deadline. Its audit records
+`trigger: agent_exit` with the Agent's exit reason, or `skipped: deadline`.
+Both options are recorded in method identity only when set; without them tool
+schemas, results, evidence and identity are unchanged.
+
+With the opt-in `driver.options.vla_stall_policy`
+(`{window_replans, min_ee_motion_m}`; requires `vla_act` without
+`vla_review`, independent of `vla_action_receipts`), the result always carries
+`stop_reason` and `chunk_motion`: the number of executed policy chunks and,
+for the trailing chunks, each chunk's action count and, per arm, the net
+end-effector translation (metres) across the chunk, the last commanded
+gripper state at call start/end (`gripper_closed`) and the number of command
+changes inside the chunk. When every arm stays within `min_ee_motion_m` of
+its window-start position for `window_replans` consecutive re-predictions,
+the call stops early with stop reason `no_motion`. Only proprioceptive
+positions and commands are used; unknown positions or frame changes never
+trigger the stop. The option is recorded in method identity; without it the
+tool schema, result and identity are unchanged.
+
 ## Observation tool grants
 
 Opt in through an evaluation Agent runtime's existing grants:

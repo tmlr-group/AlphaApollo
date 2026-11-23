@@ -60,8 +60,8 @@ def test_real_pi_compacts_and_accounts_for_every_request(
             if self.path == "/tokenize":
                 tokenize_requests.append(body)
                 if summary_error == "slow-tokenize" and len(tokenize_requests) == 1:
-                    time.sleep(11)  # A valid response exceeding the unchanged 10-second default.
-                status = 503 if summary_error == "tokenize" else 200
+                    time.sleep(11)  # A valid response exceeding the former 10-second default.
+                status = 500 if summary_error == "tokenize" else 200
                 if summary_error == "tokenize-transient" and len(tokenize_requests) <= 2:
                     status = 429
                 self.send_response(status)
@@ -232,11 +232,8 @@ export default function(pi) {
         env={**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"},
     )
     try:
-        if summary_error == "tokenize" or (
-            summary_error == "slow-tokenize" and tokenize_timeout_s is None
-        ):
-            expected_error = "tokenize failed" if summary_error == "tokenize" else "TimeoutError"
-            with pytest.raises(RuntimeError, match=expected_error):
+        if summary_error == "tokenize":
+            with pytest.raises(RuntimeError, match="tokenize failed"):
                 session.run(
                     AgentTask(
                         task_id="counting-failure", system="No tools may run.", prompt="Start."
@@ -269,12 +266,18 @@ export default function(pi) {
         assert len(tokenize_requests) == len(requests) + (
             2 if summary_error == "tokenize-transient" else 0
         )
-        for body in requests:
-            assert (
-                body["max_tokens"] == 262044 if body.get("tools") else body["max_tokens"] <= 26214
-            )
         budgets = outcome.provider_metadata["context_budgets"]
         assert len(budgets) == len(requests)
+        # Pi 1.5 sizes summaries from the model output limit fitted to its own
+        # estimate; the extension still caps them to the counted remaining space.
+        for body, budget in zip(requests, budgets, strict=True):
+            remaining = budget["context_limit"] - budget["prompt_tokens"]
+            assert body["max_tokens"] == budget["max_tokens"]
+            assert (
+                body["max_tokens"] == 262044
+                if body.get("tools")
+                else 0 < body["max_tokens"] <= remaining
+            )
         assert {b["kind"] for b in budgets} == {"generation", "compaction"}
         if summary_error == "tokenize-transient":
             assert budgets[0]["tokenize_attempts"] == 3

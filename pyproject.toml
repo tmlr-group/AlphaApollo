@@ -21,7 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Interaction commands are independently installable from the inference API.
-cli = ["alphacore-cli>=0.2.0,<0.3"]
+cli = ["alphacore-cli>=0.2.1,<0.3"]
 # Prepared dataset contracts and formal integer scoring are owned by Diana.
 evaluation = ["alphadiana[data]>=0.2.0,<0.3"]
 # The public Workflow API belongs to the base package. Commands need ``cli``;
@@ -30,7 +30,7 @@ api = ["alphacore[generation]>=0.1.1,<0.2"]
 # The independent interaction package owns browser assets, transport and launcher.
 web = ["openai>=1.0", "alphacore-gui>=0.2.0,<0.3"]
 # Fast local inference development; broad CPU/domain suites keep their own extras.
-dev-light = ["alphacore-cli>=0.2.0,<0.3", "openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2", "alphacore-gui>=0.2.0,<0.3"]
+dev-light = ["alphacore-cli>=0.2.1,<0.3", "openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2", "alphacore-gui>=0.2.0,<0.3"]
 # Subscription-backed text generation uses the official Codex App Server SDK.
 # It stays separate from ``api`` because it reuses ChatGPT login and intentionally
 # does not expose OpenAI API sampling semantics.
@@ -44,7 +44,7 @@ codex-subscription = ["alphacore[codex-subscription]>=0.1.1,<0.2"]
 mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
     "textgrad==0.1.8",  # Actual local improvement and failure/recovery contracts.
-    "alphacore-cli>=0.2.0,<0.3",
+    "alphacore-cli>=0.2.1,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
     "alphadiana[data]>=0.2.0,<0.3",
     "alphahebe>=0.2.0,<0.3",
@@ -62,7 +62,7 @@ test = [
 ]
 dev = [
     "textgrad==0.1.8",  # The complete CPU suite executes the real optimizer.
-    "alphacore-cli>=0.2.0,<0.3",
+    "alphacore-cli>=0.2.1,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
     "alphadiana[data]>=0.2.0,<0.3",
     "alphahebe>=0.2.0,<0.3",
@@ -83,7 +83,7 @@ dev = [
 ]
 learning = [
     "alphahebe>=0.2.0,<0.3",
-    "alphacore-cli[training]>=0.2.0,<0.3",
+    "alphacore-cli[training]>=0.2.1,<0.3",
     "torch>=2.1",
     "tensordict>=0.10,<=0.10.0",
     "datasets>=2.16,<6",
@@ -163,11 +163,22 @@ math-regina = ["regina>=7.4,<8"]
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
+# Optional text-to-mask service, qualified separately from the SAM3 stack.
+robotics-grounded-sam2 = [
+    "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
+    "torch>=2.6,<3",
+    "transformers==4.57.3",
+    "tokenizers==0.22.1",
+    "imageio>=2.31",
+    "pillow>=10",
+    "numpy>=1.24",
+]
 # The packaged SAM3 perception server and Robotics MCP provider adapter.
 # Model and MCP dependencies load only when the service/provider is started.
 # SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
 robotics-services = [
-    "alphacore-cli>=0.2.0,<0.3",
+    "alphacore-cli>=0.2.1,<0.3",
     "mcp>=1.27,<2",
     "anyio>=4.7,<5",
     "torch>=2.1",
@@ -194,7 +205,14 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "alphaapollo.workflows" = ["decision_assets/*.cjs"]
-"alphaapollo.domains.robotics.runtime" = ["versions.json"]
+"alphaapollo.domains.robotics" = ["robodojo_detail_descriptions.json"]
+"alphaapollo.domains.robotics.runtime" = ["versions.json", "scene_ref.schema.json"]
+"alphaapollo.domains.robotics.runtime.backends.robodojo" = [
+    "rdsim_hostenv.requirements.txt",
+    "rdsim_site/sitecustomize.py",
+    "rdsim_agent/rdverify_agent.py",
+    "rdsim_agent/agent_replay_v1.json",
+]
 "alphaapollo.domains.robotics.tools.serving" = ["README.md"]
 "alphaapollo.domains.robotics.policy.serving.openpi" = ["*.sh", "README.md"]
 "alphaapollo.configs" = ["**/*.yaml", "robotics/README.md", "bio/state/public_mappings/*.json"]
@@ -205,6 +223,8 @@ include-package-data = true
 "alphaapollo.prompts.resources.environments" = ["*.yaml"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.agents.external.bridge" = ["*.ts"]
+# Runs Pi's own file tools for the episode workspace (pi_file_tools.py).
+"alphaapollo.tool_execution.tools" = ["pi_file_tools.mjs"]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -220,3 +240,7 @@ line-length = 100
 [tool.ruff.lint]
 isort = {known-first-party = ["alphaapollo"]}
 select = ["E", "F", "B", "I", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# rd-verify runs on GPU hosts' system Python (>= 3.8), where zip(strict=...) does not exist.
+"install/robotics-robodojo/**" = ["B905"]

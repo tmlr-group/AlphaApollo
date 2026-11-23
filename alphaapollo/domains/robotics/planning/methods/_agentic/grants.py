@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 _VLA_ACT_TOOL_ID = "vla_act"
 _FINISH_TOOL_ID = "finish"
 _VIEW_ENV_STATE_TOOL_ID = "view_env_state"
-_PRIMITIVE_TOOL_IDS = ("set_gripper", "retreat", "move_to", "rotate_wrist")
+_PRIMITIVE_TOOL_IDS = ("set_gripper", "retreat", "move_to", "rotate_wrist", "pick_place")
 _PERCEPTION_TOOL_IDS = ("segment", "detect_objects")
 #: Exported so configuration can cross-check a grant against its provider.
 PERCEPTION_TOOL_IDS = _PERCEPTION_TOOL_IDS
@@ -33,6 +33,7 @@ PERCEPTION_TOOL_IDS = _PERCEPTION_TOOL_IDS
 # The controller proxy forwards public camera/depth inspection on the same
 # episode. Backends must enable depth to serve ``back_project``.
 EVALUATION_TOOL_IDS = (
+    "act",
     "control_arm",
     "control_body",
     "navigate_to",
@@ -41,9 +42,14 @@ EVALUATION_TOOL_IDS = (
     _VIEW_ENV_STATE_TOOL_ID,
     "view_camera_meta",
     "back_project",
+    "locate_objects",
+    "locate",
+    "grasp_plan",
+    "execute_grasp",
     "inspect_image",
     "review_history",
     *_PERCEPTION_TOOL_IDS,
+    "read_robotics_skill",
     _FINISH_TOOL_ID,
 )
 # A runner built without an explicit grant keeps the minimal one, so widening
