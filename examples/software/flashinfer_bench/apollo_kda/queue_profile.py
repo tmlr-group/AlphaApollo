@@ -4,8 +4,27 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import time
+import uuid
 from pathlib import Path
+
+
+def publish_request(path, request):
+    """Publish complete bytes without replacing an existing attempt identity."""
+    temp = path.with_name(f".{path.stem}.{uuid.uuid4().hex}.tmp")
+    stream = temp.open("x", encoding="utf-8")
+    try:
+        with stream:
+            json.dump(request, stream)
+        try:
+            # Same-directory hard linking is atomic and refuses an existing name.
+            os.link(temp, path)
+        except FileExistsError:
+            if json.loads(path.read_text(encoding="utf-8")) != request:
+                raise ValueError("Conflicting profiling request for existing id") from None
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def main():
@@ -29,10 +48,7 @@ def main():
     if len(identifier) != 32 or any(c not in "0123456789abcdef" for c in identifier):
         raise ValueError("Invalid profiling id")
     request_path = a.queue / "inbox" / (identifier + ".json")
-    temp = request_path.with_suffix(".tmp")
-    with temp.open("x") as f:
-        json.dump(request, f)
-    temp.replace(request_path)
+    publish_request(request_path, request)
     response = a.queue / "outbox" / (identifier + ".json")
     deadline = time.monotonic() + a.wait_seconds
     while not response.exists():

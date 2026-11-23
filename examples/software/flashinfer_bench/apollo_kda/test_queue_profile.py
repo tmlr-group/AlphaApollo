@@ -69,6 +69,27 @@ class QueueWaitTests(unittest.TestCase):
         self.assertEqual(request["id"], self.ident)
         self.assertEqual(request["harness_source"], "pass\n")
 
+    def test_same_request_retry_preserves_published_bytes(self):
+        request = json.loads((self.run / "request.json").read_text())
+        original = json.dumps({**request, "harness_source": "pass\n"}, indent=4).encode()
+        job = self.queue / "inbox" / (self.ident + ".json")
+        job.write_bytes(original)
+        completed = self.invoke("0.1")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(job.read_bytes(), original)
+        self.assertEqual(list((self.queue / "inbox").iterdir()), [job])
+
+    def test_conflicting_request_does_not_replace_existing_job(self):
+        job = self.queue / "inbox" / (self.ident + ".json")
+        original = b'{"id":"existing evidence must survive"}'
+        job.write_bytes(original)
+        completed = self.invoke("0.1")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("Conflicting profiling request", completed.stderr)
+        self.assertEqual(job.read_bytes(), original)
+        self.assertEqual(list((self.queue / "inbox").iterdir()), [job])
+        self.assertFalse((self.run / "result.json").exists())
+
     def test_finite_wait_without_worker_remains_an_explicit_timeout(self):
         self.response.unlink()
         result = self.invoke("0.001")
