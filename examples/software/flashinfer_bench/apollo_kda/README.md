@@ -74,6 +74,9 @@ Run `profile_worker.py CONFIG` outside the agent sandbox. Its configuration has
 one operator-owned attempt directory. Bind that directory at `/output`, run NCU
 with output `/output/report`, and run the supplied harness inside the isolated
 GPU sandbox. Raw `.ncu-rep` and logs remain in that attempt directory.
+The launcher scans log text in bounded chunks, preserving the same last 24,000
+characters in `summary.txt`. Permission errors are detected anywhere in the log,
+including across chunk boundaries; the original `ncu.log` is retained unchanged.
 
 The operator must fence an eligible qpool GPU and check that no foreign process
 is present before and during profiling. The launcher checks the declared lease

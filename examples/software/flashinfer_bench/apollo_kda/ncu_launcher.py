@@ -8,6 +8,19 @@ from pathlib import Path
 from bounded import run
 
 
+def log_summary(path):
+    """Scan permission failures across the full log while retaining only its tail."""
+    tail = ""
+    permission_denied = False
+    with path.open(errors="replace") as stream:
+        while chunk := stream.read(64 * 1024):
+            # The retained suffix also detects an error marker across read boundaries.
+            window = tail + chunk
+            permission_denied |= "ERR_NVGPUCTRPERM" in window
+            tail = window[-24000:]
+    return tail, permission_denied
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -41,12 +54,12 @@ def main():
                     timeout_seconds=config["timeout_seconds"],
                     check=lease_check,
                 )
-            text = (folder / "ncu.log").read_text(errors="replace")
-            if "ERR_NVGPUCTRPERM" in text:
+            summary, permission_denied = log_summary(folder / "ncu.log")
+            if permission_denied:
                 result["status"] = "profiling_permission_denied"
             if result["status"] == "complete" and not (folder / "report.ncu-rep").is_file():
                 result["status"] = "missing_report"
-            (folder / "summary.txt").write_text(text[-24000:])
+            (folder / "summary.txt").write_text(summary)
             report = folder / "report.ncu-rep"
             if report.is_file():
                 argv = config["report_analysis_argv"]
