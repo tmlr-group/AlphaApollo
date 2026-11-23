@@ -66,6 +66,9 @@ cannot change another branch. Final composition validates all role references
 and the environment/tool/memory constraints. A menu with any invalid leaf is
 rejected before it is exposed to the decision model. The bridge checks every leaf before
 making the first decision request, up to 4,096 leaves per menu.
+Use integers in the JSON bridge's exact range, from `-(2^53 - 1)` through
+`2^53 - 1`, for seeds and other integer fields. The bridge rejects larger
+integers before sending a decision request.
 
 The Python runner calls the same JavaScript bridge and graph compiler used by the
 exhaustively checked prototype. These assets ship in the Python package. The native

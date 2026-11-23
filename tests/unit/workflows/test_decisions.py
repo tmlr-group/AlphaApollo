@@ -131,6 +131,20 @@ def test_failures_preserve_evidence_and_stop_before_policy(tmp_path, monkeypatch
     assert not (output / "policy").exists()
 
 
+@pytest.mark.parametrize("seed", [2**53 + 1, -(2**53 + 1)])
+def test_inexact_json_seed_stops_before_decision(tmp_path, monkeypatch, seed):
+    requests = chooser(monkeypatch)
+    manifest = json.loads((EXAMPLE / "manifest.json").read_text())
+    manifest["host"]["execution"]["seed"] = seed
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ConfigError, match="safe integer range"):
+        decisions.decide(
+            path, {"problem": "Public task"}, tmp_path / "out", endpoint="http://localhost/test"
+        )
+    assert not requests
+
+
 def test_invalid_manifest_never_calls_endpoint(tmp_path, monkeypatch):
     requests = chooser(monkeypatch)
     manifest = json.loads((EXAMPLE / "manifest.json").read_text())

@@ -15,6 +15,10 @@ const ident = id=>typeof id==='string' && /^[a-z][a-z0-9_]{0,47}$/.test(id) && !
 function canonical(x) {
   if(Array.isArray(x))return '['+x.map(canonical).join(',')+']';
   if(record(x))return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}';
+  if(typeof x==='number'){
+    need(Number.isFinite(x),'Decision JSON numbers must be finite');
+    need(!Number.isInteger(x)||Number.isSafeInteger(x),'Decision JSON integer exceeds the safe integer range');
+  }
   return JSON.stringify(x);
 }
 const hash=x=>createHash('sha256').update(canonical(x)).digest('hex');
@@ -86,8 +90,8 @@ function inspect(contract,task) {
     }
   }
   const empty=()=>({name:contract.name,roles:[],steps:[],transitions:[]});
-  explore(0,{},empty(),structuredClone(contract.host));
   const binding=hash({version:'jev-ordinary-graph-v1',contract,task});
+  explore(0,{},empty(),structuredClone(contract.host));
   function advance(log) {
     let entries=log;
     if (log!==null) {
