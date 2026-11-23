@@ -229,6 +229,13 @@ descriptor, so a link or FIFO swapped in is neither followed, read nor waited
 on; directories are removed top-down, made listable first, so `chmod 000` on
 nested directories does not stop the removal.
 
+Setting up the container (engine queries, create, start and the first worker
+call) has its own limit, `setup_timeout_s` (120 s), longer than one tool call,
+and so does the first call until one has completed: on a loaded host (a
+simulator booting, a busy engine database) each engine call can take tens of
+seconds. A setup that still fails raises `WorkspaceSetupError`, whose message
+says it is an infrastructure failure, how long it took and what failed.
+
 Each `bash` or `edit` call is one Environment step and counts toward the 256
 workspace calls. A `bash` call adds a `shell` object to its line in
 `receipts.jsonl` and to its row in `execution_evidence.calls`: `exit_code`,

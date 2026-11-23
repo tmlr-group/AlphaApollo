@@ -106,6 +106,16 @@ class WorkspaceRefusal(Exception):
     """An agent-correctable refusal: report it without failing the workspace."""
 
 
+class WorkspaceSetupError(RuntimeError):
+    """The container could not be set up before the model acted: infrastructure."""
+
+
+# Setting up the container (engine queries, create, start, the first worker call)
+# may take this long, longer than one ordinary call: a loaded host (a simulator
+# booting, a busy engine database) can take tens of seconds for each engine call.
+SETUP_TIMEOUT_S = 120.0
+
+
 class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
     """One immutable workspace and container for exactly one RobotEnvironment.
 
@@ -119,6 +129,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
     # Whether a call that runs out of time fails alone (see _recover) or, as
     # for this fixed reader, ends the workspace.
     _survives_timeout = False
+    setup_timeout_s = SETUP_TIMEOUT_S
     _output_bytes = 1024
     _capture_bytes = 8192
 
@@ -480,18 +491,27 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             self._context = _stable_context(context)
             if self._container is not None:
                 return
+            timeout = context.effective_timeout_s(max(self._timeout, self.setup_timeout_s))
+            started = time.monotonic()
             try:
                 if self.control is not None and self.control.cancelled:
                     raise RuntimeError("workspace initialization was cancelled")
-                deadline = time.monotonic() + context.effective_timeout_s(self._timeout)
-                self._prepare(deadline)
-                self._read_worker("ls", {}, deadline)
-            except BaseException:
+                self._prepare(started + timeout)
+                self._read_worker("ls", {}, started + timeout)
+            except BaseException as exc:
                 self._failed = True
                 try:
                     self._close()
                 except Exception:
                     self._cleanup_unconfirmed = True
+                cancelled = self.control is not None and self.control.cancelled
+                if isinstance(exc, Exception) and not cancelled:
+                    # Nothing the model did: say so, with what failed and when.
+                    raise WorkspaceSetupError(
+                        "workspace setup failed (infrastructure) after "
+                        f"{time.monotonic() - started:.1f} of {timeout:g} s: "
+                        f"{type(exc).__name__}: {str(exc)[:300]}"
+                    ) from exc
                 raise
 
     def execute(self, request, context):

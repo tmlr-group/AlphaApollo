@@ -583,9 +583,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._session = session
         try:
             if self._readonly_workspace is not None:
-                self._readonly_workspace.prepare(
-                    session.execution_context(timeout_s=self._tool_timeout_s)
-                )
+                # Setting up the container may take longer than one tool call on a
+                # loaded host; the workspace bounds it (setup_timeout_s).
+                setup_s = getattr(self._readonly_workspace, "setup_timeout_s", None)
+                timeout_s = self._tool_timeout_s
+                if setup_s is not None and timeout_s is not None:
+                    timeout_s = max(timeout_s, setup_s)
+                self._readonly_workspace.prepare(session.execution_context(timeout_s=timeout_s))
             reset = self._episode.reset()
             if self._receipt_hints is not None:
                 self._receipt_hints.reset()

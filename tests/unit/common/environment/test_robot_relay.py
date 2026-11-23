@@ -67,6 +67,7 @@ class Rig:
             workspace.attach_robot(self.relay)
 
         def prepare(deadline):
+            self.setup_time_s = deadline - time.monotonic()
             workspace._temporary = tmp_path / "engine"
             (workspace._temporary / "snapshot").mkdir(parents=True)
             reader = workspace._temporary / "reader.py"
@@ -580,6 +581,16 @@ def test_the_socket_stays_short_whatever_tmpdir_is(tmp_path, monkeypatch):
         RobotRelay()
     assert list(long_tmp.iterdir()) == []
     runtime.rmdir()
+
+
+def test_the_environment_gives_the_workspace_setup_its_longer_limit(rigs):
+    # The per-action tool timeout is 30 s; setting up the container may take 120 s.
+    rig = rigs()
+    assert 115 < rig.setup_time_s <= ew.PodmanEpisodeWorkspaceExecutor.setup_timeout_s == 120
+    # Until a call has completed the first one may take as long; later ones may not.
+    assert rig.workspace.call_timeout_s("read") == 120
+    rig.step("read", {"path": README})
+    assert rig.workspace.call_timeout_s("read") is None
 
 
 def test_robot_cli_options_are_validated():
