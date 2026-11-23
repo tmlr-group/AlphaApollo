@@ -128,14 +128,15 @@ def decide(
             _save(
                 directory / "status.json", dict(stage=stage, state="request_pending", index=index)
             )
-            headers = {"Content-Type": "application/json"}
+            http_request = Request(
+                endpoint,
+                data=json.dumps(request).encode(),
+                headers={"Content-Type": "application/json"},
+            )
             if api_key:
-                headers["Authorization"] = "Bearer " + api_key
+                http_request.add_unredirected_header("Authorization", f"Bearer {api_key}")
             started = time.monotonic()
-            with urlopen(
-                Request(endpoint, data=json.dumps(request).encode(), headers=headers),
-                timeout=timeout,
-            ) as connection:
+            with urlopen(http_request, timeout=timeout) as connection:
                 raw = connection.read()
             elapsed = time.monotonic() - started
             (directory / f"response-{index:03d}.json").write_bytes(raw)

@@ -22,6 +22,7 @@ def chooser(monkeypatch, choices=None, *, invalid=False, fail_at=None):
         requests.append(payload)
         assert timeout == 120
         assert request.get_header("Authorization") == "Bearer secret"
+        assert "Authorization" not in request.headers  # urllib forwards regular headers on redirect
         if index == fail_at:
             raise TimeoutError("uncertain request")
         key, question = next(iter(payload["questions"].items()))

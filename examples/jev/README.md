@@ -84,7 +84,9 @@ Missing provider usage is stored as null. The export resolves dataset paths,
 official benchmark input paths and the math memory adapter's initial program
 relative to the manifest, so reopening `run.yaml` from its evidence directory
 uses the same inputs. Policy output goes under the evidence directory's `policy/`.
-API keys are read from the environment and excluded from decision evidence.
+The CLI reads the decision API key from the environment. It sends that key
+only to the configured endpoint and omits it from decision evidence. The
+host manifest is archived verbatim, so keep policy credentials outside it.
 
 Timeouts, invalid/stale/model-mismatched choices and native validation errors stop
 before policy execution. Requests are sent once. A failed request can have reached

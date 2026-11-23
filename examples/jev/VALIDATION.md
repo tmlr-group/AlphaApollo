@@ -1,5 +1,23 @@
 # Local implementation evidence
 
+## Pre-merge regression checks, November 23, 2026
+
+The following scopes passed together with the Core CLI sources on the Python
+path, using the dependency revisions listed below.
+
+```sh
+python -m pytest -q tests/unit/workflows \
+  tests/unit/reasoning/verification/math/test_ale_bench.py \
+  tests/unit/domains/software/test_flashinfer.py \
+  tests/integration/workflows/test_math_preparation_boundary.py
+```
+
+The two invocations covered 98 unit tests and 4 integration tests. The new
+cases cover frozen resource paths, a self-only Hydra defaults list, integer
+precision and the scope of the decision HTTP credential. All 64 ALE design
+variants also passed offline admission. The loopback HTTP CLI, wheel contents,
+Ruff and Node syntax checks passed.
+
 ## November 23, 2026 — Pi continuation and prepared task binding
 
 The branch incorporates main at `e3b8f96864c3aabe1d9f2438570939e76f401b58`.
