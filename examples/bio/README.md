@@ -71,7 +71,9 @@ The launcher validates source identities, projects the evidence once per split
 and runs each Hallmark through Pi. Tool results carry coverage and artifact
 references. Apollo computes the final score vector and seals all three split files
 before Diana reads the effects. Use `--grade-only` to score a sealed run after an
-interruption. The report is `diana-results.json` under the output directory.
+interruption. If the previous export wrote artifacts before publishing the Diana
+index, retrying verifies those artifacts and completes publication. The report
+is `diana-results.json` under the output directory.
 
 Set **运行归档与 Diana 导出** to the results directory read by Diana Research.
 The run includes both metrics for every method and Hallmark. With audit enabled,

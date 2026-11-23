@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import os
@@ -263,6 +264,24 @@ def export_diana_run(audit: Path, results_dir: Path) -> Path | None:
     )
 
 
+def _same_artifact_tree(staged: Path, installed: Path) -> bool:
+    if installed.is_symlink() or not installed.is_dir():
+        return False
+    paths = {path.relative_to(staged) for path in staged.rglob("*")}
+    if paths != {path.relative_to(installed) for path in installed.rglob("*")}:
+        return False
+    for path in sorted(paths):
+        source, target = staged / path, installed / path
+        if target.is_symlink():
+            return False
+        if source.is_dir():
+            if not target.is_dir():
+                return False
+        elif not target.is_file() or not filecmp.cmp(source, target, shallow=False):
+            return False
+    return True
+
+
 def publish_diana_run(
     run_id: str, results_dir: Path, build_records: Callable[[Path], list[dict]]
 ) -> Path:
@@ -272,7 +291,7 @@ def publish_diana_run(
     results_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     run_dir = results_dir / run_id
     result = run_dir.with_suffix(".jsonl")
-    if run_dir.exists() or result.exists():
+    if result.exists() or result.is_symlink():
         raise FileExistsError(f"Diana run already exists: {run_id}")
     with tempfile.TemporaryDirectory(prefix=".pi-export-", dir=results_dir) as staging:
         stage = Path(staging)
@@ -282,6 +301,11 @@ def publish_diana_run(
         rows = build_records(artifacts)
         pending = stage / "records.jsonl"
         _private_write(pending, b"".join(_json(row) + b"\n" for row in rows))
-        artifacts.parent.rename(run_dir)
+        if run_dir.exists() or run_dir.is_symlink():
+            # A previous attempt may have installed the artifacts before publishing the index.
+            if not _same_artifact_tree(artifacts.parent, run_dir):
+                raise FileExistsError(f"Diana run has different artifacts: {run_id}")
+        else:
+            artifacts.parent.rename(run_dir)
         os.link(pending, result)
     return result

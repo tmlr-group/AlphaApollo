@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from examples.bio.pi_audit import GeneDiscoveryPiAuditConfig, export_diana_run
+from examples.bio import pi_audit
+from examples.bio.pi_audit import GeneDiscoveryPiAuditConfig, export_diana_run, publish_diana_run
 
 
 def test_export_keeps_compaction_and_exact_tool_context(tmp_path):
@@ -105,3 +106,49 @@ def test_audit_off_and_invalid_private_destination(tmp_path):
         GeneDiscoveryPiAuditConfig(enabled=True, directory=public).start(tmp_path)
     assert export_diana_run(tmp_path, tmp_path / "results") is None
     assert not (tmp_path / "results").exists()
+
+
+def test_publish_reuses_matching_artifacts_after_index_write_fails(tmp_path, monkeypatch):
+    def build_records(artifacts):
+        attempt = artifacts / "attempt"
+        attempt.mkdir()
+        (attempt / "evidence.json").write_text('{"score":0.5}')
+        return [{"artifact_manifest": {"files": {"evidence": "attempt/evidence.json"}}}]
+
+    def fail_index_publication(*args):
+        raise OSError("simulated index publication failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pi_audit.os, "link", fail_index_publication)
+        with pytest.raises(OSError, match="simulated index publication failure"):
+            publish_diana_run("run", tmp_path, build_records)
+
+    evidence = tmp_path / "run/artifacts/attempt/evidence.json"
+    assert evidence.is_file()
+    inode = evidence.stat().st_ino
+    assert not (tmp_path / "run.jsonl").exists()
+
+    result = publish_diana_run("run", tmp_path, build_records)
+    assert result == tmp_path / "run.jsonl"
+    assert result.stat().st_mode & 0o777 == 0o600
+    assert json.loads(result.read_text())["artifact_manifest"]["files"]["evidence"] == (
+        "attempt/evidence.json"
+    )
+    assert evidence.stat().st_ino == inode
+    with pytest.raises(FileExistsError):
+        publish_diana_run("run", tmp_path, build_records)
+
+
+def test_publish_rejects_conflicting_artifacts_without_an_index(tmp_path):
+    evidence = tmp_path / "run/artifacts/evidence.json"
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text('{"score":0.5}')
+
+    def build_records(artifacts):
+        (artifacts / "evidence.json").write_text('{"score":0.6}')
+        return []
+
+    with pytest.raises(FileExistsError):
+        publish_diana_run("run", tmp_path, build_records)
+    assert not (tmp_path / "run.jsonl").exists()
+    assert evidence.read_text() == '{"score":0.5}'
