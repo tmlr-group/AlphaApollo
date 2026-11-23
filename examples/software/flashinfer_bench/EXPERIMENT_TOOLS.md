@@ -137,6 +137,10 @@ zero. Only all-workload-correct valid results may improve it; incomplete rounds
 are not extrapolated. UUID sets, positive finite latencies and recorded rewards
 are checked before drawing.
 
+Seed colors, markers and line styles are shared across tasks. The figure legend
+includes every displayed seed, even when some tasks have no completed rounds
+for that seed; missing curves are not synthesized.
+
 Supply a **frozen** anchor file; the plotter never silently recomputes it after a
 new successful round. Its schema is:
 
