@@ -419,6 +419,20 @@ def test_a_program_that_still_may_act_is_not_stopped(rigs):
     assert rig.env.execution_evidence["robot_relay"]["calls"][0]["program_stopped"] is False
 
 
+def test_robot_activity_is_noted_before_and_after_each_action(rigs, monkeypatch):
+    # The shell stops a command shell.timeout_s after the last note (pi_shell_tools.mjs).
+    rig = rigs()
+    marks = []
+    monkeypatch.setattr(rig.workspace, "note_robot_activity", lambda: marks.append(rig.rpc.tick))
+    rig.bash(
+        "import robot\nfrom robot import wait\nwait(steps=1)\n"
+        "try:\n    robot.call('finish')\nexcept robot.RobotError:\n    pass\nwait(steps=2)"
+    )
+    assert rig.outputs[0].returncode == 0, rig.outputs[0].stderr
+    # A refused request is no robot activity.
+    assert marks == [0, 1, 1, 3]
+
+
 def test_a_success_inside_a_program_is_the_result_of_the_bash_call(rigs):
     rig = rigs(end_at=3)
     transition = rig.bash("from robot import wait\nprint(wait(steps=5))\nwait(steps=1)")
@@ -555,7 +569,10 @@ def test_without_the_option_the_workspace_and_its_identity_are_unchanged(rigs):
     shell = types.SimpleNamespace(options=ShellOptions(timeout_s=120, robot_timeout_s=600))
     with_robot = ew.workspace_readme(shell=shell, robot_cli=True)
     assert with_robot.endswith(ew.ROBOT_MODULE_GUIDE)
-    assert "stopped after 120 seconds, or after 600 seconds when a program" in with_robot
+    assert (
+        "stopped after 120 seconds without a robot action by a program it\n"
+        "  runs, and after 600 seconds in any case." in with_robot
+    )
     assert "after 600" not in ew.workspace_readme(shell=shell)
     other = module_identity(max_actions_per_call=32, bash_timeout_s=600)
     assert ew.interface_sha256(tools, robot_cli=other) != ew.interface_sha256(

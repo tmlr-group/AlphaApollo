@@ -184,6 +184,10 @@ def _reject_constant(_value):
     raise ValueError("nonfinite JSON number")
 
 
+def _nothing() -> None:
+    return None
+
+
 def _refusal(code: str, message: str) -> dict[str, Any]:
     return {"ok": False, "code": code, "message": message}
 
@@ -503,10 +507,13 @@ class RobotRelay:
         ):
             return refuse("stopped_after_failure", _FAILURE_STOP)
         # The command may now run up to the robot limit (bash_timeout_s) instead of
-        # the shell's plain limit; noted before the step, which may itself be long.
+        # the shell's plain limit, until it has acted on the robot for none of the
+        # last shell.timeout_s; noted before the step, which may itself be long, and
+        # again after it.
         note = getattr(self._workspace, "note_robot_activity", None)
-        if callable(note):
-            note()
+        if not callable(note):
+            note = _nothing
+        note()
         sequence = call.sequence + 1
         try:
             envelope = json.dumps(
@@ -520,7 +527,10 @@ class RobotRelay:
             )
         except (TypeError, ValueError):
             return refuse("invalid_request", "arguments must be finite JSON values")
-        reply = broker.handle(envelope, session_token=broker.session_token)
+        try:
+            reply = broker.handle(envelope, session_token=broker.session_token)
+        finally:
+            note()
         error = reply.get("error")
         if error is None:
             call.sequence = sequence

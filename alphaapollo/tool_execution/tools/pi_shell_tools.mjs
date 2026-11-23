@@ -12,7 +12,7 @@
 // identity of a workspace without the shell does not change.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -81,6 +81,15 @@ function makeOperation(request, facts) {
   });
 }
 
+// When the robot relay last noted an action of the command's program (ms), or null.
+function lastActivity(path) {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
 // Pi's BashOperations: the command runs in the container, never on the host.
 // `receipt` collects what the harness records about the call.
 function bashOperations(request, receipt) {
@@ -114,14 +123,22 @@ function bashOperations(request, receipt) {
         stoppedByHost = true;
         stop();
       };
+      // A call that drove the robot may run longer (shell.robot_timeout_s), but only
+      // while its program keeps acting: it is stopped `idle` seconds after the last
+      // robot action. The relay touches shell.activity_file before and after each
+      // action, so its time is the last robot activity.
+      const idle = limit;
       const expire = () => {
-        // A call that drove the robot may run longer (shell.robot_timeout_s).
         const robotLimit = Math.min(requested, shell.robot_timeout_s);
-        if (!extended && shell.activity_file && robotLimit > limit && existsSync(shell.activity_file)) {
-          extended = true;
-          limit = robotLimit;
-          timer = setTimeout(expire, Math.max(0, limit * 1000 - (Date.now() - started)));
-          return;
+        const acted = robotLimit > idle && shell.activity_file ? lastActivity(shell.activity_file) : null;
+        if (acted !== null) {
+          const due = Math.min(started + robotLimit * 1000, acted + idle * 1000);
+          if (due > Date.now()) {
+            extended = true;
+            limit = Math.round((due - started) / 1000);
+            timer = setTimeout(expire, due - Date.now());
+            return;
+          }
         }
         timedOut = true;
         stop();

@@ -301,10 +301,10 @@ with `edit` (at most 16 KiB per file, 32 files and 256 KiB per episode).
 - When a result is truncated it names a "Full output" file; that file is not kept.
   Run the command again with a filter such as `| tail -n 50` or `| grep`."""
 _STOPPED = "A command is stopped after {timeout:g} seconds."
-# With the robot module a command that has acted on the robot may run longer.
+# With the robot module a command may run longer while a program it runs keeps acting.
 _STOPPED_ROBOT = (
-    "A command is stopped after {timeout:g} seconds, or after {robot:g} seconds when a program it\n"
-    "  runs has acted on the robot by then."
+    "A command is stopped after {timeout:g} seconds without a robot action by a program it\n"
+    "  runs, and after {robot:g} seconds in any case."
 )
 
 # Opt-in robot module (driver.options.workspace.robot_cli); the same text for every task.
@@ -594,9 +594,10 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         """Tell the running ``bash`` call that its command drove the robot.
 
         Such a call may run up to ``shell.robot_timeout_s`` (set from
-        ``robot_cli.bash_timeout_s``) instead of ``shell.timeout_s``. Called by
-        the robot relay before it steps each action of the program, on the
-        thread of the ``bash`` step.
+        ``robot_cli.bash_timeout_s``) instead of ``shell.timeout_s``, while the
+        last robot action is less than ``shell.timeout_s`` ago. Called by the
+        robot relay before and after it steps each action of the program, on
+        the thread of the ``bash`` step.
         """
 
         if self._shell is not None and self._temporary is not None:

@@ -188,7 +188,7 @@ What bounds a command:
 
 | Bound | Default | How |
 |---|---|---|
-| Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one; a smaller one also bounds a call that drove the robot. With `robot_cli` enabled, a call whose program has acted on the robot by the time `timeout_s` runs out (the relay calls `note_robot_activity()` before each action) may run up to `robot_cli.bash_timeout_s`; there is no separate shell key for that limit. Pi's text `Command timed out after N seconds` is returned. |
+| Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one; a smaller one also bounds a call that drove the robot. With `robot_cli` enabled, a call whose program keeps acting on the robot (the relay calls `note_robot_activity()` before and after each action) runs until no action happened in the last `timeout_s`, and at most up to `robot_cli.bash_timeout_s`; there is no separate shell key for that limit. Pi's text `Command timed out after N seconds` is returned. |
 | Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise `RLIMIT_NPROC`, set by the runner (counted per user namespace on Linux >= 5.14, so only the container's processes count; every run host has 5.15 or newer). |
 | Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise only `RLIMIT_AS`, which bounds each process, not their sum: recorded as `best_effort`, not contained. |
 | CPU | `cpus: 2` | `--cpus` with cgroup limits; otherwise CPU affinity to that many cores, which a process can widen again: recorded as `none`, not contained. |
@@ -420,8 +420,9 @@ driver:
   existing `ScriptRequestBroker`, so the action is an ordinary
   `RobotEnvironment.step` with the frozen grant set. The gateway endpoint file,
   port and bearer token are not mounted, exported or sent.
-- Time (one rule): a `bash` command runs up to `shell.timeout_s` (120 s); once its
-  program has acted on the robot it may run up to `robot_cli.bash_timeout_s` (600 s),
+- Time (one rule): a `bash` command runs up to `shell.timeout_s` (120 s) without a
+  robot action by its program, measured from the start or the last action, and at
+  most up to `robot_cli.bash_timeout_s` (600 s),
   which also sets `shell.robot_timeout_s` in the resolved options. The Environment
   gives a `bash` call that limit plus 30 s instead of `tool_timeout_s`; every robot
   action, direct or relayed, keeps `tool_timeout_s`, and the relay admits an action
