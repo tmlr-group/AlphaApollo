@@ -176,17 +176,7 @@ class RoboDojoPolicy:
                 startup_timeout_s=self.options["startup_timeout_s"],
             )
             metadata = self._client.get_server_metadata()
-            if metadata.get("implementation") != ROBODOJO_SHARED_IMPLEMENTATION:
-                raise ValueError("External RoboDojo policy must be the shared harness service")
-            if metadata.get("checkpoint_sha256") != self.options["checkpoint_sha256"]:
-                raise ValueError("Shared RoboDojo policy serves a different checkpoint")
-            if type(metadata.get("max_batch")) is not int or metadata["max_batch"] < 2:
-                raise ValueError("Shared RoboDojo policy must run with max_batch >= 2")
-            if metadata.get("policy_rng_seed") != 0:
-                raise ValueError("RoboDojo requires a fresh seed-0 policy session")
-            session = metadata.get("session_id")
-            if not isinstance(session, str) or not session:
-                raise ValueError("Shared RoboDojo policy did not assign a session")
+            _check_shared_metadata(metadata, self.options["checkpoint_sha256"])
             self.metadata = metadata
             self._adapter = RoboDojoOpenPIAdapter(
                 policy=self._client,
@@ -247,6 +237,65 @@ class RoboDojoPolicy:
             self.metadata = None
             self._processes.close()
             self._process = None
+
+
+def _check_shared_metadata(metadata, checkpoint_sha256):
+    """What every session on an operator-owned shared policy service must see."""
+    if metadata.get("implementation") != ROBODOJO_SHARED_IMPLEMENTATION:
+        raise ValueError("External RoboDojo policy must be the shared harness service")
+    if metadata.get("checkpoint_sha256") != checkpoint_sha256:
+        raise ValueError("Shared RoboDojo policy serves a different checkpoint")
+    if type(metadata.get("max_batch")) is not int or metadata["max_batch"] < 2:
+        raise ValueError("Shared RoboDojo policy must run with max_batch >= 2")
+    if metadata.get("policy_rng_seed") != 0:
+        raise ValueError("RoboDojo requires a fresh seed-0 policy session")
+    session = metadata.get("session_id")
+    if not isinstance(session, str) or not session:
+        raise ValueError("Shared RoboDojo policy did not assign a session")
+
+
+class SharedPolicyServiceError(RuntimeError):
+    """The shared policy service is down, or is not the one the method names."""
+
+
+# What a shared policy service reports that decides the method: the checkpoint and the
+# code serving it. Never its location (checkpoint path, port) or its process (service_id).
+SHARED_POLICY_IDENTITY_KEYS = (
+    "checkpoint_sha256",
+    "config",
+    "backend",
+    "implementation",
+    "harness_revision",
+    "action_horizon",
+    "action_dim",
+    "policy_rng_seed",
+)
+
+
+def shared_policy_identity(*, port, checkpoint_sha256, timeout_s=20.0):
+    """Open and close one session on the shared service on 127.0.0.1:``port``.
+
+    Returns the service's identity (SHARED_POLICY_IDENTITY_KEYS that it reports). No
+    inference runs. A service that does not answer within ``timeout_s`` or fails the
+    checks every episode session makes raises SharedPolicyServiceError.
+    """
+    client = None
+    try:
+        client = connect_robodojo_policy(host="127.0.0.1", port=port, startup_timeout_s=timeout_s)
+        metadata = client.get_server_metadata()
+        _check_shared_metadata(metadata, checkpoint_sha256)
+    except Exception as exc:
+        raise SharedPolicyServiceError(
+            f"shared VLA service on port {port} is not usable: {exc}"
+        ) from exc
+    finally:
+        if client is not None:
+            try:
+                client._ws.close_timeout = 0
+                client._ws.close()
+            except Exception:  # noqa: BLE001 - the probe's own session only
+                pass
+    return {key: metadata[key] for key in SHARED_POLICY_IDENTITY_KEYS if key in metadata}
 
 
 class SharedRoboDojoPolicyServer:

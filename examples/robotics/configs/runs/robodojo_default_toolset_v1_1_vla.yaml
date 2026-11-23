@@ -1,0 +1,28 @@
+# Ablation of the RoboDojo default toolset v1.1: vla_act lets the deployed RoboDojo VLA
+# policy (Pi0.5, RoboDojo checkpoint) drive both arms for at most 100 control steps per
+# call (default 50), with the task's own short policy instruction (which the model never
+# sees) or one short instruction the model writes. The system prompt gains two lines.
+# Programs cannot call vla_act through the robot module. Everything else is
+# robodojo_default_toolset_v1_1.yaml.
+# The policy is one operator-owned shared service on this host (robodojo_shared,
+# 127.0.0.1:${APOLLO_ROBODOJO_POLICY_PORT:-18830}; its checkpoint digest comes from
+# APOLLO_ROBODOJO_CHECKPOINT_SHA256). The run checks the service before any episode and
+# again at every episode start, and records what it reported (checkpoint digest, policy
+# config, serving code), never where it runs.
+defaults:
+  - robodojo_default_toolset_v1_1
+  - robotics/deployment/openpi@deployment: robodojo_shared
+  - _self_
+
+deployment:
+  options:
+    port: ${oc.decode:${oc.env:APOLLO_ROBODOJO_POLICY_PORT,18830}}
+runtimes:
+  robot_agent:
+    options:
+      tools: [observe, locate, move, grasp, release, wait, vla_act, finish, read, bash, edit, write]
+driver:
+  options:
+    toolset: robodojo_default_v1_1_vla
+execution:
+  run_id: robodojo-default-toolset-v1-1-vla

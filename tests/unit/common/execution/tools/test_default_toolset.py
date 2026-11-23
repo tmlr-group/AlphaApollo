@@ -1281,7 +1281,12 @@ def _sha256(text):
 def test_v0_texts_and_identities_are_pinned_whatever_v1_adds():
     """v0 and v0.1 results stay comparable: their texts and identities are byte-identical."""
 
-    assert dt.TOOLSET_IDS == (*dt.V0_TOOLSET_IDS, *dt.V1_TOOLSET_IDS, *dt.V1_1_TOOLSET_IDS)
+    assert dt.TOOLSET_IDS == (
+        *dt.V0_TOOLSET_IDS,
+        *dt.V1_TOOLSET_IDS,
+        *dt.V1_1_TOOLSET_IDS,
+        *dt.VLA_TOOLSET_IDS,
+    )
     assert dt.V0_TOOLSET_IDS == (
         "robodojo_default_v0",
         "robodojo_default_v0_single_view",

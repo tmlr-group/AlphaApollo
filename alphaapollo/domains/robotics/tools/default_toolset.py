@@ -32,6 +32,7 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -68,16 +69,24 @@ V1_TOOLSET_IDS = (TOOLSET_V1_ID, TOOLSET_V1_SINGLE_VIEW_ID)
 TOOLSET_V1_1_ID = "robodojo_default_v1_1"
 TOOLSET_V1_1_SINGLE_VIEW_ID = "robodojo_default_v1_1_single_view"
 V1_1_TOOLSET_IDS = (TOOLSET_V1_1_ID, TOOLSET_V1_1_SINGLE_VIEW_ID)
+# v1.1 + vla_act: the deployed RoboDojo VLA policy (Pi0.5) drives both arms for a bounded
+# number of control steps. The v1.1 prompt gains two lines; everything else, including
+# what programs can call through the robot module (not vla_act), is v1.1.
+TOOLSET_V1_1_VLA_ID = "robodojo_default_v1_1_vla"
+VLA_TOOLSET_IDS = (TOOLSET_V1_1_VLA_ID,)
+# Toolsets whose prompt is the v1.1 one (with the vla_act lines for VLA_TOOLSET_IDS).
+V1_1_PROMPT_TOOLSET_IDS = (*V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
 # Toolsets whose prompt is built from the grant (general tools, skills).
-V1_FAMILY_TOOLSET_IDS = (*V1_TOOLSET_IDS, *V1_1_TOOLSET_IDS)
+V1_FAMILY_TOOLSET_IDS = (*V1_TOOLSET_IDS, *V1_1_PROMPT_TOOLSET_IDS)
 SINGLE_VIEW_TOOLSET_IDS = (
     TOOLSET_SINGLE_VIEW_ID,
     TOOLSET_V1_SINGLE_VIEW_ID,
     TOOLSET_V1_1_SINGLE_VIEW_ID,
 )
-TOOLSET_IDS = (*V0_TOOLSET_IDS, *V1_TOOLSET_IDS, *V1_1_TOOLSET_IDS)
+TOOLSET_IDS = (*V0_TOOLSET_IDS, *V1_TOOLSET_IDS, *V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 PICK_PLACE_TOOL_ID = "pick_and_place"
+VLA_TOOL_ID = "vla_act"
 # General tools of v1: Pi's own four, served by the episode workspace (which owns their
 # descriptions and execution). A v1 grant carries all of them or none (robot tools only).
 GENERAL_TOOL_IDS = ("read", "bash", "edit", "write")
@@ -91,8 +100,9 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_SINGLE_VIEW_ID: TOOL_IDS,
     TOOLSET_V1_1_ID: TOOL_IDS,
     TOOLSET_V1_1_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_V1_1_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
 }
-EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID)
+EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
 # the method identity would then name a tool the model does not have.
 REQUIRED_TOOL_IDS_BY_TOOLSET = {
@@ -103,6 +113,7 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_SINGLE_VIEW_ID: ("locate",),
     TOOLSET_V1_1_ID: (),
     TOOLSET_V1_1_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_V1_1_VLA_ID: (VLA_TOOL_ID,),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
@@ -156,6 +167,9 @@ PICK_MAX_DEPTH_M = 0.08
 PICK_LIFT_M = 0.05
 PICK_MOVE_CALLS = 3  # move calls per stage while it stops at max_steps
 LOCATE_MAX_REPROJECTION_PX = 3.0
+VLA_DEFAULT_ACTIONS = 50  # policy actions (one control step each) per vla_act call
+VLA_MAX_ACTIONS = 100
+VLA_INSTRUCTION_MAX_CHARS = 300
 # Reported poses within this angle of fingers-straight-down/up use the vertical form.
 VERTICAL_SNAP_RAD = PROFILES["precision"]["tol_rad"]
 LOCATE_MIN_RAY_ANGLE_DEG = 1.0
@@ -730,6 +744,42 @@ SPECS_BY_TOOLSET = {
 SPECS_BY_TOOLSET[TOOLSET_V1_1_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_ID]
 SPECS_BY_TOOLSET[TOOLSET_V1_1_SINGLE_VIEW_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_SINGLE_VIEW_ID]
 
+VLA_ACT_DESCRIPTION = f"""Let the learned visuomotor policy (VLA) drive both arms for a bounded number of
+control steps. It sees the current camera images and robot state, follows a language
+instruction and re-plans from new images every few steps.
+
+When to use: for a manipulation that the policy can do from the images alone, for
+example the whole task or one step of it, when doing it with move, grasp and release
+takes many calls or keeps failing. For a precise placement at a measured point, use
+move, grasp and release.
+
+Call: {{"max_actions": {VLA_DEFAULT_ACTIONS}}} or {{"instruction": "<one short step>", "max_actions": {VLA_DEFAULT_ACTIONS}}}
+- instruction: optional. Omit it to give the policy the task's own short instruction,
+  the wording it runs with on its own (you do not see it). Or write one short
+  imperative sentence (at most {VLA_INSTRUCTION_MAX_CHARS} characters) for one step; the policy may not
+  follow wording it was not trained on.
+- max_actions: 1 to {VLA_MAX_ACTIONS} control steps (default {VLA_DEFAULT_ACTIONS}).
+
+Returns: steps_used, stop_reason, the measured arm state (pose, opening_m) after the
+call, and current images of all three cameras.
+- "max_actions": this call's steps were used up. It says nothing about progress.
+- "no_steps_left": the episode's control steps ran out.
+- "episode_ended": the episode is over.
+- "timeout": the time ran out.
+
+The policy may move either arm, open or close either gripper, and push or drop
+objects. It does not know your plan and does not report what it achieved: look at
+the images and measure with locate before you continue. In later move calls each
+gripper keeps the open or closed command the policy left it with."""
+
+VLA_ACT_SPEC = ToolSpec(
+    tool_id=VLA_TOOL_ID,
+    description=VLA_ACT_DESCRIPTION,
+    parameters=_schema({"instruction": {"type": "string"}, "max_actions": {"type": "integer"}}),
+    source=_V1_SOURCE,
+)
+SPECS_BY_TOOLSET[TOOLSET_V1_1_VLA_ID] = {**V1_SPECS_BY_ID, VLA_TOOL_ID: VLA_ACT_SPEC}
+
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
 # ---------------------------------------------------------------------------
@@ -958,6 +1008,10 @@ Build the grasp pose from a located point yourself: the height to hold the objec
 at, and a yaw that closes the fingers across its narrow side. Pushing, pressing and
 folding do not follow these steps. Choose the motion the task asks for."""
 
+# The two lines a vla_act toolset adds, at the end of "## Pick, carry, place" (as in v0).
+_VLA_LINES = """vla_act lets a learned policy attempt the task or one step of it; it reports no
+result, so check the images and measure again before you continue by hand."""
+
 _V1_RECOVER = """## Recover
 - After "stalled" or "unreachable", do not push to a lower target and do not repeat
   the call. Move back to clear space, observe, and change the approach, the
@@ -1030,18 +1084,26 @@ def build_system_prompt(
 
 
 def build_system_prompt_v1_1(
-    skills: Sequence[tuple[str, str]] | None = None, *, general_tools: bool = True
+    skills: Sequence[tuple[str, str]] | None = None,
+    *,
+    general_tools: bool = True,
+    vla: bool = False,
 ) -> str:
     """The v1.1 system prompt: v1's with the v1.1 "Workspace and programs" section.
 
-    Without the general tools it is v1's prompt (that section is left out).
+    Without the general tools it is v1's prompt (that section is left out). ``vla``
+    adds the two vla_act lines at the end of "## Pick, carry, place".
     """
 
-    return _build_prompt(_V1_1_WORKSPACE, skills, general_tools)
+    return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, vla=vla)
 
 
 def _build_prompt(
-    workspace: str, skills: Sequence[tuple[str, str]] | None, general_tools: bool
+    workspace: str,
+    skills: Sequence[tuple[str, str]] | None,
+    general_tools: bool,
+    *,
+    vla: bool = False,
 ) -> str:
     if type(general_tools) is not bool:
         raise TypeError("general_tools must be a boolean")
@@ -1061,7 +1123,7 @@ def _build_prompt(
         sections.append(workspace)
     if listed:
         sections.append(f"{_V1_SKILLS}\n{listed}")
-    sections += [_V1_PICK, _V1_RECOVER, _V1_FINISH]
+    sections += [f"{_V1_PICK}\n{_VLA_LINES}" if vla else _V1_PICK, _V1_RECOVER, _V1_FINISH]
     return "\n\n".join(sections)
 
 
@@ -1080,8 +1142,10 @@ def system_prompt(
 
     if toolset in V1_TOOLSET_IDS:
         return build_system_prompt(skills, general_tools=general_tools)
-    if toolset in V1_1_TOOLSET_IDS:
-        return build_system_prompt_v1_1(skills, general_tools=general_tools)
+    if toolset in V1_1_PROMPT_TOOLSET_IDS:
+        return build_system_prompt_v1_1(
+            skills, general_tools=general_tools, vla=toolset in VLA_TOOLSET_IDS
+        )
     if skills:
         raise ValueError(f"toolset {toolset!r} has no skills; use {TOOLSET_V1_ID!r}")
     return SYSTEM_PROMPT_BY_TOOLSET[toolset]
@@ -1099,7 +1163,10 @@ def is_system_prompt(toolset: str, text: str) -> bool:
 
     if toolset not in V1_FAMILY_TOOLSET_IDS:
         return text == SYSTEM_PROMPT_BY_TOOLSET[toolset]
-    build = build_system_prompt if toolset in V1_TOOLSET_IDS else build_system_prompt_v1_1
+    if toolset in V1_TOOLSET_IDS:
+        build = build_system_prompt
+    else:
+        build = partial(build_system_prompt_v1_1, vla=toolset in VLA_TOOLSET_IDS)
     if text == build(general_tools=False):
         return True
     # Any skill list is accepted: the skills are installed outside this module.
@@ -1332,6 +1399,8 @@ class DefaultToolset:
         frame: str = "environment_origin",
         single_view: Callable[..., Mapping[str, Any]] | None = None,
         provider: str = TOOLSET_ID,
+        vla: Any | None = None,
+        vla_task_instruction: str | None = None,
     ) -> None:
         self.episode = episode
         self.frame = frame
@@ -1339,6 +1408,16 @@ class DefaultToolset:
         self.provider = provider
         # Single-view depth client (ablation); None keeps locate two-view only.
         self._single_view = single_view
+        # vla_act: the common vla_act executor (a ToolExecutor bound to the deployed
+        # policy) and the task's own policy instruction, never shown to the model.
+        if (vla is None) != (vla_task_instruction is None):
+            raise ValueError("vla and vla_task_instruction are given together")
+        if vla_task_instruction is not None and (
+            not isinstance(vla_task_instruction, str) or not vla_task_instruction.strip()
+        ):
+            raise ValueError("vla_task_instruction must be a non-empty string")
+        self._vla = vla
+        self._vla_task_instruction = vla_task_instruction
         self._home: dict[str, list[float]] = {}
         self._closed: dict[str, bool] = {}
         # Opening fraction (0 closed .. 1 open) an arm keeps after release(opening_m=...),
@@ -1383,6 +1462,15 @@ class DefaultToolset:
             "wait": self._wait,
             PICK_PLACE_TOOL_ID: self._pick_and_place,
         }.get(request.tool_id)
+        if request.tool_id == VLA_TOOL_ID and self._vla is not None:
+            # The common vla_act executor reads the step and time bounds from the context.
+            self._start()
+            try:
+                return self._vla_act(request, context)
+            except _ModelError as error:
+                return ToolsetResponse(
+                    request, {"executed": False, "error": str(error)}, failed=True
+                )
         if handler is None:
             raise ValueError(f"the default toolset does not serve {request.tool_id!r}")
         self._start()
@@ -1399,7 +1487,12 @@ class DefaultToolset:
             return ToolsetResponse(request, {"executed": False, "stop_reason": "episode_ended"})
 
     def close(self) -> None:
+        if self._closed_flag:
+            return
         self._closed_flag = True
+        close = getattr(self._vla, "close", None)
+        if callable(close):
+            close()
 
     # -- state ---------------------------------------------------------------
     @staticmethod
@@ -2227,6 +2320,105 @@ class DefaultToolset:
         if contact is not None:
             receipt["contact_at_grasp"] = contact
         return ToolsetResponse(request, receipt, cameras=("head", f"{arm}_wrist"))
+
+    # -- vla_act -----------------------------------------------------------------
+    _VLA_STOP_REASONS = {
+        "action_limit": "max_actions",
+        "step_limit": "no_steps_left",
+        "episode_terminal": "episode_ended",
+        "timeout": "timeout",
+    }
+
+    def _vla_act(self, request, context):
+        args = request.arguments
+        instruction = args.get("instruction")
+        if instruction is None:
+            instruction = self._vla_task_instruction
+        elif (
+            not isinstance(instruction, str)
+            or not instruction.strip()
+            or len(instruction) > VLA_INSTRUCTION_MAX_CHARS
+        ):
+            raise _ModelError(
+                "bad_argument",
+                f"instruction must be a non-empty sentence of at most {VLA_INSTRUCTION_MAX_CHARS} "
+                "characters, or omitted",
+            )
+        max_actions = args.get("max_actions", VLA_DEFAULT_ACTIONS)
+        if type(max_actions) is not int or not 1 <= max_actions <= VLA_MAX_ACTIONS:
+            raise _ModelError(
+                "bad_argument",
+                f"max_actions = {max_actions!r} must be an integer from 1 to {VLA_MAX_ACTIONS}",
+            )
+        sub = ToolRequest(
+            call_id=request.call_id,
+            tool_id=VLA_TOOL_ID,
+            arguments={"instruction": instruction, "max_actions": max_actions},
+        )
+        response = self._vla.execute(sub, context)
+        try:
+            raw = json.loads(response.stdout or "{}")
+        except ValueError:
+            raw = {}
+        raw = raw if isinstance(raw, Mapping) else {}
+        self._resync_gripper_intent()
+        observation = self.episode.observe()
+        cameras = list(CAMERAS)
+        if response.exit_code == 0:
+            steps = int(raw.get("actions_executed") or 0)
+            reason = str(raw.get("stop_reason"))
+            receipt = self._action_receipt(
+                observation,
+                executed=steps > 0,
+                stop_reason=self._VLA_STOP_REASONS.get(reason, reason),
+                steps_used=steps,
+            )
+            return ToolsetResponse(request, receipt, cameras=cameras)
+        # The policy call failed. Only the first line of the error reaches the model;
+        # the full payload (traceback, provider metadata) stays private evidence.
+        error = str(raw.get("error") or "the policy call failed").splitlines()[0][:200]
+        receipt: dict[str, Any] = {
+            "error": f"policy_failed: {error}",
+            "arms": self._arms_block(observation),
+        }
+        steps = raw.get("actions_executed", raw.get("simulator_steps_executed"))
+        if raw.get("progress_uncertain") or type(steps) is not int:
+            receipt["executed"] = "unknown"
+            receipt["note"] = "Some policy steps may have run. Observe before acting again."
+        else:
+            receipt["executed"] = steps > 0
+            receipt["steps_used"] = steps
+        return ToolsetResponse(
+            request,
+            receipt,
+            failed=True,
+            cameras=cameras,
+            private_error=response.stdout or response.stderr or "",
+        )
+
+    def _resync_gripper_intent(self) -> None:
+        """Keep each gripper as the policy last commanded it, for later move calls.
+
+        The last acknowledged native gripper command decides; without one, the
+        measured opening does (the same rule as at the start of the episode). A
+        partial opening set by release no longer applies after the policy ran.
+        """
+
+        commands: Mapping[str, float] = {}
+        specs: dict[str, Any] = {}
+        try:
+            commands = dict(self.episode.native_gripper_commands())
+            specs = {spec.end_effector: spec for spec in self.episode.gripper_command_specs()}
+        except Exception:  # noqa: BLE001 - fall back to the measured opening
+            commands = {}
+        observation = self.episode.observe()
+        for arm in ARMS:
+            spec, value = specs.get(arm), commands.get(arm)
+            if spec is not None and value is not None:
+                self._closed[arm] = abs(value - spec.raw_closed) < abs(value - spec.raw_open)
+            else:
+                self._closed[arm] = float(observation.arms[arm].gripper_opening) < 0.5
+            self._partial.pop(arm, None)
 
     def _wait(self, request, *, deadline, remaining_steps):
         steps = request.arguments.get("steps")

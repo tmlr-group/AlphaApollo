@@ -38,8 +38,17 @@ REMOVED = (
 
 def test_v1_1_ids_tools_and_descriptions_are_v1s():
     assert dt.V1_1_TOOLSET_IDS == ("robodojo_default_v1_1", "robodojo_default_v1_1_single_view")
-    assert dt.TOOLSET_IDS == (*dt.V0_TOOLSET_IDS, *dt.V1_TOOLSET_IDS, *dt.V1_1_TOOLSET_IDS)
-    assert dt.V1_FAMILY_TOOLSET_IDS == (*dt.V1_TOOLSET_IDS, *dt.V1_1_TOOLSET_IDS)
+    assert dt.TOOLSET_IDS == (
+        *dt.V0_TOOLSET_IDS,
+        *dt.V1_TOOLSET_IDS,
+        *dt.V1_1_TOOLSET_IDS,
+        *dt.VLA_TOOLSET_IDS,
+    )
+    assert dt.V1_FAMILY_TOOLSET_IDS == (
+        *dt.V1_TOOLSET_IDS,
+        *dt.V1_1_TOOLSET_IDS,
+        *dt.VLA_TOOLSET_IDS,
+    )
     assert dt.TOOLSET_V1_1_SINGLE_VIEW_ID in dt.SINGLE_VIEW_TOOLSET_IDS
     for v1_1, v1 in zip(dt.V1_1_TOOLSET_IDS, dt.V1_TOOLSET_IDS, strict=True):
         assert dt.SPECS_BY_TOOLSET[v1_1] == dt.SPECS_BY_TOOLSET[v1]

@@ -318,6 +318,29 @@ print(sorted(robot.tools), hasattr(robot, "finish"))
     }
 
 
+def test_vla_act_is_granted_to_the_model_but_never_to_programs(rigs, monkeypatch):
+    monkeypatch.setattr(dt, "TOOL_SPECS", (*dt.TOOL_SPECS, dt.VLA_ACT_SPEC))
+    rig = rigs()
+    assert "vla_act" in {spec.tool_id for spec in rig.env._catalog.list_specs()}
+    rig.bash(
+        """
+import robot
+try:
+    robot.call("vla_act", max_actions=5)
+except robot.RobotError as error:
+    print("vla_act", error.code)
+print(sorted(robot.tools), hasattr(robot, "vla_act"))
+"""
+    )
+    lines = rig.outputs[0].stdout.splitlines()
+    assert lines == [
+        "vla_act tool_not_allowed",
+        "['grasp', 'locate', 'move', 'observe', 'release', 'wait'] False",
+    ]
+    assert rig.rpc.tick == 0
+    assert "vla_act" not in rig.env.execution_evidence["robot_relay"]["allowed_tool_ids"]
+
+
 def test_actions_per_bash_call_are_capped_and_the_next_call_starts_again(rigs):
     rig = rigs(relay=2)
     program = "from robot import wait\nfor _ in range(4):\n    print(wait(steps=1)['steps_used'])"

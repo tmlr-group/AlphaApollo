@@ -168,3 +168,190 @@ def test_v1_identity_is_unchanged_by_an_absent_rule(prepared, monkeypatch, tmp_p
     raw = _compose_v1(monkeypatch, tmp_path, V1)
     raw["driver"]["options"]["workspace"]["robot_cli"]["stop_after_failure"] = True
     assert _validate(raw).workspace["robot_cli"]["stop_after_failure"] is True
+
+
+V1_1_VLA = "robodojo_default_toolset_v1_1_vla.yaml"
+VLA_GRANT = [*default_toolset.TOOL_IDS_BY_TOOLSET[default_toolset.TOOLSET_V1_1_VLA_ID]]
+_VLA_REPORTED = {
+    "checkpoint_sha256": "a" * 64,
+    "config": "pi05_base_aloha_full_sim_arx-x5_seed_0",
+    "implementation": "native_harness_shared_v1",
+}
+
+
+def test_v1_1_vla_recipe_is_v1_1_with_vla_act_and_a_shared_policy(prepared, monkeypatch, tmp_path):
+    base = _compose_v1(monkeypatch, tmp_path, V1_1)
+    raw = _compose_v1(monkeypatch, tmp_path, V1_1_VLA)
+    assert _changed(base, raw) == {
+        "execution.run_id",
+        "driver.options.toolset",
+        "runtimes.robot_agent.options.tools",
+        "deployment",
+    }
+    assert raw["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_1_VLA_ID
+    tools = raw["runtimes"]["robot_agent"]["options"]["tools"]
+    assert tools == [*VLA_GRANT, *default_toolset.GENERAL_TOOL_IDS]
+    # One operator-owned service on this host; its digest comes from the environment.
+    assert raw["deployment"] == {
+        "type": "robodojo_native",
+        "options": {
+            "lifecycle": "external",
+            "checkpoint_sha256": "a" * 64,
+            "port": 18830,
+            "startup_timeout_s": 180,
+            "infer_timeout_s": 300,
+        },
+    }
+    monkeypatch.setenv("APOLLO_ROBODOJO_POLICY_PORT", "18840")
+    assert _compose_v1(monkeypatch, tmp_path, V1_1_VLA)["deployment"]["options"]["port"] == 18840
+
+
+def test_v1_1_vla_recipe_method_records_the_policy_not_its_location(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    from alphaapollo.workflows.setup.robotics import methods
+
+    raw = _compose_v1(monkeypatch, tmp_path, V1_1_VLA)
+    config = parse_robotics_run_config(raw)
+    validate_composition_config(config)
+    spec = _validate(raw)
+    assert spec.toolset == default_toolset.TOOLSET_V1_1_VLA_ID
+    assert spec.capabilities.tool_ids == tuple(VLA_GRANT)
+    assert spec.capabilities.workspace_tool_ids == default_toolset.GENERAL_TOOL_IDS
+    assert spec.system_prompt == default_toolset.system_prompt(spec.toolset)
+    assert spec.system_prompt == default_toolset.build_system_prompt_v1_1(vla=True)
+    assert spec.workspace["robot_cli"]["stop_after_failure"] is True
+    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    with pytest.raises(ValueError, match="identity it reported at run start"):
+        methods._agent_method_identity(
+            config, spec=spec, pi_configured_default=False, pi_runner_version=None
+        )
+    identity = methods._agent_method_identity(
+        config,
+        spec=spec,
+        pi_configured_default=False,
+        pi_runner_version=None,
+        vla_service_identity=_VLA_REPORTED,
+    )
+    assert identity["vla_service"] == {"lifecycle": "external", **_VLA_REPORTED}
+    assert identity["max_vla_actions"] == default_toolset.VLA_MAX_ACTIONS
+    assert "18830" not in repr(identity)
+    assert identity["toolset"] == default_toolset.toolset_identity(spec.toolset)
+    assert identity["toolset"]["version"] == "v1.1"
+    # v1.1 itself records no VLA service and no vla_act bound (it has no policy).
+    base = _compose_v1(monkeypatch, tmp_path, V1_1)
+    base_spec = _validate(base)
+    base_identity = methods._agent_method_identity(
+        parse_robotics_run_config(base),
+        spec=base_spec,
+        pi_configured_default=False,
+        pi_runner_version=None,
+    )
+    assert "vla_service" not in base_identity and base_identity["max_vla_actions"] is None
+    with pytest.raises(ValueError, match="only recorded with a vla_act toolset"):
+        methods._agent_method_identity(
+            parse_robotics_run_config(base),
+            spec=base_spec,
+            pi_configured_default=False,
+            pi_runner_version=None,
+            vla_service_identity=_VLA_REPORTED,
+        )
+
+
+def test_v1_1_vla_needs_a_policy_and_owns_the_vla_options(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    raw = _compose_v1(monkeypatch, tmp_path, V1_1_VLA)
+    no_policy = deepcopy(raw)
+    no_policy.pop("deployment")
+    with pytest.raises(ConfigError, match="vla_act"):
+        _validate(no_policy)
+    for key, value in (
+        ("max_vla_actions", 15),
+        ("vla_action_receipts", True),
+        ("require_original_vla_instruction", True),
+        ("min_vla_actions", 5),
+    ):
+        extra = deepcopy(raw)
+        extra["driver"]["options"][key] = value
+        with pytest.raises(ConfigError, match=key):
+            _validate(extra)
+    # vla_act stays outside every other toolset's grant.
+    for toolset in (default_toolset.TOOLSET_V1_1_ID, default_toolset.TOOLSET_V1_ID):
+        other = deepcopy(raw)
+        other["driver"]["options"]["toolset"] = toolset
+        with pytest.raises(ConfigError, match="vla_act"):
+            _validate(other)
+
+
+def _vla_agent_raw(prepared):
+    raw = deepcopy(prepared.raw)
+    raw["deployment"] = {
+        "type": "robodojo_native",
+        "options": {
+            "lifecycle": "external",
+            "checkpoint_sha256": "a" * 64,
+            "port": 18830,
+            "startup_timeout_s": 180,
+            "infer_timeout_s": 300,
+        },
+    }
+    raw["environment"]["options"]["backend"]["options"]["enable_calibration"] = True
+    raw["driver"] = {
+        "type": "agent",
+        "options": {"runtime": "robot_agent", "toolset": default_toolset.TOOLSET_V1_1_VLA_ID},
+    }
+    raw["runtimes"] = {
+        "robot_agent": {
+            "type": "alphaapollo",
+            "options": {
+                "backend": {"type": "fake", "options": {}},
+                "model": "fixture-model",
+                "tools": list(VLA_GRANT),
+            },
+        }
+    }
+    return raw
+
+
+def test_v1_1_vla_run_checks_the_shared_service_before_any_episode(prepared, monkeypatch):
+    import alphaapollo.workflows.setup.runtime as runtime_resources
+    from alphaapollo.domains.robotics.policy.serving import robodojo
+    from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
+
+    probes = []
+
+    def probe(*, port, checkpoint_sha256):
+        probes.append((port, checkpoint_sha256))
+        return dict(_VLA_REPORTED)
+
+    monkeypatch.setattr(robodojo, "shared_policy_identity", probe)
+    published = []
+    build = runtime_resources._build_runtime
+
+    def capture(spec, **kwargs):
+        published.append(kwargs["tools"])
+        return build(spec, **kwargs)
+
+    monkeypatch.setattr(runtime_resources, "_build_runtime", capture)
+    raw = _vla_agent_raw(prepared)
+    with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)) as resources:
+        names = [tool["function"]["name"] for tool in published[0]]
+        assert names == VLA_GRANT
+        descriptions = {t["function"]["name"]: t["function"]["description"] for t in published[0]}
+        assert descriptions["vla_act"] == default_toolset.VLA_ACT_DESCRIPTION
+        identity = resources.method_identity
+        assert identity["vla_service"] == {"lifecycle": "external", **_VLA_REPORTED}
+        assert identity["toolset"] == default_toolset.toolset_identity(
+            default_toolset.TOOLSET_V1_1_VLA_ID, general_tools=False
+        )
+        assert resources.deployment_identity["type"] == "task_worker_shared_policy"
+    assert probes == [(18830, "a" * 64)]
+
+    def dead(**_):
+        raise robodojo.SharedPolicyServiceError("shared VLA service on port 18830 is not usable")
+
+    monkeypatch.setattr(robodojo, "shared_policy_identity", dead)
+    with pytest.raises(robodojo.SharedPolicyServiceError, match="not usable"):
+        with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)):
+            pass

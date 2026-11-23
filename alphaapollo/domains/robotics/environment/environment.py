@@ -428,8 +428,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._program_calls: dict[str, tuple[int, EnvironmentTransition | None]] = {}
         self._robot_relay = getattr(workspace, "robot_relay", None)
         if self._robot_relay is not None:
+            # vla_act is granted to the model, never to programs: one call runs many
+            # control steps chosen by a learned policy, and only the camera images,
+            # which a program does not see, show what it did.
             self._robot_relay.bind(
-                self, tool_specs=executable_catalog.list_specs(), workspace=workspace
+                self,
+                tool_specs=[
+                    spec for spec in executable_catalog.list_specs() if spec.tool_id != "vla_act"
+                ],
+                workspace=workspace,
             )
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
