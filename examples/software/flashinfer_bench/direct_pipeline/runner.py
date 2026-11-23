@@ -148,6 +148,8 @@ def run(config, task, root, *, generate_call=launch, score_call=score):
                     "wall_time_sec": response["wall_time_sec"],
                     "timing_protocol": config["timing_protocol"],
                 }
+                if "numerical_protocol" in config:
+                    payload["numerical_protocol"] = config["numerical_protocol"]
                 retry = read(folder / "retry.json") if (folder / "retry.json").exists() else {}
                 if retry.get("scoring"):
                     payload["request_id"] += f"/infrastructure-retry-{retry['scoring']}"

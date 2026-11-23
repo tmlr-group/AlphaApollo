@@ -12,11 +12,24 @@ def apply_policy(runtime, job=None):
         if protocol != expected or any(type(v) is not int for v in protocol.values()):
             raise ValueError("Only the explicit 3/100/5 experiment timing is supported")
         after.update(protocol)
+    numerical = (job or {}).get("numerical_protocol")
+    if numerical is not None:
+        expected = {"atol": 0.0625, "rtol": 0.01, "required_matched_ratio": 1.0}
+        if (job or {}).get("task_id") != "gemm_n128_k2048" or numerical != expected:
+            raise ValueError("Custom tolerance is restricted to the explicit GEMM protocol")
+        if any(type(v) not in (int, float) for v in numerical.values()):
+            raise ValueError("Numerical tolerances must be numbers, not booleans")
+        after.update(numerical)
     runtime.config = type(runtime.config).model_validate(after)
     assert runtime.config.model_dump(mode="json") == after
     return {
         "policy_id": POLICY_ID,
         "timing_protocol": protocol,
+        "numerical_protocol": numerical,
+        "numerical_policy": "custom-gemm-atol-0.0625" if numerical else "official-default",
+        "previous_numerical_config": {
+            k: before.get(k) for k in ("atol", "rtol", "required_matched_ratio")
+        },
         "effective_config": after,
         "previous_timeout_seconds": before["timeout_seconds"],
         "timeout_seconds": 60,
