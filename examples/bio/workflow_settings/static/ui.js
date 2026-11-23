@@ -13,11 +13,11 @@ const pending = Object.fromEntries(profiles.map((profile) => [profile, new Map()
 const parseErrors = Object.fromEntries(profiles.map((profile) => [profile, new Map()]));
 const filename = {ranking:'frozen-ranking.yaml', gene:'gene-discovery.yaml', agent:'agent-only.yaml'};
 const productPaths = {
-  'frozen-ranking.yaml': 'Apollo 入口 examples.bio.frozen_ranking。输入与 Diana 路径相对 YAML。',
-  'gene-discovery.yaml': 'Apollo 入口 examples.bio.run_gene_discovery。路径相对 YAML，环境变量由 Hydra 解析。',
-  'agent-only.yaml': 'Apollo 入口 examples.bio.run_agent_only。路径相对 YAML。',
-  'settings.json': '放到执行时 PI_CODING_AGENT_DIR。同步需要保留的 Pi 原生字段后，由 Pi 自己加载。',
-  'models.json': '将 provider 合并到 PI_CODING_AGENT_DIR 中的原生 models.json。租户凭据由环境变量读取。',
+  'frozen-ranking.yaml': 'Run with examples.bio.frozen_ranking. Input and Diana paths resolve relative to the YAML file.',
+  'gene-discovery.yaml': 'Run with examples.bio.run_gene_discovery. Paths resolve relative to the YAML file. Hydra resolves environment variables.',
+  'agent-only.yaml': 'Run with examples.bio.run_agent_only. Paths resolve relative to the YAML file.',
+  'settings.json': 'Merge into settings.json in the active PI_CODING_AGENT_DIR.',
+  'models.json': 'Merge the provider into models.json in the active PI_CODING_AGENT_DIR. Credentials come from environment variables.',
 };
 let profile = 'ranking';
 let selected = 'agent';
@@ -25,38 +25,37 @@ let file = filename[profile];
 let filter = '';
 
 const fieldLabels = {
-  'workflow.experiment.model.name':'模型', 'workflow.model':'模型',
-  'workflow.experiment.model.reasoning_effort':'推理强度', 'workflow.reasoning_effort':'推理强度',
-  'workflow.runtime.agent':'Agent 入口', 'workflow.runtime.session.timeout_s':'会话超时（秒）',
-  'workflow.timeout_s':'会话超时（秒）', 'workflow.experiment.task.rounds':'STATE 总轮数',
-  [CALLS_PATH]:'STATE 调用上限', [SEEDS_PATH]:'Seed 表',
-  [GRADING_BUDGET]:'Recall@Budget 比例', [PROPOSAL_BUDGET]:'提案预算比例',
-  [`${GRADING_OPTIONS}.metrics.fdr_target`]:'Recall@FDR 阈值',
-  [`${GRADING_OPTIONS}.validation.max_calls`]:'评估调用上限',
-  [`${GRADING_OPTIONS}.sandbox.timeout_seconds`]:'评估超时（秒）',
-  [`${GRADING_OPTIONS}.sandbox.max_input_bytes`]:'评估输入上限（字节）',
-  [`${GRADING_OPTIONS}.sandbox.max_output_bytes`]:'评估输出上限（字节）',
-  [`${GRADING_OPTIONS}.sandbox.memory`]:'评估容器内存',
-  [`${GRADING_OPTIONS}.sandbox.pids_limit`]:'评估容器进程上限',
-  'workflow.experiment.task.proposal_top_k':'提案 top-k',
-  'workflow.inputs.cells_per_perturbation':'每候选细胞数',
-  'workflow.inference_budget.max_cells_per_candidate':'每候选细胞上限',
-  'workflow.inference_budget.total_candidate_cells':'总细胞预算',
+  'workflow.experiment.model.name':'Model', 'workflow.model':'Model',
+  'workflow.experiment.model.reasoning_effort':'Reasoning effort', 'workflow.reasoning_effort':'Reasoning effort',
+  'workflow.runtime.agent':'Agent runtime', 'workflow.runtime.session.timeout_s':'Session timeout (seconds)',
+  'workflow.timeout_s':'Session timeout (seconds)', 'workflow.experiment.task.rounds':'Total STATE rounds',
+  [CALLS_PATH]:'STATE call limit', [SEEDS_PATH]:'Seed schedule',
+  [GRADING_BUDGET]:'Recall budget fraction', [PROPOSAL_BUDGET]:'Proposal budget fraction',
+  [`${GRADING_OPTIONS}.metrics.fdr_target`]:'FDR threshold',
+  [`${GRADING_OPTIONS}.validation.max_calls`]:'Evaluation call limit',
+  [`${GRADING_OPTIONS}.sandbox.timeout_seconds`]:'Evaluation timeout (seconds)',
+  [`${GRADING_OPTIONS}.sandbox.max_input_bytes`]:'Evaluation input limit (bytes)',
+  [`${GRADING_OPTIONS}.sandbox.max_output_bytes`]:'Evaluation output limit (bytes)',
+  [`${GRADING_OPTIONS}.sandbox.memory`]:'Evaluator memory limit',
+  [`${GRADING_OPTIONS}.sandbox.pids_limit`]:'Evaluator process limit',
+  'workflow.experiment.task.proposal_top_k':'Proposal top-k',
+  'workflow.inputs.cells_per_perturbation':'Cells per candidate',
+  'workflow.inference_budget.max_cells_per_candidate':'Cell cap per candidate',
+  'workflow.inference_budget.total_candidate_cells':'Total cell budget',
 
-  'workflow.retrieval.mode':'检索模式', 'workflow.retrieval.cache_dir':'缓存目录',
-  'workflow.retrieval.cache_ttl_s':'缓存有效期（秒）', 'workflow.retrieval.max_attempts':'HTTP 尝试次数',
-  'workflow.retrieval.timeout_s':'HTTP 超时（秒）', 'workflow.research_protocol.max_tool_calls_per_inference':'每轮工具次数',
-  'pi.compaction.enabled':'自动压缩', 'pi.compaction.reserveTokens':'摘要预留 tokens',
-  'pi.compaction.keepRecentTokens':'最近历史保留目标', 'pi.httpIdleTimeoutMs':'HTTP 空闲超时（毫秒）',
-  'gateway.id':'Pi provider 名称', 'gateway.config.baseUrl':'vLLM 网关地址',
-  'gateway.config.apiKey':'租户密钥环境变量', 'gateway.config.models.0.id':'网关模型 ID',
-  'gateway.config.models.0.contextWindow':'上下文窗口', 'gateway.config.models.0.maxTokens':'输出上限',
+  'workflow.retrieval.mode':'Retrieval mode', 'workflow.retrieval.cache_dir':'Cache directory',
+  'workflow.retrieval.cache_ttl_s':'Cache lifetime (seconds)', 'workflow.retrieval.max_attempts':'HTTP attempt limit',
+  'workflow.retrieval.timeout_s':'HTTP timeout (seconds)', 'workflow.research_protocol.max_tool_calls_per_inference':'Tool calls per round',
+  'pi.compaction.enabled':'Automatic compaction', 'pi.compaction.reserveTokens':'Compaction reserve (tokens)',
+  'pi.compaction.keepRecentTokens':'Recent history target (tokens)', 'pi.httpIdleTimeoutMs':'HTTP idle timeout (milliseconds)',
+  'gateway.id':'Pi provider name', 'gateway.config.baseUrl':'Gateway base URL',
+  'gateway.config.apiKey':'API key environment variable', 'gateway.config.models.0.id':'Gateway model ID',
+  'gateway.config.models.0.contextWindow':'Context window', 'gateway.config.models.0.maxTokens':'Output token limit',
 };
 
 function labelFor(path) {
-  if (path === 'enabled.legacy') return '启用旧方案对照';
-  if (path.startsWith('enabled.')) return `启用 ${path.split('.')[1]}`;
-  if (path.startsWith('included.')) return `纳入 ${path.split('.')[1]}`;
+  if (path.startsWith('enabled.')) return `Enable ${path.split('.')[1]}`;
+  if (path.startsWith('included.')) return `Include ${path.split('.')[1]}`;
   return path.replace(/^workflow\./, '');
 }
 
@@ -64,16 +63,16 @@ function groupFor(path) {
   if (path.startsWith('workflow.splits.')) return path.split('.')[2];
   if (path.startsWith('workflow.retrieval.sources.')) return path.split('.')[3];
   if (path.startsWith('included.')) return path.split('.')[1];
-  if (path.includes('.prompts.')) return '提示模板';
-  if (path.startsWith('workflow.analysis.')) return '分析绑定';
-  if (path.startsWith(`${GRADING_OPTIONS}.metrics.`)) return '评分指标';
-  if (path.startsWith(`${GRADING_OPTIONS}.validation.`)) return '评估调用预算';
-  if (path.startsWith(`${GRADING_OPTIONS}.sandbox.`)) return '评估沙箱';
-  if (path.startsWith('workflow.target_scoring.')) return 'TRAIN 目标映射';
-  if (path.startsWith('workflow.research_protocol.')) return '研究记录';
-  if (path.startsWith('pi.retry.')) return '网络与自动重试';
-  if (path.startsWith('pi.compaction.')) return '上下文压缩';
-  if (path.startsWith('gateway.config.models.0.compat.')) return 'OpenAI 兼容选项';
+  if (path.includes('.prompts.')) return 'Prompt templates';
+  if (path.startsWith('workflow.analysis.')) return 'Analysis bindings';
+  if (path.startsWith(`${GRADING_OPTIONS}.metrics.`)) return 'Scoring metrics';
+  if (path.startsWith(`${GRADING_OPTIONS}.validation.`)) return 'Evaluation call budget';
+  if (path.startsWith(`${GRADING_OPTIONS}.sandbox.`)) return 'Evaluator sandbox';
+  if (path.startsWith('workflow.target_scoring.')) return 'TRAIN target mapping';
+  if (path.startsWith('workflow.research_protocol.')) return 'Research records';
+  if (path.startsWith('pi.retry.')) return 'Network and retries';
+  if (path.startsWith('pi.compaction.')) return 'Context compaction';
+  if (path.startsWith('gateway.config.models.0.compat.')) return 'OpenAI compatibility';
   return null;
 }
 
@@ -98,7 +97,7 @@ function edit(path, value) {
     parseErrors[profile].delete(other);
   }
   $('edit-status').textContent = linked.length
-    ? `已同步 ${linked.map((key) => fieldLabels[key] ?? labelFor(key)).join('、')}。` : '';
+    ? `Synced ${linked.map((key) => fieldLabels[key] ?? labelFor(key)).join(', ')}.` : '';
   $('edit-links').replaceChildren(...relatedSettings(profile, drafts[profile], path, linked).map(({note, fields}) => {
     const row = element('div', null, {class:'config-links'});
     row.append(element('p', note));
@@ -154,9 +153,9 @@ function renderField(field) {
   const label = element('label', null, {for:id});
   if (fieldLabels[path]) label.append(element('span', fieldLabels[path]));
   label.append(element('code', labelFor(path)));
-  const message = hint ?? (nullable ? '留空导出 null 或沿用默认值。' : '');
+  const message = hint ?? (nullable ? 'Leave blank to use the default or export null.' : '');
   if (message) label.append(element('small', message, {id:`hint-${id}`}));
-  if (!fieldIsActive(draft, path)) label.append(element('small', '所在配置块未启用。当前编辑作为草稿。'));
+  if (!fieldIsActive(draft, path)) label.append(element('small', 'This section is inactive. Edits are kept in the draft.'));
   row.append(label);
   let input;
   if (choices) {
@@ -186,17 +185,17 @@ function renderField(field) {
       if (type === 'object' || type === 'array') {
         pending[profile].set(path, input.value);
         next = JSON.parse(input.value);
-        if (type === 'object' ? !objectValue(next) : !Array.isArray(next)) throw Error('格式错误');
+        if (type === 'object' ? !objectValue(next) : !Array.isArray(next)) throw Error('Invalid format');
       } else if (type === 'boolean') next = input.checked;
       else if (nullable && !input.value.trim()) next = null;
       else if (type === 'number') {
         next = input.valueAsNumber;
-        if (!Number.isFinite(next)) throw Error('数字无效');
+        if (!Number.isFinite(next)) throw Error('Invalid number');
       } else next = input.value;
       linked = edit(path, next);
       if (type === 'object' || type === 'array') pending[profile].set(path, input.value);
     } catch {
-      parseErrors[profile].set(path, '输入格式无效。预览保留上一个可解析值。');
+      parseErrors[profile].set(path, 'Invalid format. The preview retains the last valid value.');
       pending[profile].set(path, input.value);
     }
     if (path === 'workflow.runtime.audit.enabled' || path.startsWith('enabled.') || path.startsWith('included.')
@@ -239,10 +238,10 @@ function renderFields() {
   intro.className = 'section-intro';
   const details = flowDetails(profile, selected);
   const facts = element('dl', null, {class:'component-facts'});
-  for (const [label, value] of [['输入', component.input], ['输出', component.output], ['触发与行为', details]]) {
+  for (const [label, value] of [['Inputs', component.input], ['Outputs', component.output], ['When it runs', details]]) {
     facts.append(element('dt', label), element('dd', value));
   }
-  const back = element('a', '返回流程图 ↑', {href:'#pipeline', class:'back-to-flow'});
+  const back = element('a', 'Back to workflow', {href:'#pipeline', class:'back-to-flow'});
   back.addEventListener('click', (event) => {
     event.preventDefault();
     $('pipeline').querySelector(`[data-node="${selected}"]`)?.focus();
@@ -259,13 +258,13 @@ function renderFields() {
   const fieldContainer = $('fields');
   fieldContainer.replaceChildren();
   const available = candidates(selected);
-  if (!available.length) fieldContainer.append(element('p', '没有匹配字段。', {class:'empty'}));
+  if (!available.length) fieldContainer.append(element('p', 'No matching fields.', {class:'empty'}));
   const groups = new Map();
   for (const field of available) {
     const key = groupFor(field.path);
     if (key && !groups.has(key)) {
       const id = `${profile}:${selected}:${key}`;
-      const shown = Boolean(filter) || (openGroups.get(id) ?? ['上下文压缩', '评分指标'].includes(key));
+      const shown = Boolean(filter) || (openGroups.get(id) ?? ['Context compaction', 'Scoring metrics'].includes(key));
       const group = appendDetails(fieldContainer, key, null, shown ? {open:''} : {});
       group.addEventListener('toggle', () => { if (!filter) openGroups.set(id, group.open); });
       groups.set(key, group);
@@ -281,17 +280,17 @@ function updatePreview() {
     const compact = draft.pi.compaction;
     const window = draft.gateway.config.models[0].contextWindow;
     derived.textContent = compact.enabled
-      ? `客户端自动压缩阈值 ${window.toLocaleString('en-US')} − ${compact.reserveTokens.toLocaleString('en-US')} = ${(window - compact.reserveTokens).toLocaleString('en-US')} tokens。`
-      : 'Pi 自动压缩已关闭。';
+      ? `Automatic compaction starts near ${(window - compact.reserveTokens).toLocaleString('en-US')} tokens.`
+      : 'Pi automatic compaction is disabled.';
   }
   if (derived && selected === 'budget') {
     const quota = draft.workflow.inference_budget;
-    derived.textContent = `${quota.max_state_calls} 次 STATE 含 scout。调用扣款为候选数 × ${draft.workflow.inputs.cells_per_perturbation}。`;
+    derived.textContent = `Up to ${quota.max_state_calls} STATE calls including the scout. Each call charges ${draft.workflow.inputs.cells_per_perturbation} cells per candidate.`;
   }
   if (derived && selected === 'retrieval') {
     const retrieval = draft.workflow.retrieval;
-    derived.textContent = !draft.enabled.retrieval ? '本次导出关闭数据库检索。' : retrieval.mode === 'replay'
-      ? 'Replay 仅读 SQLite，未命中报错。' : `Live 缓存 TTL ${retrieval.cache_ttl_s} 秒，过期后重新请求。`;
+    derived.textContent = !draft.enabled.retrieval ? 'Database retrieval is disabled.' : retrieval.mode === 'replay'
+      ? 'Replay reads SQLite and reports cache misses.' : `Live mode refreshes cached responses after ${retrieval.cache_ttl_s} seconds.`;
   }
   const files = makeFiles(profile, draft);
   if (!own(files, file)) file = filename[profile];
@@ -305,7 +304,7 @@ function updatePreview() {
   $('file-note').textContent = productPaths[file];
   const issues = validate(profile, draft, parseErrors[profile]);
   updateFlowStatus(profile, draft, issues);
-  $('download').textContent = `下载 ${file}`;
+  $('download').textContent = `Download ${file}`;
   $('download').disabled = $('bundle').disabled = $('copy').disabled = issues.length > 0;
   $('copy-status').textContent = '';
   const invalid = new Set(issues.map(({path}) => path));
@@ -333,8 +332,8 @@ function renderReview(draft, issues) {
   const changes = changedSettings(profile, draft, baselines[profile]);
   health.dataset.invalid = String(issues.length > 0);
   health.replaceChildren(
-    element('strong', issues.length ? `有 ${issues.length} 项配置待处理` : '通过页面校验'),
-    element('small', issues.length ? '在变更页点击错误可跳到对应字段。' : '真实路径、镜像和凭据由运行入口检查。'),
+    element('strong', issues.length ? `${issues.length} settings need attention` : 'Configuration validated'),
+    element('small', issues.length ? 'Select an issue to open its setting.' : 'The launcher verifies local paths, images, and credentials.'),
   );
   const list = element('div', null, {class:'issue-list'});
   for (const {path, text} of issues) {
@@ -348,14 +347,14 @@ function renderReview(draft, issues) {
       edit(path, value);
       render();
       goToField(path);
-      $('edit-status').textContent = '已应用建议，变更记录已更新。';
+      $('edit-status').textContent = 'Suggestion applied.';
     });
     return button;
   });
   $('issues').replaceChildren(...(issues.length ? [list, ...suggestions] : []));
 
   const changesPanel = $('changes');
-  changesPanel.replaceChildren(element('p', changes.length ? `相对示例变更 ${changes.length} 项` : '导出值与当前示例一致。', {class:'empty'}));
+  changesPanel.replaceChildren(element('p', changes.length ? `${changes.length} changes from the example` : 'The configuration matches the example.', {class:'empty'}));
   if (changes.length) {
     const truncate = (value) => {
       const serialized = JSON.stringify(value);
@@ -398,7 +397,7 @@ $('apply-preset').addEventListener('click', () => {
   for (const [path, value] of preset.edits) edit(path, value);
   goToField(preset.edits.at(-1)[0]);
   showView('review');
-  $('edit-status').textContent = `已应用「${preset.title}」。`;
+  $('edit-status').textContent = `Applied ${preset.title}.`;
 });
 for (const button of document.querySelectorAll('[data-view]')) {
   button.addEventListener('click', () => showView(button.dataset.view));
@@ -412,7 +411,7 @@ $('profile').addEventListener('change', () => {
   choose('agent', {clearFilter:true});
 });
 $('reset').addEventListener('click', () => {
-  if (!window.confirm('把当前入口的编辑恢复为示例值？')) return;
+  if (!window.confirm('Reset this workflow to the example settings?')) return;
   drafts[profile] = fresh(profile);
   pending[profile].clear();
   parseErrors[profile].clear();
@@ -457,7 +456,7 @@ $('bundle').addEventListener('click', () => {
   files['README.txt'] = `Apollo Bio configuration\n\nWorkflow: ${filename[profile]}\n`
     + `Validate on the target host: python -m examples.bio.${entry} --config ${filename[profile]} --validate-config\n`
     + 'Merge the provider in pi/models.json and the values in pi/settings.json into the effective PI_CODING_AGENT_DIR.\n'
-    + 'Supply the referenced key environment variable. Check the target host gateway and /v1/models before launching.\n';
+    + 'Supply the referenced key environment variable and verify that the gateway serves the selected model.\n';
   saveBlob(`bio-${profile}-config.tar`, configTar(files));
 });
 $('copy').addEventListener('click', async () => {
@@ -466,11 +465,11 @@ $('copy').addEventListener('click', async () => {
   catch {
     preview.select();
     if (!document.execCommand('copy')) {
-      $('copy-status').textContent = '内容已选中，可按复制快捷键。';
+      $('copy-status').textContent = 'The text is selected. Use your keyboard shortcut to copy.';
       return;
     }
   }
-  $('copy-status').textContent = '已复制。';
+  $('copy-status').textContent = 'Copied.';
 });
 syncPreset();
 render();

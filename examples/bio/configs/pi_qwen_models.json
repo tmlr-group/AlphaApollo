@@ -1,7 +1,7 @@
 {
   "providers": {
     "qwen-gateway": {
-      "baseUrl": "http://127.0.0.1:19400/v1",
+      "baseUrl": "",
       "api": "openai-completions",
       "apiKey": "$POOL_API_KEY",
       "authHeader": true,

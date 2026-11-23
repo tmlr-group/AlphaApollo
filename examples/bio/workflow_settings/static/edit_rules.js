@@ -13,33 +13,33 @@ const dependencies = [
   ...Object.keys(catalog.ranking.splits).map((split) => ({
     paths: [`workflow.splits.${split}.mapper.path`, `workflow.splits.${split}.mapper.sha256`,
       `workflow.splits.${split}.database_weight`, 'workflow.training_manifest.path', 'workflow.training_manifest.sha256'],
-    note: 'mapper 必须匹配 TRAIN 清单和当前 split。数据库权重大于零时需同时提供该 split 的数据库读出。',
+    note: 'The mapper must match the split and TRAIN manifest. A positive database weight also requires the database readout.',
   })),
   {paths:['workflow.runtime.audit', 'workflow.output_directory', 'workflow.evaluation.diana_results_dir'],
-    note:'开启审计会把 Pi 调用记录附到 Apollo 的逐题评分。其他方法只导出评分。'},
-  {paths:[ROUND_PATH, CALLS_PATH, SEEDS_PATH], note:'STATE 总轮数包含 scout。每次调用需一个唯一 seed。'},
+    note:'Auditing attaches Pi traces to the per-task Apollo scores.'},
+  {paths:[ROUND_PATH, CALLS_PATH, SEEDS_PATH], note:'STATE rounds include the scout. Each call needs a distinct seed.'},
   {paths:['workflow.inputs.cells_per_perturbation', 'workflow.inference_budget.max_cells_per_candidate',
-    'workflow.inference_budget.total_candidate_cells'], note:'每候选细胞数决定预算扣款。总额度还需覆盖冻结候选的 scout。'},
+    'workflow.inference_budget.total_candidate_cells'], note:'Cells per candidate determine the cost. Reserve enough budget to scout all frozen candidates.'},
   {paths:[GRADING_BUDGET, 'workflow.experiment.task.proposal_top_k'],
-    note:'未指定 top-k 时按评分比例推导。显式 top-k 继续生效。'},
+    note:'An explicit top-k overrides the value derived from the budget fraction.'},
   {paths:['gateway.config.models.0.contextWindow', 'gateway.config.models.0.maxTokens', 'pi.compaction.enabled',
     'pi.compaction.reserveTokens', 'pi.compaction.keepRecentTokens'],
-    note:'模型窗口同时影响生成上限和 Pi 自动 compact。'},
+    note:'The context window bounds generation and affects when Pi compacts history.'},
   {paths:['gateway.id', 'gateway.config.models.0.id', 'gateway.config.baseUrl'],
-    note:'provider 与模型 ID 同步到工作流，网关地址需提供同一模型。'},
+    note:'The workflow uses the provider and model ID configured for the gateway.'},
   {paths:[TOOL_LIST, 'enabled.analysis', 'workflow.analysis.image', 'enabled.research_protocol',
     'workflow.research_protocol.max_tool_calls_per_inference', 'enabled.retrieval'],
-    note:'工具选择决定绑定需求，研究记录启用后共用每轮工具预算。'},
+    note:'Tool grants determine required bindings. Research recording uses the per-round tool budget.'},
   {paths:['enabled.retrieval', 'workflow.retrieval.mode', 'workflow.retrieval.cache_dir', 'workflow.retrieval.cache_ttl_s'],
-    note:'Replay 依赖已有缓存。TTL 只在 Live 模式生效。'},
+    note:'Replay uses saved cache entries. Cache expiry applies in live mode.'},
   {paths:['workflow.runtime.audit.enabled', 'workflow.runtime.audit.directory',
     'workflow.runtime.audit.diana_results_dir', 'workflow.output.directory'],
-    note:'审计默认写到 run 目录。Diana 导出目录应与 Research 读取目录一致。'},
+    note:'Audit files go to the run directory by default. Use the results directory read by Diana Research for exports.'},
   {paths:['workflow.runtime.agent', 'workflow.runtime.session.timeout_s', 'workflow.timeout_s',
     'pi.retry.provider.timeoutMs', 'pi.httpIdleTimeoutMs'],
-    note:'工作流会话超时覆盖整个 Pi 进程。HTTP 和 provider 超时在会话内生效。'},
+    note:'The session timeout covers the Pi process. HTTP and provider timeouts apply to requests inside it.'},
   {paths:['workflow.tools', 'workflow.tool_factory', 'workflow.tool_config'],
-    note:'配置 Agent-only 工具时需要同时绑定 factory 和 config。'},
+    note:'Agent-only tools require both the factory and its binding file.'},
 ];
 
 function relatedSettings(profile, draft, path, synchronized) {
@@ -102,30 +102,30 @@ function suggestedEdits(profile, draft, issues) {
     if (!Number.isSafeInteger(next + count)) next = 0;
     while (seeds.size < count) seeds.add(next++);
     suggestions.push({path: SEEDS_PATH, value: [...seeds].slice(0, count),
-      title: '对齐 seed 表', detail: '保留有效 seed 的原顺序，补齐或裁剪到 STATE 调用数。'});
+      title: 'Repair seed schedule', detail: 'Keep valid seeds in order and resize the schedule to match the STATE call limit.'});
   }
   const cells = draft.workflow.inputs.cells_per_perturbation;
   if (paths.has('workflow.inference_budget.max_cells_per_candidate') && Number.isSafeInteger(cells)
       && cells > draft.workflow.inference_budget.max_cells_per_candidate) {
     suggestions.push({path:'workflow.inference_budget.max_cells_per_candidate', value:cells,
-      title:'按单次分配提高每候选上限', detail:'把上限对齐到每候选细胞数。总细胞预算需单独检查。'});
+      title:'Raise the per-candidate cap', detail:'Set the cap to the cells per candidate for one call. Check the total budget separately.'});
   }
   const tools = read(draft, TOOL_LIST);
   if (paths.has('enabled.analysis') && draft.enabled.analysis
       && catalog.analysisTools.includes('response_matrix_inspect')
       && !tools.some((tool) => catalog.analysisTools.includes(tool))) {
     suggestions.push({path: TOOL_LIST, value: [...tools, 'response_matrix_inspect'],
-      title: '添加矩阵检查工具', detail: '添加只读的 response_matrix_inspect，仍需填写分析绑定。'});
+      title: 'Add matrix inspection', detail: 'Grant the read-only response_matrix_inspect tool. Add an analysis binding to run it.'});
   }
   return suggestions;
 }
 
 const genePresets = {
-  replay: {title:'仅从缓存读取', detail:'启用检索并切到 replay。目标机器需有对应 SQLite 缓存。',
+  replay: {title:'Cache only', detail:'Enable replay retrieval with the SQLite cache on the target host.',
     edits:[['enabled.retrieval', true], ['workflow.retrieval.mode', 'replay']]},
-  live: {title:'实时检索', detail:'启用检索并切到 live。过期或未命中时按来源限速请求。',
+  live: {title:'Live retrieval', detail:'Enable live retrieval. Cache refreshes use each provider rate limit.',
     edits:[['enabled.retrieval', true], ['workflow.retrieval.mode', 'live']]},
-  protocol: {title:'开启研究记录', detail:'打开 research protocol。用配置的每轮工具次数控制调用。',
+  protocol: {title:'Enable research records', detail:'Enable the research protocol and use the configured tool limit per round.',
     edits:[['enabled.research_protocol', true]]},
 };
 

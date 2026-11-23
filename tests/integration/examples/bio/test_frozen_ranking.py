@@ -1,10 +1,16 @@
-import numpy as np
-import pytest
+import json
+from importlib.metadata import version
+from pathlib import Path
 
-from examples.bio.frozen_ranking.config import FrozenRankingConfig, sha256
+import numpy as np
+import pandas as pd
+import pytest
+from alphadiana.scorer.bio import metrics
+
+from examples.bio.frozen_ranking.config import SPLITS, FrozenRankingConfig, sha256
 from examples.bio.frozen_ranking.evidence import prepare
 from examples.bio.frozen_ranking.grading import grade
-from examples.bio.frozen_ranking.runtime import write_json
+from examples.bio.frozen_ranking.runtime import METHOD, write_json
 
 
 def _artifact(path):
@@ -88,6 +94,20 @@ def test_wrong_split_mapper_fails_before_run(tmp_path, settings):
         prepare(FrozenRankingConfig.model_validate(settings), tmp_path)
 
 
+def test_train_manifest_verifies_files_without_inline_digests(tmp_path, settings):
+    del settings["evidence"]["sha256"]
+    for entry in settings["splits"].values():
+        del entry["mapper"]["sha256"]
+    config = FrozenRankingConfig.model_validate(settings)
+    assert set(prepare(config, tmp_path)) == set(SPLITS)
+
+    mapper = tmp_path / config.splits["split-1"].mapper.path
+    with mapper.open("ab") as stream:
+        stream.write(b"modified")
+    with pytest.raises(ValueError, match="artifact SHA-256 mismatch: .*mapper-1.npz"):
+        prepare(config, tmp_path)
+
+
 def test_grade_checks_seal_before_reading_labels(tmp_path, settings):
     config = FrozenRankingConfig.model_validate(settings)
     out = tmp_path / "out"
@@ -107,3 +127,51 @@ def test_grade_checks_seal_before_reading_labels(tmp_path, settings):
     with pytest.raises(ValueError, match="complete seal"):
         grade(config, tmp_path, out)
     assert not (out / "diana-results.json").exists()
+
+
+def test_grade_reports_installed_scorer_without_config_pin(tmp_path, settings):
+    index = json.loads((tmp_path / "index-1.json").read_text())
+    ids, hallmarks = index["candidate_ids"], index["hallmarks"]
+    scores = np.repeat(np.arange(len(ids))[:, None], len(hallmarks), axis=1)
+    effects = tmp_path / "effects.parquet"
+    pd.DataFrame(
+        {
+            "pert": np.repeat(ids, len(hallmarks)),
+            "pheno": np.tile(hallmarks, len(ids)),
+            "mean_diff": scores.ravel(),
+            **dict.fromkeys(SPLITS, "test"),
+        }
+    ).to_parquet(effects)
+    settings["evaluation"]["effects"] = _artifact(effects)
+    config = FrozenRankingConfig.model_validate(settings)
+    out = tmp_path / "out"
+    out.mkdir()
+    resolved = out / "resolved-config.json"
+    write_json(resolved, config.model_dump(mode="json"))
+    splits = {}
+    for split in SPLITS:
+        result = out / f"{split}-predictions.npz"
+        np.savez(result, ids=ids, hallmarks=hallmarks, state_refit=scores, **{METHOD: -scores})
+        splits[split] = {"sha256": sha256(result), "methods": [METHOD, "state_refit"]}
+    write_json(
+        out / "prediction-seal.json",
+        {
+            "schema_version": 1,
+            "pi_version": "1.5.0",
+            "config_sha256": sha256(resolved),
+            "splits": splits,
+        },
+    )
+
+    report, _ = grade(config, tmp_path, out)
+    data = json.loads(report.read_text())
+    assert data["scorer"] == {
+        "package": "alphadiana",
+        "version": version("alphadiana"),
+        "sha256": sha256(Path(metrics.__file__)),
+    }
+    assert len(data["tasks"]) == 300
+    assert data["summary"]["all"]["state_refit"]["recall_at_budget"] == 1
+    assert data["summary"]["all"][METHOD]["recall_at_budget"] == 0
+    assert data["summary"]["all"]["state_refit"]["recall_at_fdr"] == 1
+    assert data["summary"]["all"][METHOD]["recall_at_fdr"] == 0

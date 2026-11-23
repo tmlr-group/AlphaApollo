@@ -1,8 +1,7 @@
 # Apollo-Bio example
 
-This directory is reserved for local inputs and outputs used by the current
-STATE-backed gene-discovery examples.basic.replay. Generated data and model artifacts must stay
-out of Git.
+This directory contains the STATE-backed Gene Discovery examples. Keep generated
+data and model artifacts outside Git.
 
 For API-backed Agent versus Agent+STATE experiments on complete official tasks,
 use the [comparison operator guide](agent_state_comparison/README.md). Its YAML
@@ -31,23 +30,24 @@ search or the inactive-field toggle to access the full catalog.
 The review panel shows changes against the selected workflow's example. Editing the
 STATE call count also updates the round count. The seed repair requires an explicit
 click. Retrieval presets change the database mode and synchronize the tool grant.
-The editor defaults to native Pi with the Qwen/vLLM gateway. The exported
-launcher YAML selects the provider/model from `models.json`. The editor also
-exports Pi `settings.json`. Merge the provider and settings into the active
-agent directory. The editor performs local checks for common cross-component
-errors. The downloaded bundle includes the launcher validation command for the
-target host, which checks the paths and bindings used by a real run.
+The editor defaults to native Pi 1.5.0 with the Qwen/vLLM gateway. Enter the
+deployment URL in **Gateway**. The provider and model ID in this section update
+the launcher YAML and `models.json` together. The editor also exports Pi
+`settings.json`. Merge the provider and settings into the active Pi directory.
+The bundle includes a target-host validation command that checks the paths and
+bindings used by the launcher.
 
 ### Run the frozen K562 ranking
 
-The editor opens **K562 冻结排序 · Pi → vLLM** by default. Bind the three
-official candidate indexes, the TRAIN-only mapper for each split, and the
-shared source evidence bank. The validated database weights are 0, 0.10 and
-0.025 for splits 1, 2 and 3. A zero weight skips the database readout and tool.
-Evo2 is disabled in this workflow.
+The editor opens **K562 frozen ranking** by default. Bind the official
+candidate index and TRAIN-only mapper for each split, and the shared evidence
+bank. The example database weights are 0, 0.10 and 0.025 for splits 1, 2 and 3.
+A zero weight skips the database readout and tool. Evo2 is disabled.
 
 Start with [the configuration example](configs/frozen_ranking_k562.yaml).
-Supply the local paths and SHA-256 digests for these artifacts:
+Relative paths resolve from the configuration file. Supply the paths below and
+the digests for the candidate indexes, TRAIN manifest, and evaluation effects.
+The launcher checks the evidence bank and mappers against the TRAIN manifest.
 
 | Artifact | Contents |
 |---|---|
@@ -55,12 +55,12 @@ Supply the local paths and SHA-256 digests for these artifacts:
 | TRAIN manifest | JSON with `test_outcomes_read: false`, `source_sha256` and each split's `split` and `heads_sha256` under `splits`. |
 | Candidate index | JSON with the official numbered `split`, 502 `candidate_ids` and 50 `hallmarks`. |
 | Mapper | NPZ with the sorted `hallmarks`, `state_coefficients` and `state_intercept`. A nonzero database weight also requires `database_coefficients` and `database_intercept` in the same artifact. |
-| Legacy predictions | Optional NPZ for each of the three splits. Bind the previous `state_only`, `fusion_before_on_fresh_evidence` and `fusion_after` arrays with their `ids` and `hallmarks` axes to grade all methods together. |
 | Evaluation effects | The official effects Parquet or its ZIP archive and member path. This input is read after the complete 150-task prediction seal. |
 
-Merge the exported Pi configuration into the active Pi 1.5.0 agent directory.
-Use the Qwen gateway model with medium reasoning. The workflow runs with 32
-workers by default and expects a new output directory for each run.
+Merge the workbench's frozen-ranking Pi settings into the active Pi 1.5.0 agent
+directory. This profile starts with automatic compaction disabled and one
+retry. The launcher example uses the Qwen gateway model, medium reasoning, and
+32 workers. Use a new output directory for each run.
 
 ```bash
 python -m examples.bio.frozen_ranking --config frozen-ranking.yaml --validate-config
@@ -72,18 +72,17 @@ and runs each Hallmark through Pi. Tool results carry coverage and artifact
 references. Apollo computes the final score vector and seals all three split files
 before Diana reads the effects. Use `--grade-only` to score a sealed run after an
 interruption. If the previous export wrote artifacts before publishing the Diana
-index, retrying verifies those artifacts and completes publication. The report
-is `diana-results.json` under the output directory.
+index, retrying verifies those artifacts and completes publication.
+`diana-results.json` includes per-Hallmark metrics for Apollo and the STATE
+mapper baseline, along with the installed Diana version and scorer digest.
 
-Set **运行归档与 Diana 导出** to the results directory read by Diana Research.
-The run includes both metrics for every method and Hallmark. With audit enabled,
-the Apollo records also carry provider and tool traces. The multi-round Gene
-Discovery workflow remains available in the workbench. The archived fusion
-methods can be selected together under **旧方案对照**.
+To publish the results for Diana Research, set `evaluation.diana_results_dir`
+in **Outputs and Diana export**. Enable the Pi audit to include provider and
+tool traces in the Apollo records.
 
 ### Configure the Diana evaluation protocol
 
-Open **Diana 评估** in the workbench to edit the PerturbHD budget fraction, FDR
+Open **Diana evaluation** in the workbench to edit the PerturbHD budget fraction, FDR
 target, validation-call cap and evaluator sandbox limits. The workbench
 synchronizes the task's proposal budget with the evaluator's budget. The
 default proposal size is computed as `ceil(candidate_count * budget_fraction)`.
@@ -104,8 +103,13 @@ configure service workspaces, evaluator scheduling and Langfuse targets.
 
 ### Inspect Gene Discovery runs in Diana
 
-In the editor, open **Pi 审计与 Diana** and enable the audit. The corresponding
-Gene Discovery YAML block is optional and uses the existing Qwen/vLLM route.
+Open **Pi audit and Diana export** in the editor to enable `pi_audit`. It records
+provider requests and responses, reported token usage, raw tool responses, the
+tool messages delivered to the model, and Pi compaction events. These records
+support debugging and evidence inspection. Ranking and scoring use the same
+logic with the audit enabled or disabled.
+
+The optional Gene Discovery YAML block uses the existing Qwen/vLLM route.
 
 ```yaml
 runtime:
@@ -150,10 +154,10 @@ The [Gene Discovery Qwen](configs/gene_discovery_qwen.yaml) and
 [Agent-only Qwen](configs/agent_only_qwen.yaml) examples select `agent: pi` and
 `qwen-gateway/qwen3.8-27b-fp8`. Add the `qwen-gateway` entry from
 [`pi_qwen_models.json`](configs/pi_qwen_models.json) to the native Pi
-`models.json` in the active `PI_CODING_AGENT_DIR`. Use the target host's
-AlphaCore gateway URL with `/v1` appended. The sample uses the default loopback
-gateway. Supply the tenant credential as `POOL_API_KEY` in the execution
-environment, and check the model through `/v1/models` before requesting generation.
+`models.json` in the active `PI_CODING_AGENT_DIR`. Fill in `baseUrl` with the
+deployment's gateway endpoint. AlphaCore gateway URLs end in `/v1`. Set
+`POOL_API_KEY` in the execution environment and check the model through
+`/v1/models` before requesting generation.
 Pi sends a stable `X-Conversation-ID` for the lifetime of each invocation.
 
 ### Public database retrieval

@@ -1,104 +1,103 @@
 const geneFlow = {
   lanes: [
-    ['任务与模型', [
-      ['inputs', '数据集 · STATE scout'], ['task', '候选 · AgentTask'],
+    ['Task and model', [
+      ['inputs', 'Dataset and STATE scout'], ['task', 'Candidates and AgentTask'],
       ['agent', 'Headless Pi'], ['gateway', 'Qwen · Chat Completions'],
     ]],
-    ['回合内执行', [
-      ['budget', 'STATE 调用 · seed'], ['retrieval', '数据库 · SQLite'],
-      ['tools', 'Bio MCP · 分析'], ['pi', 'Messages · compact'],
+    ['Round execution', [
+      ['budget', 'STATE calls and seeds'], ['retrieval', 'Database and SQLite'],
+      ['tools', 'Bio MCP and analysis'], ['pi', 'Messages · compact'],
     ]],
-    ['产物与观测', [
-      ['workspace', '会话目录 · ArtifactRef'], ['evidence', '预算证据 · 隔离评分'],
-      ['output', '配置快照 · 最终结果'], ['audit', 'Diana → Langfuse'],
+    ['Artifacts and scoring', [
+      ['workspace', 'Session files and artifacts'], ['evidence', 'Evidence and isolated scoring'],
+      ['output', 'Resolved config and results'], ['audit', 'Local traces and Diana export'],
     ]],
   ],
   edges: [
-    {from:'inputs', to:'task', label:'候选'},
-    {from:'task', to:'agent', label:'提示'},
+    {from:'inputs', to:'task', label:'Candidates'},
+    {from:'task', to:'agent', label:'Prompt'},
     {from:'agent', to:'gateway', label:'HTTP', both:true},
-    {from:'budget', to:'inputs', label:'额度'},
+    {from:'budget', to:'inputs', label:'Budget'},
     {from:'tools', to:'agent', label:'MCP', both:true, toPort:.30},
-    {from:'tools', to:'retrieval', label:'查询', both:true},
-    {from:'pi', to:'agent', label:'上下文', toPort:.75},
-    {from:'tools', to:'workspace', label:'工具产物', fromPort:.27, toPort:.72},
-    {from:'workspace', to:'evidence', label:'引用'},
-    {from:'evidence', to:'output', label:'评分'},
-    {from:'output', to:'audit', label:'完成后', optional:true},
-    {from:'pi', to:'audit', label:'会话审计', optional:true},
+    {from:'tools', to:'retrieval', label:'Query', both:true},
+    {from:'pi', to:'agent', label:'Context', toPort:.75},
+    {from:'tools', to:'workspace', label:'Tool artifacts', fromPort:.27, toPort:.72},
+    {from:'workspace', to:'evidence', label:'References'},
+    {from:'evidence', to:'output', label:'Scores'},
+    {from:'output', to:'audit', label:'On completion', optional:true},
+    {from:'pi', to:'audit', label:'Session audit', optional:true},
   ],
   details: {
-    inputs: '校验数据集与 STATE 绑定后冻结候选。Scout 消耗第一笔 STATE 额度，并提供初始效果与矩阵引用。',
-    task: '启动时解析任务、候选和提示模板。每次提出新排名时构造 AgentTask。',
-    agent: '收到 AgentTask 后启动 Pi。模型选择工具后，Pi 调用 Bio MCP，并把结果放进后续模型请求。',
-    gateway: 'Pi 发起 Chat Completions 时使用 models.json 中的 provider。租户凭据在运行时通过环境变量解析。',
-    budget: 'Scout 和后续 STATE 调用都预留预算，扣款单位为候选数 × 每候选细胞数。账本写入 inference-budget.json。',
-    retrieval: '模型调用 bio_database_retrieve 时读取 SQLite。Live 按 TTL 刷新缓存，Replay 使用已有记录。',
-    tools: 'Pi 只注册本次获准的 Bio MCP 工具。选择矩阵分析工具时需要 analysis 绑定。产物用 artifact_get 按授权引用读取。',
-    pi: 'Pi 根据实际会话历史和模型窗口触发 compact。摘要和保留的近期消息进入后续请求。长工具原文可在启用审计后检视。',
-    workspace: '每个 Pi 会话在 agent-workspaces/ 下创建临时目录，完成后清理。tool-artifacts/ 持久保存在 run 目录中，模型通过授权的 MCP 工具读取。',
-    evidence: '完成规定的 STATE 轮次后，Diana 的隔离 evaluator 批量评分。指标用于终局排名，TRAIN 目标映射独立配置。',
-    output: '启动时写入 resolved-config.yaml。结束时写入 demo_run.json 和评分结果。Adaptive Gene Discovery 的 memory.mode 固定为 off。',
-    audit: '启用后保留 Pi 请求、工具结果与 compact 事件。导出目录对接 Diana Research。Langfuse 项目和凭据由 Diana 服务端管理。',
+    inputs: 'Validate the dataset and STATE bindings, then freeze the candidate set. The scout uses the first STATE allocation and provides initial effects and matrix references.',
+    task: 'Load the task, candidates, and prompts at startup. Create an AgentTask for each ranking proposal.',
+    agent: 'Start Pi for each AgentTask. Pi calls the selected Bio MCP tool and includes the result in later model requests.',
+    gateway: 'Pi uses the provider in models.json and resolves credentials from the environment.',
+    budget: 'Reserve budget before the scout and each STATE call. Record the candidate count times cells per candidate in inference-budget.json.',
+    retrieval: 'bio_database_retrieve reads SQLite. Live mode refreshes expired responses. Replay uses saved responses.',
+    tools: 'Pi registers the granted Bio MCP tools. Matrix analysis requires an analysis binding. artifact_get reads artifacts covered by the tool grant.',
+    pi: 'Pi compacts history against the model context window and sends the summary with retained recent messages. With auditing enabled, the tool output is captured separately.',
+    workspace: 'Pi uses a session directory under agent-workspaces/ and removes it after completion. The run retains tool-artifacts/ for authorized MCP reads.',
+    evidence: 'The isolated Diana evaluator grades the final ranking after the configured STATE rounds. TRAIN target mapping is configured separately.',
+    output: 'Write resolved-config.yaml at startup, then demo_run.json and the final scores. Adaptive Gene Discovery uses memory.mode off.',
+    audit: 'When enabled, save Pi requests, tool responses, and compaction events. Set a results directory to export evidence for Diana Research.',
   },
 };
 
 const agentFlow = {
   lanes: [
-    ['任务与模型', [
-      ['task', '公开候选 · AgentTask'], ['agent', 'Headless Pi'], ['gateway', 'Qwen · Chat Completions'],
+    ['Task and model', [
+      ['task', 'Public candidates and AgentTask'], ['agent', 'Headless Pi'], ['gateway', 'Qwen · Chat Completions'],
     ]],
-    ['运行与结果', [
-      ['tools', '可选 Bio MCP'], ['pi', 'Messages · compact'], ['output', 'solution.json'],
+    ['Execution and results', [
+      ['tools', 'Optional Bio MCP'], ['pi', 'Messages · compact'], ['output', 'solution.json'],
     ]],
   ],
   edges: [
-    {from:'task', to:'agent', label:'提示'},
+    {from:'task', to:'agent', label:'Prompt'},
     {from:'agent', to:'gateway', label:'HTTP', both:true},
     {from:'tools', to:'agent', label:'MCP', both:true, toPort:.19},
-    {from:'pi', to:'agent', label:'上下文', toPort:.62},
-    {from:'agent', to:'output', label:'提案', fromPort:.88, toPort:.80},
+    {from:'pi', to:'agent', label:'Context', toPort:.62},
+    {from:'agent', to:'output', label:'Proposal', fromPort:.88, toPort:.80},
   ],
   details: {
-    task: '用候选、公开证据和提示模板构造 AgentTask，并约束最后的 JSON 提案格式。',
-    agent: '一次连续的 Pi 会话生成提案。AgentTask 提供系统与用户提示，模型与网络设置由 Pi 加载。',
+    task: 'Build an AgentTask from candidates, public evidence, and prompts. Validate the final JSON proposal.',
+    agent: 'Generate a proposal in one Pi session. AgentTask supplies the prompts. Pi loads the model and network settings.',
     gateway: geneFlow.details.gateway,
-    tools: '配置工具时由 Bio MCP 公开获准的工具 schema。模型触发工具调用后，结果返回当前 Pi 会话。',
-    pi: 'Pi 根据当前历史和模型窗口执行自动压缩。settings.json 控制摘要预留、保留历史和网络重试。',
-    output: '校验提案后，写入 solution.json 和 resolved-config.yaml。',
+    tools: 'If configured, Bio MCP exposes granted tools and returns their results to the Pi session.',
+    pi: 'Pi bases compaction on the history and the model context window. settings.json controls the compaction reserve, retained history, and retries.',
+    output: 'Validate the proposal and write solution.json and resolved-config.yaml.',
   },
 };
 
 const rankingFlow = {
   lanes: [
-    ['任务与执行', [
-      ['inputs', 'STATE · 数据库快照'], ['task', '150 题 · K562'], ['agent', 'Pi 1.5.0'], ['gateway', 'Qwen · medium'],
+    ['Task and execution', [
+      ['inputs', 'STATE and database snapshot'], ['task', '150 K562 tasks'],
+      ['agent', `Pi ${catalog.ranking.runtime.pi_version}`], ['gateway', 'Qwen through vLLM'],
     ]],
-    ['封存与评分', [
-      ['splits', 'split mapper · 数据库权重'], ['legacy', '旧方案封存预测'], ['evidence', 'Diana · 两项 Recall'], ['output', '评分 · Pi 轨迹'],
+    ['Prediction seal and scoring', [
+      ['splits', 'Split mappers and weights'], ['evidence', 'Diana recall'], ['output', 'Scores and Pi traces'],
     ]],
-    ['会话设置', [['pi', 'Messages · compact']]],
+    ['Session settings', [['pi', 'Messages · compact']]],
   ],
   edges: [
-    {from:'inputs', to:'splits', label:'特征'},
-    {from:'task', to:'agent', label:'题目'},
+    {from:'inputs', to:'splits', label:'Features'},
+    {from:'task', to:'agent', label:'Tasks'},
     {from:'agent', to:'gateway', label:'HTTP', both:true},
-    {from:'pi', to:'agent', label:'上下文'},
-    {from:'agent', to:'splits', label:'提交'},
-    {from:'splits', to:'evidence', label:'封存排名'},
-    {from:'legacy', to:'evidence', label:'对照'},
-    {from:'evidence', to:'output', label:'逐题'},
+    {from:'pi', to:'agent', label:'Context'},
+    {from:'agent', to:'splits', label:'Finalize'},
+    {from:'splits', to:'evidence', label:'Sealed rankings'},
+    {from:'evidence', to:'output', label:'Per task'},
   ],
   details: {
-    inputs: '启动时验证特征 bank 和 TRAIN 清单的 SHA-256。只读取 STATE 和权重大于零时的数据库特征。每个 split 的 50 题共享证据。',
-    task: '从各 split 的官方候选索引生成任务。每题有 502 个候选。测试标签交给评分阶段。',
-    agent: 'Pi 调用启用来源并提交。工具返回覆盖数与证据文件引用，完整数值留在工作区。Apollo 负责计算排名。',
+    inputs: 'Verify the feature bank against the TRAIN manifest. Each split shares STATE evidence across its 50 tasks and loads database features when its weight is positive.',
+    task: 'Build 50 tasks per split from the official candidate index. Each task has 502 candidates. The grader reads the TEST labels.',
+    agent: 'Pi queries the enabled sources and finalizes. The tools return coverage and evidence references. Apollo computes the ranking.',
     gateway: geneFlow.details.gateway,
-    pi: '启动设置默认关闭自动压缩。工具回复只有简短回执，可以按会话需要调整 Pi settings.json。',
-    splits: '用各自的 TRAIN-only mapper 映射 STATE 及可选数据库特征。数据库只能为有 STATE 证据的候选补分。',
-    legacy: '启用后为三个 split 各绑定一份封存对照。按候选 ID 和 Hallmark 对齐后，与本轮方案用同一 Diana 协议复算。',
-    evidence: '完整预测封存后才读取标签。加载绑定的 Diana scorer，保存每个方法的两项 Recall。',
-    output: '导出每题指标及 Apollo 的 Pi provider 轨迹。Diana Research 可读取该目录。',
+    pi: 'Compaction starts disabled for this profile. Configure it in Pi settings.json.',
+    splits: 'Use split-specific TRAIN mappers for STATE and optional database features. Apply the database adjustment to candidates with STATE evidence.',
+    evidence: 'After sealing the complete predictions, load the TEST labels and score both recall metrics with Diana.',
+    output: 'Export per-task scores and optional Pi traces to the configured Diana Research results directory.',
   },
 };
 
@@ -141,8 +140,8 @@ function renderFlow(profile, selected, choose) {
   flowResizeObserver.observe(stage);
   draw();
   $('profile-note').textContent = profile === 'gene'
-    ? '点击节点查看详情并编辑配置。虚线表示可选审计链路。'
-    : '点击节点查看详情并编辑配置。';
+    ? 'Select a node to edit its settings. Dashed lines show optional audit links.'
+    : 'Select a node to edit its settings.';
 }
 
 let flowResizeObserver;
@@ -153,7 +152,6 @@ function updateFlowStatus(profile, draft, issues) {
     enabled.set('retrieval', draft.enabled.retrieval);
     enabled.set('audit', draft.workflow.runtime.audit.enabled);
   }
-  if (profile === 'ranking') enabled.set('legacy', draft.enabled.legacy);
   const issuePaths = new Set(issues.map(({path}) => path));
   for (const node of $('pipeline').querySelectorAll('[data-node]')) {
     const key = node.dataset.node;
@@ -162,8 +160,8 @@ function updateFlowStatus(profile, draft, issues) {
     node.dataset.invalid = String(issueCount > 0);
     const disabled = enabled.get(key) === false;
     status.hidden = !disabled && !issueCount;
-    status.textContent = issueCount ? `待处理 ${issueCount} 项`
-      : key === 'pi' ? '自动压缩关闭' : '未启用';
+    status.textContent = issueCount ? `${issueCount} issues`
+      : key === 'pi' ? 'Compaction disabled' : 'Inactive';
   }
 }
 

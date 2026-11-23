@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from importlib.metadata import version
 from pathlib import Path
 from statistics import mean
 
@@ -16,7 +17,6 @@ from alphadiana.scorer.bio.models import RankingRow, RankingSubmission
 from examples.bio.pi_audit import export_diana_attempt, publish_diana_run
 
 from .config import SPLITS, Evaluation, FrozenRankingConfig, sha256
-from .evidence import LEGACY_NAMES
 from .runtime import METHOD, task_id, write_json
 
 PRIMARY = "recall_at_budget"
@@ -24,9 +24,12 @@ METRICS = (PRIMARY, "recall_at_fdr")
 
 
 def validate_evaluation(settings: Evaluation, root: Path) -> None:
-    if sha256(Path(metrics.__file__)) != settings.scorer_sha256:
+    if (
+        settings.scorer_sha256 is not None
+        and sha256(Path(metrics.__file__)) != settings.scorer_sha256
+    ):
         raise ValueError("installed Diana scorer does not match evaluation.scorer_sha256")
-    if not (root / settings.effects.path).is_file():
+    if not (root / Path(settings.effects.path).expanduser()).is_file():
         raise FileNotFoundError(f"Diana evaluation effects are missing: {settings.effects.path}")
 
 
@@ -164,10 +167,7 @@ def grade(config: FrozenRankingConfig, root: Path, output: Path) -> tuple[Path, 
         raise ValueError("scoring requires a complete seal and matching configuration")
     for split in SPLITS:
         entry = seal["splits"][split]
-        methods = [METHOD, "state_refit"]
-        if config.splits[split].legacy_predictions is not None:
-            methods.extend(LEGACY_NAMES)
-        if entry["methods"] != methods or entry["sha256"] != sha256(
+        if entry["methods"] != [METHOD, "state_refit"] or entry["sha256"] != sha256(
             output / f"{split}-predictions.npz"
         ):
             raise ValueError(f"{split} predictions do not match the seal")
@@ -186,6 +186,11 @@ def grade(config: FrozenRankingConfig, root: Path, output: Path) -> tuple[Path, 
     content = {
         "seal_sha256": sha256(seal_path),
         "protocol": config.evaluation.model_dump(mode="json"),
+        "scorer": {
+            "package": "alphadiana",
+            "version": version("alphadiana"),
+            "sha256": sha256(Path(metrics.__file__)),
+        },
         "summary": summary,
         "tasks": results,
     }
@@ -195,7 +200,12 @@ def grade(config: FrozenRankingConfig, root: Path, output: Path) -> tuple[Path, 
     else:
         write_json(report, content)
     exported = (
-        _publish(output, (root / config.evaluation.diana_results_dir).resolve(), seal, results)
+        _publish(
+            output,
+            (root / Path(config.evaluation.diana_results_dir).expanduser()).resolve(),
+            seal,
+            results,
+        )
         if config.evaluation.diana_results_dir is not None
         else None
     )

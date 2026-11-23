@@ -9,9 +9,12 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from examples.bio.pi_backend import pi_model_provider
+
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 SPLITS = ("split-1", "split-2", "split-3")
+ReasoningEffort = Literal["off", "minimal", "low", "medium", "high", "xhigh"]
 
 
 def sha256(path: Path) -> str:
@@ -28,26 +31,30 @@ class Settings(BaseModel):
 
 class Artifact(Settings):
     path: NonEmpty
-    sha256: Digest
+    sha256: Digest | None = None
 
-    def resolve(self, root: Path) -> Path:
-        path = (root / self.path).resolve()
-        if sha256(path) != self.sha256:
+    def resolve(self, root: Path, *, manifest_digest: str | None = None) -> Path:
+        path = (root / Path(self.path).expanduser()).resolve()
+        expected = self.sha256 if manifest_digest is None else manifest_digest
+        if expected is None or self.sha256 not in (None, expected) or sha256(path) != expected:
             raise ValueError(f"artifact SHA-256 mismatch: {path}")
         return path
 
 
+class PinnedArtifact(Artifact):
+    sha256: Digest
+
+
 class Split(Settings):
-    candidate_index: Artifact
+    candidate_index: PinnedArtifact
     mapper: Artifact
     database_weight: float = Field(default=0, ge=0, le=1, strict=True)
-    legacy_predictions: Artifact | None = None
 
 
 class Runtime(Settings):
     model: NonEmpty = "qwen-gateway/qwen3.8-27b-fp8"
     pi_version: Literal["1.5.0"] = "1.5.0"
-    reasoning_effort: Literal["medium"] = "medium"
+    reasoning_effort: ReasoningEffort = "medium"
     concurrency: int = Field(default=32, ge=1, le=128, strict=True)
     timeout_s: float = Field(default=240, gt=0, strict=True)
     max_tool_attempts: int = Field(default=8, ge=3, le=32, strict=True)
@@ -55,15 +62,14 @@ class Runtime(Settings):
 
     @model_validator(mode="after")
     def check_model(self) -> Runtime:
-        if self.model.count("/") != 1 or not all(self.model.split("/")):
-            raise ValueError("runtime.model must contain a Pi provider and model ID")
+        pi_model_provider("pi", self.model)
         return self
 
 
 class Evaluation(Settings):
-    effects: Artifact
+    effects: PinnedArtifact
     parquet_member: NonEmpty | None = None
-    scorer_sha256: Digest = "b67cb9374b291811ab9434b5a48d8b3e7233761ffd8c4b819935bdcfc1053a92"
+    scorer_sha256: Digest | None = None
     hit_fraction: float = Field(default=0.02, gt=0, le=1, strict=True)
     budget_fraction: float = Field(default=0.05, gt=0, le=1, strict=True)
     fdr_target: float = Field(default=0.20, ge=0, le=1, strict=True)
@@ -77,7 +83,7 @@ class FrozenRankingConfig(Settings):
     workflow: Literal["frozen_ranking"] = "frozen_ranking"
     dataset: Literal["replogle_k562_essential_full"] = "replogle_k562_essential_full"
     evidence: Artifact
-    training_manifest: Artifact
+    training_manifest: PinnedArtifact
     evo2_enabled: Literal[False] = False
     splits: dict[str, Split]
     runtime: Runtime = Field(default_factory=Runtime)
@@ -88,8 +94,6 @@ class FrozenRankingConfig(Settings):
     def check_splits(self) -> FrozenRankingConfig:
         if set(self.splits) != set(SPLITS):
             raise ValueError("splits must bind split-1, split-2 and split-3")
-        if len({s.legacy_predictions is not None for s in self.splits.values()}) != 1:
-            raise ValueError("legacy predictions must bind all three splits or be omitted")
         return self
 
 

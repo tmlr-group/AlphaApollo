@@ -148,7 +148,7 @@ def run(config: FrozenRankingConfig, output: Path, evidence: dict[str, SplitEvid
         }
         for split, bank in evidence.items():
             columns = [future.result() for future in futures[split]]
-            matrices = {METHOD: np.column_stack(columns), "state_refit": bank.state, **bank.legacy}
+            matrices = {METHOD: np.column_stack(columns), "state_refit": bank.state}
             path = output / f"{split}-predictions.npz"
             with path.open("xb") as stream:
                 np.savez_compressed(stream, ids=bank.ids, hallmarks=bank.hallmarks, **matrices)

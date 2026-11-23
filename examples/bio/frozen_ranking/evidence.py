@@ -15,12 +15,6 @@ SOURCE_FIELDS = {
     "state": ("state_features", "state_available"),
     "database": ("database_features", "database_available"),
 }
-LEGACY_METHODS = (
-    "state_only",
-    "fusion_before_on_fresh_evidence",
-    "fusion_after",
-)
-LEGACY_NAMES = ("state_only", "legacy_fusion", "legacy_state_priority")
 
 
 @dataclass(frozen=True)
@@ -31,7 +25,6 @@ class SplitEvidence:
     state: np.ndarray
     database: np.ndarray | None
     database_weight: float
-    legacy: dict[str, np.ndarray]
 
     def ranking(self, column: int) -> np.ndarray:
         scores = self.state[:, column].copy()
@@ -79,41 +72,26 @@ def _readout(archive, mapper, source: str, positions: list[int], columns: int) -
     return ranks
 
 
-def _legacy(path: Path, ids: tuple[str, ...], hallmarks: tuple[str, ...]) -> dict[str, np.ndarray]:
-    with np.load(path, allow_pickle=False) as archive:
-        archived_ids = _ids(archive["ids"].tolist(), len(ids))
-        archived_hallmarks = _ids(archive["hallmarks"].tolist(), len(hallmarks))
-        if set(archived_ids) != set(ids) or set(archived_hallmarks) != set(hallmarks):
-            raise ValueError("legacy predictions do not match the candidate and Hallmark sets")
-        row_index = {gene: i for i, gene in enumerate(archived_ids)}
-        column_index = {hallmark: i for i, hallmark in enumerate(archived_hallmarks)}
-        order = np.ix_([row_index[gene] for gene in ids], [column_index[h] for h in hallmarks])
-        matrices = {}
-        for label, source in zip(LEGACY_NAMES, LEGACY_METHODS, strict=True):
-            values = archive[source]
-            if values.shape != (len(ids), len(hallmarks)) or not np.isfinite(values).all():
-                raise ValueError(f"invalid legacy predictions: {source}")
-            matrices[label] = values[order]
-    return matrices
-
-
 def prepare(config: FrozenRankingConfig, root: Path) -> dict[str, SplitEvidence]:
     """Load the same feature bank once. Evo2 feature arrays stay unopened."""
     splits = {}
     manifest = json.loads(config.training_manifest.resolve(root).read_text())
-    if (
-        manifest["test_outcomes_read"] is not False
-        or manifest["source_sha256"] != config.evidence.sha256
-    ):
-        raise ValueError("training manifest does not bind the source bank to a TRAIN-only fit")
-    with np.load(config.evidence.resolve(root), allow_pickle=False) as archive:
+    if manifest["test_outcomes_read"] is not False:
+        raise ValueError("training manifest must declare a TRAIN-only fit")
+    source_digest = manifest["source_sha256"]
+    if not isinstance(source_digest, str):
+        raise ValueError("TRAIN manifest must provide the evidence bank SHA-256")
+    source = config.evidence.resolve(root, manifest_digest=source_digest)
+    with np.load(source, allow_pickle=False) as archive:
         genes = {gene: i for i, gene in enumerate(_ids(archive["genes"].tolist()))}
         for split in SPLITS:
             settings = config.splits[split]
             binding = manifest["splits"][split[-1]]
+            mapper_digest = binding["heads_sha256"]
             if (
                 binding["split"] != int(split[-1])
-                or binding["heads_sha256"] != settings.mapper.sha256
+                or not isinstance(mapper_digest, str)
+                or settings.mapper.sha256 not in (None, mapper_digest)
             ):
                 raise ValueError(f"{split} STATE mapper does not match the TRAIN-only manifest")
             packet = json.loads(settings.candidate_index.resolve(root).read_text())
@@ -124,7 +102,8 @@ def prepare(config: FrozenRankingConfig, root: Path) -> dict[str, SplitEvidence]
             if not all(re.fullmatch(r"HALLMARK_[A-Z0-9_]+", item) for item in hallmarks):
                 raise ValueError(f"{split} contains an invalid Hallmark identifier")
             positions = [genes[gene] for gene in ids]
-            with np.load(settings.mapper.resolve(root), allow_pickle=False) as mapper:
+            path = settings.mapper.resolve(root, manifest_digest=mapper_digest)
+            with np.load(path, allow_pickle=False) as mapper:
                 if tuple(mapper["hallmarks"]) != hallmarks:
                     raise ValueError(f"{split} mapper Hallmark axis differs from the task index")
                 state = _readout(archive, mapper, "state", positions, len(hallmarks))
@@ -133,12 +112,7 @@ def prepare(config: FrozenRankingConfig, root: Path) -> dict[str, SplitEvidence]
                     if settings.database_weight
                     else None
                 )
-            legacy = (
-                _legacy(settings.legacy_predictions.resolve(root), ids, hallmarks)
-                if settings.legacy_predictions is not None
-                else {}
-            )
             splits[split] = SplitEvidence(
-                split, ids, hallmarks, state, database, settings.database_weight, legacy
+                split, ids, hallmarks, state, database, settings.database_weight
             )
     return splits

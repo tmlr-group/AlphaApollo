@@ -10,18 +10,7 @@
 | Multi-round Gene Discovery | [Qwen Gene Discovery YAML](../../../examples/bio/configs/gene_discovery_qwen.yaml) | Pi with Qwen/vLLM. The runtime can run STATE rounds and apply the configured Diana evaluation protocol. Pi audit and Diana evidence export are optional. |
 | Agent-only | [Qwen Agent-only YAML](../../../examples/bio/configs/agent_only_qwen.yaml) | Pi with Qwen/vLLM on public task inputs and permitted tools. Writes a validated `solution.json` for downstream scoring. |
 
-The [workflow settings editor](../../../examples/bio/README.md#workflow-settings-editor) reads the launcher configurations and exports YAML for the selected launcher. For K562 frozen ranking, the example database weights are **0 / 0.10 / 0.025** for splits 1–3. The runner reads the bound evidence bank and projects it through the frozen mappers. It seals the 150 TEST predictions before opening the effects for Diana grading. See the [artifact requirements and validation command](../../../examples/bio/README.md#run-the-frozen-k562-ranking).
-
-## Recorded dynamic STATE comparisons
-
-The zero-shot VC64 comparisons use Pi 1.5.0, Qwen/vLLM at `medium`, and a split-local TRAIN mapper. Each cell line shares its initial STATE evidence between STATE-only and Apollo. STATE generates 64 cells per candidate with 64 paired controls. Pi can request up to three fresh appends per task, with up to five candidates and 64 new cells per candidate in each call. Apollo merges QC-passing deltas by cell count before applying the frozen mapper. Evo2 is disabled.
-
-| Run | Apollo database weights by split | Scoring population |
-|---|---|---|
-| K562 dynamic VC64 | `0.10 / 0.10 / 0.20` | Complete 502-candidate TEST axis. Unsupported candidates share a score below supported candidates. |
-| RPE1, HepG2 and Jurkat dynamic VC64 | `0 / 0 / 0` | STATE-supported TEST candidates. Hit labels come from the full TEST axis. The scored subset determines the budget and recall denominator. |
-
-The database exclusion audit covered K562. Compare each dynamic run with its paired STATE-only baseline on the same scoring population. To measure the effect of appending, compare the initial and final rankings from the same frozen mapper. These recorded settings apply to the dynamic STATE runs. Use the runnable profiles above for the launchers in this repository.
+The [workflow settings editor](../../../examples/bio/README.md#workflow-settings-editor) reads the launcher configurations and exports YAML for the selected launcher. The runner reads the bound evidence bank and projects it through the frozen mappers. It seals the 150 TEST predictions before opening the effects for Diana grading. See the [artifact requirements and validation command](../../../examples/bio/README.md#run-the-frozen-k562-ranking).
 
 ## Evaluation sets for the six-method comparison
 
@@ -52,7 +41,7 @@ Retain unsupported candidates with missing STATE evidence. Use development feedb
 
 ## Shared settings
 
-Development and test use the same settings per method. Matching tasks retain identical ICL values, order, prompt versions, source assets and calibration hashes. Use all permitted TRAIN examples without subsampling or truncation. Compaction must preserve them exactly. Fit calibration on the current split's TRAIN only and reuse only label-independent raw assets across splits. Bio specifies Pi 1.5.0 and retains its own episode caps. The remaining runtime policy follows the pinned [Robotics runtime settings](https://github.com/tmlr-group/AlphaApollo/blob/e51c19e0d186c3431ebb91528d3e442855de4df1/docs/domains/robotics/eval_setting.md). Full revisions, schemas and artifact bindings are in the YAML.
+Development and test use the same settings per method. Matching tasks retain identical ICL values, order, prompt versions, source assets and calibration hashes. Use all permitted TRAIN examples without subsampling or truncation. Compaction must preserve them exactly. Fit calibration on the current split's TRAIN only and reuse only label-independent raw assets across splits. Bio specifies Pi 1.5.0 and retains its own episode caps. See the [Robotics runtime settings](../robotics/eval_setting.md) for the shared policy. Record the served checkpoint revision from the deployment manifest. The gateway model ID selects the model exposed by the endpoint.
 
 ```yaml
 workflow: train_calibrated_tool_routed_fusion
@@ -229,7 +218,13 @@ flowchart TD
 
 Queries are optional; STATE is available only to D and F. `preview_fusion` calibrates the Agent's full native-estimate vector and returns base weights. New evidence requires a new preview. `finalize` adjusts source weights; the executor masks missing sources and computes scores. Grade only after predictions are sealed; baseline predictions and replicate outcomes stay outside Agent inputs.
 
-| Step | Action | Completion evidence |
+### Operator checklist
+
+The YAML `procedure` is a checklist for the draft six-method comparison. Each
+stage describes an operator action and the evidence it should produce. The
+runnable profiles read their own launcher configurations.
+
+| Stage | Action | Completion evidence |
 |---|---|---|
 | **1. Freeze** | Fix scope, methods, versions, metrics, budgets and common index | Task index; resolved configuration hashes |
 | **2. Prepare** | Bind inputs and grader assets; fit the STATE mapper on TRAIN, validate held-out predictions and freeze the mapper | Prediction diagnostics; fitted mapper; saved precheck decision and hashes |
@@ -255,7 +250,7 @@ Freeze the selected mapper before the independent precheck and use those exact w
 
 ## Execution coverage
 
-The archived Pi 0.85.1 run covered **K562 split 1 / Dev10 / 60 Qwen episodes** under its original limits. Other contexts still need exact database-query coverage. Before full test, qualify the Pi 1.5.0 runtime, its tokenizer, response admission, compaction and retry accounting. Qualify all **12 units × 50 Hallmarks**, baseline/reference artifacts and the **3,600-Qwen-episode** dispatcher.
+Before the full comparison, qualify the Pi 1.5.0 runtime, including tokenizer behavior, response admission, compaction, and retry accounting. Qualify all 12 cell–split units across 50 Hallmarks, the baseline and reference inputs, and the 3,600-episode dispatcher.
 
 ## Portable deployment
 
@@ -263,7 +258,7 @@ Resolve every relative path from the file containing it, regardless of the worki
 
 Supply model endpoints and credentials through the deployment environment. Resolve Node.js from `PATH` and install Pi **1.5.0** in the declared package location. Select GPUs and scheduling locally. Apply the same scientific settings across hosts. Each endpoint must support the pinned model, **262,144-token** context and exact tokenizer accounting. Record hardware and numerical precision with results.
 
-**Execution status: draft specification.** Direct execution still requires a published six-method runner, downloadable frozen source/calibration assets and qualification of the aligned runtime. The reference recipes record K562 Dev10 calibration and prompts; they retain historical limits. New execution must consume the shared settings above. Resolving paths and verifying hashes do not qualify a run.
+**Execution status: draft specification.** Direct execution requires a six-method runner, frozen source and calibration assets, and runtime qualification.
 
 ## Source records
 

@@ -22,6 +22,7 @@ from examples.bio.config import (
     bio_grading_mapping,
     load_gene_discovery_run_config,
 )
+from examples.bio.frozen_ranking.config import ReasoningEffort
 from examples.bio.run_agent_only import AgentOnlyConfig
 from examples.bio.tool_config import (
     ADAPTIVE_TOOLS,
@@ -115,6 +116,7 @@ def build_catalog() -> dict[str, Any]:
         "gene": gene,
         "agent": agent,
         "gateway": {"id": provider, "config": definition},
+        "reasoningEfforts": get_args(ReasoningEffort),
         "optional": {
             "analysis": _analysis_starter(),
             "retrieval": gene["retrieval"],

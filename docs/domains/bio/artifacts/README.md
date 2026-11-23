@@ -8,7 +8,7 @@ Stage large data and model files here in the operator's working copy. Only this 
 | `prepared/` | Frozen current-split public TRAIN data, candidate axes and feature bindings |
 | `source-bundle/` | Database, STATE and Evo2 feature artifacts, provenance and missing-source masks |
 | `calibration/` | TRAIN-only source readouts, calibration and mixture artifacts |
-| `node_modules/@earendil-works/pi-coding-agent/` | Pi package at the version pinned by the selected workflow or archived run |
+| `node_modules/@earendil-works/pi-coding-agent/` | Pi coding agent, version 1.5.0 by default |
 | `models/` | Models identified by repository, revision and digest in the reference recipes |
 | `runs/` | Retained predictions, traces and usage receipts referenced by evidence records |
 

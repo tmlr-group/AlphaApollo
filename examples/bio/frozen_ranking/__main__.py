@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     path = args.config.resolve()
     config = load_config(path)
-    output = (path.parent / config.output_directory).resolve()
+    output = (path.parent / Path(config.output_directory).expanduser()).resolve()
     if not args.grade_only:
         validate_evaluation(config.evaluation, path.parent)
         splits = prepare(config, path.parent)

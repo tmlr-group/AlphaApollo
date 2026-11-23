@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 
@@ -20,6 +21,7 @@ def test_catalog_round_trips_through_current_launchers(tmp_path, monkeypatch):
     assert "bio_database_retrieve" in catalog["gene"]["experiment"]["tools"]
     assert catalog["agent"]["agent"] == catalog["gene"]["runtime"]["agent"] == "pi"
     assert catalog["gateway"]["config"]["apiKey"] == "$POOL_API_KEY"
+    assert catalog["gateway"]["config"]["baseUrl"] == ""
 
     config_path = tmp_path / "gene.yaml"
     gene = {
@@ -53,6 +55,8 @@ def test_editor_embeds_configuration_as_data():
     )[0]
     assert json.loads(data)["gene"]["experiment"]["prompts"]["system"] == prompt
     assert "<img src=bad>" not in page
+    assert '<html lang="en">' in page
+    assert not re.search(r"[\u3400-\u9fff]", page)
 
 
 def test_editor_linked_edits_and_explicit_seed_repair():
@@ -69,18 +73,29 @@ def test_editor_linked_edits_and_explicit_seed_repair():
     ]
     assertions = """
 const assert = require('node:assert/strict');
-const ranking = fresh('ranking');
+const endpoint = 'https://gateway.example/v1';
+const completeGateway = (profile) => {
+  const draft = fresh(profile);
+  applyEdit(profile, draft, 'gateway.config.baseUrl', endpoint);
+  return draft;
+};
+const missingEndpoint = validate('gene', fresh('gene'), new Map());
+assert.ok(missingEndpoint.some(({path}) => path === 'gateway.config.baseUrl'));
+const ranking = completeGateway('ranking');
 assert.equal(ranking.workflow.evo2_enabled, false);
 assert.equal(ranking.workflow.runtime.pi_version, '1.5.0');
 assert.equal(ranking.workflow.splits['split-2'].database_weight, 0.1);
 assert.equal(applyEdit('ranking', ranking, 'gateway.id', 'new-qwen')[0], 'workflow.runtime.model');
 assert.equal(ranking.workflow.runtime.model, 'new-qwen/qwen3.8-27b-fp8');
-assert.equal(fieldIsActive(ranking, 'workflow.splits.split-1.legacy_predictions.sha256'), false);
-applyEdit('ranking', ranking, 'enabled.legacy', true);
-assert.equal(fieldIsActive(ranking, 'workflow.splits.split-1.legacy_predictions.sha256'), true);
-assert.ok(own(makeFiles('ranking', ranking), 'frozen-ranking.yaml'));
+applyEdit('ranking', ranking, 'workflow.runtime.reasoning_effort', 'low');
+const rankingFiles = makeFiles('ranking', ranking);
+assert.match(rankingFiles['frozen-ranking.yaml'], /reasoning_effort: "low"/);
+assert.equal(JSON.parse(rankingFiles['models.json']).providers['new-qwen'].baseUrl, endpoint);
+assert.deepEqual(
+  descriptor('workflow.runtime.reasoning_effort', 'low').choices, catalog.reasoningEfforts,
+);
 assert.ok(flowFor('ranking').edges.some(({from,to}) => from === 'splits' && to === 'evidence'));
-const draft = fresh('gene');
+const draft = completeGateway('gene');
 assert.deepEqual(applyEdit('gene', draft, CALLS_PATH, 5), [ROUND_PATH]);
 assert.equal(read(draft, ROUND_PATH), 5);
 assert.deepEqual(read(draft, SEEDS_PATH), [42, 43, 44, 45]);
@@ -94,10 +109,10 @@ applyEdit('gene', draft, TOOL_LIST, [...read(draft, TOOL_LIST), RETRIEVAL_TOOL])
 assert.equal(draft.enabled.retrieval, true);
 assert.equal(draft.enabled.analysis, false);
 assert.deepEqual(validate('gene', draft, new Map()), []);
-assert.deepEqual(changedSettings('gene', draft, fresh('gene')).map(({path}) => path), [
+assert.deepEqual(changedSettings('gene', draft, completeGateway('gene')).map(({path}) => path), [
   ROUND_PATH, CALLS_PATH, SEEDS_PATH,
 ]);
-for (const profile of ['gene', 'agent']) {
+for (const profile of ['ranking', 'gene', 'agent']) {
   const flow = flowFor(profile);
   const keys = flow.lanes.flatMap(([, entries]) => entries.map(([key]) => key));
   assert.deepEqual([...keys].sort(), Object.keys(sectionsFor(profile)).sort());
@@ -119,7 +134,7 @@ assert.match(makeFiles('gene', scoring)['gene-discovery.yaml'], /budget_fraction
 applyEdit('gene', scoring, `${GRADING_OPTIONS}.sandbox.memory`, 'unbounded');
 assert.ok(validate('gene', scoring, new Map()).some(({path}) => path.endsWith('.sandbox.memory')));
 
-const audit = fresh('gene');
+const audit = completeGateway('gene');
 assert.equal(fieldIsActive(audit, 'workflow.runtime.audit.diana_results_dir'), false);
 assert.ok(!makeFiles('gene', audit)['gene-discovery.yaml'].includes('diana_results_dir'));
 applyEdit('gene', audit, 'workflow.runtime.audit.enabled', true);
@@ -127,7 +142,7 @@ applyEdit('gene', audit, 'workflow.runtime.audit.diana_results_dir', './observat
 assert.deepEqual(validate('gene', audit, new Map()), []);
 assert.ok(makeFiles('gene', audit)['gene-discovery.yaml'].includes('./observations'));
 assert.equal(fieldIsActive(audit, 'workflow.runtime.audit.diana_results_dir'), true);
-const agent = fresh('agent');
+const agent = completeGateway('agent');
 agent.workflow.public_evidence = {alpha: 1, beta: {first: 1, second: 2}};
 const baseline = clone(agent);
 agent.workflow.public_evidence = {beta: {second: 2, first: 1}, alpha: 1};
