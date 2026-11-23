@@ -552,9 +552,36 @@ def test_agent_area_usage_counts_without_following_links(tmp_path):
     (notes / "a/b/data").write_bytes(b"x" * 100_000)
     (scripts / "link").symlink_to(tmp_path.parent)  # never followed
     (notes / "a").chmod(0)  # made listable, then counted
+    notes.chmod(0)  # top-level mount directory made unlistable too
+    scripts.chmod(0o500)
     size, entries = agent_area_usage((notes, scripts), max_entries=100)
     assert entries == 4 and size >= 100_000
     assert agent_area_usage((notes, scripts), max_entries=2)[1] == 3  # stops past the bound
+
+
+@needs_pi
+def test_chmod_on_notes_or_scripts_does_not_fail_the_workspace(area, tmp_path):
+    w = make_executor(area, tmp_path, timeout_s=20)
+    try:
+        code, text = run(
+            w,
+            "bash",
+            "m1",
+            command="echo keep > notes/keep.md && chmod 000 notes && chmod 0500 scripts",
+        )
+        assert code == 0 and not w._failed
+        assert run(w, "read", "m2", path="notes/keep.md") == (0, "keep\n")
+        code, text = run(
+            w,
+            "bash",
+            "m3",
+            command="head -c 20000 /dev/zero > scripts/big.bin && chmod 0500 scripts",
+        )
+        assert code == 0 and "scripts/big.bin (larger than 16 KiB)" in text
+        assert not w._failed
+        assert run(w, "write", "m4", path="scripts/ok.py", content="x = 1\n")[0] == 0
+    finally:
+        w._closed = True
 
 
 @needs_pi
@@ -990,8 +1017,8 @@ def test_real_bash_cannot_fake_its_status_or_outlive_its_call(tmp_path):
         assert not any(name in w._files for name in ("notes/evil.md", "notes/pipe.md"))
         notes = w._temporary / "agent/notes"
         assert not (notes / "evil.md").is_symlink() and not (notes / "pipe.md").exists()
-        # Nested directories the command made unlistable are removed as well.
-        nested = "mkdir -p notes/a/b && chmod 000 notes/a/b notes/a"
+        # Nested directories and the mount roots themselves made unlistable recover cleanly.
+        nested = "mkdir -p notes/a/b && chmod 000 notes/a/b notes/a notes && chmod 0500 scripts"
         code, text = run(w, "bash", "a3", command=nested)
         assert code == 0 and "notes/a (not a plain file)" in text
         assert not (notes / "a").exists()

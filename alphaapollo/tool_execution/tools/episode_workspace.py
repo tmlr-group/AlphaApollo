@@ -143,8 +143,9 @@ _O_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 def _open_directory(parent_fd: int, name: str) -> int | None:
     """Open ``name`` under ``parent_fd`` as a directory, never through a symlink.
 
-    A directory the owner cannot list (``chmod 000``) is made 0700 first, through
-    an O_PATH descriptor of that very inode. ``None`` when it is not a directory.
+    A directory whose mode differs from 0700 (``chmod 000`` or ``chmod 0500``) is
+    restored to 0700 first, through an O_PATH descriptor of that very inode.
+    ``None`` when it is not a directory.
     """
 
     handle = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
@@ -152,7 +153,22 @@ def _open_directory(parent_fd: int, name: str) -> int | None:
         info = os.fstat(handle)
         if not stat.S_ISDIR(info.st_mode):
             return None
-        if info.st_mode & 0o700 != 0o700:
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.chmod(f"/proc/self/fd/{handle}", 0o700)
+        return os.open(f"/proc/self/fd/{handle}", _O_DIRECTORY & ~os.O_NOFOLLOW)
+    finally:
+        os.close(handle)
+
+
+def _open_agent_root(directory: Path) -> int:
+    """Open a top-level agent mount directory, restoring 0700 if a command changed it."""
+
+    handle = os.open(directory, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(str(directory))
+        if stat.S_IMODE(info.st_mode) != 0o700:
             os.chmod(f"/proc/self/fd/{handle}", 0o700)
         return os.open(f"/proc/self/fd/{handle}", _O_DIRECTORY & ~os.O_NOFOLLOW)
     finally:
@@ -199,7 +215,7 @@ def agent_area_usage(directories: Iterable[Path], *, max_entries: int) -> tuple[
     stack: list[int] = []
     try:
         for directory in directories:
-            stack.append(os.open(directory, _O_DIRECTORY))
+            stack.append(_open_agent_root(Path(directory)))
         while stack and entries <= max_entries:
             descriptor = stack.pop()
             try:
@@ -758,7 +774,7 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         bases = {}
         try:
             for directory in ("notes", "scripts"):
-                bases[directory] = os.open(self._temporary / "agent" / directory, _O_DIRECTORY)
+                bases[directory] = _open_agent_root(self._temporary / "agent" / directory)
                 entries += [
                     (f"{directory}/{name}", directory, name)
                     for name in os.listdir(bases[directory])
