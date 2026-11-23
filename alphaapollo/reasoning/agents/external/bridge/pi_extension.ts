@@ -338,17 +338,19 @@ export async function fitContext(
     const afterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 :
       Math.max(0, Date.parse(retryAfter ?? "") - Date.now()) || 0;
     const baseMs = 250 * 2 ** (attempts - 1);
-    const waitMs = Math.min(Math.max(0, deadlineMs - (performance.now() - started)),
-      Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
-    // No new attempt after the retry window: the estimate below takes over.
-    const retry = attempts < maxAttempts &&
-      performance.now() - started + waitMs < TOKENIZE_RETRY_WINDOW_MS;
+    const rawWaitMs = Math.max(baseMs, afterMs) + Math.random() * baseMs / 2;
+    const elapsedMs = performance.now() - started;
+    const pastDeadline = elapsedMs + rawWaitMs >= deadlineMs;
+    // No new attempt after the counting deadline or retry window: the estimate takes over.
+    const retry = attempts < maxAttempts && !pastDeadline &&
+      elapsedMs + rawWaitMs < TOKENIZE_RETRY_WINDOW_MS;
+    const waitMs = retry ? rawWaitMs : 0;
     console.error(TOKENIZE_RETRY_PREFIX + JSON.stringify({ kind, attempt: attempts,
       failure, max_attempts: maxAttempts, retry_planned: retry,
       wait_ms: retry ? Math.ceil(waitMs) : 0,
-      elapsed_ms: Math.ceil(performance.now() - started) }));
+      elapsed_ms: Math.ceil(elapsedMs) }));
     if (!retry) {
-      fallback = failure;
+      fallback = pastDeadline ? "deadline" : failure;
       break;
     }
     const waiting = performance.now();
@@ -356,7 +358,12 @@ export async function fitContext(
       await delay(waitMs, undefined, { signal: requestSignal });
     } catch (error) {
       if (callerAborted()) signal!.throwIfAborted();
-      if (!deadline.aborted) throw error;
+      if (deadline.aborted) {
+        retryWaitMs += performance.now() - waiting;
+        fallback = "deadline";
+        break;
+      }
+      throw error;
     }
     retryWaitMs += performance.now() - waiting;
   }

@@ -3,14 +3,27 @@ import {createServer} from "node:http";
 import loadExtension, {fitContext} from "../../../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts";
 
 // Real HTTP counting exercises deadline/cancellation, without a model or GPU.
+let retryAfterSeconds = null;
+let countRequests = 0;
 const server = createServer((request, response) => {
+  countRequests += 1;
   request.resume();
-  request.on("end", () => setTimeout(() => {
-    if (!response.destroyed) {
-      response.writeHead(200, {"Content-Type": "application/json"});
-      response.end(JSON.stringify({count: 23, max_model_len: 262144}));
+  request.on("end", () => {
+    if (retryAfterSeconds !== null) {
+      response.writeHead(429, {
+        "Content-Type": "application/json",
+        "Retry-After": String(retryAfterSeconds),
+      });
+      response.end(JSON.stringify({error: "rate limited"}));
+      return;
     }
-  }, 70));
+    setTimeout(() => {
+      if (!response.destroyed) {
+        response.writeHead(200, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({count: 23, max_model_len: 262144}));
+      }
+    }, 70);
+  });
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const context = {
@@ -37,6 +50,20 @@ try {
   assert.ok(["attempt timeout", "deadline"].includes(late.budget.tokenize_failure));
   assert.equal(late.payload.max_tokens, 262144 - late.budget.prompt_tokens);
   assert.ok(late.budget.prompt_tokens >= 23);
+  // Retry-After past the counting deadline falls back immediately without sleeping or retrying.
+  retryAfterSeconds = 3600;
+  countRequests = 0;
+  try {
+    const startedRetry = performance.now();
+    const retryPastDeadline = await fitContext(payload, context, 262144, "generation", undefined, 200);
+    assert.ok(performance.now() - startedRetry < 150);
+    assert.equal(countRequests, 1);
+    assert.equal(retryPastDeadline.budget.tokenize_attempts, undefined);
+    assert.equal(retryPastDeadline.budget.tokenize_fallback, true);
+    assert.equal(retryPastDeadline.budget.tokenize_failure, "deadline");
+  } finally {
+    retryAfterSeconds = null;
+  }
   const caller = new AbortController();
   caller.abort(new Error("outer session cancelled"));
   await assert.rejects(fitContext(payload, context, 262144, "generation", caller.signal, 1000),
