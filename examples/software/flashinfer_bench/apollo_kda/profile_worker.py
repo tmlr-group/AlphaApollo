@@ -82,9 +82,12 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while not (queue / "STOP").exists():
             for path in sorted((queue / "inbox").glob("*.json")):
+                if (queue / "STOP").exists():
+                    break
                 if not (queue / "outbox" / path.name).exists():
                     process(path, queue, config)
-            time.sleep(1)
+            if not (queue / "STOP").exists():
+                time.sleep(1)
 
 
 if __name__ == "__main__":
