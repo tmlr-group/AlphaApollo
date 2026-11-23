@@ -14,6 +14,7 @@ from session import make_runtime
 
 EXAMPLE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(EXAMPLE / "diana_pipeline"))
+from prompt_profile import history_indices, validate_history_window  # noqa: E402
 from runner import evaluate, summarize  # noqa: E402
 
 
@@ -34,22 +35,29 @@ def main():
     parser.add_argument("config", type=Path)
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
+    validate_history_window(config, fresh_sessions=not config.get("reuse_session", True))
     root = Path(config["output_directory"])
     root.mkdir(parents=True, exist_ok=False)
     task_spec = json.loads(Path(config["task_file"]).read_text())
     task = SimpleNamespace(**task_spec)
     runtime = make_runtime(config)
     feedback = ""
+    previous = ""
     history = []
+    records = []
     try:
         for round_index in range(config["rounds"]):
             folder = root / f"round-{round_index + 1:02d}"
             folder.mkdir()
+            indices = []
             prompt = task.problem if round_index == 0 else feedback
+            if round_index > 0 and not config.get("reuse_session", True):
+                prompt = task.problem + "\n\nPrevious candidate:\n" + previous + "\n\n" + feedback
             if config.get("prompt_profile"):
                 from prompt_profile import render
 
-                prompt = render(config, task, round_index + 1, history)
+                indices = history_indices(config, records)
+                prompt = render(config, task, round_index + 1, [history[i] for i in indices])
             prompt += (
                 "\nLeave the complete candidate in main.py. "
                 "Use the supplied skills and NCU tools when useful."
@@ -65,6 +73,7 @@ def main():
                     "workflow_name": config["run_id"],
                     "workflow_input_id": task.task_id,
                     "branch_index": 0,
+                    "history_rounds": [i + 1 for i in indices],
                 },
                 round_index=round_index,
             )
@@ -84,6 +93,7 @@ def main():
                 **summarize(score, folder),
             }
             (folder / "result.json").write_text(json.dumps(record, indent=2))
+            records.append(record)
             feedback = "Official feedback from the previous candidate:\n" + json.dumps(
                 record["feedback"], ensure_ascii=False
             )
@@ -91,6 +101,7 @@ def main():
                 f"### {round_index + 1}-th attempt:\n```python\n{result.final_text}\n```\n"
                 f"### Runtime Metrics:\n{json.dumps(record['feedback'])}"
             )
+            previous = result.final_text
             feedback += "\nImprove the existing main.py, retaining correctness."
         (root / "status.json").write_text(
             json.dumps({"status": "complete", "rounds": config["rounds"]})

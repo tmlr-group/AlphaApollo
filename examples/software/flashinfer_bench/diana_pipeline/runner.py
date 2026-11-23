@@ -212,7 +212,10 @@ def summarize(result, folder):
     }
 
 
-def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
+def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate, *, stop_root=None):
+    from prompt_profile import history_indices, validate_history_window
+
+    validate_history_window(config)
     directory = root / task.task_id
     directory.mkdir()
     work = directory / "workspace"
@@ -221,7 +224,9 @@ def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
     history = []
     try:
         for number in range(1, config["rounds"] + 1):
-            if (root / "STOP").exists():
+            if (root / "STOP").exists() or (
+                stop_root is not None and (stop_root / "STOP").exists()
+            ):
                 raise RuntimeError("Operator requested stop at a round boundary")
             folder = directory / f"round-{number:02d}"
             folder.mkdir()
@@ -237,7 +242,8 @@ def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
             if "prompt_profile" in config:
                 from prompt_profile import render
 
-                prompt = render(config, task, number, history)
+                indices = history_indices(config, records)
+                prompt = render(config, task, number, [history[i] for i in indices])
                 task = copy.deepcopy(task)
                 task.metadata["flashinfer"]["prompt_version"] = config["prompt_profile"]
                 task.metadata["flashinfer"]["prompt_sha256"] = hashlib.sha256(
@@ -250,6 +256,11 @@ def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
                     "previous_source_sha256": hashlib.sha256(previous.encode()).hexdigest()
                     if number > 1
                     else None,
+                    **(
+                        {"history_rounds": [i + 1 for i in indices]}
+                        if "prompt_profile" in config
+                        else {}
+                    ),
                 },
             )
             generation = generate_fn(config, work, folder, prompt)
@@ -318,6 +329,9 @@ def main():
 
     os.umask(0o077)
     config = read_json(sys.argv[1])
+    from prompt_profile import validate_history_window
+
+    validate_history_window(config)
     root = Path(config["output_directory"])
     root.mkdir(parents=True, exist_ok=False)
     tasks = load_tasks(config["data"])
@@ -329,9 +343,9 @@ def main():
         jobs = {}
         for run_config, run_root, label in seed_runs(config, root):
             for task in tasks:
-                jobs[pool.submit(run_task, run_config, run_root, copy.deepcopy(task))] = (
-                    label + task.task_id
-                )
+                jobs[
+                    pool.submit(run_task, run_config, run_root, copy.deepcopy(task), stop_root=root)
+                ] = label + task.task_id
         for job in concurrent.futures.as_completed(jobs):
             try:
                 job.result()
