@@ -1,6 +1,7 @@
 """CPU-side NCU launcher: immutable request to an operator-owned profiling worker."""
 
 import argparse
+import hashlib
 import json
 import math
 import time
@@ -16,7 +17,14 @@ def main():
     if not math.isfinite(a.wait_seconds) or a.wait_seconds <= 0:
         raise ValueError("A finite positive wait bound is required")
     request = json.loads((a.run / "request.json").read_text())
-    request["harness_source"] = (a.run / "harness.py").read_text()
+    # Preserve frozen bytes: text-mode universal newlines change CRLF source.
+    with (a.run / "harness.py").open("rb") as stream:
+        source = stream.read(1024 * 1024 + 1)
+    if len(source) > 1024 * 1024:
+        raise ValueError("Oversized profiling harness")
+    if hashlib.sha256(source).hexdigest() != request["sha256"]:
+        raise ValueError("Profiling source identity mismatch")
+    request["harness_source"] = source.decode("utf-8")
     identifier = request["id"]
     if len(identifier) != 32 or any(c not in "0123456789abcdef" for c in identifier):
         raise ValueError("Invalid profiling id")

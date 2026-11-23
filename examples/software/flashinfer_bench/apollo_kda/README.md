@@ -93,6 +93,9 @@ running the candidate. This must not be reported as a successful candidate profi
 An absent worker produces `profiling_queue_timeout`, not zero performance.
 The CPU queue client's `--wait-seconds` must be finite and positive (default
 600 seconds). Invalid bounds are rejected before publishing a diagnostic job.
+Before publication, the client also checks the frozen harness SHA256 and 1 MiB
+limit without normalizing line endings. A changed harness is rejected locally;
+the worker independently verifies the same source identity on receipt.
 
 ## Scope of the first witness
 

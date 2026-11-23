@@ -74,6 +74,50 @@ class QueueWaitTests(unittest.TestCase):
         self.assertEqual(record["status"], "profiling_queue_timeout")
         self.assertIn("not a score", record["reason"])
 
+    def test_crlf_harness_reaches_worker_with_original_identity(self):
+        import profile_worker
+
+        raw = "# 测试\r\npass\r\n".encode()
+        (self.run / "harness.py").write_bytes(raw)
+        request = {"id": self.ident, "sha256": hashlib.sha256(raw).hexdigest()}
+        (self.run / "request.json").write_text(json.dumps(request))
+        self.response.write_text(json.dumps({**request, "result": {"status": "complete"}}))
+        result = self.invoke("0.1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        job = self.queue / "inbox" / (self.ident + ".json")
+        evidence = self.root / "preflight.txt"
+        evidence.write_text("CPU-only fixture; no GPU profiling")
+        profile_worker.process(
+            job,
+            self.queue,
+            {
+                "report_root": str(self.root / "worker"),
+                "unavailable_evidence": str(evidence),
+                "unavailable_reason": "CPU-only fixture",
+            },
+        )
+        self.assertEqual(json.loads(job.read_text())["harness_source"].encode(), raw)
+        self.assertEqual((self.root / "worker" / self.ident / "harness.py").read_bytes(), raw)
+        self.assertEqual(
+            json.loads(self.response.read_text())["result"]["status"], "profiling_unavailable"
+        )
+
+    def test_changed_harness_is_rejected_before_queue_publication(self):
+        (self.run / "harness.py").write_text("raise RuntimeError('changed after freezing')\n")
+        result = self.invoke("0.1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("source identity mismatch", result.stderr)
+        self.assertEqual(list((self.queue / "inbox").iterdir()), [])
+        self.assertFalse((self.run / "result.json").exists())
+
+    def test_oversized_harness_is_rejected_before_queue_publication(self):
+        (self.run / "harness.py").write_bytes(b"x" * (1024 * 1024 + 1))
+        result = self.invoke("0.1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Oversized profiling harness", result.stderr)
+        self.assertEqual(list((self.queue / "inbox").iterdir()), [])
+        self.assertFalse((self.run / "result.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
