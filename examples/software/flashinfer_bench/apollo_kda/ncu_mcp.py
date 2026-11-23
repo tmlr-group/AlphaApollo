@@ -90,7 +90,8 @@ class Profiler:
         answer = {"id": run_id, "result": result}
         log = run / "summary.txt"
         if log.exists():
-            answer["harness_log"] = log.read_text()
+            with log.open(encoding="utf-8", errors="replace") as stream:
+                answer["harness_log"] = stream.read(24000)
         path = run / "analysis.json"
         if not path.exists():
             answer["analysis_available"] = False

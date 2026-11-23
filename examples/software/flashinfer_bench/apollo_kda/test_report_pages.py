@@ -64,6 +64,19 @@ class ReportTests(unittest.TestCase):
         (self.run / "report.txt").write_text("giant text must not enter context")
         self.assertFalse(self.profiler.report(self.ident)["analysis_available"])
 
+    def test_direct_launcher_summary_is_bounded_without_losing_report_data(self):
+        summary = self.run / "summary.txt"
+        for raw in (("诊断\n" * 10000).encode(), b"log\xff\n" + b"x" * 30000):
+            with self.subTest(invalid_utf8=b"\xff" in raw):
+                summary.write_bytes(raw)
+                answer = self.profiler.report(self.ident, action=0)
+                self.assertEqual(
+                    answer["harness_log"], raw.decode("utf-8", errors="replace")[:24000]
+                )
+                self.assertEqual(answer["result"]["status"], "execution_error")
+                self.assertEqual(answer["action"]["metrics"]["gpu__time_duration.sum"]["value"], 42)
+                self.assertEqual(summary.read_bytes(), raw)
+
     def test_invalid_queries(self):
         for kwargs in [{"action": -1}, {"action": True}, {"action": 4}, {"metric": "*"}]:
             with self.assertRaises(ValueError):
