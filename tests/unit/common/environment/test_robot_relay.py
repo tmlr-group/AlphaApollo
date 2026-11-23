@@ -961,12 +961,16 @@ print(json.dumps({"numpy": numpy.__version__, "wait": wait(steps=2)["steps_used"
                   "grasp": grasp(arms=["left"])["arms"]["left"]["contact"],
                   "images": observe(cameras=["head"])["images"]}))
 """
+# Acts on the robot every argv[2] seconds for argv[1] seconds.
 _ACTIVE = """
 import sys, time
 from robot import wait
+total, every = float(sys.argv[1]), float(sys.argv[2])
+end = time.monotonic() + total
 wait(steps=1)
-time.sleep(float(sys.argv[1]))
-wait(steps=1)
+while time.monotonic() < end:
+    time.sleep(min(every, max(0.0, end - time.monotonic())))
+    wait(steps=1)
 print("active program done")
 """
 
@@ -1126,8 +1130,10 @@ def test_real_bash_runs_a_program_that_drives_the_robot(tmp_path):
         summary = json.loads(_last_json_line(payload.get("result") or payload.get("error")))
         assert isinstance(summary, dict), payload
 
-        # 4. Active on the robot: allowed past the plain limit, up to the robot limit.
-        transition, payload, elapsed = bash(f"python scripts/active.py {plain_s + 5:g}")
+        # 4. Acting on the robot all along: allowed past the plain limit, up to the robot
+        #    limit (a program idle for the plain limit is stopped, as in 5).
+        every = plain_s / 4
+        transition, payload, elapsed = bash(f"python scripts/active.py {plain_s + 5:g} {every:g}")
         assert "active program done" in payload.get("result", ""), payload
         assert elapsed > plain_s
         assert workspace.execution_evidence["calls"][-1]["shell"]["timeout_extended"] is True
@@ -1138,11 +1144,19 @@ def test_real_bash_runs_a_program_that_drives_the_robot(tmp_path):
         assert plain_s <= elapsed < plain_s + 25 and not transition.done
         assert workspace.execution_evidence["calls"][-1]["shell"]["timeout_extended"] is False
 
-        # 6. Active, but past the robot limit: stopped there (short timers only).
+        # 6. Active, but past the robot limit: stopped there (short timers only), by the
+        #    shell or, when an action would not fit before it, by the relay refusing it.
         if robot_s <= 120:
-            transition, payload, elapsed = bash(f"python scripts/active.py {robot_s + 30:g}")
-            assert f"Command timed out after {robot_s:g} seconds" in json.dumps(payload)
-            assert robot_s <= elapsed < robot_s + 25 and not transition.done
+            transition, payload, elapsed = bash(
+                f"python scripts/active.py {robot_s + 30:g} {every:g}"
+            )
+            text = json.dumps(payload)
+            assert (
+                f"Command timed out after {robot_s:g} seconds" in text
+                or "Too little time is left in this bash call" in text
+            ), text
+            assert robot_s - tool_timeout_s - every <= elapsed < robot_s + 25
+            assert not transition.done
 
         # 7. Orphans re-parented to the container's PID 1 are reaped, not left as zombies.
         for _ in range(5):
