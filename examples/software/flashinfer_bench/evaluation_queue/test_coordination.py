@@ -42,3 +42,17 @@ class CoordinationTests(unittest.TestCase):
             self.assertEqual(worker.owned_holds(h), h["gpus"][:1])
             h["gpus"][0]["hold"]["user"] = "someone-else"
             self.assertEqual(worker.owned_holds(h), [])
+
+    def test_gpu_locks_allow_distinct_cards_and_release_on_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = {"directory": d}
+            with self.assertRaises(RuntimeError):
+                with coordination.guard(c, "gpu-first.lock") as first:
+                    self.assertTrue(first)
+                    with coordination.guard(c, "gpu-second.lock") as other:
+                        self.assertTrue(other)
+                    with coordination.guard(c, "gpu-first.lock") as duplicate:
+                        self.assertFalse(duplicate)
+                    raise RuntimeError("scorer failure")
+            with coordination.guard(c, "gpu-first.lock") as after:
+                self.assertTrue(after)

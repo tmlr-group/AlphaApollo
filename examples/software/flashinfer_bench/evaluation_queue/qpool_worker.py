@@ -274,7 +274,9 @@ def main():
                     if available:
                         selected = available[0]
             if selected:
-                execute(pending[0], selected, state)
+                with coordination.guard(COORD, "gpu-" + selected["uuid"] + ".lock") as acquired:
+                    if acquired:
+                        execute(pending[0], selected, state)
             time.sleep(15)
         except Exception as e:
             event("worker_error", error=repr(e))
