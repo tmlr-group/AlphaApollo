@@ -19,6 +19,8 @@ def load(path, root, reason):
     if len({m["reason"] for m in members}) != len(members):
         raise ValueError("Distinct reasons required")
     for member in members:
+        if type(member.get("priority", 0)) is not int:
+            raise ValueError("Queue priority must be an integer")
         if not Path(member["queue"]).is_absolute() or not member["reason"].strip():
             raise ValueError("Explicit member path and reason required")
     if not any(
@@ -48,3 +50,34 @@ def guard(config, name):
             yield True
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def waiting_higher_priority(config, root):
+    if config is None:
+        return 0
+    from gpu_ownership import identity
+
+    me = next(m for m in config["members"] if Path(m["queue"]).resolve() == Path(root).resolve())
+    waiting = 0
+    for member in config["members"]:
+        if member.get("priority", 0) <= me.get("priority", 0):
+            continue
+        queue = Path(member["queue"])
+        if not (queue / "inbox").is_dir():
+            raise RuntimeError("Priority queue inventory unavailable")
+        if not any(
+            not (queue / "outbox" / p.name).exists() for p in (queue / "inbox").glob("*.json")
+        ):
+            continue
+        try:
+            active = json.loads((queue / "state.json").read_text()).get("active") or {}
+            proc = active.get("process")
+        except (FileNotFoundError, ValueError):
+            proc = None
+        if not proc or identity(proc["pid"]) != proc:
+            waiting += 1
+    return waiting
+
+
+def select_available(available, waiting):
+    return sorted(available, key=lambda g: g["index"])[waiting:]

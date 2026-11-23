@@ -56,3 +56,33 @@ class CoordinationTests(unittest.TestCase):
                     raise RuntimeError("scorer failure")
             with coordination.guard(c, "gpu-first.lock") as after:
                 self.assertTrue(after)
+
+    def test_priority_reserves_card_only_for_waiting_peer(self):
+        import os
+
+        from gpu_ownership import identity
+
+        with tempfile.TemporaryDirectory() as d:
+            high = Path(d) / "high"
+            low = Path(d) / "low"
+            (high / "inbox").mkdir(parents=True)
+            (high / "outbox").mkdir()
+            (high / "inbox/job.json").write_text("{}")
+            config = {
+                "members": [
+                    {"queue": str(high), "priority": 10},
+                    {"queue": str(low), "priority": 0},
+                ]
+            }
+            self.assertEqual(coordination.waiting_higher_priority(config, low), 1)
+            self.assertEqual(coordination.select_available([{"index": 1}], 1), [])
+            self.assertEqual(
+                coordination.select_available([{"index": 1}, {"index": 0}], 1), [{"index": 1}]
+            )
+            # A confirmed live peer is already served and does not reserve an extra GPU.
+            (high / "state.json").write_text(
+                json.dumps({"active": {"process": identity(os.getpid())}})
+            )
+            if identity(os.getpid()) is not None:
+                self.assertEqual(coordination.waiting_higher_priority(config, low), 0)
+            self.assertEqual(coordination.waiting_higher_priority(config, high), 0)

@@ -137,3 +137,24 @@ results retain their original identities; the router does not retry them.
 Producers must write to ingress, never directly to a worker inbox. A live
 migration must preserve existing producer bind mounts and seed the active job's
 claim before starting the router; do not stop an in-flight scorer to repartition.
+
+## Optional queue coordination
+
+Set `FLASHINFER_QUEUE_GROUP` to an operator-owned JSON file, identical for each
+worker on the same host. Example (replace paths):
+
+```json
+{"directory":"/path/to/owned/locks","members":[
+  {"queue":"/path/to/direct/eval","reason":"Direct evaluation","priority":10},
+  {"queue":"/path/to/audit/eval","reason":"Correctness audit","priority":0}
+]}
+```
+
+The worker's existing `FLASHINFER_QPOOL_REASON` must match its member entry.
+Only this user's explicitly listed holds are shared. Allocation requests and
+per-GPU execution are locked. A higher-priority queue with pending work and no
+confirmed live scorer gets the first available card; an already running score
+is never preempted. Equal priorities do not establish a fairness guarantee.
+Use a separate queue directory/worker per card, and roll all group members over
+at idle boundaries before enabling coordination. No worker proactively releases
+an idle hold. Without this option, the original single-worker policy remains.

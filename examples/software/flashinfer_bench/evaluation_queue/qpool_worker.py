@@ -249,7 +249,10 @@ def main():
                 atomic(
                     R / "pool-observation.json", {"time": time.time(), "host": host, "mine": mine}
                 )
+                waiting = coordination.waiting_higher_priority(COORD, R)
                 decision = acquisition_decision(pending, host, mine, state, time.time())
+                if waiting and decision == "request":
+                    decision = "yield_to_priority"
                 state["stage"] = decision
                 atomic(R / "state.json", state)
                 if decision == "request":
@@ -271,6 +274,7 @@ def main():
                         and not g["processes"]
                         and g["memory_used"] < 500
                     ]
+                    available = coordination.select_available(available, waiting)
                     if available:
                         selected = available[0]
             if selected:
