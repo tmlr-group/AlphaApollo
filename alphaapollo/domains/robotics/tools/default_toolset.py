@@ -67,6 +67,8 @@ V1_TOOLSET_IDS = (TOOLSET_V1_ID, TOOLSET_V1_SINGLE_VIEW_ID)
 # on measured targets, says that a program is stopped at its first failed grasp or
 # move (the relay's robot_cli.stop_after_failure), and drops the notes/ line.
 TOOLSET_V1_1_ID = "robodojo_default_v1_1"
+# Canonical default RoboDojo toolset ID (v1.1).
+DEFAULT_TOOLSET_ID = TOOLSET_V1_1_ID
 TOOLSET_V1_1_SINGLE_VIEW_ID = "robodojo_default_v1_1_single_view"
 V1_1_TOOLSET_IDS = (TOOLSET_V1_1_ID, TOOLSET_V1_1_SINGLE_VIEW_ID)
 # v1.1 + vla_act: the deployed RoboDojo VLA policy (Pi0.5) drives both arms for a bounded
