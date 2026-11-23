@@ -432,19 +432,42 @@ def test_a_program_that_can_act_no_more_is_stopped_promptly(rigs, ending):
     else:
         rig = rigs(relay=2, stoppable=True)
     started = time.monotonic()
-    rig.bash(LINGERING)
+    transition = rig.bash(LINGERING)
     elapsed = time.monotonic() - started
     program = rig.outputs[0]
     assert elapsed < 10 and program.returncode == -9  # killed, not the 30 s sleep
     assert len(rig.stops) == 1
+    # The call returns the program's result; the workspace and the relay stay usable.
+    assert_stopped_program_result(rig, transition)
     if ending == "episode":
         # The third action ended the episode; a fourth is refused, then the program stops.
         assert program.stdout.split() == ["False", "False", "True", "stopped"]
         assert rig.env.state is EnvironmentState.TERMINATED
     else:
         assert program.stdout.split() == ["False", "False", "stopped"]
+        assert rig.env.state is EnvironmentState.ACTIVE
+        assert_workspace_still_serves(rig)
     row = rig.env.execution_evidence["robot_relay"]["calls"][0]
     assert row["program_stopped"] is True
+
+
+def assert_stopped_program_result(rig, transition):
+    """A bash call whose program the relay stopped returns that program's result."""
+
+    payload = json.loads(transition.observation)
+    assert payload.get("result") == "exit -9", payload
+    assert "workspace failed" not in transition.observation
+    assert rig.env.execution_evidence["robot_relay"]["closed"] is False
+
+
+def assert_workspace_still_serves(rig):
+    """The next workspace call and the next program both work."""
+
+    payload = json.loads(rig.step("read", {"path": README}).observation)
+    assert payload.get("result") == "layout", payload
+    payload = json.loads(rig.bash("print('again')").observation)
+    assert payload.get("result") == "exit 0", payload
+    assert rig.outputs[-1].stdout == "again\n"
 
 
 def test_a_program_that_still_may_act_is_not_stopped(rigs):
@@ -516,6 +539,30 @@ def test_a_relayed_step_that_raises_is_not_reported_as_the_end_of_the_episode(
     assert row["refused"] == {"relay_failed": 2} and row["actions"] == 1
     monkeypatch.setattr(rig.env, "step", step)
     assert rig.step("wait", {"steps": 1}).done is False and rig.rpc.tick == 1
+
+
+def test_a_lingering_program_after_a_failed_relayed_step_is_stopped(rigs, monkeypatch):
+    # The relay waits without a limit after the stop (no infinite queue timeout).
+    rig = rigs(stoppable=True)
+    step = rig.env.step
+
+    def failing(action, **options):
+        if options.get("workflow_scope") is None:
+            return step(action, **options)
+        raise RuntimeError("backend lost")
+
+    monkeypatch.setattr(rig.env, "step", failing)
+    transition = rig.bash(
+        "import time\nimport robot\nfrom robot import wait\n"
+        "try:\n    wait(steps=1)\nexcept robot.RobotError as error:\n"
+        "    print(error.code, flush=True)\ntime.sleep(30)\n"
+    )
+    assert rig.outputs[0].stdout.split() == ["relay_failed"] and rig.outputs[0].returncode == -9
+    assert len(rig.stops) == 1
+    assert_stopped_program_result(rig, transition)
+    assert rig.env.state is EnvironmentState.ACTIVE
+    monkeypatch.setattr(rig.env, "step", step)
+    assert_workspace_still_serves(rig)
 
 
 def test_a_success_inside_a_program_is_the_result_of_the_bash_call(rigs):

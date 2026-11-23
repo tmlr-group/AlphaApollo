@@ -427,12 +427,14 @@ class RobotRelay:
             worker.start()
             while True:
                 try:
+                    # After the stop, wait without a limit for ``run`` to return.
                     pending = call.requests.get(
-                        timeout=None if stop_at is None else max(0.0, stop_at - time.monotonic())
+                        timeout=None
+                        if stop_at is None or call.stopped
+                        else max(0.0, stop_at - time.monotonic())
                     )
                 except queue.Empty:
                     # The program had its moment to print; it is stopped now.
-                    stop_at = math.inf
                     call.stopped = True
                     stop()
                     continue

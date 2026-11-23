@@ -124,13 +124,16 @@ def test_off_by_default_a_program_continues_after_a_failure(rigs):
 
 def test_a_lingering_program_is_stopped_after_the_refusal(rigs):
     rig = rigs(stoppable=True)
-    rig.bash(
+    transition = rig.bash(
         "import time\nfrom robot import RobotStop, grasp, wait\n"
         "try:\n    grasp(arms=['right'])\n    wait(steps=1)\n"
         "except RobotStop:\n    print('stopped', flush=True)\ntime.sleep(30)\n"
     )
     assert rig.outputs[0].stdout.split() == ["stopped"] and rig.outputs[0].returncode == -9
     assert len(rig.stops) == 1
+    base.assert_stopped_program_result(rig, transition)
+    assert rig.env.state is base.EnvironmentState.ACTIVE
+    base.assert_workspace_still_serves(rig)
 
 
 @pytest.mark.parametrize(
