@@ -1398,6 +1398,7 @@ class DefaultToolset:
         *,
         frame: str = "environment_origin",
         single_view: Callable[..., Mapping[str, Any]] | None = None,
+        single_view_faults: bool = False,
         provider: str = TOOLSET_ID,
         vla: Any | None = None,
         vla_task_instruction: str | None = None,
@@ -1408,6 +1409,9 @@ class DefaultToolset:
         self.provider = provider
         # Single-view depth client (ablation); None keeps locate two-view only.
         self._single_view = single_view
+        # v1 family: a service fault is reported as such and counted in
+        # single_view_audit; off (v0) it reads as a failed measurement, as before.
+        self._single_view_faults = bool(single_view_faults)
         # vla_act: the common vla_act executor (a ToolExecutor bound to the deployed
         # policy) and the task's own policy instruction, never shown to the model.
         if (vla is None) != (vla_task_instruction is None):
@@ -1694,6 +1698,10 @@ class DefaultToolset:
         timeout_s = SINGLE_VIEW_TIMEOUT_S
         if deadline is not None:
             timeout_s = max(SINGLE_VIEW_MIN_TIMEOUT_S, min(timeout_s, deadline - time.monotonic()))
+        if not self._single_view_faults:
+            return self._locate_single_view_v0(
+                request, receipt, view, meta, stored, mark, step, timeout_s, repeats
+            )
         image_png = self._load_artifact(view.artifact_ref)
         try:
             # The stored image and pixel, with the calibration of the stored frame.
@@ -1742,6 +1750,46 @@ class DefaultToolset:
                 "this is not caused by your mark. Mark the same point in two cameras to "
                 "locate it now."
             )
+        if repeats:
+            receipt["repeated"] = repeats
+            receipt["note"] = (
+                "Same mark on the same image as your previous locate call, so the result is "
+                "the same. Change the mark or the camera, or act and observe first."
+            )
+        marked = _mark_image(self._load_view(view), mark.pixel, None)
+        return ToolsetResponse(
+            request, receipt, annotated=[(f"{mark.camera.upper()} (MARKED)", marked)]
+        )
+
+    def _locate_single_view_v0(
+        self, request, receipt, view, meta, stored, mark, step, timeout_s, repeats
+    ):
+        """Single-view locate of the v0 toolset, unchanged: every fault is a failed
+        measurement and nothing is counted."""
+
+        try:
+            # The stored image and pixel, with the calibration of the stored frame.
+            result = self._single_view(
+                image_png=self._load_artifact(view.artifact_ref),
+                intrinsics=meta["intrinsics"],
+                extrinsics=meta["extrinsics"],
+                pixel=[int(stored[0]), int(stored[1])],
+                table_height_m=TABLE_HEIGHT_M,
+                cache_key=f"{mark.camera}@{step}",
+                timeout_s=timeout_s,
+            )
+        except Exception as error:  # noqa: BLE001 - reported to the model as a failed measurement
+            result = {
+                "valid": False,
+                "reason": f"single-view depth is unavailable ({type(error).__name__}); "
+                "use two cameras",
+            }
+        point, reason = _single_view_point_v0(result)
+        receipt["valid"] = point is not None
+        if point is not None:
+            receipt["point"] = _rounded(point, 4)
+        else:
+            receipt["reason"] = reason
         if repeats:
             receipt["repeated"] = repeats
             receipt["note"] = (
@@ -2544,6 +2592,36 @@ def _visible_pixel(
         orientation=orientation,
     )
     return int(vx), int(vy)
+
+
+def _single_view_point_v0(result: Any) -> tuple[list[float] | None, str]:
+    """The usable point of a single-view service reply, or why there is none (v0).
+
+    The reply comes from another process: anything but an object with ``valid`` true
+    and three finite coordinates inside the workspace box is a failed measurement.
+    """
+
+    if not isinstance(result, Mapping):
+        return None, "single-view depth returned an unusable reply; use two cameras"
+    point = result.get("point")
+    if result.get("valid") is not True:
+        return None, str(result.get("reason") or "no depth at this pixel")
+    if (
+        not isinstance(point, (list, tuple))
+        or len(point) != 3
+        or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+            for v in point
+        )
+    ):
+        return None, "single-view depth returned an unusable point; use two cameras"
+    low, high = SINGLE_VIEW_Z_RANGE_M
+    if max(abs(point[0]), abs(point[1])) > SINGLE_VIEW_MAX_XY_M or not low <= point[2] <= high:
+        return None, (
+            "the single-view depth result lies outside the workspace, so it is not a "
+            "measurement of this point; use two cameras"
+        )
+    return [float(v) for v in point], ""
 
 
 def _single_view_point(result: Any) -> tuple[list[float] | None, str, str | None]:

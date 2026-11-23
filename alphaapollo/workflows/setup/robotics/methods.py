@@ -1395,6 +1395,17 @@ def _build_evaluation_method(
     )
 
 
+def _checks_locate_service(toolset: str | None) -> bool:
+    """Whether a run checks its single-view locate service (/health, identity, faults).
+
+    The v1 family does; v0 single view calls its service as on earlier methods.
+    """
+
+    from alphaapollo.domains.robotics.tools import default_toolset
+
+    return toolset in default_toolset.V1_FAMILY_TOOLSET_IDS
+
+
 def _agent_method_identity(
     config: RoboticsRunConfig,
     *,
@@ -1407,7 +1418,8 @@ def _agent_method_identity(
     """Record method-affecting options without deployment locations or credentials.
 
     ``locate_service_identity`` is what a single-view locate service reported at
-    ``/health`` (model, weight and code digests); it is required with a locate service.
+    ``/health`` (model, weight and code digests); it is required with the locate
+    service of a v1 single-view toolset (v0 single view records none, as before).
     ``vla_service_identity`` is what a shared VLA service reported at run start
     (checkpoint digest, policy config, serving code); it is required with a vla_act
     toolset on a shared (external) deployment.
@@ -1624,7 +1636,7 @@ def _agent_method_identity(
             general_tools=bool(spec.capabilities.workspace_tool_ids),
             skills=spec.toolset_skills,
         )
-    if spec.locate_service is not None:
+    if spec.locate_service is not None and _checks_locate_service(spec.toolset):
         # The model and code that answer single-view locate, not where they run.
         if locate_service_identity is None:
             raise ValueError("a locate service needs the identity its /health reported")
@@ -1804,7 +1816,11 @@ def _build_robotics_workflow_method(
     if memory is not None:
         owned.append(memory)
     locate_service_identity = None
-    if single_agent is not None and single_agent.locate_service is not None:
+    if (
+        single_agent is not None
+        and single_agent.locate_service is not None
+        and _checks_locate_service(single_agent.toolset)
+    ):
         from alphaapollo.domains.robotics.tools.default_toolset import SingleViewClient
 
         # Before any episode: a run against a dead or malformed service does not start.

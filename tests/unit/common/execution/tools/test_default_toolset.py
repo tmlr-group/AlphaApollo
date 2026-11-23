@@ -390,11 +390,12 @@ def test_locate_names_an_unseen_point_and_flags_repeats(rig, monkeypatch):
     assert "repeated" not in third
 
 
-def _single_view_rig(rig, monkeypatch, client):
+def _single_view_rig(rig, monkeypatch, client, *, faults=True):
     from types import SimpleNamespace
 
     _, episode, _ = rig
-    tools = dt.DefaultToolset(episode, single_view=client)
+    # faults: the v1 family's service-fault receipts and audit; off is v0 single view.
+    tools = dt.DefaultToolset(episode, single_view=client, single_view_faults=faults)
     tools._start()
     head = _calibration("fixed_camera", [0, -0.4, 1.3], [0, 0.1, 0.75])
     meta = {
@@ -500,6 +501,32 @@ def test_single_view_service_fault_is_reported_and_recorded_never_silent(
     ((entry),) = audit["faults"]
     assert entry["camera"] == "head" and fault in entry["fault"]
     assert entry["step"] == tools._steps_used() and entry["timeout_s"] > 0
+
+
+@pytest.mark.parametrize(
+    ("client", "fragment"),
+    [
+        (_refused, "single-view depth is unavailable (OSError); use two cameras"),
+        (_http_500, "single-view depth is unavailable (HTTPError); use two cameras"),
+        (lambda **kwargs: None, "unusable reply; use two cameras"),
+        (lambda **kwargs: [], "unusable reply; use two cameras"),
+        (lambda **kwargs: {"valid": True}, "unusable point"),
+        (lambda **kwargs: {"valid": True, "point": [math.nan, 0, 0.8]}, "unusable point"),
+        (lambda **kwargs: {"valid": "yes", "point": [0.1, 0.2, 0.8]}, "no depth at this pixel"),
+        (lambda **kwargs: {}, "no depth at this pixel"),
+        (lambda **kwargs: {"valid": False}, "no depth at this pixel"),
+        (lambda **kwargs: {"valid": False, "reason": "pixel outside"}, "pixel outside"),
+        (lambda **kwargs: {"valid": True, "point": [1e30, 0, 0]}, "outside the workspace"),
+    ],
+)
+def test_v0_single_view_keeps_every_fault_a_failed_measurement(rig, monkeypatch, client, fragment):
+    # v0 single view is unchanged from earlier methods: no service_fault, nothing counted.
+    tools = _single_view_rig(rig, monkeypatch, client, faults=False)
+    response, receipt = call(tools, "locate", points=_ONE_MARK)
+    assert response.exit_code == 0 and receipt["valid"] is False and "point" not in receipt
+    assert receipt["method"] == "single_view" and fragment in receipt["reason"]
+    assert "error" not in receipt
+    assert tools.single_view_audit["calls"] == 0
 
 
 def test_single_view_audit_counts_every_call_and_keeps_the_first_faults(rig, monkeypatch):

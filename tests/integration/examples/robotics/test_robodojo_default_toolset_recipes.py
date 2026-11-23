@@ -203,7 +203,7 @@ def health_service():
     server.server_close()
 
 
-def _single_view_raw(prepared, url):
+def _single_view_raw(prepared, url, toolset=default_toolset.TOOLSET_V1_SINGLE_VIEW_ID):
     raw = deepcopy(prepared.raw)
     raw["deployment"] = None
     raw["environment"]["options"]["backend"]["options"]["enable_calibration"] = True
@@ -211,7 +211,7 @@ def _single_view_raw(prepared, url):
         "type": "agent",
         "options": {
             "runtime": "robot_agent",
-            "toolset": default_toolset.TOOLSET_SINGLE_VIEW_ID,
+            "toolset": toolset,
             "locate_service": url,
         },
     }
@@ -296,8 +296,39 @@ def test_single_view_episode_evidence_carries_identity_and_faults():
     # Without a service, or before the toolset exists, there is nothing to add.
     unbuilt = SimpleNamespace(_session=session, _toolset=None)
     assert AgentEpisode._locate_service_evidence(unbuilt) == {}
-    session._locate_service = None
+    # v0 single view has a service but no checked identity: nothing either.
+    session._locate_service_identity = None
     assert AgentEpisode._locate_service_evidence(episode) == {}
+
+
+def test_v0_single_view_neither_probes_nor_records_its_service(prepared, monkeypatch):
+    """v0 single view is unchanged: no /health at run or episode start, no identity."""
+
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.planning.methods._agentic import session as session_module
+    from alphaapollo.domains.robotics.planning.methods._agentic.session import AgentEpisode
+    from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
+
+    def no_health(self, **kwargs):
+        raise AssertionError("v0 single view must not probe /health")
+
+    monkeypatch.setattr(default_toolset.SingleViewClient, "health", no_health)
+    sessions = []
+    create = session_module.AgentEpisodeSession.__init__
+
+    def record(self, *args, **kwargs):
+        sessions.append(self)
+        return create(self, *args, **kwargs)
+
+    monkeypatch.setattr(session_module.AgentEpisodeSession, "__init__", record)
+    raw = _single_view_raw(prepared, "http://127.0.0.1:9", default_toolset.TOOLSET_SINGLE_VIEW_ID)
+    with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)) as resources:
+        assert "locate_service" not in resources.method_identity
+    ((session),) = sessions
+    assert session._locate_service == "http://127.0.0.1:9"
+    assert session._locate_service_identity is None
+    AgentEpisode._check_locate_service(SimpleNamespace(_session=session))
 
 
 def test_single_view_session_needs_the_service_identity(prepared, health_service, monkeypatch):

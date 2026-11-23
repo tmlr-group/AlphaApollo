@@ -209,8 +209,15 @@ class AgentEpisodeSession:
                 raise ValueError(
                     "locate_service is required by, and only allowed with, single view"
                 )
-            if (locate_service is None) != (locate_service_identity is None):
-                raise ValueError("locate_service needs the identity its /health reported")
+            # The v1 family checks its locate service (/health identity); v0 does not.
+            checked = (
+                locate_service is not None and toolset in default_toolset.V1_FAMILY_TOOLSET_IDS
+            )
+            if checked != (locate_service_identity is not None):
+                raise ValueError(
+                    "a v1 single-view locate_service needs the identity its /health "
+                    "reported; v0 takes none"
+                )
             self._tool_ids = default_toolset.validate_tool_ids(tool_ids, toolset)
             # The toolset owns its vla_act contract (bounds, receipts, instruction).
             vla_options = {
@@ -654,7 +661,7 @@ class AgentEpisode:
         """
 
         url = self._session._locate_service
-        if url is None:
+        if url is None or self._session._locate_service_identity is None:
             return
         from alphaapollo.domains.robotics.tools.default_toolset import (
             SingleViewClient,
@@ -833,6 +840,7 @@ class AgentEpisode:
             toolset = DefaultToolset(
                 episode,
                 single_view=SingleViewClient(service) if service else None,
+                single_view_faults=self._session._toolset in V1_FAMILY_TOOLSET_IDS,
                 provider=(
                     TOOLSET_V1_ID if self._session._toolset in V1_FAMILY_TOOLSET_IDS else TOOLSET_ID
                 ),
@@ -1073,7 +1081,7 @@ class AgentEpisode:
         locate failed for a service reason at least once.
         """
 
-        if self._session._locate_service is None or self._toolset is None:
+        if self._session._locate_service_identity is None or self._toolset is None:
             return {}
         return {
             "locate_service": {

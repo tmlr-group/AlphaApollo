@@ -2,8 +2,8 @@
 
 POST /locate with JSON {image_png_b64, intrinsics, extrinsics, pixel, table_height_m}
 returns {valid, point, depth_m, scale} or {valid: false, reason}. GET /health returns
-{ok, model, weights_sha256, code_sha256} (code_sha256: this file); a run records them in
-its method identity and checks them again at every episode start.
+{ok, model, weights_sha256, code_sha256} (code_sha256: this file); a v1-family run records them in
+its method identity and checks them again at every episode start (v0 does not).
 
 Only what the toolset is allowed to use comes in: one RGB image, its calibration
 (camera-to-world extrinsics, OpenCV axes), the marked pixel and the table height,
