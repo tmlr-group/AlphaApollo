@@ -177,10 +177,17 @@ def serve(profiler):
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "harness_source": {"type": "string"},
-                    "question": {"type": "string"},
+                    "harness_source": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Standalone Python harness, at most 1 MiB of UTF-8 bytes. "
+                        "When snapshotting main.py, the combined encoded package must also fit.",
+                    },
+                    "question": {"type": "string", "minLength": 1, "maxLength": 4096},
                     "kernel_name": {
                         "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
                         "description": "Optional NCU kernel-name filter, e.g. regex:my_kernel",
                     },
                 },
@@ -197,7 +204,13 @@ def serve(profiler):
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "run_id": {"type": "string", "description": "The id returned by ncu_profile."},
+                    "run_id": {
+                        "type": "string",
+                        "minLength": 32,
+                        "maxLength": 32,
+                        "pattern": "^[0-9a-f]{32}$",
+                        "description": "The id returned by ncu_profile.",
+                    },
                     "action": {
                         "type": "integer",
                         "minimum": 0,

@@ -147,6 +147,21 @@ class ReportTests(unittest.TestCase):
             exact["action"]["metrics"], {"gpu__time_duration.sum": {"value": 84, "unit": "ns"}}
         )
 
+    def test_discovery_advertises_runtime_input_bounds(self):
+        catalog = self.mcp_requests([{"method": "tools/list"}])[0]
+        schemas = {tool["name"]: tool["inputSchema"]["properties"] for tool in catalog["tools"]}
+        profile = schemas["ncu_profile"]
+        for name, limit in (("question", 4096), ("kernel_name", 256)):
+            self.assertEqual(profile[name]["minLength"], 1)
+            self.assertEqual(profile[name]["maxLength"], limit)
+        self.assertEqual(profile["harness_source"]["minLength"], 1)
+        self.assertIn("UTF-8 bytes", profile["harness_source"]["description"])
+        # JSON Schema string length is not a UTF-8 byte budget.
+        self.assertNotIn("maxLength", profile["harness_source"])
+        identifier = schemas["ncu_report"]["run_id"]
+        self.assertEqual((identifier["minLength"], identifier["maxLength"]), (32, 32))
+        self.assertEqual(identifier["pattern"], "^[0-9a-f]{32}$")
+
     def test_mcp_rejects_metric_without_action_when_analysis_is_missing(self):
         (self.run / "analysis.json").unlink()
         error, overview = self.mcp_requests(
