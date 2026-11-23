@@ -377,6 +377,39 @@ def test_the_step_limit_ends_the_episode_and_stops_the_program(rigs):
     assert rig.env.execution_evidence["robot_relay"]["calls"][0]["ended_episode"] is True
 
 
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_a_program_that_ends_the_episode_returns_its_output_and_the_end(
+    rigs, monkeypatch, exit_code
+):
+    direct = rigs("direct", max_episode_steps=2)
+    ended = json.loads(direct.step("wait", {"steps": 3}).observation)
+    rig = rigs("program", max_episode_steps=2)
+    if exit_code:
+        # As the workspace's bash reports a command that exited non-zero.
+        run = rig._run
+
+        def failing(source, running=None):
+            run(source, running)
+            raise ew.WorkspaceRefusal("episode_ended\n\nCommand exited with code 1")
+
+        monkeypatch.setattr(rig, "_run", failing)
+    transition = rig.bash("from robot import wait\nprint(wait(steps=3)['stop_reason'])")
+    assert rig.outputs[0].stdout == "episode_ended\n"
+    assert transition.done and transition.termination_reason == "max_episode_steps_exhausted"
+    payload = json.loads(transition.observation)
+    # The call's own result, as for a call that does not end the episode ...
+    if exit_code:
+        assert payload.pop("error") == "episode_ended\n\nCommand exited with code 1"
+        assert payload.pop("executed") is False
+    else:
+        assert payload.pop("result") == "exit 0"
+    # ... and the same termination fields as a direct call that ends it.
+    assert payload == {key: ended[key] for key in payload}
+    assert set(payload) == {"episode_ended", "steps_remaining", "seconds_remaining"}
+    assert payload["episode_ended"] is True and payload["steps_remaining"] == 0
+    assert rig.env.last_image_blocks() == ()
+
+
 # A program that ignores the end of its robot access and would keep the step busy.
 LINGERING = """
 import time

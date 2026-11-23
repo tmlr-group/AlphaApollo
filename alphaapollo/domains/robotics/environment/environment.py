@@ -1257,11 +1257,27 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         request: ToolRequest,
         outcome: ToolResponse | ToolError | None,
     ) -> EnvironmentTransition:
-        """End the call whose program already ended the Episode; that step recorded it."""
+        """End the call whose program already ended the Episode; that step recorded it.
 
-        payload = _stop_payload()
+        The result is the call's own (the program's output) with the same
+        termination fields as a direct call that ends the Episode, without images.
+        """
+
+        payload = observation_payload(
+            outcome,
+            request=request,
+            environment_terminated=True,
+            environment_success=None,
+            next_action_required=False,
+            feedback_mode=self._feedback_mode,
+            externalize_public_result=(
+                self._feedback_artifacts.externalize
+                if self._feedback_artifacts is not None
+                else None
+            ),
+        )
         self._add_budget_context(payload)
-        self._toolset_outcome = None
+        self._toolset_outcome = outcome
         self._feedback = None
         metadata = self._build_metadata(payload, request=request, outcome=outcome)
         metadata["termination_reason"] = terminal.termination_reason
