@@ -172,6 +172,13 @@ const CONVERSATION_ID_ENV_KEY = "ALPHAAPOLLO_PI_CONVERSATION_ID";
 const CONVERSATION_HEADER = "X-Conversation-ID";
 const CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:";
 
+/** Whether a model's endpoint is OpenAI's own API (no vLLM-only request fields). */
+export function isOpenAIEndpoint(model: { baseUrl?: string } | undefined): boolean {
+  let host = "";
+  try { host = new URL(model?.baseUrl ?? "").hostname; } catch { /* no usable endpoint */ }
+  return /(^|\.)openai\.com$/i.test(host);
+}
+
 /** Set the routing header for an OpenAI-compatible endpoint; OpenAI's own API never gets it. */
 export function routeConversation(
   headers: Record<string, string | null>, model: { api?: string; baseUrl?: string } | undefined,
@@ -1097,9 +1104,12 @@ export default async function (pi: ExtensionAPI) {
     process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
   };
   if (requestOptionsConfigured) {
-    const applySampling = (payload: unknown): Record<string, unknown> => {
+    const applySampling = (payload: unknown, model?: { baseUrl?: string }): Record<string, unknown> => {
       if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
         throw new Error("sampling requires an object payload");
+      }
+      if (sampling?.thinking_token_budget !== undefined && isOpenAIEndpoint(model)) {
+        throw new Error("thinking_token_budget is for OpenAI-compatible servers, not OpenAI's API");
       }
       const result = { ...(payload as Record<string, unknown>), ...sampling };
       if (sampling?.max_tokens !== undefined && "max_completion_tokens" in result) {
@@ -1115,7 +1125,7 @@ export default async function (pi: ExtensionAPI) {
       payload: unknown, context: ExtensionContext, kind: "generation" | "compaction", signal?: AbortSignal,
     ): Record<string, unknown> | Promise<Record<string, unknown>> => {
       reportModelCall("begin");
-      const result = applySampling(payload);
+      const result = applySampling(payload, context.model);
       const finish = (ready: Record<string, unknown>, budget?: Record<string, unknown>) => {
         recordAudit({ type: "provider_request", kind, payload: ready, ...(budget ? { budget } : {}) }, context);
         recordTiming("request_sent", context, { kind });

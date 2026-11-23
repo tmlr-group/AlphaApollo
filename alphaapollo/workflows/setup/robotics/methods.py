@@ -330,6 +330,13 @@ def _resolve_toolset_capabilities(
             "task_requirements",
             "action_feedback",
             "vla_review",
+            # A vla_act toolset owns its vla_act bounds, receipts and instruction rule.
+            "max_vla_actions",
+            "min_vla_actions",
+            "vla_action_receipts",
+            "idle_fallback",
+            "vla_stall_policy",
+            "require_original_vla_instruction",
         )
         if key in options
     )
@@ -341,7 +348,7 @@ def _resolve_toolset_capabilities(
             "remove cross-episode memory"
         )
     # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.
-    v1 = options["toolset"] in default_toolset.V1_TOOLSET_IDS
+    v1 = options["toolset"] in default_toolset.V1_FAMILY_TOOLSET_IDS
     if v1:
         # v1 owns its general tools: Pi's read, bash, edit and write, all or none.
         try:
@@ -367,12 +374,23 @@ def _resolve_toolset_capabilities(
                     f"toolset {options['toolset']!r} with general tools requires "
                     f"driver.options.workspace.{name}.enabled"
                 )
+        # The v1.1 prompt says a program stops at its first failed grasp or move.
+        if (
+            options["toolset"] in default_toolset.V1_1_PROMPT_TOOLSET_IDS
+            and workspace["robot_cli"].get("stop_after_failure") is not True
+        ):
+            raise ConfigError(
+                f"toolset {options['toolset']!r} with general tools requires "
+                "driver.options.workspace.robot_cli.stop_after_failure: true"
+            )
     try:
         granted = default_toolset.validate_tool_ids(
             [t for t in tools if t not in workspace_tools], options["toolset"]
         )
     except ValueError as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
+    if "vla_act" in granted and config.deployment is None and config.policy is None:
+        raise ConfigError("granting vla_act requires deployment or policy")
     backend_options = config.environment.options.get("backend", {}).get("options", {})
     if "locate" in granted and not (
         backend_options.get("enable_calibration") or backend_options.get("enable_depth")
@@ -571,7 +589,7 @@ def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
     where = "driver.options.workspace.robot_cli"
     options = _closed_options(
         workspace["robot_cli"],
-        allowed={"enabled", "bash_timeout_s", "max_actions_per_call"},
+        allowed={"enabled", "bash_timeout_s", "max_actions_per_call", "stop_after_failure"},
         required={"enabled"},
         where=where,
     )
@@ -587,12 +605,19 @@ def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
     actions = options.get("max_actions_per_call", 64)
     if type(actions) is not int or not 1 <= actions <= 128:
         raise ConfigError(f"{where}.max_actions_per_call must be an integer within 1..128")
+    stop_after_failure = options.get("stop_after_failure", False)
+    if type(stop_after_failure) is not bool:
+        raise ConfigError(f"{where}.stop_after_failure must be a boolean")
     if not options["enabled"]:
         return None  # Off is the same method as leaving the option out.
     shell = workspace.get("shell")
     if not isinstance(shell, Mapping) or shell.get("enabled") is not True:
         raise ConfigError(f"{where} requires driver.options.workspace.shell.enabled")
-    return {"bash_timeout_s": timeout, "max_actions_per_call": actions}
+    resolved = {"bash_timeout_s": timeout, "max_actions_per_call": actions}
+    if stop_after_failure:
+        # Absent when off, so earlier configurations resolve (and hash) exactly as before.
+        resolved["stop_after_failure"] = True
+    return resolved
 
 
 def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | None:
@@ -1376,8 +1401,17 @@ def _agent_method_identity(
     spec: _AgentMethodSpec,
     pi_configured_default: bool,
     pi_runner_version: str | None,
+    locate_service_identity: Mapping[str, str] | None = None,
+    vla_service_identity: Mapping[str, Any] | None = None,
 ) -> Mapping[str, Any]:
-    """Record method-affecting options without deployment locations or credentials."""
+    """Record method-affecting options without deployment locations or credentials.
+
+    ``locate_service_identity`` is what a single-view locate service reported at
+    ``/health`` (model, weight and code digests); it is required with a locate service.
+    ``vla_service_identity`` is what a shared VLA service reported at run start
+    (checkpoint digest, policy config, serving code); it is required with a vla_act
+    toolset on a shared (external) deployment.
+    """
 
     runtime_resource = spec.runtime
     runtime_options = _thaw_json(spec.runtime_spec.options)
@@ -1590,6 +1624,20 @@ def _agent_method_identity(
             general_tools=bool(spec.capabilities.workspace_tool_ids),
             skills=spec.toolset_skills,
         )
+    if spec.locate_service is not None:
+        # The model and code that answer single-view locate, not where they run.
+        if locate_service_identity is None:
+            raise ValueError("a locate service needs the identity its /health reported")
+        method_identity["locate_service"] = dict(locate_service_identity)
+    if spec.toolset is not None:
+        from alphaapollo.domains.robotics.tools import default_toolset
+
+        if spec.toolset in default_toolset.VLA_TOOLSET_IDS:
+            # The toolset's own vla_act bound, and the policy that answers it.
+            method_identity["max_vla_actions"] = default_toolset.VLA_MAX_ACTIONS
+            method_identity["vla_service"] = _vla_service_identity(config, vla_service_identity)
+        elif vla_service_identity is not None:
+            raise ValueError("a VLA service identity is only recorded with a vla_act toolset")
     if spec.task_requirements:
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()
@@ -1684,6 +1732,41 @@ def _agent_method_identity(
     return method_identity
 
 
+def _shared_vla_deployment(config: RoboticsRunConfig) -> Mapping[str, Any] | None:
+    """The options of an operator-owned shared RoboDojo policy service, if one is used."""
+
+    deployment = config.deployment
+    if (
+        deployment is None
+        or deployment.type != "robodojo_native"
+        or deployment.options.get("lifecycle") != "external"
+    ):
+        return None
+    return deployment.options
+
+
+def _vla_service_identity(
+    config: RoboticsRunConfig, reported: Mapping[str, Any] | None
+) -> Mapping[str, Any]:
+    """The checkpoint and serving code behind vla_act, never where they run."""
+
+    if _shared_vla_deployment(config) is not None:
+        if reported is None:
+            raise ValueError("a shared VLA service needs the identity it reported at run start")
+        return {"lifecycle": "external", **reported}
+    if reported is not None:
+        raise ValueError("only a shared (external) VLA service reports an identity at run start")
+    deployment = config.deployment
+    if deployment is not None and deployment.type == "robodojo_native":
+        # A run-owned service per episode: the adapter checks this digest at every start.
+        return {
+            "lifecycle": "managed",
+            "checkpoint_sha256": deployment.options["checkpoint_sha256"],
+        }
+    source = deployment if deployment is not None else config.policy
+    return {"lifecycle": "other", "type": None if source is None else source.type}
+
+
 def _build_robotics_workflow_method(
     config: RoboticsRunConfig,
     *,
@@ -1720,6 +1803,31 @@ def _build_robotics_workflow_method(
     memory = build_robotics_episode_memory(config, root=root)
     if memory is not None:
         owned.append(memory)
+    locate_service_identity = None
+    if single_agent is not None and single_agent.locate_service is not None:
+        from alphaapollo.domains.robotics.tools.default_toolset import SingleViewClient
+
+        # Before any episode: a run against a dead or malformed service does not start.
+        locate_service_identity = SingleViewClient(single_agent.locate_service).health()
+    vla_service = vla_service_identity = None
+    shared_vla = _shared_vla_deployment(config)
+    if (
+        single_agent is not None
+        and single_agent.toolset is not None
+        and shared_vla is not None
+        and "vla_act" in tool_ids
+    ):
+        from alphaapollo.domains.robotics.policy.serving.robodojo import shared_policy_identity
+
+        # Before any episode: a run against a dead or different VLA service does not start.
+        vla_service_identity = shared_policy_identity(
+            port=shared_vla["port"], checkpoint_sha256=shared_vla["checkpoint_sha256"]
+        )
+        vla_service = {
+            "port": shared_vla["port"],
+            "checkpoint_sha256": shared_vla["checkpoint_sha256"],
+            "identity": vla_service_identity,
+        }
     session = session_type(
         adapter=adapter,
         load_artifact=load_artifact,
@@ -1737,6 +1845,8 @@ def _build_robotics_workflow_method(
         task_requirements=single_agent.task_requirements if single_agent else None,
         toolset=single_agent.toolset if single_agent else None,
         locate_service=single_agent.locate_service if single_agent else None,
+        locate_service_identity=locate_service_identity,
+        **({"vla_service": vla_service} if vla_service is not None else {}),
         action_feedback=single_agent.action_feedback if single_agent else False,
         act_motion_policies=single_agent.act_motion_policies if single_agent else False,
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
@@ -1852,6 +1962,8 @@ def _build_robotics_workflow_method(
                 spec=single_agent,
                 pi_configured_default=pi_configured_default,
                 pi_runner_version=pi_runner_version,
+                locate_service_identity=locate_service_identity,
+                vla_service_identity=vla_service_identity,
             )
         )
         method_identity.update(

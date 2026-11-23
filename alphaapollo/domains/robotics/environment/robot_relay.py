@@ -93,7 +93,44 @@ def _socket_parent() -> str:
 # still print before it is stopped.
 _STOP_GRACE_S = 1.0
 # Refusals after which a program can do nothing more on the robot in this call.
-_FINAL_REFUSALS = frozenset({"episode_ended", "action_limit"})
+_FINAL_REFUSALS = frozenset({"episode_ended", "action_limit", "stopped_after_failure"})
+# Opt-in (stop_after_failure): after the first grasp without contact or move that ends
+# stalled or unreachable, a program may still open and lift clear, then it is stopped.
+_RECOVERY_TOOLS = frozenset({"release", "move"})
+_RECOVERY_ACTIONS = 2
+# A move that stalls this close to its target is a normal touch-down, not a failure. The
+# pick_and_place skill uses the same value (DESCEND_TOLERANCE_M); a test keeps them equal.
+STALL_TOLERANCE_M = 0.015
+_FAILURE_STOP = "program stopped after a failed grasp or move; look at the images and measure again"
+# A relayed step raised while the episode goes on: the action may have run.
+_RELAY_FAILED = (
+    "The robot call failed and this program can make no more robot calls; the robot may "
+    "have moved. Check the scene with observe before you act again."
+)
+
+
+def _failed_action(tool: str, result: Mapping[str, Any]) -> bool:
+    """A grasp that left an arm without contact, or a move that ended unreachable or
+    stalled more than STALL_TOLERANCE_M from its target (or with no error reported)."""
+
+    arms = result.get("arms")
+    arms = (
+        [arm for arm in arms.values() if isinstance(arm, Mapping)]
+        if isinstance(arms, Mapping)
+        else []
+    )
+    if tool == "grasp":
+        return any(arm.get("contact") is False for arm in arms)
+    if tool != "move":
+        return False
+    if result.get("stop_reason") == "unreachable":
+        return True
+    if result.get("stop_reason") != "stalled":
+        return False
+    errors = [arm.get("position_error_m") for arm in arms if "pose_reached" in arm]
+    if not errors or any(not isinstance(error, (int, float)) for error in errors):
+        return True
+    return max(errors) > STALL_TOLERANCE_M
 
 
 def _terminated_guidance() -> str:
@@ -121,16 +158,22 @@ def tool_documents(specs: Iterable[Any]) -> list[dict[str, Any]]:
     return documents
 
 
-def module_identity(*, max_actions_per_call: int, bash_timeout_s: float) -> dict[str, Any]:
+def module_identity(
+    *, max_actions_per_call: int, bash_timeout_s: float, stop_after_failure: bool = False
+) -> dict[str, Any]:
     """What changes the method when programs may call the robot."""
 
-    return {
+    identity = {
         "protocol": PROTOCOL_VERSION,
         "module_sha256": hashlib.sha256(MODULE.read_bytes()).hexdigest(),
         "relay_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "max_actions_per_call": max_actions_per_call,
         "bash_timeout_s": bash_timeout_s,
     }
+    if stop_after_failure:
+        # Absent when off, so the identity of a relay without the rule keeps its keys.
+        identity["stop_after_failure"] = True
+    return identity
 
 
 def _strict_object(pairs):
@@ -144,6 +187,10 @@ def _strict_object(pairs):
 
 def _reject_constant(_value):
     raise ValueError("nonfinite JSON number")
+
+
+def _nothing() -> None:
+    return None
 
 
 def _refusal(code: str, message: str) -> dict[str, Any]:
@@ -172,6 +219,8 @@ class _Call:
         self.terminal: Any = None
         self.broken = False
         self.stopped = False
+        # stop_after_failure: actions still admitted after the first failure, or None.
+        self.recovery_left: int | None = None
 
 
 class RobotRelay:
@@ -182,7 +231,11 @@ class RobotRelay:
         *,
         max_actions_per_call: int = DEFAULT_MAX_ACTIONS,
         bash_timeout_s: float = DEFAULT_BASH_TIMEOUT_S,
+        stop_after_failure: bool = False,
     ) -> None:
+        if type(stop_after_failure) is not bool:
+            raise ValueError("stop_after_failure must be a boolean")
+        self._stop_after_failure = stop_after_failure
         if type(max_actions_per_call) is not int or not 1 <= max_actions_per_call <= 128:
             raise ValueError("max_actions_per_call must be within 1..128")
         if (
@@ -215,6 +268,12 @@ class RobotRelay:
             (module / "robot.py").chmod(0o444)
             self._tools_file = module / "tools.json"
             self._tools_file.write_text("[]", encoding="utf-8")
+            if stop_after_failure:
+                # help(robot) states the rule (the module reads this file if present).
+                from alphaapollo.tool_execution.tools.episode_workspace import ROBOT_STOP_GUIDE
+
+                (module / "rules.txt").write_text(ROBOT_STOP_GUIDE, encoding="utf-8")
+                (module / "rules.txt").chmod(0o444)
             self._socket_path = self._directory / "robot.sock"
             if len(os.fsencode(self._socket_path)) > MAX_SOCKET_PATH_BYTES:
                 raise RuntimeError(
@@ -288,6 +347,7 @@ class RobotRelay:
                 "allowed_tool_ids": sorted(self._tools),
                 "max_actions_per_call": self._max_actions,
                 "bash_timeout_s": self._bash_timeout_s,
+                **({"stop_after_failure": True} if self._stop_after_failure else {}),
                 "calls": json.loads(json.dumps(self._rows)),
                 "refused_outside_call": self._outside_call,
                 "invalid_requests": self._invalid,
@@ -443,15 +503,23 @@ class RobotRelay:
         if (
             broker is None
             or call.terminal is not None
-            or call.broken
             or environment.state is not EnvironmentState.ACTIVE
         ):
             return refuse("episode_ended", _terminated_guidance())
+        if call.broken:
+            return refuse("relay_failed", _RELAY_FAILED)
+        if call.recovery_left is not None and (
+            tool not in _RECOVERY_TOOLS or call.recovery_left == 0
+        ):
+            return refuse("stopped_after_failure", _FAILURE_STOP)
         # The command may now run up to the robot limit (bash_timeout_s) instead of
-        # the shell's plain limit; noted before the step, which may itself be long.
+        # the shell's plain limit, until it has acted on the robot for none of the
+        # last shell.timeout_s; noted before the step, which may itself be long, and
+        # again after it.
         note = getattr(self._workspace, "note_robot_activity", None)
-        if callable(note):
-            note()
+        if not callable(note):
+            note = _nothing
+        note()
         sequence = call.sequence + 1
         try:
             envelope = json.dumps(
@@ -465,7 +533,10 @@ class RobotRelay:
             )
         except (TypeError, ValueError):
             return refuse("invalid_request", "arguments must be finite JSON values")
-        reply = broker.handle(envelope, session_token=broker.session_token)
+        try:
+            reply = broker.handle(envelope, session_token=broker.session_token)
+        finally:
+            note()
         error = reply.get("error")
         if error is None:
             call.sequence = sequence
@@ -473,9 +544,14 @@ class RobotRelay:
             transition = broker.last_transition
             if reply["done"]:
                 call.terminal = transition
+            result = public_payload(reply["observation"])
+            if call.recovery_left is not None:
+                call.recovery_left -= 1
+            elif self._stop_after_failure and _failed_action(tool, result):
+                call.recovery_left = _RECOVERY_ACTIONS
             return {
                 "ok": True,
-                "result": public_payload(reply["observation"]),
+                "result": result,
                 "images": self._save_images(transition),
                 "done": bool(reply["done"]),
             }
@@ -484,7 +560,9 @@ class RobotRelay:
             # the enclosing step reports the Environment's state.
             call.actions += 1
             call.broken = True
-            return refuse("episode_ended", _terminated_guidance())
+            if environment.state is not EnvironmentState.ACTIVE:
+                return refuse("episode_ended", _terminated_guidance())
+            return refuse("relay_failed", _RELAY_FAILED)
         if error == "request_budget_exhausted":
             return refuse(
                 "action_limit",

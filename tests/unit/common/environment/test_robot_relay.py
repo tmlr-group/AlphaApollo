@@ -320,6 +320,29 @@ print(sorted(robot.tools), hasattr(robot, "finish"))
     }
 
 
+def test_vla_act_is_granted_to_the_model_but_never_to_programs(rigs, monkeypatch):
+    monkeypatch.setattr(dt, "TOOL_SPECS", (*dt.TOOL_SPECS, dt.VLA_ACT_SPEC))
+    rig = rigs()
+    assert "vla_act" in {spec.tool_id for spec in rig.env._catalog.list_specs()}
+    rig.bash(
+        """
+import robot
+try:
+    robot.call("vla_act", max_actions=5)
+except robot.RobotError as error:
+    print("vla_act", error.code)
+print(sorted(robot.tools), hasattr(robot, "vla_act"))
+"""
+    )
+    lines = rig.outputs[0].stdout.splitlines()
+    assert lines == [
+        "vla_act tool_not_allowed",
+        "['grasp', 'locate', 'move', 'observe', 'release', 'wait'] False",
+    ]
+    assert rig.rpc.tick == 0
+    assert "vla_act" not in rig.env.execution_evidence["robot_relay"]["allowed_tool_ids"]
+
+
 def test_actions_per_bash_call_are_capped_and_the_next_call_starts_again(rigs):
     rig = rigs(relay=2)
     program = "from robot import wait\nfor _ in range(4):\n    print(wait(steps=1)['steps_used'])"
@@ -354,6 +377,39 @@ def test_the_step_limit_ends_the_episode_and_stops_the_program(rigs):
     turns = rig.env.execution_evidence["turns"]
     assert turns[0]["program_actions"] == 3 and turns[0]["completion"] == "returned"
     assert rig.env.execution_evidence["robot_relay"]["calls"][0]["ended_episode"] is True
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_a_program_that_ends_the_episode_returns_its_output_and_the_end(
+    rigs, monkeypatch, exit_code
+):
+    direct = rigs("direct", max_episode_steps=2)
+    ended = json.loads(direct.step("wait", {"steps": 3}).observation)
+    rig = rigs("program", max_episode_steps=2)
+    if exit_code:
+        # As the workspace's bash reports a command that exited non-zero.
+        run = rig._run
+
+        def failing(source, running=None):
+            run(source, running)
+            raise ew.WorkspaceRefusal("episode_ended\n\nCommand exited with code 1")
+
+        monkeypatch.setattr(rig, "_run", failing)
+    transition = rig.bash("from robot import wait\nprint(wait(steps=3)['stop_reason'])")
+    assert rig.outputs[0].stdout == "episode_ended\n"
+    assert transition.done and transition.termination_reason == "max_episode_steps_exhausted"
+    payload = json.loads(transition.observation)
+    # The call's own result, as for a call that does not end the episode ...
+    if exit_code:
+        assert payload.pop("error") == "episode_ended\n\nCommand exited with code 1"
+        assert payload.pop("executed") is False
+    else:
+        assert payload.pop("result") == "exit 0"
+    # ... and the same termination fields as a direct call that ends it.
+    assert payload == {key: ended[key] for key in payload}
+    assert set(payload) == {"episode_ended", "steps_remaining", "seconds_remaining"}
+    assert payload["episode_ended"] is True and payload["steps_remaining"] == 0
+    assert rig.env.last_image_blocks() == ()
 
 
 # A program that ignores the end of its robot access and would keep the step busy.
@@ -396,6 +452,70 @@ def test_a_program_that_still_may_act_is_not_stopped(rigs):
     rig.bash("from robot import wait\nprint(wait(steps=1)['steps_used'])")
     assert rig.outputs[0].returncode == 0 and rig.stops == []
     assert rig.env.execution_evidence["robot_relay"]["calls"][0]["program_stopped"] is False
+
+
+def test_robot_activity_is_noted_before_and_after_each_action(rigs, monkeypatch):
+    # The shell stops a command shell.timeout_s after the last note (pi_shell_tools.mjs).
+    rig = rigs()
+    marks = []
+    monkeypatch.setattr(rig.workspace, "note_robot_activity", lambda: marks.append(rig.rpc.tick))
+    rig.bash(
+        "import robot\nfrom robot import wait\nwait(steps=1)\n"
+        "try:\n    robot.call('finish')\nexcept robot.RobotError:\n    pass\nwait(steps=2)"
+    )
+    assert rig.outputs[0].returncode == 0, rig.outputs[0].stderr
+    # A refused request is no robot activity.
+    assert marks == [0, 1, 1, 3]
+
+
+FAILING = """
+import robot
+from robot import wait
+for _ in range(2):
+    try:
+        wait(steps=1)
+    except robot.RobotError as error:
+        print(error.code, error, flush=True)
+"""
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_relayed_step_that_raises_is_not_reported_as_the_end_of_the_episode(
+    rigs, monkeypatch, ended
+):
+    rig = rigs()
+    step = rig.env.step
+
+    def failing(action, **options):
+        if options.get("workflow_scope") is None:
+            return step(action, **options)
+        if ended:
+            rig.env.terminate("test")
+        raise RuntimeError("backend lost")
+
+    monkeypatch.setattr(rig.env, "step", failing)
+    transition = rig.bash(FAILING)
+    program = rig.outputs[0]
+    lines = program.stdout.splitlines()
+    assert rig.rpc.tick == 0
+    if ended:
+        # The failure ended the episode: the program is stopped with the end text.
+        assert program.returncode == 1 and lines == []
+        assert _TERMINATED_GUIDANCE in program.stderr
+        return
+    assert program.returncode == 0, program.stderr
+    # The episode goes on: the program is told the call failed, not that it ended.
+    failed = (
+        "relay_failed The robot call failed and this program can make no more robot calls; "
+        "the robot may have moved. Check the scene with observe before you act again."
+    )
+    assert lines == [failed, failed]
+    assert "Stop calling tools" not in program.stdout + program.stderr
+    assert transition.done is False and rig.env.state is EnvironmentState.ACTIVE
+    row = rig.env.execution_evidence["robot_relay"]["calls"][0]
+    assert row["refused"] == {"relay_failed": 2} and row["actions"] == 1
+    monkeypatch.setattr(rig.env, "step", step)
+    assert rig.step("wait", {"steps": 1}).done is False and rig.rpc.tick == 1
 
 
 def test_a_success_inside_a_program_is_the_result_of_the_bash_call(rigs):
@@ -534,7 +654,10 @@ def test_without_the_option_the_workspace_and_its_identity_are_unchanged(rigs):
     shell = types.SimpleNamespace(options=ShellOptions(timeout_s=120, robot_timeout_s=600))
     with_robot = ew.workspace_readme(shell=shell, robot_cli=True)
     assert with_robot.endswith(ew.ROBOT_MODULE_GUIDE)
-    assert "stopped after 120 seconds, or after 600 seconds when a program" in with_robot
+    assert (
+        "stopped after 120 seconds without a robot action by a program it\n"
+        "  runs, and after 600 seconds in any case." in with_robot
+    )
     assert "after 600" not in ew.workspace_readme(shell=shell)
     other = module_identity(max_actions_per_call=32, bash_timeout_s=600)
     assert ew.interface_sha256(tools, robot_cli=other) != ew.interface_sha256(

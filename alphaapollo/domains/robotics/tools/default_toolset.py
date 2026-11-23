@@ -32,6 +32,7 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -62,10 +63,30 @@ V0_TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID, TOOLSET_PICK_PLACE_ID)
 TOOLSET_V1_ID = "robodojo_default_v1"
 TOOLSET_V1_SINGLE_VIEW_ID = "robodojo_default_v1_single_view"
 V1_TOOLSET_IDS = (TOOLSET_V1_ID, TOOLSET_V1_SINGLE_VIEW_ID)
-SINGLE_VIEW_TOOLSET_IDS = (TOOLSET_SINGLE_VIEW_ID, TOOLSET_V1_SINGLE_VIEW_ID)
-TOOLSET_IDS = (*V0_TOOLSET_IDS, *V1_TOOLSET_IDS)
+# v1.1: v1's tools and descriptions; its prompt writes a program only for operations
+# on measured targets, says that a program is stopped at its first failed grasp or
+# move (the relay's robot_cli.stop_after_failure), and drops the notes/ line.
+TOOLSET_V1_1_ID = "robodojo_default_v1_1"
+TOOLSET_V1_1_SINGLE_VIEW_ID = "robodojo_default_v1_1_single_view"
+V1_1_TOOLSET_IDS = (TOOLSET_V1_1_ID, TOOLSET_V1_1_SINGLE_VIEW_ID)
+# v1.1 + vla_act: the deployed RoboDojo VLA policy (Pi0.5) drives both arms for a bounded
+# number of control steps. The v1.1 prompt gains two lines; everything else, including
+# what programs can call through the robot module (not vla_act), is v1.1.
+TOOLSET_V1_1_VLA_ID = "robodojo_default_v1_1_vla"
+VLA_TOOLSET_IDS = (TOOLSET_V1_1_VLA_ID,)
+# Toolsets whose prompt is the v1.1 one (with the vla_act lines for VLA_TOOLSET_IDS).
+V1_1_PROMPT_TOOLSET_IDS = (*V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
+# Toolsets whose prompt is built from the grant (general tools, skills).
+V1_FAMILY_TOOLSET_IDS = (*V1_TOOLSET_IDS, *V1_1_PROMPT_TOOLSET_IDS)
+SINGLE_VIEW_TOOLSET_IDS = (
+    TOOLSET_SINGLE_VIEW_ID,
+    TOOLSET_V1_SINGLE_VIEW_ID,
+    TOOLSET_V1_1_SINGLE_VIEW_ID,
+)
+TOOLSET_IDS = (*V0_TOOLSET_IDS, *V1_TOOLSET_IDS, *V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 PICK_PLACE_TOOL_ID = "pick_and_place"
+VLA_TOOL_ID = "vla_act"
 # General tools of v1: Pi's own four, served by the episode workspace (which owns their
 # descriptions and execution). A v1 grant carries all of them or none (robot tools only).
 GENERAL_TOOL_IDS = ("read", "bash", "edit", "write")
@@ -77,8 +98,11 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_PICK_PLACE_ID: (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, "finish"),
     TOOLSET_V1_ID: TOOL_IDS,
     TOOLSET_V1_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_V1_1_ID: TOOL_IDS,
+    TOOLSET_V1_1_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_V1_1_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
 }
-EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID)
+EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
 # the method identity would then name a tool the model does not have.
 REQUIRED_TOOL_IDS_BY_TOOLSET = {
@@ -87,9 +111,13 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_PICK_PLACE_ID: (PICK_PLACE_TOOL_ID,),
     TOOLSET_V1_ID: (),
     TOOLSET_V1_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_V1_1_ID: (),
+    TOOLSET_V1_1_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_V1_1_VLA_ID: (VLA_TOOL_ID,),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
+TOOLSET_V1_1_VERSION = "v1.1"
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -139,6 +167,9 @@ PICK_MAX_DEPTH_M = 0.08
 PICK_LIFT_M = 0.05
 PICK_MOVE_CALLS = 3  # move calls per stage while it stops at max_steps
 LOCATE_MAX_REPROJECTION_PX = 3.0
+VLA_DEFAULT_ACTIONS = 50  # policy actions (one control step each) per vla_act call
+VLA_MAX_ACTIONS = 100
+VLA_INSTRUCTION_MAX_CHARS = 300
 # Reported poses within this angle of fingers-straight-down/up use the vertical form.
 VERTICAL_SNAP_RAD = PROFILES["precision"]["tol_rad"]
 LOCATE_MIN_RAY_ANGLE_DEG = 1.0
@@ -150,6 +181,10 @@ SINGLE_VIEW_Z_RANGE_M = (0.0, 2.0)
 # (but long enough for one reply when almost no time is left).
 SINGLE_VIEW_TIMEOUT_S = 60.0
 SINGLE_VIEW_MIN_TIMEOUT_S = 1.0
+# The service's /health answer (run and episode start): at most this long.
+SINGLE_VIEW_HEALTH_TIMEOUT_S = 10.0
+# Service faults recorded per episode with their message (the count has no limit).
+SINGLE_VIEW_FAULTS_KEPT = 5
 
 
 def _fmt(value: float) -> str:
@@ -705,6 +740,45 @@ SPECS_BY_TOOLSET = {
         "locate": _v1_spec(_single_view_locate_spec(), LOCATE_V1_SINGLE_VIEW_DESCRIPTION),
     },
 }
+# v1.1 keeps v1's tools and descriptions.
+SPECS_BY_TOOLSET[TOOLSET_V1_1_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_ID]
+SPECS_BY_TOOLSET[TOOLSET_V1_1_SINGLE_VIEW_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_SINGLE_VIEW_ID]
+
+VLA_ACT_DESCRIPTION = f"""Let the learned visuomotor policy (VLA) drive both arms for a bounded number of
+control steps. It sees the current camera images and robot state, follows a language
+instruction and re-plans from new images every few steps.
+
+When to use: for a manipulation that the policy can do from the images alone, for
+example the whole task or one step of it, when doing it with move, grasp and release
+takes many calls or keeps failing. For a precise placement at a measured point, use
+move, grasp and release.
+
+Call: {{"max_actions": {VLA_DEFAULT_ACTIONS}}} or {{"instruction": "<one short step>", "max_actions": {VLA_DEFAULT_ACTIONS}}}
+- instruction: optional. Omit it to give the policy the task's own short instruction,
+  the wording it runs with on its own (you do not see it). Or write one short
+  imperative sentence (at most {VLA_INSTRUCTION_MAX_CHARS} characters) for one step; the policy may not
+  follow wording it was not trained on.
+- max_actions: 1 to {VLA_MAX_ACTIONS} control steps (default {VLA_DEFAULT_ACTIONS}).
+
+Returns: steps_used, stop_reason, the measured arm state (pose, opening_m) after the
+call, and current images of all three cameras.
+- "max_actions": this call's steps were used up. It says nothing about progress.
+- "no_steps_left": the episode's control steps ran out.
+- "episode_ended": the episode is over.
+- "timeout": the time ran out.
+
+The policy may move either arm, open or close either gripper, and push or drop
+objects. It does not know your plan and does not report what it achieved: look at
+the images and measure with locate before you continue. In later move calls each
+gripper keeps the open or closed command the policy left it with."""
+
+VLA_ACT_SPEC = ToolSpec(
+    tool_id=VLA_TOOL_ID,
+    description=VLA_ACT_DESCRIPTION,
+    parameters=_schema({"instruction": {"type": "string"}, "max_actions": {"type": "integer"}}),
+    source=_V1_SOURCE,
+)
+SPECS_BY_TOOLSET[TOOLSET_V1_1_VLA_ID] = {**V1_SPECS_BY_ID, VLA_TOOL_ID: VLA_ACT_SPEC}
 
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
@@ -892,6 +966,28 @@ _V1_WORKSPACE = """## Workspace and programs
 - Keep a short record in notes/ as you go: each object, where it must end up,
   whether that is confirmed, and the last measured positions."""
 
+# v1.1: the two paragraphs on when and how to write a program become one rule that
+# matches the relay's stop after a failed grasp or move, and the notes/ line goes.
+_V1_1_PROGRAMS = """- Write a program only for three or more robot operations whose targets all come
+  from locate results you already have, for example the same pick and place for
+  several measured objects. For one or two operations, call the tools directly; a
+  program costs a turn like a tool call. Never put coordinates estimated from an
+  image, or a search over guessed positions, into a program. Results are the same
+  dicts as the tool results, for example r["stop_reason"] and
+  r["arms"]["left"]["contact"]. A program is stopped after the first grasp without
+  contact or the first move that ends unreachable or stalled more than 1.5 cm from
+  its target; then look at the images and measure again before you continue.
+"""
+_V1_1_WORKSPACE = (
+    _V1_WORKSPACE[: _V1_WORKSPACE.index("- One of your turns")]
+    + _V1_1_PROGRAMS
+    + _V1_WORKSPACE[
+        _V1_WORKSPACE.index("- Call the tools directly") : _V1_WORKSPACE.index(
+            "\n- Keep a short record in notes/"
+        )
+    ]
+)
+
 _V1_SKILLS = """## Skills
 Skills are task-independent procedures with scripts that you can run or adapt.
 Read a skill's SKILL.md before you use it for the first time."""
@@ -911,6 +1007,10 @@ _V1_PICK = """## Pick, carry, place
 Build the grasp pose from a located point yourself: the height to hold the object
 at, and a yaw that closes the fingers across its narrow side. Pushing, pressing and
 folding do not follow these steps. Choose the motion the task asks for."""
+
+# The two lines a vla_act toolset adds, at the end of "## Pick, carry, place" (as in v0).
+_VLA_LINES = """vla_act lets a learned policy attempt the task or one step of it; it reports no
+result, so check the images and measure again before you continue by hand."""
 
 _V1_RECOVER = """## Recover
 - After "stalled" or "unreachable", do not push to a lower target and do not repeat
@@ -980,6 +1080,31 @@ def build_system_prompt(
     programs" section is left out and nothing else mentions programs or files.
     """
 
+    return _build_prompt(_V1_WORKSPACE, skills, general_tools)
+
+
+def build_system_prompt_v1_1(
+    skills: Sequence[tuple[str, str]] | None = None,
+    *,
+    general_tools: bool = True,
+    vla: bool = False,
+) -> str:
+    """The v1.1 system prompt: v1's with the v1.1 "Workspace and programs" section.
+
+    Without the general tools it is v1's prompt (that section is left out). ``vla``
+    adds the two vla_act lines at the end of "## Pick, carry, place".
+    """
+
+    return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, vla=vla)
+
+
+def _build_prompt(
+    workspace: str,
+    skills: Sequence[tuple[str, str]] | None,
+    general_tools: bool,
+    *,
+    vla: bool = False,
+) -> str:
     if type(general_tools) is not bool:
         raise TypeError("general_tools must be a boolean")
     listed = skills_text(skills or ())
@@ -995,10 +1120,10 @@ def build_system_prompt(
         f"{_V1_LOCATE[general_tools]}\n{_V1_LOCATE_RULES}",
     ]
     if general_tools:
-        sections.append(_V1_WORKSPACE)
+        sections.append(workspace)
     if listed:
         sections.append(f"{_V1_SKILLS}\n{listed}")
-    sections += [_V1_PICK, _V1_RECOVER, _V1_FINISH]
+    sections += [f"{_V1_PICK}\n{_VLA_LINES}" if vla else _V1_PICK, _V1_RECOVER, _V1_FINISH]
     return "\n\n".join(sections)
 
 
@@ -1011,11 +1136,16 @@ def system_prompt(
     """The system prompt of one toolset under one grant.
 
     The v0 prompts are fixed texts: the grant does not change them and they have no
-    skills. A v1 prompt is ``build_system_prompt`` for this grant.
+    skills. A v1 prompt is ``build_system_prompt`` for this grant, a v1.1 prompt
+    ``build_system_prompt_v1_1``.
     """
 
     if toolset in V1_TOOLSET_IDS:
         return build_system_prompt(skills, general_tools=general_tools)
+    if toolset in V1_1_PROMPT_TOOLSET_IDS:
+        return build_system_prompt_v1_1(
+            skills, general_tools=general_tools, vla=toolset in VLA_TOOLSET_IDS
+        )
     if skills:
         raise ValueError(f"toolset {toolset!r} has no skills; use {TOOLSET_V1_ID!r}")
     return SYSTEM_PROMPT_BY_TOOLSET[toolset]
@@ -1031,12 +1161,16 @@ def is_system_prompt(toolset: str, text: str) -> bool:
     configuration; this check is how it refuses any other text.
     """
 
-    if toolset not in V1_TOOLSET_IDS:
+    if toolset not in V1_FAMILY_TOOLSET_IDS:
         return text == SYSTEM_PROMPT_BY_TOOLSET[toolset]
-    if text == build_system_prompt(general_tools=False):
+    if toolset in V1_TOOLSET_IDS:
+        build = build_system_prompt
+    else:
+        build = partial(build_system_prompt_v1_1, vla=toolset in VLA_TOOLSET_IDS)
+    if text == build(general_tools=False):
         return True
     # Any skill list is accepted: the skills are installed outside this module.
-    return _SKILLS_SECTION.sub("", text, count=1) == build_system_prompt()
+    return _SKILLS_SECTION.sub("", text, count=1) == build()
 
 
 def validate_general_tool_ids(
@@ -1049,7 +1183,7 @@ def validate_general_tool_ids(
     partial grant, or one the workspace cannot serve, is refused by name.
     """
 
-    if toolset not in V1_TOOLSET_IDS:
+    if toolset not in V1_FAMILY_TOOLSET_IDS:
         raise ValueError(f"toolset {toolset!r} does not own general tools")
     selected = set(tool_ids)
     ungranted = [tool_id for tool_id in UNGRANTED_GENERAL_TOOL_IDS if tool_id in selected]
@@ -1109,13 +1243,15 @@ def toolset_identity(
     A v0 identity covers its fixed texts only, whatever the grant. A v1 identity also
     covers the grant: whether the general tools are granted and which skills the
     prompt lists (the workspace identity covers the general tools' own descriptions).
+    A v1.1 identity is built like a v1 one and also names its version, so it differs
+    from v1 even where the texts agree (without the general tools).
     """
 
     import hashlib
 
     texts = {tool_id: spec.description for tool_id, spec in SPECS_BY_TOOLSET[toolset].items()}
     prompt = system_prompt(toolset, general_tools=general_tools, skills=skills)
-    if toolset not in V1_TOOLSET_IDS:
+    if toolset not in V1_FAMILY_TOOLSET_IDS:
         blob = json.dumps({"tools": texts, "system_prompt": prompt}, sort_keys=True)
         return {
             "toolset": toolset,
@@ -1124,13 +1260,14 @@ def toolset_identity(
         }
     granted = list(GENERAL_TOOL_IDS) if general_tools else []
     listed = [list(pair) for pair in normalize_skills(skills)]
-    blob = json.dumps(
-        {"tools": texts, "system_prompt": prompt, "general_tools": granted, "skills": listed},
-        sort_keys=True,
-    )
+    version = TOOLSET_V1_VERSION if toolset in V1_TOOLSET_IDS else TOOLSET_V1_1_VERSION
+    content = {"tools": texts, "system_prompt": prompt, "general_tools": granted, "skills": listed}
+    if version != TOOLSET_V1_VERSION:
+        content["version"] = version
+    blob = json.dumps(content, sort_keys=True)
     return {
         "toolset": toolset,
-        "version": TOOLSET_V1_VERSION,
+        "version": version,
         "sha256": hashlib.sha256(blob.encode()).hexdigest(),
         "general_tools": granted,
         "skills": [name for name, _ in listed],
@@ -1262,6 +1399,8 @@ class DefaultToolset:
         frame: str = "environment_origin",
         single_view: Callable[..., Mapping[str, Any]] | None = None,
         provider: str = TOOLSET_ID,
+        vla: Any | None = None,
+        vla_task_instruction: str | None = None,
     ) -> None:
         self.episode = episode
         self.frame = frame
@@ -1269,6 +1408,16 @@ class DefaultToolset:
         self.provider = provider
         # Single-view depth client (ablation); None keeps locate two-view only.
         self._single_view = single_view
+        # vla_act: the common vla_act executor (a ToolExecutor bound to the deployed
+        # policy) and the task's own policy instruction, never shown to the model.
+        if (vla is None) != (vla_task_instruction is None):
+            raise ValueError("vla and vla_task_instruction are given together")
+        if vla_task_instruction is not None and (
+            not isinstance(vla_task_instruction, str) or not vla_task_instruction.strip()
+        ):
+            raise ValueError("vla_task_instruction must be a non-empty string")
+        self._vla = vla
+        self._vla_task_instruction = vla_task_instruction
         self._home: dict[str, list[float]] = {}
         self._closed: dict[str, bool] = {}
         # Opening fraction (0 closed .. 1 open) an arm keeps after release(opening_m=...),
@@ -1278,6 +1427,16 @@ class DefaultToolset:
         self._delivered: dict[str, int] = {}
         # (step, marks) of the last locate call and how often it was repeated unchanged.
         self._last_locate: tuple[Any, int] | None = None
+        # Single-view calls of this episode. A service fault (no answer, or an answer
+        # that is not the protocol) is not a measurement: it is counted here so that the
+        # episode can be found and judged, never passed off as a two-view episode.
+        self.single_view_audit: dict[str, Any] = {
+            "calls": 0,
+            "measured": 0,
+            "not_measured": 0,
+            "service_faults": 0,
+            "faults": [],
+        }
         self._closed_flag = False
 
     def _start(self) -> None:
@@ -1303,6 +1462,15 @@ class DefaultToolset:
             "wait": self._wait,
             PICK_PLACE_TOOL_ID: self._pick_and_place,
         }.get(request.tool_id)
+        if request.tool_id == VLA_TOOL_ID and self._vla is not None:
+            # The common vla_act executor reads the step and time bounds from the context.
+            self._start()
+            try:
+                return self._vla_act(request, context)
+            except _ModelError as error:
+                return ToolsetResponse(
+                    request, {"executed": False, "error": str(error)}, failed=True
+                )
         if handler is None:
             raise ValueError(f"the default toolset does not serve {request.tool_id!r}")
         self._start()
@@ -1319,7 +1487,12 @@ class DefaultToolset:
             return ToolsetResponse(request, {"executed": False, "stop_reason": "episode_ended"})
 
     def close(self) -> None:
+        if self._closed_flag:
+            return
         self._closed_flag = True
+        close = getattr(self._vla, "close", None)
+        if callable(close):
+            close()
 
     # -- state ---------------------------------------------------------------
     @staticmethod
@@ -1521,10 +1694,11 @@ class DefaultToolset:
         timeout_s = SINGLE_VIEW_TIMEOUT_S
         if deadline is not None:
             timeout_s = max(SINGLE_VIEW_MIN_TIMEOUT_S, min(timeout_s, deadline - time.monotonic()))
+        image_png = self._load_artifact(view.artifact_ref)
         try:
             # The stored image and pixel, with the calibration of the stored frame.
             result = self._single_view(
-                image_png=self._load_artifact(view.artifact_ref),
+                image_png=image_png,
                 intrinsics=meta["intrinsics"],
                 extrinsics=meta["extrinsics"],
                 pixel=[int(stored[0]), int(stored[1])],
@@ -1532,18 +1706,42 @@ class DefaultToolset:
                 cache_key=f"{mark.camera}@{step}",
                 timeout_s=timeout_s,
             )
-        except Exception as error:  # noqa: BLE001 - reported to the model as a failed measurement
-            result = {
-                "valid": False,
-                "reason": f"single-view depth is unavailable ({type(error).__name__}); "
-                "use two cameras",
-            }
-        point, reason = _single_view_point(result)
+        except Exception as error:  # noqa: BLE001 - a service fault, reported and recorded
+            status = getattr(error, "code", None)
+            point, reason = None, ""
+            fault = (
+                f"HTTP status {status}"
+                if isinstance(status, int)
+                else f"no usable answer ({type(error).__name__})"
+            )
+        else:
+            point, reason, fault = _single_view_point(result)
+        audit = self.single_view_audit
+        audit["calls"] += 1
         receipt["valid"] = point is not None
         if point is not None:
+            audit["measured"] += 1
             receipt["point"] = _rounded(point, 4)
-        else:
+        elif fault is None:
+            audit["not_measured"] += 1
             receipt["reason"] = reason
+        else:
+            audit["service_faults"] += 1
+            if len(audit["faults"]) < SINGLE_VIEW_FAULTS_KEPT:
+                audit["faults"].append(
+                    {
+                        "step": step,
+                        "camera": mark.camera,
+                        "fault": fault,
+                        "timeout_s": round(timeout_s, 1),
+                    }
+                )
+            receipt["error"] = "service_fault"
+            receipt["reason"] = (
+                f"the single-view depth service failed: {fault}. No measurement was made; "
+                "this is not caused by your mark. Mark the same point in two cameras to "
+                "locate it now."
+            )
         if repeats:
             receipt["repeated"] = repeats
             receipt["note"] = (
@@ -2123,6 +2321,105 @@ class DefaultToolset:
             receipt["contact_at_grasp"] = contact
         return ToolsetResponse(request, receipt, cameras=("head", f"{arm}_wrist"))
 
+    # -- vla_act -----------------------------------------------------------------
+    _VLA_STOP_REASONS = {
+        "action_limit": "max_actions",
+        "step_limit": "no_steps_left",
+        "episode_terminal": "episode_ended",
+        "timeout": "timeout",
+    }
+
+    def _vla_act(self, request, context):
+        args = request.arguments
+        instruction = args.get("instruction")
+        if instruction is None:
+            instruction = self._vla_task_instruction
+        elif (
+            not isinstance(instruction, str)
+            or not instruction.strip()
+            or len(instruction) > VLA_INSTRUCTION_MAX_CHARS
+        ):
+            raise _ModelError(
+                "bad_argument",
+                f"instruction must be a non-empty sentence of at most {VLA_INSTRUCTION_MAX_CHARS} "
+                "characters, or omitted",
+            )
+        max_actions = args.get("max_actions", VLA_DEFAULT_ACTIONS)
+        if type(max_actions) is not int or not 1 <= max_actions <= VLA_MAX_ACTIONS:
+            raise _ModelError(
+                "bad_argument",
+                f"max_actions = {max_actions!r} must be an integer from 1 to {VLA_MAX_ACTIONS}",
+            )
+        sub = ToolRequest(
+            call_id=request.call_id,
+            tool_id=VLA_TOOL_ID,
+            arguments={"instruction": instruction, "max_actions": max_actions},
+        )
+        response = self._vla.execute(sub, context)
+        try:
+            raw = json.loads(response.stdout or "{}")
+        except ValueError:
+            raw = {}
+        raw = raw if isinstance(raw, Mapping) else {}
+        self._resync_gripper_intent()
+        observation = self.episode.observe()
+        cameras = list(CAMERAS)
+        if response.exit_code == 0:
+            steps = int(raw.get("actions_executed") or 0)
+            reason = str(raw.get("stop_reason"))
+            receipt = self._action_receipt(
+                observation,
+                executed=steps > 0,
+                stop_reason=self._VLA_STOP_REASONS.get(reason, reason),
+                steps_used=steps,
+            )
+            return ToolsetResponse(request, receipt, cameras=cameras)
+        # The policy call failed. Only the first line of the error reaches the model;
+        # the full payload (traceback, provider metadata) stays private evidence.
+        error = str(raw.get("error") or "the policy call failed").splitlines()[0][:200]
+        receipt: dict[str, Any] = {
+            "error": f"policy_failed: {error}",
+            "arms": self._arms_block(observation),
+        }
+        steps = raw.get("actions_executed", raw.get("simulator_steps_executed"))
+        if raw.get("progress_uncertain") or type(steps) is not int:
+            receipt["executed"] = "unknown"
+            receipt["note"] = "Some policy steps may have run. Observe before acting again."
+        else:
+            receipt["executed"] = steps > 0
+            receipt["steps_used"] = steps
+        return ToolsetResponse(
+            request,
+            receipt,
+            failed=True,
+            cameras=cameras,
+            private_error=response.stdout or response.stderr or "",
+        )
+
+    def _resync_gripper_intent(self) -> None:
+        """Keep each gripper as the policy last commanded it, for later move calls.
+
+        The last acknowledged native gripper command decides; without one, the
+        measured opening does (the same rule as at the start of the episode). A
+        partial opening set by release no longer applies after the policy ran.
+        """
+
+        commands: Mapping[str, float] = {}
+        specs: dict[str, Any] = {}
+        try:
+            commands = dict(self.episode.native_gripper_commands())
+            specs = {spec.end_effector: spec for spec in self.episode.gripper_command_specs()}
+        except Exception:  # noqa: BLE001 - fall back to the measured opening
+            commands = {}
+        observation = self.episode.observe()
+        for arm in ARMS:
+            spec, value = specs.get(arm), commands.get(arm)
+            if spec is not None and value is not None:
+                self._closed[arm] = abs(value - spec.raw_closed) < abs(value - spec.raw_open)
+            else:
+                self._closed[arm] = float(observation.arms[arm].gripper_opening) < 0.5
+            self._partial.pop(arm, None)
+
     def _wait(self, request, *, deadline, remaining_steps):
         steps = request.arguments.get("steps")
         if type(steps) is not int or not 1 <= steps <= WAIT_MAX_STEPS:
@@ -2249,18 +2546,27 @@ def _visible_pixel(
     return int(vx), int(vy)
 
 
-def _single_view_point(result: Any) -> tuple[list[float] | None, str]:
-    """The usable point of a single-view service reply, or why there is none.
+def _single_view_point(result: Any) -> tuple[list[float] | None, str, str | None]:
+    """``(point, reason, fault)`` of a single-view service reply.
 
-    The reply comes from another process: anything but an object with ``valid`` true
-    and three finite coordinates inside the workspace box is a failed measurement.
+    The reply comes from another process. An object with ``valid`` true and three
+    finite coordinates inside the workspace box is a point; ``valid`` false with a
+    reason, or a point outside the box, is a measurement that failed (``reason``).
+    Anything else breaks the protocol: ``fault`` says how, and the call is a service
+    fault, not a measurement.
     """
 
     if not isinstance(result, Mapping):
-        return None, "single-view depth returned an unusable reply; use two cameras"
+        return None, "", "a reply that is not a JSON object"
+    valid = result.get("valid")
+    if valid is False:
+        reason = result.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            return None, "", "a failed measurement without a reason"
+        return None, reason, None
+    if valid is not True:
+        return None, "", "a reply without valid true or false"
     point = result.get("point")
-    if result.get("valid") is not True:
-        return None, str(result.get("reason") or "no depth at this pixel")
     if (
         not isinstance(point, (list, tuple))
         or len(point) != 3
@@ -2269,14 +2575,16 @@ def _single_view_point(result: Any) -> tuple[list[float] | None, str]:
             for v in point
         )
     ):
-        return None, "single-view depth returned an unusable point; use two cameras"
+        return None, "", "a valid reply without a finite 3D point"
     low, high = SINGLE_VIEW_Z_RANGE_M
     if max(abs(point[0]), abs(point[1])) > SINGLE_VIEW_MAX_XY_M or not low <= point[2] <= high:
-        return None, (
+        return (
+            None,
             "the single-view depth result lies outside the workspace, so it is not a "
-            "measurement of this point; use two cameras"
+            "measurement of this point; use two cameras",
+            None,
         )
-    return [float(v) for v in point], ""
+    return [float(v) for v in point], "", None
 
 
 def triangulate_marks(calibrations, pixels, ray, project) -> dict[str, Any]:
@@ -2415,3 +2723,48 @@ class SingleViewClient:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read())
+
+    def health(self, *, timeout_s: float = SINGLE_VIEW_HEALTH_TIMEOUT_S) -> dict[str, str]:
+        """The service's model identity from ``GET /health``; raise if it has none.
+
+        Checked at run start (the identity goes into the method identity, the URL does
+        not) and at every episode start (an episode against a dead or swapped service is
+        infrastructure-invalid, not a model failure).
+        """
+
+        import urllib.request
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(self.url + "/health", timeout=timeout_s) as response:
+                reply = json.loads(response.read())
+        except Exception as error:
+            raise SingleViewServiceError(
+                f"single-view locate service {self.url} did not answer /health: "
+                f"{type(error).__name__}: {error}"
+            ) from error
+        return service_identity(reply, url=self.url)
+
+
+class SingleViewServiceError(RuntimeError):
+    """The single-view locate service is unreachable or does not speak its protocol."""
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def service_identity(reply: Any, *, url: str = "the single-view locate service") -> dict[str, str]:
+    """``{model, weights_sha256, code_sha256}`` of a ``/health`` reply, or raise."""
+
+    if not isinstance(reply, Mapping) or reply.get("ok") is not True:
+        raise SingleViewServiceError(f"{url} /health is not ok: {reply!r:.200}")
+    model = reply.get("model")
+    if not isinstance(model, str) or not model.strip():
+        raise SingleViewServiceError(f"{url} /health names no model")
+    identity = {"model": model}
+    for key in ("weights_sha256", "code_sha256"):
+        value = reply.get(key)
+        if not isinstance(value, str) or not _SHA256.fullmatch(value):
+            raise SingleViewServiceError(f"{url} /health has no {key} (64 hex digits)")
+        identity[key] = value
+    return identity

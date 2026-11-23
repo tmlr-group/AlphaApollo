@@ -188,6 +188,9 @@ def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | f
         "seed",
         "max_tokens",
         "skip_special_tokens",
+        # vLLM's cap on reasoning tokens (needs its reasoning parser); the extension
+        # refuses to send it to OpenAI's own API.
+        "thinking_token_budget",
     }
     if unknown:
         raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
@@ -202,11 +205,11 @@ def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | f
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"sampling.{name} must be a number")
-        if name in ("seed", "top_k", "max_tokens"):
+        if name in ("seed", "top_k", "max_tokens", "thinking_token_budget"):
             if not isinstance(value, int) or abs(value) > 2**53 - 1:
                 raise ValueError(f"sampling.{name} must be a JavaScript-safe integer")
-            if name == "max_tokens" and value < 1:
-                raise ValueError("sampling.max_tokens must be positive")
+            if name in ("max_tokens", "thinking_token_budget") and value < 1:
+                raise ValueError(f"sampling.{name} must be positive")
             if name == "top_k" and value < -1:
                 raise ValueError("sampling.top_k must be at least -1")
         elif not math.isfinite(value):
@@ -467,6 +470,8 @@ class PiSession:
         self._conversation_id: str | None = None
         self._conversation_failed = False
         self._sampling = _normalize_sampling(sampling)
+        if "thinking_token_budget" in self._sampling and provider in ("openai", "openai-codex"):
+            raise ValueError("sampling.thinking_token_budget is not sent to OpenAI's own API")
         if context_limit is not None:
             if type(context_limit) is not int or not 1 <= context_limit <= 2**53 - 1:
                 raise ValueError("context_limit must be a positive JavaScript-safe integer")

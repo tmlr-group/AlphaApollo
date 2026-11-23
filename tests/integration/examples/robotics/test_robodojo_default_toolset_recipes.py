@@ -167,6 +167,158 @@ def test_single_view_ablation_adds_only_the_locate_service(prepared, monkeypatch
         _validate_agent_method_options(parse_robotics_run_config(unlocated))
 
 
+_SERVICE_IDENTITY = {
+    "model": "MoGe-2 ViT-L (normal)",
+    "weights_sha256": "a" * 64,
+    "code_sha256": "b" * 64,
+}
+
+
+@pytest.fixture
+def health_service():
+    """A loopback /health endpoint; ``state["reply"]`` is what it answers."""
+
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    state = {"reply": {"ok": True, **_SERVICE_IDENTITY}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps(state["reply"]).encode()
+            self.send_response(200 if self.path == "/health" else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state["url"] = f"http://127.0.0.1:{server.server_address[1]}"
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def _single_view_raw(prepared, url):
+    raw = deepcopy(prepared.raw)
+    raw["deployment"] = None
+    raw["environment"]["options"]["backend"]["options"]["enable_calibration"] = True
+    raw["driver"] = {
+        "type": "agent",
+        "options": {
+            "runtime": "robot_agent",
+            "toolset": default_toolset.TOOLSET_SINGLE_VIEW_ID,
+            "locate_service": url,
+        },
+    }
+    raw["runtimes"] = {
+        "robot_agent": {
+            "type": "alphaapollo",
+            "options": {
+                "backend": {"type": "fake", "options": {}},
+                "model": "fixture-model",
+                "tools": list(default_toolset.TOOL_IDS),
+            },
+        }
+    }
+    return raw
+
+
+def test_single_view_run_records_the_service_identity_not_its_url(prepared, health_service):
+    import json
+
+    from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
+
+    raw = _single_view_raw(prepared, health_service["url"])
+    with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)) as resources:
+        identity = resources.method_identity
+        assert identity["locate_service"] == _SERVICE_IDENTITY
+        port = health_service["url"].rsplit(":", 1)[1]
+        assert "127.0.0.1" not in json.dumps(identity) and f":{port}" not in json.dumps(identity)
+    # Other weights are another method.
+    health_service["reply"] = {"ok": True, **_SERVICE_IDENTITY, "weights_sha256": "c" * 64}
+    with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)) as resources:
+        assert resources.method_identity["locate_service"]["weights_sha256"] == "c" * 64
+
+
+def test_single_view_run_does_not_start_without_a_healthy_service(prepared, health_service):
+    from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
+
+    health_service["reply"] = {"ok": True, "model": "MoGe-2"}
+    raw = _single_view_raw(prepared, health_service["url"])
+    with pytest.raises(default_toolset.SingleViewServiceError, match="weights_sha256"):
+        with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)):
+            pass
+    dead = _single_view_raw(prepared, "http://127.0.0.1:9")
+    with pytest.raises(default_toolset.SingleViewServiceError, match="did not answer"):
+        with compose_robotics_evaluation_resources(parse_robotics_run_config(dead)):
+            pass
+
+
+def test_single_view_episode_start_refuses_a_dead_or_swapped_service(health_service):
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.planning.methods._agentic.session import AgentEpisode
+
+    def episode(url):
+        session = SimpleNamespace(
+            _locate_service=url, _locate_service_identity=dict(_SERVICE_IDENTITY)
+        )
+        return SimpleNamespace(_session=session)
+
+    AgentEpisode._check_locate_service(episode(health_service["url"]))
+    AgentEpisode._check_locate_service(episode(None))
+    health_service["reply"] = {"ok": True, **_SERVICE_IDENTITY, "weights_sha256": "c" * 64}
+    with pytest.raises(default_toolset.SingleViewServiceError, match="this run started with"):
+        AgentEpisode._check_locate_service(episode(health_service["url"]))
+    with pytest.raises(default_toolset.SingleViewServiceError, match="did not answer"):
+        AgentEpisode._check_locate_service(episode("http://127.0.0.1:9"))
+
+
+def test_single_view_episode_evidence_carries_identity_and_faults():
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.planning.methods._agentic.session import AgentEpisode
+
+    audit = {"calls": 3, "measured": 1, "not_measured": 0, "service_faults": 2, "faults": []}
+    session = SimpleNamespace(
+        _locate_service="http://127.0.0.1:1", _locate_service_identity=dict(_SERVICE_IDENTITY)
+    )
+    episode = SimpleNamespace(_session=session, _toolset=SimpleNamespace(single_view_audit=audit))
+    evidence = AgentEpisode._locate_service_evidence(episode)
+    assert evidence == {"locate_service": {**_SERVICE_IDENTITY, **audit}}
+    audit["calls"] = 4  # a copy: later calls do not rewrite delivered evidence
+    assert evidence["locate_service"]["calls"] == 3
+    # Without a service, or before the toolset exists, there is nothing to add.
+    unbuilt = SimpleNamespace(_session=session, _toolset=None)
+    assert AgentEpisode._locate_service_evidence(unbuilt) == {}
+    session._locate_service = None
+    assert AgentEpisode._locate_service_evidence(episode) == {}
+
+
+def test_single_view_session_needs_the_service_identity(prepared, health_service, monkeypatch):
+    from alphaapollo.domains.robotics.planning.methods._agentic import session as session_module
+    from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
+
+    raw = _single_view_raw(prepared, health_service["url"])
+    with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)):
+        pass
+    create = session_module.AgentEpisodeSession.__init__
+
+    def without_identity(self, *args, **kwargs):
+        kwargs["locate_service_identity"] = None
+        return create(self, *args, **kwargs)
+
+    monkeypatch.setattr(session_module.AgentEpisodeSession, "__init__", without_identity)
+    with pytest.raises(ValueError, match="identity its /health reported"):
+        with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)):
+            pass
+
+
 @pytest.mark.parametrize(
     "name",
     (

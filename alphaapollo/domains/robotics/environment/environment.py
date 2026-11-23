@@ -428,8 +428,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._program_calls: dict[str, tuple[int, EnvironmentTransition | None]] = {}
         self._robot_relay = getattr(workspace, "robot_relay", None)
         if self._robot_relay is not None:
+            # vla_act is granted to the model, never to programs: one call runs many
+            # control steps chosen by a learned policy, and only the camera images,
+            # which a program does not see, show what it did.
             self._robot_relay.bind(
-                self, tool_specs=executable_catalog.list_specs(), workspace=workspace
+                self,
+                tool_specs=[
+                    spec for spec in executable_catalog.list_specs() if spec.tool_id != "vla_act"
+                ],
+                workspace=workspace,
             )
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
@@ -1254,11 +1261,27 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         request: ToolRequest,
         outcome: ToolResponse | ToolError | None,
     ) -> EnvironmentTransition:
-        """End the call whose program already ended the Episode; that step recorded it."""
+        """End the call whose program already ended the Episode; that step recorded it.
 
-        payload = _stop_payload()
+        The result is the call's own (the program's output) with the same
+        termination fields as a direct call that ends the Episode, without images.
+        """
+
+        payload = observation_payload(
+            outcome,
+            request=request,
+            environment_terminated=True,
+            environment_success=None,
+            next_action_required=False,
+            feedback_mode=self._feedback_mode,
+            externalize_public_result=(
+                self._feedback_artifacts.externalize
+                if self._feedback_artifacts is not None
+                else None
+            ),
+        )
         self._add_budget_context(payload)
-        self._toolset_outcome = None
+        self._toolset_outcome = outcome
         self._feedback = None
         metadata = self._build_metadata(payload, request=request, outcome=outcome)
         metadata["termination_reason"] = terminal.termination_reason

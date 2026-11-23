@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -426,28 +427,32 @@ def test_bash_timeout_kills_everything_the_command_started(area, tmp_path):
 
 
 @needs_pi
-def test_a_command_that_drove_the_robot_gets_the_longer_limit(area, tmp_path):
-    w = make_executor(area, tmp_path, timeout_s=1, robot_timeout_s=4)
+def test_a_command_that_keeps_driving_the_robot_gets_the_longer_limit(area, tmp_path):
+    w = make_executor(area, tmp_path, timeout_s=2, robot_timeout_s=6)
+    # The fake engine runs the command on this host, so it can mark robot activity
+    # itself, as the relay does before and after each action of its program.
+    act = f"touch {w._temporary / 'robot-activity'}"
     try:
-        code, text = run(w, "bash", "r1", command="sleep 2; echo done")
-        assert code == 1 and text == "Command timed out after 1 seconds"
-        # The robot relay reports activity while the command runs.
-        original = w._shell_request
-
-        def request_with_activity(deadline):
-            request = original(deadline)
-            w.note_robot_activity()
-            return request
-
-        w._shell_request = request_with_activity
-        assert run(w, "bash", "r2", command="sleep 2; echo done") == (0, "done\n")
-        assert last_row(w)["shell"]["timeout_extended"] is True
-        code, text = run(w, "bash", "r3", command="sleep 30")
-        assert code == 1 and text == "Command timed out after 4 seconds"
-        # A limit the model asked for still bounds a call that used the robot: 2 s,
-        # not the robot's 4 s.
-        code, text = run(w, "bash", "r4", command="sleep 30", timeout=2)
+        code, text = run(w, "bash", "r1", command="sleep 3; echo done")
         assert code == 1 and text == "Command timed out after 2 seconds"
+        # Acting every second: allowed past the plain limit.
+        command = f"for i in 1 2 3 4; do {act}; sleep 1; done; echo done"
+        assert run(w, "bash", "r2", command=command) == (0, "done\n")
+        assert last_row(w)["shell"]["timeout_extended"] is True
+        # Acted, then idle: stopped the plain limit after the last action, not at 6 s.
+        started = time.monotonic()
+        code, text = run(w, "bash", "r3", command=f"{act}; sleep 1; {act}; sleep 30")
+        elapsed = time.monotonic() - started
+        assert code == 1 and re.fullmatch(r"Command timed out after [34] seconds", text), text
+        assert 3 <= elapsed < 5.5
+        assert last_row(w)["shell"]["timeout_extended"] is True
+        # Acting all along: stopped at the robot limit.
+        code, text = run(w, "bash", "r4", command=f"while true; do {act}; sleep 0.5; done")
+        assert code == 1 and text == "Command timed out after 6 seconds"
+        # A limit the model asked for still bounds a call that used the robot: 2 s,
+        # not the robot's 6 s.
+        code, text = run(w, "bash", "r5", command=f"{act}; sleep 30", timeout=1)
+        assert code == 1 and text == "Command timed out after 1 seconds"
     finally:
         w._closed = True
 
