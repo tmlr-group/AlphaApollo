@@ -90,6 +90,35 @@ class QueueWaitTests(unittest.TestCase):
         self.assertEqual(list((self.queue / "inbox").iterdir()), [job])
         self.assertFalse((self.run / "result.json").exists())
 
+    def test_malformed_response_does_not_publish_partial_artifacts(self):
+        envelope = json.loads(self.response.read_text())
+        invalid = (
+            [None, []]
+            + [
+                {**envelope, "result": value}
+                for value in (None, [], "complete", {}, {"status": ""}, {"status": True})
+            ]
+            + [{**envelope, "summary": 4}, {**envelope, "analysis": []}]
+        )
+        for data in invalid:
+            with self.subTest(data=data):
+                self.response.write_text(json.dumps(data))
+                result = self.invoke("0.1")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Invalid profiling response", result.stderr)
+                for name in ("result.json", "summary.txt", "analysis.json"):
+                    self.assertFalse((self.run / name).exists(), name)
+
+    def test_valid_failure_response_preserves_details_and_analysis(self):
+        envelope = json.loads(self.response.read_text())
+        result = {"status": "execution_error", "exit_code": 7, "custom_detail": {"phase": "run"}}
+        analysis = {"parser": "fixture", "actions": [], "key_metric_names": []}
+        self.response.write_text(json.dumps({**envelope, "result": result, "analysis": analysis}))
+        completed = self.invoke("0.1")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(json.loads((self.run / "result.json").read_text()), result)
+        self.assertEqual(json.loads((self.run / "analysis.json").read_text()), analysis)
+
     def test_finite_wait_without_worker_remains_an_explicit_timeout(self):
         self.response.unlink()
         result = self.invoke("0.001")

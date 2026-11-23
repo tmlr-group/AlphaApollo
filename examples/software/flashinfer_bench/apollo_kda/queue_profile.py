@@ -58,12 +58,27 @@ def main():
         time.sleep(min(1.0, remaining))
     if response.exists():
         data = json.loads(response.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("Invalid profiling response: expected an object")
         if data.get("id") != identifier or data.get("sha256") != request["sha256"]:
             raise ValueError("Profiling response identity mismatch")
-        result = data["result"]
-        (a.run / "summary.txt").write_text(data.get("summary", "")[:24000])
-        if isinstance(data.get("analysis"), dict):
-            (a.run / "analysis.json").write_text(json.dumps(data["analysis"]))
+        result = data.get("result")
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("status"), str)
+            or not result["status"].strip()
+        ):
+            raise ValueError("Invalid profiling response: result requires a nonempty status")
+        summary = data.get("summary", "")
+        analysis = data.get("analysis")
+        if not isinstance(summary, str) or (
+            analysis is not None and not isinstance(analysis, dict)
+        ):
+            raise ValueError("Invalid profiling response: summary/analysis types")
+        # Validate the whole envelope before writing any consumer-side artifacts.
+        (a.run / "summary.txt").write_text(summary[:24000])
+        if analysis is not None:
+            (a.run / "analysis.json").write_text(json.dumps(analysis))
     else:
         result = {"status": "profiling_queue_timeout", "reason": "No worker response; not a score"}
     (a.run / "result.json").write_text(json.dumps(result))
