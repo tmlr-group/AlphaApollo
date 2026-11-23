@@ -86,3 +86,28 @@ class CoordinationTests(unittest.TestCase):
             if identity(os.getpid()) is not None:
                 self.assertEqual(coordination.waiting_higher_priority(config, low), 0)
             self.assertEqual(coordination.waiting_higher_priority(config, high), 0)
+
+    def test_only_failed_group_requests_back_off(self):
+        from unittest.mock import patch
+
+        import qpool_worker as w
+
+        with patch.object(w, "COORD", {"members": []}):
+            self.assertEqual(
+                w.acquisition_decision(
+                    [1], {"gpus": []}, {"gpus": []}, {"last_request": 999}, 1000
+                ),
+                "request",
+            )
+            self.assertEqual(
+                w.acquisition_decision(
+                    [1], {"gpus": []}, {"gpus": []}, {"last_request_failure": 999}, 1000
+                ),
+                "backoff",
+            )
+            self.assertEqual(
+                w.acquisition_decision(
+                    [1], {"gpus": []}, {"gpus": []}, {"request_pending": {"time": 999}}, 1000
+                ),
+                "reconcile_request",
+            )

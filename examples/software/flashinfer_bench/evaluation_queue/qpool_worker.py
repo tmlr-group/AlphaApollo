@@ -55,7 +55,10 @@ def acquisition_decision(pending, host, mine, state, now):
         return "wait_existing_request"
     if state.get("request_pending") and now - state["request_pending"]["time"] < 960:
         return "reconcile_request"
-    if now - state.get("last_request", 0) < 300:
+    if COORD:
+        if now - state.get("last_request_failure", 0) < 60:
+            return "backoff"
+    elif now - state.get("last_request", 0) < 300:
         return "backoff"
     return "request"
 
@@ -259,7 +262,17 @@ def main():
                     state["request_pending"] = {"time": time.time(), "reason": REASON}
                     state["last_request"] = time.time()
                     atomic(R / "state.json", state)
-                    answer = qpool("request", "1", "--reason", REASON, "--min", "30")
+                    try:
+                        answer = qpool("request", "1", "--reason", REASON, "--min", "30")
+                        if not answer.get("ok"):
+                            state.pop("request_pending", None)
+                            raise RuntimeError("qpool rejected request: " + str(answer))
+                    except Exception:
+                        state["last_request_failure"] = time.time()
+                        atomic(R / "state.json", state)
+                        raise
+                    state.pop("last_request_failure", None)
+                    state.pop("error", None)
                     event("request_response", answer=answer)
                     state.pop("request_pending", None)
                     atomic(R / "state.json", state)
