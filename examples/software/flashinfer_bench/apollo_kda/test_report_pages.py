@@ -73,6 +73,12 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             self.profiler.report(self.ident, offset=0)
 
+    def test_invalid_run_ids_fail_before_artifact_lookup(self):
+        for identifier in (None, 1, True, [], ["a"] * 32, b"a" * 32, "A" * 32, "a" * 31):
+            with self.subTest(identifier=identifier):
+                with self.assertRaisesRegex(ValueError, "Invalid run id"):
+                    self.profiler.report(identifier)
+
     def test_metric_requires_action_even_when_report_artifacts_are_missing(self):
         for missing in (None, "analysis.json", "result.json"):
             if missing is not None:

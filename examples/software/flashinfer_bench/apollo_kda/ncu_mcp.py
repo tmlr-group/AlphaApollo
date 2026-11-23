@@ -64,7 +64,11 @@ class Profiler:
         return self.report(run_id)
 
     def report(self, run_id, action=None, metric=None):
-        if len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id):
+        if (
+            not isinstance(run_id, str)
+            or len(run_id) != 32
+            or any(c not in "0123456789abcdef" for c in run_id)
+        ):
             raise ValueError("Invalid run id")
         if action is not None and (type(action) is not int or action < 0):
             raise ValueError("action must be a nonnegative action index")
