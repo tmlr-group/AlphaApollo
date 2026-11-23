@@ -61,6 +61,12 @@ method return JSON-RPC errors while the stdio server continues serving subsequen
 messages. Valid notifications remain silent; tool failures continue to use the
 existing `isError` response.
 
+Tool discovery advertises the existing input bounds: `question` is 1–4,096
+characters, an optional `kernel_name` is 1–256 characters, and a report ID is
+exactly 32 lowercase hexadecimal characters. The harness limit is **1 MiB of
+UTF-8 bytes**, not characters; candidate snapshot packaging must fit the same
+limit. `launcher` must be an argv array of nonempty strings, as shown below.
+
 For CPU-only agents, configure `ncu_mcp.py --config FILE` with:
 
 ```json
@@ -100,6 +106,40 @@ The CPU queue client's `--wait-seconds` must be finite and positive (default
 Before publication, the client also checks the frozen harness SHA256 and 1 MiB
 limit without normalizing line endings. A changed harness is rejected locally;
 the worker independently verifies the same source identity on receipt.
+
+### Queue delivery and recovery
+
+The client publishes a complete inbox request without replacing an existing
+request at that ID. Delivering the identical frozen request again preserves the
+original file; conflicting contents are rejected. This is transport idempotence:
+each new `ncu_profile` call still creates a fresh ID and independently runs the
+profile. There is no result cache or repeated-call suppression. The inbox
+filesystem must support same-directory hard links for atomic publication; a
+publication error fails the launcher rather than falling back to overwrite.
+
+Worker responses must carry the matching `id` and harness `sha256`, a `result`
+object with a nonempty string `status`, an optional string `summary`, and optional
+object-or-null `analysis`. The client validates these fields before writing its
+local response artifacts. Missing summary and analysis remain supported. Extra
+result fields and explicit failure statuses are preserved. An invalid response
+remains in the outbox for diagnosis; it is not converted into a successful profile.
+
+`--wait-seconds` bounds client polling and its final sleep; it does not cancel a
+queued or running GPU job. A response arriving after the client exits does not
+automatically update that attempt's retained timeout. Preserve both records when
+diagnosing a late response. Scheduling and filesystem latency can still delay
+process exit beyond the requested polling interval.
+
+To stop the diagnostic worker, create `STOP` in **its diagnostic queue**. It
+finishes the current job and checks the marker before starting another; remaining
+requests stay in the inbox. This is separate from official evaluation stopping
+and from the launcher's running-job deadline or lease checks.
+
+Worker and MCP summary readers consume at most 24,000 characters, replacing
+invalid UTF-8 only in the displayed diagnostic text. Raw files and structured
+metrics remain unchanged. With the supplied launcher, this summary is already
+the last 24,000 characters of `ncu.log`; custom launchers should produce a bounded
+summary too, since downstream consumers keep only its first 24,000 characters.
 
 ## Scope of the first witness
 
