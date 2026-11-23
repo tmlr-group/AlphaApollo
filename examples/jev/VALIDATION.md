@@ -1,7 +1,39 @@
 # Local implementation evidence
 
+## November 23, 2026 — Pi continuation and prepared task binding
+
+The branch incorporates main at `e3b8f96864c3aabe1d9f2438570939e76f401b58`.
+Manual checks used macOS, Python 3.12.14, Node 25.8.0, AlphaCore source
+`0dcc93b9d5f7fa95fa96ca2666bce809c9a30d7c` and Diana source
+`636591d9d9cc6f39384debd86eb7bdfb63c9c0ea`.
+
+```sh
+python -m pytest -q tests/unit/workflows/test_decisions.py \
+  tests/unit/workflows/test_decision_pi.py \
+  tests/unit/workflows/test_decision_task_binding.py \
+  tests/unit/reasoning/verification/math/test_ale_bench.py
+```
+
+- All 83 tests passed. The tests exercise the shipped Pi and Codex recipes,
+  rejected continuation settings, prepared row selection and mismatches, data
+  visibility, replay binding and the exported YAML checksum.
+- A separate local sweep built the 64 proposed ALE configurations from the
+  role, session and tool choices. Each passed the Jev compiler and native
+  admission and matched its independently constructed native configuration,
+  allowing for the per-selection output directory.
+- The loopback HTTP CLI check received five decisions and completed a local
+  fake-policy run. Ruff checks and Node syntax checks passed. A wheel build
+  preserved the three Jev assets and the seven robotics assets from the
+  package-data merge, checked byte for byte.
+
+These checks cover configuration selection and task binding. Formal model
+inference, benchmark judging and the full repository CPU suite were outside
+this targeted run.
+
+## Original implementation
+
 Initial implementation base: a55718981dc2e0ce01bed025815aba4d67081082.
-PR base, rebased and revalidated: 8cb58c5ac6717be0f47034a1cc1e797606c6154a.
+November 16 PR base: 8cb58c5ac6717be0f47034a1cc1e797606c6154a.
 Branch: codex/jev-workflow-decisions. Related experiment: issue #624.
 This adds an opt-in execution entry point and resource selection contract
 (class B for eventual integration). Existing Workflow schemas and entry points

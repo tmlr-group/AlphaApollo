@@ -363,8 +363,10 @@ const graphCore = (() => {
         if(supplied(r.options.session))object(r.options.session,'runtimes.'+key+'.options.session');
         for(const flag of ['reuse_session','reuse_workspace','keep_workspaces'])
           if(flag in r.options && typeof r.options[flag]!=='boolean')fail('options.'+flag,'应为布尔值');
-        if(r.options.reuse_session && (r.options.agent!=='codex'||!r.options.reuse_workspace))
-          fail('options.reuse_session','要求 Codex 且复用工作区');
+        if(r.options.reuse_session && !r.options.reuse_workspace)
+          fail('options.reuse_session','Session reuse requires reuse_workspace');
+        if(r.options.reuse_session && !['codex','pi'].includes(r.options.agent))
+          fail('options.reuse_session','Session reuse requires Codex or Pi');
         if('tool_result_feedback' in r.options)oneOf(r.options.tool_result_feedback,['raw','guided'],'options.tool_result_feedback');
         const file=r.options.candidate_file;
         if(supplied(file)&&(typeof file!=='string'||!file.trim()||['.','..'].includes(file)||/[\/\\\x00]/.test(file)))

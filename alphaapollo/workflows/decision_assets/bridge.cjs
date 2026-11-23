@@ -42,7 +42,8 @@ function applyOps(plan,ops,host) {
   }
 }
 function inspect(contract,task) {
-  shape(task,['problem']);need(text(task.problem),'Public problem text required');
+  shape(task,['problem'],['id']);need(text(task.problem),'Public problem text required');
+  if(OWN(task,'id'))need(text(task.id),'Task id must be a nonempty string');
   shape(contract,['version','name','model','objective','constraints','host','nodes'],['catalog']);
   need(contract.version===1&&ident(contract.name)&&text(contract.model)&&text(contract.objective),'Bad contract identity');
   need(Array.isArray(contract.constraints)&&contract.constraints.every(text),'Declare public constraints');

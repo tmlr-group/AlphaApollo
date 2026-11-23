@@ -17,6 +17,31 @@ runtimes currently use Apollo's local fake backend. Replace those backend/model
 bindings with the deployed policy service for model experiments. Role grants
 remain independent. Without `--execute`, the command saves and validates the YAML.
 
+### Binding a selection to a benchmark task
+
+Supply `{"id": "official-task-id", "problem": "Public statement"}` as
+`--task` to bind a decision log to that task. A selection-only run works
+without the prepared dataset. Its `status.json` records the supplied `task_id`
+and the SHA-256 of the exported `run.yaml` bytes in `run_yaml_sha256`. A
+benchmark runner can use this pair to check which settings to apply to an
+official task. The generated YAML still names the manifest's dataset, so the
+runner must select the matching row when that dataset contains several tasks.
+
+With `--execute`, a supplied ID must match a row in the prepared dataset and
+the public statement must match its text exactly. Apollo passes that row,
+including the dataset's configured public metadata, to the policy. This mode
+accepts public datasets without private task-payload sidecars. Jev receives
+the public problem, choice history and menu instructions. The row ID and
+dataset metadata stay local. A task containing only `problem` still runs
+independently of the dataset using its text-derived ID.
+
+For ALE, freeze the selection first and use the official benchmark runner
+to supply task assets and perform judging. The
+[Apollo + Pi recipe](../math/ale_bench/config_apollo_pi.yaml) uses
+`reuse_workspace: true` and `reuse_session: true`. Menus can also keep the
+workspace and start a fresh Pi conversation each round. In that branch, give
+the solver the public task and feedback when starting the new conversation.
+
 The menu has 252 reachable workflow configurations, covering drafting passes,
 writer/editor roles, independent per-role Python grants, optional review,
 conditional revision and its candidate source, and whole-workflow replication
