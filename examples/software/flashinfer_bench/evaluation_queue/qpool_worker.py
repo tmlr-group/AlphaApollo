@@ -40,7 +40,8 @@ def owned_holds(host, user=USER):
         g
         for g in host["gpus"]
         if g.get("hold", {}).get("user") == user
-        and g["hold"].get("reason") == REASON
+        and g["hold"].get("reason")
+        in ({m["reason"] for m in COORD["members"]} if COORD else {REASON})
         and not g.get("reserved")
     ]
 
@@ -234,35 +235,46 @@ def main():
                 atomic(R / "state.json", state)
                 time.sleep(15)
                 continue
-            report = qpool("gpu")
-            host = next(h for h in report["hosts"] if h["host"] == HOST)
-            assert host.get("reachable", True)
-            mine = qpool("mine")
-            atomic(R / "pool-observation.json", {"time": time.time(), "host": host, "mine": mine})
-            decision = acquisition_decision(pending, host, mine, state, time.time())
-            state["stage"] = decision
-            atomic(R / "state.json", state)
-            if decision == "request":
-                state["request_pending"] = {"time": time.time(), "reason": REASON}
-                state["last_request"] = time.time()
+            selected = None
+            with coordination.guard(COORD, "allocation.lock") as acquired:
+                if not acquired:
+                    state["stage"] = "wait_allocator"
+                    atomic(R / "state.json", state)
+                    time.sleep(2)
+                    continue
+                report = qpool("gpu")
+                host = next(h for h in report["hosts"] if h["host"] == HOST)
+                assert host.get("reachable", True)
+                mine = qpool("mine")
+                atomic(
+                    R / "pool-observation.json", {"time": time.time(), "host": host, "mine": mine}
+                )
+                decision = acquisition_decision(pending, host, mine, state, time.time())
+                state["stage"] = decision
                 atomic(R / "state.json", state)
-                answer = qpool("request", "1", "--reason", REASON, "--min", "30")
-                event("request_response", answer=answer)
-                state.pop("request_pending", None)
-                atomic(R / "state.json", state)
-            elif decision == "reuse":
-                state.pop("request_pending", None)
-                held = {g["uuid"] for g in owned_holds(host)}
-                available = [
-                    g
-                    for g in inventory()
-                    if g["uuid"] in held
-                    and eligible_gpu(g)
-                    and not g["processes"]
-                    and g["memory_used"] < 500
-                ]
-                if available:
-                    execute(pending[0], available[0], state)
+                if decision == "request":
+                    state["request_pending"] = {"time": time.time(), "reason": REASON}
+                    state["last_request"] = time.time()
+                    atomic(R / "state.json", state)
+                    answer = qpool("request", "1", "--reason", REASON, "--min", "30")
+                    event("request_response", answer=answer)
+                    state.pop("request_pending", None)
+                    atomic(R / "state.json", state)
+                elif decision == "reuse":
+                    state.pop("request_pending", None)
+                    held = {g["uuid"] for g in owned_holds(host)}
+                    available = [
+                        g
+                        for g in inventory()
+                        if g["uuid"] in held
+                        and eligible_gpu(g)
+                        and not g["processes"]
+                        and g["memory_used"] < 500
+                    ]
+                    if available:
+                        selected = available[0]
+            if selected:
+                execute(pending[0], selected, state)
             time.sleep(15)
         except Exception as e:
             event("worker_error", error=repr(e))

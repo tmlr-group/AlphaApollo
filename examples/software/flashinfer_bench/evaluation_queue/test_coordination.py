@@ -20,3 +20,25 @@ class CoordinationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 coordination.load(p, d + "/q", "experiment")
             self.assertIsNone(coordination.load(None, d, "any"))
+
+    def test_allocation_lock_is_exclusive_and_released(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = {"directory": d}
+            with coordination.guard(c, "allocation.lock") as first:
+                self.assertTrue(first)
+                with coordination.guard(c, "allocation.lock") as second:
+                    self.assertFalse(second)
+            with coordination.guard(c, "allocation.lock") as third:
+                self.assertTrue(third)
+
+    def test_only_explicit_group_holds_are_shared(self):
+        from unittest.mock import patch
+
+        import qpool_worker as worker
+
+        group = {"members": [{"reason": "one"}, {"reason": "two"}]}
+        h = {"gpus": [{"hold": {"user": worker.USER, "reason": r}} for r in ["two", "unrelated"]]}
+        with patch.object(worker, "COORD", group):
+            self.assertEqual(worker.owned_holds(h), h["gpus"][:1])
+            h["gpus"][0]["hold"]["user"] = "someone-else"
+            self.assertEqual(worker.owned_holds(h), [])
