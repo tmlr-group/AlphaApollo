@@ -115,10 +115,12 @@ WORKSPACE_TOOL_IDS = ("read", "ls", "grep", "find", "write", *SHELL_TOOL_IDS)
 # Shell limits and the cgroup controller each needs, and what stands in for a
 # limit whose controller the engine cannot use (see _extra_container_arguments).
 _CGROUP_CONTROLLERS = {"pids_limit": "pids", "memory": "memory", "cpus": "cpu"}
-# Without its cgroup controller: RLIMIT_NPROC bounds the container user's process
-# count (per user namespace on Linux >= 5.14); RLIMIT_AS bounds each process, not the
-# container ("best_effort"); CPU affinity can be widened by the command ("none").
-_LIMIT_FALLBACKS = {"pids_limit": "rlimit", "memory": "best_effort", "cpus": "none"}
+# Without its cgroup controller: the runner samples the container's tasks and the
+# resident memory of its processes every 0.1 s and stops the command past the limit
+# ("runner_watch"; RLIMIT_NPROC, whose count is shared by the user's containers, is
+# only a backstop at 4x, and RLIMIT_AS bounds each process); CPU affinity can be
+# widened by the command ("none").
+_LIMIT_FALLBACKS = {"pids_limit": "runner_watch", "memory": "runner_watch", "cpus": "none"}
 # While a command runs the host samples notes/ and scripts/ (host-backed bind mounts)
 # and stops the command when they exceed either bound, far above the write quota;
 # the quota itself is applied after the call (_resync).
@@ -541,8 +543,10 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             }
             scope = (
                 "per limit: cgroup = enforced on the container (memory without swap); "
-                "rlimit = RLIMIT_NPROC on the container user (per user namespace); "
-                "best_effort = RLIMIT_AS per process only, the container is not contained; "
+                "runner_watch = the runner samples the container's tasks or the resident "
+                "memory of its processes every 0.1 s and stops the command past the limit "
+                "(a burst shorter than that is not seen; RLIMIT_NPROC at 4x and RLIMIT_AS "
+                "per process remain as backstops); "
                 "none = not contained (CPU affinity is set but the command can widen it)"
             )
         return {
@@ -1001,6 +1005,7 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             limits["processes"] = options.pids_limit
         if "memory" not in enforced:
             limits["address_space"] = memory_bytes(options.memory)
+            limits["memory"] = memory_bytes(options.memory)
         if "cpus" not in enforced:
             limits.update(
                 cpu_affinity=max(1, math.ceil(options.cpus)),
@@ -1118,6 +1123,14 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         if restarted:
             # Nothing confirmed that the command and its children ended.
             super()._recover()
+        exceeded = runner.get("exceeded") or {}
+        if exceeded:
+            what = (
+                f"more than {self._shell.options.pids_limit} processes and threads"
+                if "processes" in exceeded
+                else f"more than {self._shell.options.memory}B of memory"
+            )
+            text += f"\n\n[The command was stopped: together its processes used {what}.]"
         if watch:
             text += (
                 "\n\n[The command was stopped: while it ran, notes/ and scripts/ grew past "
@@ -1155,6 +1168,8 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             removed_files=[path for path, _ in removed],
             stopped_by_host=bool(facts.get("stopped_by_host")),
         )
+        if exceeded:
+            receipt["limit_exceeded"] = dict(exceeded)
         if watch:
             receipt["agent_area_exceeded"] = dict(watch)
         self._calls[-1]["shell"] = receipt

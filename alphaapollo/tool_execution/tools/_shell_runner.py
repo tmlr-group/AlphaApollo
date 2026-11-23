@@ -50,6 +50,16 @@ _THREAD_VARIABLES = (
     "NUMEXPR_NUM_THREADS",
 )
 _REAP_SECONDS = 5.0
+# Without the pids and memory cgroup controllers this runner itself bounds the
+# container: it samples the tasks (processes and threads) and the resident memory
+# of every process in the container this often and stops the command past either.
+_WATCH_SECONDS = 0.1
+# RLIMIT_NPROC stays as a backstop against a fork faster than the sampling. Its
+# count is not per container (tasks entering by `podman exec` count for the
+# rootless user namespace, shared by all containers of the user), so it is set
+# this many times above the container's own limit.
+NPROC_BACKSTOP_FACTOR = 4
+_PAGE = os.sysconf("SC_PAGE_SIZE")
 
 
 def environment(extra, threads):
@@ -68,15 +78,19 @@ def apply_limits(limits):
     """
 
     applied = {}
-    for key, name in (
-        ("file_size", "RLIMIT_FSIZE"),
-        ("address_space", "RLIMIT_AS"),
-        ("processes", "RLIMIT_NPROC"),
+    for key, name, factor in (
+        ("file_size", "RLIMIT_FSIZE", 1),
+        ("address_space", "RLIMIT_AS", 1),
+        ("processes", "RLIMIT_NPROC", NPROC_BACKSTOP_FACTOR),
     ):
         value = limits.get(key)
         if value is not None:
-            resource.setrlimit(getattr(resource, name), (int(value), int(value)))
-            applied[key] = int(value)
+            value = int(value) * factor
+            resource.setrlimit(getattr(resource, name), (value, value))
+            applied[key if factor == 1 else "nproc_backstop"] = value
+    for key in ("processes", "memory"):
+        if limits.get(key) is not None:
+            applied["watched_" + key] = int(limits[key])
     cpus = limits.get("cpu_affinity")
     if cpus is not None:
         allowed = sorted(os.sched_getaffinity(0))
@@ -124,6 +138,25 @@ def become_subreaper():
         return ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0
     except Exception:  # noqa: BLE001 - init then keeps the zombies until the container stops
         return False
+
+
+def container_usage():
+    """Tasks (threads included) and resident bytes of every process in the
+    container except init and this runner."""
+
+    own, tasks, resident = os.getpid(), 0, 0
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) in (1, own):
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as handle:
+                raw = handle.read()
+        except OSError:
+            continue  # exited meanwhile
+        fields = raw[raw.rindex(b")") + 2 :].split()
+        tasks += int(fields[17])  # num_threads
+        resident += int(fields[21]) * _PAGE  # rss
+    return tasks, resident
 
 
 def other_processes():
@@ -179,9 +212,23 @@ def run(request):
     poller = select.poll()
     poller.register(0, select.POLLIN | select.POLLHUP | select.POLLERR)
     poller.register(wake_read, select.POLLIN)
-    code, stopped = None, False
+    code, stopped, exceeded = None, False, None
+    watched = {
+        key: int(value)
+        for key, value in request.get("limits", {}).items()
+        if key in ("processes", "memory") and value is not None
+    }
+    watching = bool(watched) and in_episode_container()
     while code is None and not stopped:
-        for descriptor, _ in poller.poll(1000):
+        if watching:
+            tasks, resident = container_usage()
+            if tasks > watched.get("processes", tasks):
+                exceeded, stopped = {"processes": tasks}, True
+                break
+            if resident > watched.get("memory", resident):
+                exceeded, stopped = {"memory_bytes": resident}, True
+                break
+        for descriptor, _ in poller.poll(int(_WATCH_SECONDS * 1000) if watching else 1000):
             if descriptor == 0:
                 stopped = True  # The host closed stdin: stop the command.
             else:
@@ -213,6 +260,8 @@ def run(request):
         "limits": limits,
         "cgroup": cgroup_limits(),
         "subreaper": subreaper,
+        # Set when this runner stopped the command past the container's limits.
+        "exceeded": exceeded,
         # Meaningful only where this process can see just the container.
         "processes_left": other_processes() if in_episode_container() else 0,
     }

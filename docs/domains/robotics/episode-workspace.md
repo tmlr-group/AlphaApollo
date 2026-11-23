@@ -189,8 +189,8 @@ What bounds a command:
 | Bound | Default | How |
 |---|---|---|
 | Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one; a smaller one also bounds a call that drove the robot. With `robot_cli` enabled, a call whose program has acted on the robot by the time `timeout_s` runs out (the relay calls `note_robot_activity()` before each action) may run up to `robot_cli.bash_timeout_s`; there is no separate shell key for that limit. Pi's text `Command timed out after N seconds` is returned. |
-| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise `RLIMIT_NPROC`, set by the runner (counted per user namespace on Linux >= 5.14, so only the container's processes count; every run host has 5.15 or newer). |
-| Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise only `RLIMIT_AS`, which bounds each process, not their sum: recorded as `best_effort`, not contained. |
+| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise the runner samples the container's tasks (threads included) every 0.1 s and stops the command past the limit (`runner_watch`). `RLIMIT_NPROC` is only a backstop at 4x: tasks entering by `podman exec` are counted for the rootless user namespace, shared by all of the user's containers, so at 1x one episode could block forks in the others. `--userns=auto` would separate them but needs a subuid range per container (each account has 65536) and breaks the `keep-id` ownership of `notes/`. |
+| Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise the runner samples the summed resident memory of the container's processes every 0.1 s and stops the command past the limit (`runner_watch`), with `RLIMIT_AS` bounding each process. |
 | CPU | `cpus: 2` | `--cpus` with cgroup limits; otherwise CPU affinity to that many cores, which a process can widen again: recorded as `none`, not contained. |
 | File size | 16 MiB | `RLIMIT_FSIZE`, always. |
 | `notes/` + `scripts/` while a command runs | 64 MiB or 2000 entries | The host samples both bind mounts every 0.5 s (descriptor-based, never following a link) and stops the command past either bound, or when the host file system they are on falls below 1 GiB free during the call; the container is restarted and the result ends with a notice. |
@@ -201,7 +201,7 @@ session has the `cpu`, `memory` and `pids` controllers. On other hosts
 (for example cgroups v1) Podman ignores the three options, so the executor
 does not pass them and the runner applies the per-process limits instead.
 `execution_evidence.resource_limits` records which of the two was in force
-per limit (`cgroup`, `rlimit`, `best_effort` or `none`), the requested values, the
+per limit (`cgroup`, `runner_watch` or `none`), the requested values, the
 bounds of the `notes/`/`scripts/` watch and the limits the
 runner saw from inside; `resource_scope` says the same in words.
 

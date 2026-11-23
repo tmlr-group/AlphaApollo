@@ -229,7 +229,7 @@ def test_shell_options_are_bounded():
         (
             {"cgroupVersion": "v1", "cgroupControllers": ["cpu", "memory", "pids"]},
             0,
-            {"processes", "address_space", "cpu_affinity", "cpu_offset"},
+            {"processes", "address_space", "memory", "cpu_affinity", "cpu_offset"},
         ),
     ],
 )
@@ -253,8 +253,8 @@ def test_each_limit_is_a_cgroup_limit_only_where_its_controller_is_delegated(
         assert set(request["limits"]) - {"file_size"} == rlimits
         enforcement = w.execution_evidence["resource_limits"]["enforcement"]
         assert enforcement == {
-            "pids_limit": "cgroup" if "pids" in controllers else "rlimit",
-            "memory": "cgroup" if "memory" in controllers else "best_effort",
+            "pids_limit": "cgroup" if "pids" in controllers else "runner_watch",
+            "memory": "cgroup" if "memory" in controllers else "runner_watch",
             "cpus": "cgroup" if "cpu" in controllers else "none",
         }
     finally:
@@ -847,7 +847,11 @@ def test_real_bash_is_bounded_and_leaves_no_process_behind(tmp_path):
         # A fork bomb is held at the process limit and ends with the call.
         code, text = run(w, "bash", "f1", command=":(){ :|:& };: ; sleep 30")
         assert code == 1
-        assert "Resource temporarily unavailable" in text or "Cannot fork" in text
+        assert (
+            "Resource temporarily unavailable" in text
+            or "Cannot fork" in text
+            or "together its processes used more than 64 processes and threads" in text
+        )
         assert processes(w, "f2") == idle
         # Memory beyond the limit is refused or the process is killed; the host is not touched.
         hog = "python -c \"x = bytearray(2 * 1024**3); print('allocated', len(x))\""
@@ -855,6 +859,15 @@ def test_real_bash_is_bounded_and_leaves_no_process_behind(tmp_path):
         assert code == 1 and "allocated" not in text
         assert "MemoryError" in text or "exited with code 137" in text
         assert processes(w, "m2") == idle
+        # Several processes each below the limit, together above it, are stopped
+        # (by the memory cgroup, or by the runner's watch without it).
+        hogs = (
+            'for i in 1 2 3; do python -c "import time; x = bytearray(300 * 1024**2); '
+            "x[::4096] = b'x' * len(x[::4096]); time.sleep(30)\" & done; wait; echo survived"
+        )
+        code, text = run(w, "bash", "m3", command=hogs)
+        assert code == 1 and "survived" not in text
+        assert processes(w, "m4") == idle
         # A timeout kills the whole tree, including processes that left the group.
         command = (
             "(while true; do sleep 1; done) & "
@@ -882,13 +895,15 @@ def test_real_bash_is_bounded_and_leaves_no_process_behind(tmp_path):
         if enforcement["pids_limit"] == "cgroup":
             assert observed["cgroup"]["pids.max"] == "64"
         else:
-            assert enforcement["pids_limit"] == "rlimit"
-            assert observed["limits"]["processes"] == 64
+            assert enforcement["pids_limit"] == "runner_watch"
+            assert observed["limits"]["watched_processes"] == 64
+            assert observed["limits"]["nproc_backstop"] == 256
         if enforcement["memory"] == "cgroup":
             assert observed["cgroup"]["memory.max"] == str(512 * 1024**2)
         else:
-            assert enforcement["memory"] == "best_effort"
+            assert enforcement["memory"] == "runner_watch"
             assert observed["limits"]["address_space"] == 512 * 1024**2
+            assert observed["limits"]["watched_memory"] == 512 * 1024**2
         if enforcement["cpus"] == "cgroup":
             assert observed["cgroup"]["cpu.max"] == "200000 100000"
         else:
@@ -1007,6 +1022,47 @@ def test_real_bash_cannot_fill_the_host_through_notes(tmp_path):
         assert not w._failed
     finally:
         w.close()
+
+
+@needs_pi
+@real_podman
+def test_real_process_limit_is_per_container(tmp_path):
+    """One episode's many processes do not stop another's from forking."""
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    busy = real_executor(tmp_path / "a", timeout_s=60, pids_limit=128)
+    other = real_executor(tmp_path / "b", timeout_s=60, pids_limit=128)
+    try:
+        import threading
+
+        held = {}
+        # 100 sleeping processes in the first container for a while.
+        command = "for i in $(seq 1 100); do sleep 20 & done; sleep 1; echo held; wait"
+        worker = threading.Thread(
+            target=lambda: held.update(result=run(busy, "bash", "h1", command=command))
+        )
+        worker.start()
+        time.sleep(6)
+        # The second container can still start 100 processes at once.
+        forks = "for i in $(seq 1 100); do sleep 2 & done; wait; echo forked"
+        assert run(other, "bash", "o1", command=forks) == (0, "forked\n")
+        worker.join()
+        assert held["result"][0] == 0 and "held" in held["result"][1]
+        # Above its own limit a container's command is stopped; the other is untouched.
+        code, text = run(
+            busy, "bash", "h2", command="for i in $(seq 1 300); do sleep 20 & done; wait"
+        )
+        assert code == 1
+        assert (
+            "Resource temporarily unavailable" in text
+            or "together its processes used more than 128 processes and threads" in text
+        )
+        assert run(other, "bash", "o2", command="echo fine") == (0, "fine\n")
+        assert not busy._failed and not other._failed
+    finally:
+        busy.close()
+        other.close()
 
 
 @needs_pi
