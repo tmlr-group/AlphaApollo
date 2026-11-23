@@ -159,3 +159,11 @@ python3 -m unittest discover -s examples/software/flashinfer_bench/apollo_kda -p
 
 These tests cover transport and query behavior. A real `.ncu-rep` Python API
 witness and independent model-task smoke are required for runtime acceptance.
+
+The launcher passes `analysis.pending.json` through the configured `{output}`
+placeholder and publishes `analysis.json` only after a successful parser exit
+and JSON-object validation. A timeout, launch error or invalid output is retained
+as `report_analysis_error` without replacing the profiling status or exit code.
+Partial output stays in `analysis.pending.json` for diagnosis and is not returned
+as available analysis. Operators must honor `{output}` rather than hard-code an
+analysis filename. The raw report and parser log remain available.

@@ -62,19 +62,30 @@ def main():
             (folder / "summary.txt").write_text(summary)
             report = folder / "report.ncu-rep"
             if report.is_file():
-                argv = config["report_analysis_argv"]
-                argv = [
-                    part.replace("{report}", str(report)).replace(
-                        "{output}", str(folder / "analysis.json")
-                    )
-                    for part in argv
-                ]
-                with (folder / "report-analysis.log").open("w") as log:
-                    parsed = subprocess.run(
-                        argv, stdout=log, stderr=log, check=False, timeout=config["timeout_seconds"]
-                    )
-                if parsed.returncode or not (folder / "analysis.json").exists():
-                    result["report_analysis_error"] = parsed.returncode or "missing analysis"
+                # A failed parser can leave partial JSON. Publish only a complete
+                # object from a successful process; retain failed output as evidence.
+                pending = folder / "analysis.pending.json"
+                try:
+                    argv = [
+                        part.replace("{report}", str(report)).replace("{output}", str(pending))
+                        for part in config["report_analysis_argv"]
+                    ]
+                    with (folder / "report-analysis.log").open("w") as log:
+                        parsed = subprocess.run(
+                            argv,
+                            stdout=log,
+                            stderr=log,
+                            check=False,
+                            timeout=config["timeout_seconds"],
+                        )
+                    if parsed.returncode or not pending.is_file():
+                        result["report_analysis_error"] = parsed.returncode or "missing analysis"
+                    else:
+                        if not isinstance(json.loads(pending.read_text()), dict):
+                            raise ValueError("Report analysis must be a JSON object")
+                        pending.replace(folder / "analysis.json")
+                except Exception as exc:
+                    result["report_analysis_error"] = f"{type(exc).__name__}: {exc}"
 
     except Exception as exc:
         result = {"status": "infrastructure_error", "reason": str(exc)}
