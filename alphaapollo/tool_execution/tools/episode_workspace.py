@@ -703,10 +703,14 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         A ``bash`` command may run up to the shell's longest limit (with the robot
         module, ``robot_cli.bash_timeout_s``), longer than the Environment's
         per-action tool timeout; the Environment gives such a call this much time.
-        Until one call has completed, any tool may take ``setup_timeout_s``.
-        ``None`` for every other call, which keeps the workspace ``timeout_s``.
+        Until one call has completed, a workspace tool may take ``setup_timeout_s``.
+        ``None`` for every other call, which keeps the workspace ``timeout_s``,
+        and for tools the workspace does not serve (robot tools keep the
+        Environment's per-action timeout).
         """
 
+        if tool_id not in {spec.tool_id for spec in self.catalog.list_specs()}:
+            return None
         if self._shell is not None and tool_id == "bash":
             return self._shell.options.max_timeout_s + CALL_OVERHEAD_S
         if not any(row.get("completed") for row in self._calls):

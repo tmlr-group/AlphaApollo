@@ -763,6 +763,25 @@ def test_the_environment_gives_the_workspace_setup_its_longer_limit(rigs):
     assert rig.workspace.call_timeout_s("read") is None
 
 
+def test_robot_tools_keep_the_tool_timeout_before_the_first_workspace_call(rigs):
+    rig = rigs(relay=0)
+    seen = []
+    bridge = rig.env._tool_bridge
+    dispatch = bridge.dispatch
+
+    def recording(action, context):
+        seen.append(context.timeout_s)
+        return dispatch(action, context)
+
+    bridge.dispatch = recording
+    assert rig.workspace.call_timeout_s("wait") is None
+    rig.step("wait", {"steps": 1})
+    rig.step("read", {"path": README})
+    rig.step("wait", {"steps": 1})
+    # The per-action tool timeout (30 s) for the robot, the setup limit for the first read.
+    assert [round(t) for t in seen] == [30, 120, 30]
+
+
 def test_robot_cli_options_are_validated():
     from alphaapollo.workflows.config import ConfigError
     from alphaapollo.workflows.setup.robotics.methods import _robot_cli_options
