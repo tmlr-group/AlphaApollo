@@ -72,9 +72,19 @@ def score(config, payload, folder):
 
 def feedback(result):
     report = result["metadata"]["flashinfer"]
-    kind, _ = classify(result)
+    kind, failure = classify(result)
     if kind != "scored":
-        raise RuntimeError("Candidate failure retained; continuation not yet enabled")
+        return {
+            "official_valid": False,
+            "search_reward": 0.0,
+            "feedback": {
+                "category": report["category"],
+                "all_workloads_correct": False,
+                "counts": report.get("counts"),
+                "workload_metrics": report.get("workloads", []),
+                **failure,
+            },
+        }
     correct = result.get("correct") is True
     reward = 0.0
     if correct:

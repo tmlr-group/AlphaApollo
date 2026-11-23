@@ -43,3 +43,32 @@ class RunnerTests(unittest.TestCase):
             (Path(d) / "rounds/round-01/candidate.py").write_text("corrupt")
             with self.assertRaises(ValueError):
                 run(config, TASK, d)
+
+
+class ContinuationTests(unittest.TestCase):
+    def test_candidate_zero_advances_with_error_feedback(self):
+        import json
+
+        prompts = []
+        failed = {
+            "metadata": {
+                "flashinfer": {
+                    "scorable": False,
+                    "category": "candidate_format_error",
+                    "candidate_error": "empty candidate",
+                }
+            }
+        }
+        outcomes = iter([failed, RESULT])
+
+        def gen(c, r, f):
+            prompts.append(r["prompt"])
+            return dict(raw_output="x=1", finish_reason="stop", wall_time_sec=1)
+
+        config = dict(CONFIG, rounds=2, timing_protocol={})
+        with tempfile.TemporaryDirectory() as d:
+            run(config, TASK, d, generate_call=gen, score_call=lambda *a: next(outcomes))
+            row = json.loads((Path(d) / "rounds/round-01/result.json").read_text())
+            self.assertFalse(row["official_valid"])
+            self.assertEqual(row["search_reward"], 0)
+            self.assertIn("empty candidate", prompts[1])
