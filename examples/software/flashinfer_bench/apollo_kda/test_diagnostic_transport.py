@@ -60,6 +60,73 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(result["parser"], expected["parser"])
             self.assertTrue(result["analysis_available"])
 
+    def test_worker_bounds_summary_reads_and_preserves_raw_bytes(self):
+        import hashlib
+
+        class BoundedSummary:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.stream.close()
+
+            def read(self, size=-1):
+                if not 0 < size <= 24000:
+                    raise AssertionError("unbounded summary read")
+                return self.stream.read(size)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queue = root / "queue"
+            (queue / "inbox").mkdir(parents=True)
+            (queue / "outbox").mkdir()
+            job = queue / "inbox" / ("e" * 32 + ".json")
+            job.write_text(
+                json.dumps(
+                    {
+                        "id": job.stem,
+                        "sha256": hashlib.sha256(b"pass").hexdigest(),
+                        "harness_source": "pass",
+                    }
+                )
+            )
+            raw = "诊断\n".encode() + b"\xff" + b"x" * 100000
+            summary = root / "reports" / job.stem / "summary.txt"
+
+            def launcher(argv, **kwargs):
+                folder = Path(argv[-1])
+                (folder / "result.json").write_text('{"status":"execution_error"}')
+                summary.write_bytes(raw)
+                return subprocess.CompletedProcess(argv, 0)
+
+            original_open = Path.open
+
+            def open_file(path, *args, **kwargs):
+                mode = args[0] if args else kwargs.get("mode", "r")
+                if path == summary and mode == "r":
+                    return BoundedSummary(original_open(path, *args, **kwargs))
+                return original_open(path, *args, **kwargs)
+
+            with (
+                patch("profile_worker.subprocess.run", side_effect=launcher),
+                patch.object(Path, "open", open_file),
+            ):
+                profile_worker.process(
+                    job,
+                    queue,
+                    {
+                        "report_root": str(root / "reports"),
+                        "launcher_config": "unused",
+                    },
+                )
+            response = json.loads((queue / "outbox" / job.name).read_text())
+            self.assertEqual(response["summary"], raw.decode("utf-8", errors="replace")[:24000])
+            self.assertEqual(response["result"]["status"], "execution_error")
+            self.assertEqual(summary.read_bytes(), raw)
+
     def test_launcher_runs_operator_python_analysis(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -119,6 +119,44 @@ class QueueWaitTests(unittest.TestCase):
         self.assertEqual(json.loads((self.run / "result.json").read_text()), result)
         self.assertEqual(json.loads((self.run / "analysis.json").read_text()), analysis)
 
+    def test_response_identity_mismatch_preserves_evidence_without_importing_it(self):
+        envelope = json.loads(self.response.read_text())
+        for changed in ({"id": "a" * 32}, {"sha256": "0" * 64}):
+            with self.subTest(changed=changed):
+                raw = json.dumps({**envelope, **changed}, indent=2).encode()
+                self.response.write_bytes(raw)
+                completed = self.invoke("0.1")
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertIn("response identity mismatch", completed.stderr)
+                self.assertEqual(self.response.read_bytes(), raw)
+                for name in ("result.json", "summary.txt", "analysis.json"):
+                    self.assertFalse((self.run / name).exists())
+
+    def test_late_worker_response_does_not_rewrite_retained_client_timeout(self):
+        import profile_worker
+
+        self.response.unlink()
+        completed = self.invoke("0.001")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        retained = (self.run / "result.json").read_bytes()
+        self.assertEqual(json.loads(retained)["status"], "profiling_queue_timeout")
+        evidence = self.root / "late-preflight.txt"
+        evidence.write_text("CPU-only late-response fixture")
+        profile_worker.process(
+            self.queue / "inbox" / (self.ident + ".json"),
+            self.queue,
+            {
+                "report_root": str(self.root / "worker"),
+                "unavailable_evidence": str(evidence),
+                "unavailable_reason": "CPU-only fixture",
+            },
+        )
+        self.assertEqual(
+            json.loads(self.response.read_text())["result"]["status"], "profiling_unavailable"
+        )
+        self.assertEqual((self.run / "result.json").read_bytes(), retained)
+        self.assertFalse((self.run / "analysis.json").exists())
+
     def test_finite_wait_without_worker_remains_an_explicit_timeout(self):
         self.response.unlink()
         result = self.invoke("0.001")

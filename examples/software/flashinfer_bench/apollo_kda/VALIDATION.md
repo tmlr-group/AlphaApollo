@@ -124,3 +124,54 @@ explicit parameter errors before the model corrected them; failures retained.
 The original NCU skill was read. Ten local tests and Ruff passed. This establishes
 integration only, not better evolving performance. Runtime files were SHA256
 matched to7103eb286 before acceptance; only this evidence paragraph changed after.
+
+## Diagnostic reliability checks — 2026-11-23
+
+The sections above are historical witnesses, including superseded cache/guard
+designs and the earlier decision to keep local tests outside the repository.
+Current CPU regressions are committed beside this example. Use README.md for
+the current operator contract; do not interpret historical test counts or
+profiling witnesses as validation of a later candidate.
+
+Baseline: `73aa1445406204b544640ca90a0e4f94e5b41bbe` on
+`feat/flashinfer-apollo-kda`. Source/test candidate:
+`756ab0b4ac3fc49f66a05d3f9d96a62a15198da1`; the subsequent README update changes
+guidance only. Scope is NCU input/discovery validation, diagnostic queue delivery
+and responses, worker STOP boundaries, and bounded summary reads. No runtime
+skill content or pins, multi-round prompts, scorer, GPU lease/memory guard, or
+active experiment was changed by this diagnostic patch series.
+
+Class B for argument/error contracts and diagnostic stopping/identity behavior.
+Delivery is to the feature branch; this record does not claim main integration
+or independent human approval.
+
+Observed environment: macOS ARM64, Python 3.13.18, CPU-only. Checks from the
+repository root, using an existing test environment:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m unittest discover \
+  -s examples/software/flashinfer_bench/apollo_kda -p 'test_*.py'
+PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest \
+  -q -ra -p no:cacheprovider examples/software/flashinfer_bench/apollo_kda --tb=short
+ruff check examples/software/flashinfer_bench/apollo_kda
+ruff format --check examples/software/flashinfer_bench/apollo_kda
+```
+
+Observed results: 51 unittest tests passed; pytest reported 51 tests and 59
+subtests passed. Ruff check and format passed for all 22 Python files. The stdlib
+unittest command needs no Apollo/Diana installation; pytest and Ruff are optional
+test-environment tools, not new runtime dependencies.
+
+Coverage includes real CPU launcher and stdio subprocesses, exact UTF-8 byte
+limits, deterministic fractional polling deadlines, eight competing inbox
+publishers, malformed/identity-mismatched responses, late response evidence,
+operator-preflight worker stopping, and bounded reads that retain raw log bytes.
+Profiling remains independent for repeated model calls. Parser tests use fixtures;
+they do not establish compatibility with a native NVIDIA parser installation.
+
+Not run: GPU profiling, official benchmark scoring, native NVIDIA report parsing,
+live Pi/model integration, or Python 3.10. No GPU/server access was available in
+this local check. These results establish CPU behavior only; they do not measure
+kernel speedup, evolving quality, or Apollo-versus-Pi performance. New runtime
+acceptance still needs an isolated deployment and the corresponding GPU/model
+witnesses; preserve existing experiment identities and evidence.
