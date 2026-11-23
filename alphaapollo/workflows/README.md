@@ -408,3 +408,10 @@ evidence bytes it validates. Cache loading retains strict path checks and return
 and retains structured rejection details. `setup/robotics/memory.py` interprets journal
 diagnostics without constructing a session or recovering writes. See the
 [execution readback contract](../../docs/archive/design/robotics-execution-readback.md).
+
+## Jev decisions
+
+Use `python -m alphaapollo.workflows.decisions` to select a finite ordinary
+Workflow from public task text and a host resource/menu manifest. Each decision
+request, response and resulting YAML is retained before optional execution.
+See [the runnable example](../../examples/jev/README.md).

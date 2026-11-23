@@ -14,6 +14,7 @@ import yaml
 from alphadiana.data_preprocess.math import prepare as math_data
 
 from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
+from alphaapollo.workflows.setup.verifier import resolve_benchmark_paths
 
 
 def prepare(
@@ -63,10 +64,7 @@ def prepare(
         from alphaapollo.workflows.setup.math.resources import validate_private_final
 
         validate_private_final(config.workflow, next(iter(config.verifiers)))
-    for key in ("upstream_root", "data_dir", "generation_file"):
-        if key in options:
-            path = Path(options[key]).expanduser()
-            options[key] = str((source.parent / path).resolve())
+    resolve_benchmark_paths(name, options, source.parent)
     catalog = math_data.load_catalog(benchmark, options)
     if list_tasks:
         return [{"task_id": i, "official_task_id": t.input_id} for i, t in enumerate(catalog)]
