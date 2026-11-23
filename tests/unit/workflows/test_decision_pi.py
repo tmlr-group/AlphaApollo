@@ -45,6 +45,7 @@ def ale_menu(recipe):
 )
 def test_select_ale_workflow(tmp_path, recipe, reuse_session):
     manifest = ale_menu(recipe)
+    manifest["host"]["scoring"] = None
     options = manifest["host"]["runtimes"]["solver"]["options"]
     options["reuse_session"] = reuse_session
     path = tmp_path / "manifest.json"
@@ -57,7 +58,11 @@ def test_select_ale_workflow(tmp_path, recipe, reuse_session):
     )
     baseline = load_run_config(recipe)
     assert config.workflow == baseline.workflow
-    assert config.verifiers == baseline.verifiers
+    expected = dict(baseline.verifiers["benchmark"].options["config"])
+    for key in ("data_dir", "upstream_root"):
+        expected[key] = str((path.parent / expected[key]).resolve())
+    assert config.verifiers["benchmark"].options["config"] == expected
+    assert load_run_config(tmp_path / "out/run.yaml") == config
     if reuse_session:
         assert config.runtimes == baseline.runtimes
     assert config.runtimes["solver"].options["reuse_session"] is reuse_session

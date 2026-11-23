@@ -80,8 +80,10 @@ public problem shown to Jev.
 Each invocation requires a new output directory and preserves the manifest,
 public task, numbered requests and raw responses, decision log, applied trace,
 per-call wall time and provider usage, generated `run.yaml`, and stage status.
-Missing provider usage is stored as null. Dataset paths are resolved relative to
-the manifest; policy output is placed under the evidence directory's `policy/`.
+Missing provider usage is stored as null. The export resolves dataset paths,
+official benchmark input paths and the math memory adapter's initial program
+relative to the manifest, so reopening `run.yaml` from its evidence directory
+uses the same inputs. Policy output goes under the evidence directory's `policy/`.
 API keys are read from the environment and excluded from decision evidence.
 
 Timeouts, invalid/stale/model-mismatched choices and native validation errors stop

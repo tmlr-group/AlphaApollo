@@ -21,6 +21,7 @@ from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.local import validate_local_workflow
 from alphaapollo.workflows.run import run_workflow
 from alphaapollo.workflows.setup.composition import validate_composition_config
+from alphaapollo.workflows.setup.verifier import resolve_benchmark_paths
 
 _DRIVER = Path(__file__).with_name("decision_assets") / "driver.cjs"
 
@@ -44,6 +45,27 @@ def _advance(manifest, task, log, *, response=None):
 
 def _save(path, value):
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def _anchor_manifest_paths(raw_config: dict, base_dir: Path) -> None:
+    """Preserve recipe-relative paths when writing the selected YAML beside its evidence."""
+    for key in ("path", "task_payload_path"):
+        value = raw_config["dataset"].get(key)
+        if value:
+            raw_config["dataset"][key] = str((base_dir / value).resolve())
+    if (raw_config.get("scoring") or {}).get("dataset_root"):
+        value = raw_config["scoring"]["dataset_root"]
+        raw_config["scoring"]["dataset_root"] = str((base_dir / value).resolve())
+    memory = raw_config.get("memory")
+    if memory and memory.get("adapter") == "math":
+        options = memory["options"]
+        options["initial_program_path"] = str(
+            (base_dir / options["initial_program_path"]).resolve()
+        )
+    for verifier in raw_config["verifiers"].values():
+        if verifier["type"] == "custom":
+            options = verifier["options"]
+            resolve_benchmark_paths(options["name"], options.get("config", {}), base_dir)
 
 
 def _policy_input(config: RunConfig, task: dict) -> WorkflowInput:
@@ -125,14 +147,7 @@ def decide(
             pending = _advance(manifest, task, log)
         stage = "validation"
         raw_config = pending["config"]
-        # The YAML is self-contained with respect to its original path base.
-        for key in ("path", "task_payload_path"):
-            value = raw_config["dataset"].get(key)
-            if value:
-                raw_config["dataset"][key] = str((manifest_path.parent / value).resolve())
-        if raw_config.get("scoring", {}).get("dataset_root"):
-            value = raw_config["scoring"]["dataset_root"]
-            raw_config["scoring"]["dataset_root"] = str((manifest_path.parent / value).resolve())
+        _anchor_manifest_paths(raw_config, manifest_path.parent)
         raw_config["output"]["directory"] = str(directory / "policy")
         run_yaml = yaml.safe_dump(raw_config, sort_keys=False).encode("utf-8")
         (directory / "run.yaml").write_bytes(run_yaml)
