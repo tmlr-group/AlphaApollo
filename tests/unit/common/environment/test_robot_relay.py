@@ -502,7 +502,7 @@ for _ in range(2):
 """
 
 
-@pytest.mark.parametrize("ended", [False, True])
+@pytest.mark.parametrize("ended", [False, True, "failed"])
 def test_a_relayed_step_that_raises_is_not_reported_as_the_end_of_the_episode(
     rigs, monkeypatch, ended
 ):
@@ -512,7 +512,9 @@ def test_a_relayed_step_that_raises_is_not_reported_as_the_end_of_the_episode(
     def failing(action, **options):
         if options.get("workflow_scope") is None:
             return step(action, **options)
-        if ended:
+        if ended == "failed":
+            rig.env._session.fail("internal_error")
+        elif ended:
             rig.env.terminate("test")
         raise RuntimeError("backend lost")
 
@@ -522,9 +524,12 @@ def test_a_relayed_step_that_raises_is_not_reported_as_the_end_of_the_episode(
     lines = program.stdout.splitlines()
     assert rig.rpc.tick == 0
     if ended:
-        # The failure ended the episode: the program is stopped with the end text.
+        # The failure ended the episode: the program is stopped with the end text,
+        # and the enclosing bash step reports the terminal Environment state.
         assert program.returncode == 1 and lines == []
         assert _TERMINATED_GUIDANCE in program.stderr
+        expected = "internal_error" if ended == "failed" else "test"
+        assert transition.done is True and transition.termination_reason == expected
         return
     assert program.returncode == 0, program.stderr
     # The episode goes on: the program is told the call failed, not that it ended.

@@ -1138,6 +1138,31 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     return self._fail_episode(exc, request=request, outcome=outcome)
                 if program is not None and program[1] is not None:
                     return self._end_after_program(program[1], request=request, outcome=outcome)
+                if session.state is not EnvironmentState.ACTIVE:
+                    reason = session.termination_reason or _TERMINATION_ENVIRONMENT
+                    extra = (
+                        {
+                            "internal_error": {
+                                "stage": "internal",
+                                "code": "environment_internal_error",
+                                "message": "robotics environment failed during tool execution",
+                            }
+                        }
+                        if reason == _TERMINATION_INTERNAL
+                        else {}
+                    )
+                    return self._end_after_program(
+                        EnvironmentTransition(
+                            observation="",
+                            reward=0.0,
+                            done=True,
+                            success=False,
+                            termination_reason=reason,
+                            metadata=extra,
+                        ),
+                        request=request,
+                        outcome=outcome,
+                    )
 
         # A single status snapshot owns the post-operation step count, including
         # progress made before an observation failure. Text consumes no tool turn.
@@ -1715,8 +1740,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         request: ToolRequest | None,
         outcome: ToolResponse | ToolError | None,
     ) -> EnvironmentTransition:
-        session = self._require_session()
-        session.fail(_TERMINATION_INTERNAL)
+        if self._closed:
+            raise EnvironmentLifecycleError("environment is closed")
+        if self._session is None:
+            raise EnvironmentLifecycleError("operation requires an initialized environment")
+        session = self._session
+        if session.state is EnvironmentState.ACTIVE:
+            session.fail(_TERMINATION_INTERNAL)
         payload = _stop_payload()
         self._add_budget_context(payload)
         private_error = {
