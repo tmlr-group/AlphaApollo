@@ -444,7 +444,10 @@ const graphCore = (() => {
         fail('runtimes.'+name+'.tools','当前环境不接受这些工具授权');
       if(rt.type==='alphaapollo'&&!grants.size&&supplied(rt.options.sampling?.tool_choice))fail('runtimes.'+name+'.sampling.tool_choice','当前运行资源没有可选工具');
     }
-    return structuredClone({...host,version:1,workflow});
+    const config=structuredClone({...host,version:1,workflow});
+    // The host's optional _self_ marker is consumed during composition.
+    delete config.defaults;
+    return config;
   }
   function dump(value) {
     // Quoted keys and strings survive both the host's YAML 1.2 and PyYAML's

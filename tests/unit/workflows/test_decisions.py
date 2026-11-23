@@ -59,6 +59,7 @@ def test_live_protocol_to_native_execution(tmp_path, monkeypatch, choices, steps
     output = tmp_path / "evidence"
     task = dict(problem="A different public task.")
     manifest = json.loads((EXAMPLE / "manifest.json").read_text())
+    manifest["host"]["defaults"] = ["_self_"]
     manifest["host"]["dataset"]["path"] = str(EXAMPLE / "tasks.jsonl")
     manifest["host"]["runtimes"]["reviewer"]["options"]["backend"]["options"]["verdict"] = "fail"
     manifest_path = tmp_path / "manifest.json"
@@ -142,6 +143,19 @@ def test_invalid_manifest_never_calls_endpoint(tmp_path, monkeypatch):
             dict(problem="Public task"),
             tmp_path / "out",
             endpoint="http://localhost/v1/systemone",
+        )
+    assert not requests
+
+
+def test_host_with_unresolved_defaults_is_rejected_before_decisions(tmp_path, monkeypatch):
+    requests = chooser(monkeypatch)
+    manifest = json.loads((EXAMPLE / "manifest.json").read_text())
+    manifest["host"]["defaults"] = ["other-config", "_self_"]
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ConfigError, match=r"host\.defaults"):
+        decisions.decide(
+            path, {"problem": "Public task"}, tmp_path / "out", endpoint="http://localhost"
         )
     assert not requests
 
