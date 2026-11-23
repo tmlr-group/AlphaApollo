@@ -28,3 +28,18 @@ The default recipe does not relax official tolerances.
 
 CPU contracts: `python -m unittest discover -s . -p 'test_*.py'` from this directory.
 A passing fake-provider contract is not a new live-model or GPU validation.
+
+For the separately approved GEMM tolerance experiment, add `--custom-gemm` to
+`prepare_grid.py`. Only GEMM chains receive `atol=0.0625`, `rtol=0.01`, and
+`required_matched_ratio=1.0`. This is **not the official default protocol**.
+The evaluator rejects this override for other task IDs, records old/effective
+configuration, and includes the effective config in reference-cache identity.
+Do not pool these runs with default-tolerance results or claim that tolerance
+acceptance proves the candidate's mathematical correctness.
+
+To recover a diagnosed infrastructure failure, use
+`python recovery.py ROOT ROUND generation|scoring --reason DESCRIPTION`.
+Completed candidate outcomes cannot be retried through this command. It archives
+failed-attempt evidence, keeps the logical round, and creates a distinct scoring
+request on retry. The runner never automatically resamples failures. See
+`python recovery.py --help` for exact arguments.

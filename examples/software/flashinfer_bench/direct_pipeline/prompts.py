@@ -31,6 +31,17 @@ def render(task, history):
     template = template.replace(
         "Generate the implementation in main.py:", "Generate the complete implementation:"
     )
+    template = template.replace("using the available file-editing tools ", "")
+    template = template.replace(
+        "Apply your edits directly to main.py using the available file-editing tools.\n"
+        "Leave the complete updated implementation in that file. "
+        "The evaluator reads main.py, not your final response.\n"
+        "Reply only with a brief status after editing.",
+        "Return the complete updated implementation as Python source code only, "
+        "without markdown formatting. The evaluator uses your response as the candidate.",
+    )
+    if "file-editing tools" in template or "Reply only with a brief status" in template:
+        raise ValueError("Direct template still requests unavailable editing tools")
     return template.format(
         definition=json.dumps(definition, indent=2),
         target_gpu="NVIDIA A100 PCIe 40GB (SM80)",

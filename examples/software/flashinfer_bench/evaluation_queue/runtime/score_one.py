@@ -68,6 +68,7 @@ def main():
         policy = apply_policy(scorer._runtime, job)
         Path("/output/evaluation-policy.json").write_text(json.dumps(policy, indent=2))
         result = scorer.score(task, response)
+        result.metadata["experiment_evaluation_policy"] = policy
         result.metadata["reference_timing_policy"] = {
             "kind": "cached_reference_latency_fresh_correctness_and_candidate_timing",
             "events": [

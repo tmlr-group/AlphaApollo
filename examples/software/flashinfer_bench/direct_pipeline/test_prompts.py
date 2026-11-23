@@ -22,6 +22,9 @@ class PromptTests(unittest.TestCase):
         prompt = render(task, [history_entry(1, source, row)])
         self.assertIn(source, prompt)
         self.assertIn("0.5", prompt)
+        self.assertNotIn("file-editing tools", prompt)
+        self.assertNotIn("brief status", prompt)
+        self.assertIn("complete updated implementation as Python source", prompt)
         self.assertNotIn("available file-editing tools", render(task, []))
         with self.assertRaises(ValueError):
             history_entry(1, "changed", row)
