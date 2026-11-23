@@ -60,12 +60,22 @@ try {
   // Image data is not counted as text: the estimate stays far below the byte count.
   assert.ok(estimatePromptTokens(later) < Buffer.byteLength(JSON.stringify(later)) / 10);
 
-  // A history too long for the estimate still leaves a minimum completion budget.
-  const huge = {...later, messages: [...later.messages, {role: "user", content: "x".repeat(400000)}]};
-  const clamped = await fitContext(huge, context, 131072, "generation");
+  // An estimate close to the limit still leaves a minimum completion budget.
+  const extra = 2 * (131072 - 2000 - estimatePromptTokens(later));
+  const near = {...later, messages: [...later.messages, {role: "user", content: "x".repeat(extra)}]};
+  const nearEstimate = estimatePromptTokens(near);
+  assert.ok(nearEstimate > 131072 - 4096 && nearEstimate < 131072, `${nearEstimate}`);
+  const clamped = await fitContext(near, context, 131072, "generation");
   assert.equal(clamped.budget.tokenize_fallback, true);
   assert.equal(clamped.payload.max_tokens, 4096);
   assert.equal(clamped.budget.prompt_tokens, 131072 - 4096);
+
+  // An estimate that fills the whole context fails locally with the clear error,
+  // as a counted prompt that long does; nothing is sent with a clamped budget.
+  const huge = {...later, messages: [...later.messages, {role: "user", content: "x".repeat(400000)}]};
+  assert.ok(estimatePromptTokens(huge) >= 131072);
+  await assert.rejects(fitContext(huge, context, 131072, "generation"),
+    /prompt exhausts context_limit; history was not truncated \(estimated prompt_tokens=\d+, context_limit=131072, tokenize failed: HTTP 502\)/);
 
   // A caller cancel is never turned into an estimate.
   const caller = new AbortController();

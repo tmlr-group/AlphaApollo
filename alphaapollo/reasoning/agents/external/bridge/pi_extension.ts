@@ -376,10 +376,17 @@ export async function fitContext(
   if (fallback === undefined) {
     lastCounted = { ...payloadSize(countedPayload), count: count as number };
   } else {
-    // Counting failed: never end the episode for it. Estimate high and keep a
-    // minimum completion budget; the estimate is marked in the budget record.
+    // Counting failed: do not end the episode for that alone. Estimate high; a prompt
+    // whose estimate fills the whole context still fails here, with the clear error.
+    // Otherwise keep a minimum completion budget; the estimate is marked in the
+    // budget record.
+    const estimate = estimatePromptTokens(countedPayload);
+    if (estimate >= limit) {
+      throw new Error("prompt exhausts context_limit; history was not truncated " +
+        `(estimated prompt_tokens=${estimate}, context_limit=${limit}, tokenize failed: ${fallback})`);
+    }
     const floor = Math.min(ESTIMATE_MIN_COMPLETION_TOKENS, Math.floor(limit / 4));
-    count = Math.max(1, Math.min(estimatePromptTokens(countedPayload), limit - Math.max(1, floor)));
+    count = Math.max(1, Math.min(estimate, limit - Math.max(1, floor)));
   }
   const remaining = limit - (count as number);
   if (remaining < 1) {
