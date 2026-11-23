@@ -31,8 +31,12 @@ try {
   assert.equal(configured.budget.tokenize_timeout_ms, 400);
   assert.ok(Number.isSafeInteger(configured.budget.tokenize_elapsed_ms));
   assert.ok(configured.budget.tokenize_elapsed_ms >= 0);
-  await assert.rejects(fitContext(payload, context, 262144, "generation", undefined, 5),
-    error => error.name === "TimeoutError");
+  // Every attempt times out: the request goes on with an estimate, it does not fail.
+  const late = await fitContext(payload, context, 262144, "generation", undefined, 5);
+  assert.equal(late.budget.tokenize_fallback, true);
+  assert.ok(["attempt timeout", "deadline"].includes(late.budget.tokenize_failure));
+  assert.equal(late.payload.max_tokens, 262144 - late.budget.prompt_tokens);
+  assert.ok(late.budget.prompt_tokens >= 23);
   const caller = new AbortController();
   caller.abort(new Error("outer session cancelled"));
   await assert.rejects(fitContext(payload, context, 262144, "generation", caller.signal, 1000),

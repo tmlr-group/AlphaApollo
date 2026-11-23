@@ -190,6 +190,49 @@ export function routeConversation(
 }
 const REJECTION_META_KEY = "alphaapollo/rejected-tool-call";
 
+// When /tokenize cannot count (the gateway or a loaded replica keeps failing), the
+// request goes on with a conservative estimate instead of ending the episode: no
+// new counting attempt starts after this window, ...
+const TOKENIZE_RETRY_WINDOW_MS = 20000;
+// ... text counts as one token per 2 bytes of its JSON (real text is about 3-4),
+// each inline image as this many tokens (a 640x480 camera frame is about 300) ...
+const ESTIMATE_BYTES_PER_TOKEN = 2;
+const ESTIMATE_IMAGE_TOKENS = 2048;
+// ... and at least this many completion tokens stay available.
+const ESTIMATE_MIN_COMPLETION_TOKENS = 4096;
+// The last request /tokenize counted: an estimate adds only what was appended since.
+let lastCounted: { bytes: number; images: number; count: number } | undefined;
+
+/** Bytes of the counted payload without inline image data, and the number of images. */
+function payloadSize(countedPayload: Record<string, unknown>): { bytes: number; images: number } {
+  let images = 0;
+  const text = JSON.stringify(countedPayload, (_key, value) => {
+    if (typeof value === "string" && value.startsWith("data:")) {
+      images += 1;
+      return "";
+    }
+    return value;
+  });
+  return { bytes: Buffer.byteLength(text), images };
+}
+
+/** A prompt-token estimate that errs high, so less is left for the completion. */
+export function estimatePromptTokens(countedPayload: Record<string, unknown>): number {
+  const { bytes, images } = payloadSize(countedPayload);
+  const last = lastCounted;
+  if (last !== undefined && bytes >= last.bytes && images >= last.images) {
+    return last.count + Math.ceil((bytes - last.bytes) / ESTIMATE_BYTES_PER_TOKEN) +
+      (images - last.images) * ESTIMATE_IMAGE_TOKENS;
+  }
+  // History was replaced (compaction) or nothing was counted yet.
+  return Math.ceil(bytes / ESTIMATE_BYTES_PER_TOKEN) + images * ESTIMATE_IMAGE_TOKENS;
+}
+
+/** Forget the last counted request (tests). */
+export function resetTokenizeCalibration(): void {
+  lastCounted = undefined;
+}
+
 /** vLLM counting follows Core's OpenAI-compatible render contract. No history trimming. */
 export async function fitContext(
   payload: Record<string, unknown>, context: ExtensionContext, limit: number,
@@ -248,10 +291,16 @@ export async function fitContext(
   const body = JSON.stringify(countedPayload);
   let attempts = 0;
   let retryWaitMs = 0;
-  let response: Response;
+  let response: Response | undefined;
   let counted: { count?: unknown; max_model_len?: unknown } | undefined;
+  let fallback: string | undefined;
+  const callerAborted = () => signal?.aborted === true;
   while (true) {
-    requestSignal.throwIfAborted();
+    if (callerAborted()) signal!.throwIfAborted();
+    if (deadline.aborted) {
+      fallback = "deadline";
+      break;
+    }
     attempts += 1;
     // Transient gateway/replica failures (429, 502-504, connection reset, attempt
     // timeout) share one bounded backoff; the deadline or a caller cancel is never retried.
@@ -267,46 +316,63 @@ export async function fitContext(
       }
       failure = `HTTP ${attempt.status}`;
     } catch (error) {
-      requestSignal.throwIfAborted();
+      if (callerAborted()) signal!.throwIfAborted();
       if (!attemptSignal.aborted) {
-        if (!(error instanceof TypeError)) throw error;
-        failure = "connection error";
+        if (!(error instanceof TypeError || error instanceof SyntaxError)) throw error;
+        failure = error instanceof SyntaxError ? "invalid JSON" : "connection error";
       }
       attempt = undefined;
     }
     // Release the rejected connection before waiting; never replay generation.
-    await attempt?.body?.cancel();
+    await attempt?.body?.cancel().catch(() => {});
     const retryAfter = attempt?.headers.get("Retry-After") ?? null;
-    requestSignal.throwIfAborted();
+    if (callerAborted()) signal!.throwIfAborted();
     const seconds = retryAfter === null || retryAfter.trim() === "" ? NaN : Number(retryAfter);
     const afterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 :
       Math.max(0, Date.parse(retryAfter ?? "") - Date.now()) || 0;
     const baseMs = 250 * 2 ** (attempts - 1);
     const waitMs = Math.min(Math.max(0, deadlineMs - (performance.now() - started)),
       Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
+    // No new attempt after the retry window: the estimate below takes over.
+    const retry = attempts < maxAttempts &&
+      performance.now() - started + waitMs < TOKENIZE_RETRY_WINDOW_MS;
     console.error(TOKENIZE_RETRY_PREFIX + JSON.stringify({ kind, attempt: attempts,
-      failure, max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
-      wait_ms: attempts < maxAttempts ? Math.ceil(waitMs) : 0,
+      failure, max_attempts: maxAttempts, retry_planned: retry,
+      wait_ms: retry ? Math.ceil(waitMs) : 0,
       elapsed_ms: Math.ceil(performance.now() - started) }));
-    if (attempts === maxAttempts) throw new Error(`context_limit tokenize failed: ${failure}`);
+    if (!retry) {
+      fallback = failure;
+      break;
+    }
     const waiting = performance.now();
     try {
       await delay(waitMs, undefined, { signal: requestSignal });
     } catch (error) {
-      requestSignal.throwIfAborted();
-      throw error;
+      if (callerAborted()) signal!.throwIfAborted();
+      if (!deadline.aborted) throw error;
     }
     retryWaitMs += performance.now() - waiting;
   }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
+  if (response !== undefined && !response.ok) {
+    await response.body?.cancel().catch(() => {});
+    fallback = `HTTP ${response.status}`;
   }
-  const count = counted?.count;
   const serverLimit = counted?.max_model_len;
-  if (!Number.isSafeInteger(count) || (count as number) < 1 ||
-      !Number.isSafeInteger(serverLimit) || (serverLimit as number) < limit) {
+  if (fallback === undefined && Number.isSafeInteger(serverLimit) && (serverLimit as number) < limit) {
     throw new Error("context_limit tokenize returned invalid count or smaller server context");
+  }
+  let count = counted?.count;
+  if (fallback === undefined && (!Number.isSafeInteger(count) || (count as number) < 1 ||
+      !Number.isSafeInteger(serverLimit))) {
+    fallback = "invalid count";
+  }
+  if (fallback === undefined) {
+    lastCounted = { ...payloadSize(countedPayload), count: count as number };
+  } else {
+    // Counting failed: never end the episode for it. Estimate high and keep a
+    // minimum completion budget; the estimate is marked in the budget record.
+    const floor = Math.min(ESTIMATE_MIN_COMPLETION_TOKENS, Math.floor(limit / 4));
+    count = Math.max(1, Math.min(estimatePromptTokens(countedPayload), limit - Math.max(1, floor)));
   }
   const remaining = limit - (count as number);
   if (remaining < 1) {
@@ -322,6 +388,7 @@ export async function fitContext(
   return {
     payload: { ...payload, [field]: maxTokens },
     budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind,
+      ...(fallback === undefined ? {} : { tokenize_fallback: true, tokenize_failure: fallback }),
       ...(attempts === 1 ? {} : {
         tokenize_attempts: attempts,
         tokenize_retry_wait_ms: Math.ceil(retryWaitMs),

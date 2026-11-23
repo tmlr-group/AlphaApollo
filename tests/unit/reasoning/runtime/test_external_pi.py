@@ -1146,6 +1146,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
+        FIXTURES / "pi_extension_tokenize_fallback_contract.mjs",
         FIXTURES / "pi_extension_model_call_contract.mjs",
         FIXTURES / "pi_extension_conversation_header_contract.mjs",
         FIXTURES / "pi_extension_continuation_contract.mjs",
@@ -1290,6 +1291,15 @@ def test_pi_context_budget_is_bound_to_configuration(tmp_path, recorded_tool_str
     outcome = session.run(_task(), workspace=tmp_path)
     assert outcome.provider_metadata["context_budgets"] == [budget]
     assert recorder.kwargs["env"][CONTEXT_ENV] == "262144"
+    assert "context_tokenize_fallbacks" not in outcome.provider_metadata
+    # Requests sent with an estimate because /tokenize kept failing are counted.
+    estimated = {**budget, "tokenize_fallback": True, "tokenize_failure": "HTTP 502"}
+    recorder.stderr = "\n".join(
+        pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(row) for row in (budget, estimated, estimated)
+    )
+    outcome = session.run(_task(), workspace=tmp_path)
+    assert outcome.provider_metadata["context_tokenize_fallbacks"] == 2
+    assert outcome.provider_metadata["context_budgets"] == [budget, estimated, estimated]
     budget["max_tokens"] = 8192
     recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
     with pytest.raises(RuntimeError, match="does not match"):

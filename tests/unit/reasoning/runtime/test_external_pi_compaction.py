@@ -233,15 +233,17 @@ export default function(pi) {
     )
     try:
         if summary_error == "tokenize":
-            with pytest.raises(RuntimeError, match="tokenize failed"):
-                session.run(
-                    AgentTask(
-                        task_id="counting-failure", system="No tools may run.", prompt="Start."
-                    ),
-                    workspace=tmp_path,
-                )
-            assert requests == [], "No generation fallback after counting failure"
-            assert len(tokenize_requests) == 1
+            # Counting keeps failing: every request goes on with an estimate, marked
+            # in its budget and counted in the metadata; the episode does not end.
+            outcome = session.run(
+                AgentTask(task_id="counting-failure", system="No tools may run.", prompt="Start."),
+                workspace=tmp_path,
+            )
+            budgets = outcome.provider_metadata["context_budgets"]
+            assert requests and len(budgets) == len(requests) == len(tokenize_requests)
+            assert all(budget["tokenize_fallback"] is True for budget in budgets)
+            assert all(budget["tokenize_failure"] == "HTTP 500" for budget in budgets)
+            assert outcome.provider_metadata["context_tokenize_fallbacks"] == len(budgets)
             assert list(audit.glob("pi-*/events.jsonl"))
             return
         outcome = session.run(

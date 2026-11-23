@@ -952,12 +952,16 @@ class PiSession:
         if self._context_limit is not None:
             if not budgets and not (run.timed_out or run.cancelled):
                 raise RuntimeError("pi extension did not acknowledge context_limit")
+            # Requests whose prompt was estimated because /tokenize kept failing
+            # (each budget says so); recorded only when there were any.
+            fallbacks = sum(1 for budget in budgets if budget.get("tokenize_fallback") is True)
             outcome = replace(
                 outcome,
                 provider_metadata={
                     **outcome.provider_metadata,
                     "context_limit": self._context_limit,
                     "context_budgets": budgets,
+                    **({"context_tokenize_fallbacks": fallbacks} if fallbacks else {}),
                 },
             )
         compaction_requests = []

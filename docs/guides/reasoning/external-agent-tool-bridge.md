@@ -481,15 +481,23 @@ value must be finite, positive, fit the Node timer range, and not exceed a finit
 `session.timeout_s`. It applies to both generation and compaction counting; the outer
 session deadline and cancellation still apply. Explicit attempt timeouts and measured
 counting durations appear in `context_budgets` as `tokenize_timeout_ms` and
-`tokenize_elapsed_ms`. An exhausted counting deadline still stops before generation
-without trimming history or changing the output-token budget.
+`tokenize_elapsed_ms`. History is never trimmed.
 
 A transient `/tokenize` failure (`429`, `502`, `503`, `504`, a connection error such
 as a reset, or an attempt timeout) receives at most three retries with exponential
-backoff and jitter. `Retry-After` seconds and dates are respected within the same
-counting deadline; waiting does not reset it or the outer session deadline.
-Cancellation interrupts both requests and waits. Other counting errors fail
-immediately, and this recovery never replays chat generation. Retried counts add
+backoff and jitter; no new attempt starts more than 20 seconds after the first.
+`Retry-After` seconds and dates are respected within the same counting deadline;
+waiting does not reset it or the outer session deadline. Cancellation interrupts
+both requests and waits and still fails the request. When counting does not
+succeed (retries used up, the counting deadline, another HTTP error, or an invalid
+count) the request is not failed: it goes on with a conservative estimate (the last
+counted prompt plus one token per 2 bytes of appended text and 2048 per new image,
+or the whole prompt counted that way after a compaction), leaving at least 4096
+completion tokens, and its budget carries `tokenize_fallback: true` and
+`tokenize_failure`. The session's `provider_metadata.context_tokenize_fallbacks`
+counts such requests (present only when there were any). A server context smaller
+than `context_limit`, or a counted prompt that fills it, still fails. This recovery
+never replays chat generation. Retried counts add
 `tokenize_attempts` and `tokenize_retry_wait_ms` to `context_budgets`; numeric
 attempt/wait/failure diagnostics also appear in native stderr, without request bodies,
 headers, credentials or endpoint URLs.
