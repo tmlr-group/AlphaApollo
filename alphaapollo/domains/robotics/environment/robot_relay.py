@@ -102,6 +102,11 @@ _RECOVERY_ACTIONS = 2
 # pick_and_place skill uses the same value (DESCEND_TOLERANCE_M); a test keeps them equal.
 STALL_TOLERANCE_M = 0.015
 _FAILURE_STOP = "program stopped after a failed grasp or move; look at the images and measure again"
+# A relayed step raised while the episode goes on: the action may have run.
+_RELAY_FAILED = (
+    "The robot call failed and this program can make no more robot calls; the robot may "
+    "have moved. Check the scene with observe before you act again."
+)
 
 
 def _failed_action(tool: str, result: Mapping[str, Any]) -> bool:
@@ -498,10 +503,11 @@ class RobotRelay:
         if (
             broker is None
             or call.terminal is not None
-            or call.broken
             or environment.state is not EnvironmentState.ACTIVE
         ):
             return refuse("episode_ended", _terminated_guidance())
+        if call.broken:
+            return refuse("relay_failed", _RELAY_FAILED)
         if call.recovery_left is not None and (
             tool not in _RECOVERY_TOOLS or call.recovery_left == 0
         ):
@@ -554,7 +560,9 @@ class RobotRelay:
             # the enclosing step reports the Environment's state.
             call.actions += 1
             call.broken = True
-            return refuse("episode_ended", _terminated_guidance())
+            if environment.state is not EnvironmentState.ACTIVE:
+                return refuse("episode_ended", _terminated_guidance())
+            return refuse("relay_failed", _RELAY_FAILED)
         if error == "request_budget_exhausted":
             return refuse(
                 "action_limit",

@@ -433,6 +433,56 @@ def test_robot_activity_is_noted_before_and_after_each_action(rigs, monkeypatch)
     assert marks == [0, 1, 1, 3]
 
 
+FAILING = """
+import robot
+from robot import wait
+for _ in range(2):
+    try:
+        wait(steps=1)
+    except robot.RobotError as error:
+        print(error.code, error, flush=True)
+"""
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_relayed_step_that_raises_is_not_reported_as_the_end_of_the_episode(
+    rigs, monkeypatch, ended
+):
+    rig = rigs()
+    step = rig.env.step
+
+    def failing(action, **options):
+        if options.get("workflow_scope") is None:
+            return step(action, **options)
+        if ended:
+            rig.env.terminate("test")
+        raise RuntimeError("backend lost")
+
+    monkeypatch.setattr(rig.env, "step", failing)
+    transition = rig.bash(FAILING)
+    program = rig.outputs[0]
+    lines = program.stdout.splitlines()
+    assert rig.rpc.tick == 0
+    if ended:
+        # The failure ended the episode: the program is stopped with the end text.
+        assert program.returncode == 1 and lines == []
+        assert _TERMINATED_GUIDANCE in program.stderr
+        return
+    assert program.returncode == 0, program.stderr
+    # The episode goes on: the program is told the call failed, not that it ended.
+    failed = (
+        "relay_failed The robot call failed and this program can make no more robot calls; "
+        "the robot may have moved. Check the scene with observe before you act again."
+    )
+    assert lines == [failed, failed]
+    assert "Stop calling tools" not in program.stdout + program.stderr
+    assert transition.done is False and rig.env.state is EnvironmentState.ACTIVE
+    row = rig.env.execution_evidence["robot_relay"]["calls"][0]
+    assert row["refused"] == {"relay_failed": 2} and row["actions"] == 1
+    monkeypatch.setattr(rig.env, "step", step)
+    assert rig.step("wait", {"steps": 1}).done is False and rig.rpc.tick == 1
+
+
 def test_a_success_inside_a_program_is_the_result_of_the_bash_call(rigs):
     rig = rigs(end_at=3)
     transition = rig.bash("from robot import wait\nprint(wait(steps=5))\nwait(steps=1)")
