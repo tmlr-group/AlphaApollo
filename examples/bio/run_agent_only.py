@@ -17,6 +17,7 @@ from alphaapollo.domains.bio.tools.mcp import bio_external_bridge, load_bio_exec
 from alphaapollo.workflows.config import compose_config_mapping
 
 from .agent import ExternalAgentRankingProposer, build_bio_external_agent_runtime
+from .pi_backend import BioPiAgent, pi_model_provider
 from .prompts import BioPromptConfig
 
 
@@ -26,6 +27,7 @@ class AgentOnlyConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
 
     version: Literal[1] = 1
+    agent: BioPiAgent = "codex_via_pi"
     model: str = Field(min_length=1)
     reasoning_effort: str = Field(min_length=1)
     timeout_s: float = Field(gt=0)
@@ -39,6 +41,7 @@ class AgentOnlyConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_episode(self):
+        pi_model_provider(self.agent, self.model)
         if len(set(self.candidates)) != len(self.candidates) or any(
             not x.strip() for x in self.candidates
         ):
@@ -63,7 +66,10 @@ def run(config: AgentOnlyConfig, *, source: Path, validate_only: bool = False) -
     source = source.resolve()
     directory = (source.parent / config.output_directory).resolve()
     prompts = BioPromptConfig.from_mapping(config.prompts)
-    resolved = config.model_dump(mode="json")
+    # Preserve the implicit legacy provider in old resolved configs and digests.
+    resolved = config.model_dump(
+        mode="json", exclude={"agent"} if config.agent == "codex_via_pi" else None
+    )
     resolved["prompts"] = prompts.to_mapping()
     resolved["output_directory"] = str(directory)
     bridge = None
@@ -91,7 +97,7 @@ def run(config: AgentOnlyConfig, *, source: Path, validate_only: bool = False) -
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "resolved-config.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False))
     runtime = build_bio_external_agent_runtime(
-        agent="codex_via_pi",
+        agent=config.agent,
         model=config.model,
         bridge=bridge,
         session_options={"thinking": config.reasoning_effort, "timeout_s": config.timeout_s},

@@ -80,6 +80,7 @@ from .adaptive_vc import (
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
 from .config import load_bio_experiment_config
 from .gene_loci import load_gene_locus_view
+from .pi_backend import pi_model_provider
 from .prompts import BioPromptConfig
 from .tool_config import (
     AnalysisToolConfig,
@@ -96,6 +97,18 @@ DEFAULT_FDR = _DEFAULT_GRADING.metrics.fdr_target
 DEFAULT_MODEL = _GENE_EXPERIMENT.model
 DEFAULT_ROUNDS = _GENE_EXPERIMENT.rounds
 DEFAULT_THINKING = _GENE_EXPERIMENT.reasoning_effort
+
+
+def _metric_labels(grading: BioGradingConfig) -> list[str]:
+    return [
+        f"Recall@Budget={100 * grading.metrics.budget_fraction:.12g}%",
+        f"Recall@FDR={100 * grading.metrics.fdr_target:.12g}%",
+    ]
+
+
+def _metric_instruction(grading: BioGradingConfig) -> str:
+    primary, guardrail = _metric_labels(grading)
+    return f"{primary}, with {guardrail} as guardrail"
 
 
 class SandboxedRankingClient:
@@ -316,8 +329,9 @@ def run_gene_discovery(
     prompts: BioPromptConfig | None = None,
     retrieval: DatabaseRetrievalConfig | None = None,
     research_protocol: ResearchProtocolConfig | None = None,
+    pi_audit_directory: Path | None = None,
 ) -> Path:
-    """Prepare and execute a real codex-via-pi, STATE-only evolution run."""
+    """Prepare and execute a STATE-backed evolution run with Pi."""
 
     grading = grading_config or _DEFAULT_GRADING
     prompts = prompts if prompts is not None else _GENE_EXPERIMENT.prompts
@@ -337,8 +351,7 @@ def run_gene_discovery(
         raise ValueError("configured Bio validation budget cannot cover the requested rounds")
     if not thinking.strip():
         raise ValueError("thinking must be non-empty")
-    if agent != "codex_via_pi":
-        raise ValueError("agent must be 'codex_via_pi'")
+    pi_model_provider(agent, model)
     if session_timeout_s <= 0:
         raise ValueError("session_timeout_s must be positive")
     if inference_budget is not None:
@@ -393,6 +406,7 @@ def run_gene_discovery(
             database_report=database_report,
             proposal_top_k=proposal_top_k,
             research_protocol=research_protocol,
+            pi_audit_directory=pi_audit_directory,
         )
     if precomputed_state_evidence is not None:
         prepared = _load_precomputed_state_evidence(
@@ -448,18 +462,17 @@ def run_gene_discovery(
         tool_ids=tool_ids,
         max_tool_calls=8,
     )
-    from .agent import build_bio_external_agent_runtime
+    from .agent import build_gene_discovery_pi_runtime
 
-    runtime = build_bio_external_agent_runtime(
+    runtime = build_gene_discovery_pi_runtime(
         agent=agent,
         model=model,
         bridge=bridge,
-        session_options={
-            "thinking": thinking,
-            "timeout_s": session_timeout_s,
-            "env": _pi_network_environment(),
-        },
+        thinking=thinking,
+        timeout_s=session_timeout_s,
+        environment=_pi_network_environment(),
         workspace_root=paths.run_dir / "agent-workspaces",
+        audit_directory=pi_audit_directory,
     )
     evaluator = build_evaluator_image(prepared, grading)
     try:
@@ -470,6 +483,7 @@ def run_gene_discovery(
             evaluator=evaluator,
             rounds=rounds,
             model=model,
+            agent=agent,
             thinking=thinking,
             memory_mode=memory_mode,
             memory_profile=memory_profile,
@@ -507,6 +521,7 @@ def _run_adaptive_gene_discovery(
     retrieval: DatabaseRetrievalConfig | None = None,
     database_report: Mapping[str, Any] | None = None,
     research_protocol: ResearchProtocolConfig | None = None,
+    pi_audit_directory: Path | None = None,
 ) -> Path:
     """Run scout, Agent-directed batches, then one hidden evaluation."""
 
@@ -663,11 +678,17 @@ def _run_adaptive_gene_discovery(
             thinking=thinking,
             session_timeout_s=session_timeout_s,
             network_environment=_pi_network_environment(),
+            pi_audit_directory=pi_audit_directory,
             prompts=prompts or _GENE_EXPERIMENT.prompts,
             task_context={
                 "dataset": prepared.dataset_id,
                 "phenotype": PHENOTYPE,
                 "objective": "rank genes likely to be PerturbHD hits",
+                **(
+                    {"metric": _metric_instruction(grading)}
+                    if grading.metrics != _DEFAULT_GRADING.metrics
+                    else {}
+                ),
                 "scout_response_manifest_artifact_id": scout_body["artifact"]["id"],
                 "effect_semantics": "TRAIN-only signed target phenotype prediction"
                 if target_scoring is not None
@@ -684,6 +705,7 @@ def _run_adaptive_gene_discovery(
             ledger=ledger,
             rounds=rounds,
             model=model,
+            agent=agent,
             thinking=thinking,
             grading=grading,
             config_digest=config_digest,
@@ -698,18 +720,17 @@ def _run_adaptive_gene_discovery(
         tool_ids=tool_ids,
         max_tool_calls=None,
     )
-    from .agent import build_bio_external_agent_runtime
+    from .agent import build_gene_discovery_pi_runtime
 
-    runtime = build_bio_external_agent_runtime(
+    runtime = build_gene_discovery_pi_runtime(
         agent=agent,
         model=model,
         bridge=bridge,
-        session_options={
-            "thinking": thinking,
-            "timeout_s": session_timeout_s,
-            "env": _pi_network_environment(),
-        },
+        thinking=thinking,
+        timeout_s=session_timeout_s,
+        environment=_pi_network_environment(),
         workspace_root=paths.run_dir / "agent-workspaces",
+        audit_directory=pi_audit_directory,
     )
     evaluator = build_evaluator_image(prepared, grading)
     try:
@@ -721,6 +742,7 @@ def _run_adaptive_gene_discovery(
             ledger=ledger,
             rounds=rounds,
             model=model,
+            agent=agent,
             thinking=thinking,
             grading=grading,
             config_digest=config_digest,
@@ -771,6 +793,7 @@ def _run_adaptive_prepared_demo(
     research_result: tuple[RankingStrategy, tuple[AgentProposalTrace, ...], list[dict[str, Any]]]
     | None = None,
     research_run_id: str | None = None,
+    agent: str = "codex_via_pi",
 ) -> dict[str, Any]:
     """Accept evidence-driven rankings without exposing evaluation during the episode."""
 
@@ -794,7 +817,7 @@ def _run_adaptive_prepared_demo(
                 "dataset": prepared.dataset_id,
                 "phenotype": PHENOTYPE,
                 "objective": "rank genes likely to be PerturbHD hits",
-                "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
+                "metric": _metric_instruction(grading),
                 "discovery_budget_count": budget_count,
                 "tool_policy": prompts.adaptive_tool_instruction,
                 "hidden_evaluation_policy": "No metric is returned until the episode ends.",
@@ -878,10 +901,10 @@ def _run_adaptive_prepared_demo(
             "phenotype": PHENOTYPE,
             "split": "validation; hidden until episode end",
             "candidate_count": len(prepared.candidates),
-            "metrics": ["Recall@Budget=5%", "Recall@FDR=20%"],
+            "metrics": _metric_labels(grading),
         },
         "runtime": {
-            "agent": "codex-via-pi",
+            "agent": agent.replace("_", "-"),
             "model": model,
             "thinking": thinking,
             "allowed_tools": list(tool_ids),
@@ -898,6 +921,7 @@ def _run_adaptive_prepared_demo(
             "state_image_digest": prepared.state_image_digest,
             "perturbhd_revision": PERTURBHD_REVISION,
             "hidden_labels_visible_to_agent": False,
+            "grading_config_digest": grading.digest,
             "evaluation_calls_during_episode": 0,
             "final_evaluation_calls": 1,
             "evaluation_sandbox": "rootless Podman, network=none, read-only, digest-pinned",
@@ -1100,6 +1124,7 @@ def _run_prepared_demo(
     tool_ids: tuple[str, ...] = _GENE_EXPERIMENT.tool_ids,
     config_digest: str | None = None,
     prompts: BioPromptConfig | None = None,
+    agent: str = "codex_via_pi",
 ) -> dict[str, Any]:
     prompts = prompts if prompts is not None else _GENE_EXPERIMENT.prompts
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1151,7 +1176,7 @@ def _run_prepared_demo(
                 "dataset": prepared.dataset_id,
                 "phenotype": PHENOTYPE,
                 "objective": "rank genes likely to be PerturbHD hits",
-                "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
+                "metric": _metric_instruction(grading),
                 "discovery_budget_count": budget_count,
                 "only_tool": "state_predict",
                 "tool_policy": prompts.fixed_tool_instruction,
@@ -1216,8 +1241,10 @@ def _run_prepared_demo(
             traces,
             model,
             thinking,
+            agent=agent,
             tool_ids=tool_ids,
             config_digest=config_digest,
+            grading=grading,
         )
         for _ in range(rounds):
             results.append(evolution.evolve())
@@ -1229,8 +1256,10 @@ def _run_prepared_demo(
                 traces,
                 model,
                 thinking,
+                agent=agent,
                 tool_ids=tool_ids,
                 config_digest=config_digest,
+                grading=grading,
             )
         if not any(result.candidate is not None for result in results[1:]):
             raise RuntimeError(
@@ -1246,8 +1275,10 @@ def _run_prepared_demo(
             traces,
             model,
             thinking,
+            agent=agent,
             tool_ids=tool_ids,
             config_digest=config_digest,
+            grading=grading,
         )
 
 
@@ -1277,8 +1308,10 @@ def _write_demo_view(
     model: str,
     thinking: str,
     *,
+    agent: str = "codex_via_pi",
     tool_ids: tuple[str, ...] = _GENE_EXPERIMENT.tool_ids,
     config_digest: str | None = None,
+    grading: BioGradingConfig = _DEFAULT_GRADING,
 ) -> dict[str, Any]:
     trace_by_strategy = {trace.strategy_id: trace for trace in traces}
     rounds: list[dict[str, Any]] = []
@@ -1344,10 +1377,10 @@ def _write_demo_view(
             "split": "validation",
             "candidate_count": len(prepared.candidates),
             "scope_note": "PerturbHD-derived STATE-compatible slice; not leaderboard-comparable",
-            "metrics": ["Recall@Budget=5%", "Recall@FDR=20%"],
+            "metrics": _metric_labels(grading),
         },
         "runtime": {
-            "agent": "codex-via-pi",
+            "agent": agent.replace("_", "-"),
             "model": model,
             "thinking": thinking,
             "allowed_tools": list(tool_ids),
@@ -1365,6 +1398,7 @@ def _write_demo_view(
             "calibration_examples": prepared.train_count,
             "calibration_r2": prepared.calibration_r2,
             "hidden_labels_visible_to_agent": False,
+            "grading_config_digest": grading.digest,
             "evaluation_sandbox": "rootless Podman, network=none, read-only, digest-pinned",
             "config_digest": config_digest,
         },

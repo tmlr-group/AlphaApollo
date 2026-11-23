@@ -115,7 +115,7 @@ shared:
   model:
     id: qwen3.8-27b-fp8
     revision: 017b9c7af6b5689d5dd426a76e0bc077eb5ca20a
-    reasoning_effort: xhigh
+    reasoning_effort: medium
     enable_thinking: true
     temperature: 1.0
     top_p: 0.95
@@ -150,6 +150,7 @@ shared:
     sources: [database, state, evo2, native_lm]
     database_providers: [pubmed, opentargets, string, uniprot, reactome, go, hpa]
     source_assets: frozen_versioned_bundle_lookup
+    database_numeric_binding: prebind_finite_split_TRAIN_calibrated_scores_on_candidate_axis
     database_candidates_per_query: 64
     source_excerpts_per_gene_per_query: 1
     source_excerpt_max_chars: 256
@@ -338,7 +339,7 @@ procedure:
     output: model_requests_responses_tool_observations_usage_and_terminal_receipts
   - step: 5
     action: validate_Qwen_predictions_verify_baseline_reference_artifacts_and_seal_scoring_inputs
-    output: prediction_seal_baseline_reference_hashes_and_retained_failure_records
+    output: prediction_seal_baseline_reference_hashes_per_source_coverage_and_retained_failure_records
   - step: 6
     action: grade_Qwen_baselines_and_references_offline_following_PerturbHD_on_the_frozen_common_index
     output: per_task_metrics_and_grading_receipts_bound_to_the_saved_mapper_decision

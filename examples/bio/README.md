@@ -16,6 +16,144 @@ separate private DEV/TEST tables without making model calls.
 
 ## Run the current demo
 
+### Workflow settings editor
+
+Generate the offline configuration editor for the frozen K562 ranking,
+multi-round Gene Discovery, and Agent-only workflows:
+
+```bash
+python -m examples.bio.workflow_settings --html bio-settings.html
+```
+
+Open the file in a browser and click a workflow node to inspect its inputs,
+outputs, trigger and settings. The diagram follows the selected launcher. Use
+search or the inactive-field toggle to access the full catalog.
+The review panel shows changes against the selected workflow's example. Editing the
+STATE call count also updates the round count. The seed repair requires an explicit
+click. Retrieval presets change the database mode and synchronize the tool grant.
+The editor defaults to native Pi with the Qwen/vLLM gateway. The exported
+launcher YAML selects the provider/model from `models.json`. The editor also
+exports Pi `settings.json`. Merge the provider and settings into the active
+agent directory. The editor performs local checks for common cross-component
+errors. The downloaded bundle includes the launcher validation command for the
+target host, which checks the paths and bindings used by a real run.
+
+### Run the frozen K562 ranking
+
+The editor opens **K562 冻结排序 · Pi → vLLM** by default. Bind the three
+official candidate indexes, the TRAIN-only mapper for each split, and the
+shared source evidence bank. The validated database weights are 0, 0.10 and
+0.025 for splits 1, 2 and 3. A zero weight skips the database readout and tool.
+Evo2 is disabled in this workflow.
+
+Start with [the configuration example](configs/frozen_ranking_k562.yaml).
+Supply the local paths and SHA-256 digests for these artifacts:
+
+| Artifact | Contents |
+|---|---|
+| Evidence bank | NPZ with `genes`, `state_features`, `state_available` and, for splits using the database, `database_features` and `database_available`. Prepare the bank with STATE features and a frozen database snapshot before launching. |
+| TRAIN manifest | JSON with `test_outcomes_read: false`, `source_sha256` and each split's `split` and `heads_sha256` under `splits`. |
+| Candidate index | JSON with the official numbered `split`, 502 `candidate_ids` and 50 `hallmarks`. |
+| Mapper | NPZ with the sorted `hallmarks`, `state_coefficients` and `state_intercept`. A nonzero database weight also requires `database_coefficients` and `database_intercept` in the same artifact. |
+| Legacy predictions | Optional NPZ for each of the three splits. Bind the previous `state_only`, `fusion_before_on_fresh_evidence` and `fusion_after` arrays with their `ids` and `hallmarks` axes to grade all methods together. |
+| Evaluation effects | The official effects Parquet or its ZIP archive and member path. This input is read after the complete 150-task prediction seal. |
+
+Merge the exported Pi configuration into the active Pi 1.5.0 agent directory.
+Use the Qwen gateway model with medium reasoning. The workflow runs with 32
+workers by default and expects a new output directory for each run.
+
+```bash
+python -m examples.bio.frozen_ranking --config frozen-ranking.yaml --validate-config
+python -m examples.bio.frozen_ranking --config frozen-ranking.yaml
+```
+
+The launcher validates source identities, projects the evidence once per split
+and runs each Hallmark through Pi. Tool results carry coverage and artifact
+references. Apollo computes the final score vector and seals all three split files
+before Diana reads the effects. Use `--grade-only` to score a sealed run after an
+interruption. The report is `diana-results.json` under the output directory.
+
+Set **运行归档与 Diana 导出** to the results directory read by Diana Research.
+The run includes both metrics for every method and Hallmark. With audit enabled,
+the Apollo records also carry provider and tool traces. The multi-round Gene
+Discovery workflow remains available in the workbench. The archived fusion
+methods can be selected together under **旧方案对照**.
+
+### Configure the Diana evaluation protocol
+
+Open **Diana 评估** in the workbench to edit the PerturbHD budget fraction, FDR
+target, validation-call cap and evaluator sandbox limits. The workbench
+synchronizes the task's proposal budget with the evaluator's budget. The
+default proposal size is computed as `ceil(candidate_count * budget_fraction)`.
+An explicit `proposal_top_k` takes precedence.
+
+Exports with the packaged defaults retain `experiment.grading: bio_perturb_hd`.
+Overrides export the complete Diana `type` and `options` recipe in that field.
+The launcher validates the recipe with Diana's typed grader contract, builds
+the evaluator image, and records the effective grading digest in the result.
+The adaptive launcher runs one final aggregate evaluation after successful
+STATE rounds. The protected evaluator entrypoint is fixed.
+
+When an edit affects another component, the workbench offers links to related
+fields. Broken dependencies surface on the affected workflow node. A repair
+that changes seed choices or budget caps requires a click. The audit node is
+where the launcher configures Diana's results directory. Diana administrators
+configure service workspaces, evaluator scheduling and Langfuse targets.
+
+### Inspect Gene Discovery runs in Diana
+
+In the editor, open **Pi 审计与 Diana** and enable the audit. The corresponding
+Gene Discovery YAML block is optional and uses the existing Qwen/vLLM route.
+
+```yaml
+runtime:
+  agent: pi
+  session:
+    timeout_s: 600
+  audit:
+    enabled: true
+    directory: null
+    diana_results_dir: ./diana-results
+```
+
+Relative paths are resolved from the YAML file. A null `directory` stores raw
+session files under the run directory's `pi-audit/`. A custom audit directory
+must be owned by the launcher user and have mode `0700`. A null
+`diana_results_dir` keeps the raw audit locally. Auditing requires Pi's
+`openai-completions` API, as used by the Qwen preset.
+
+A successful launcher prints the exported Diana results file. Open that results
+directory in Diana Research (verified with Diana 0.2.3), select the run, and open
+**Workflow & information flow**. In the call tree, each request shows its saved
+messages and its request kind. Its response shows Pi's provider-reported usage.
+The report compares the produced tool output with the tool-role messages
+actually supplied to the model. A compact request can also contain a serialized
+excerpt in a user message. Inspect that request's messages to check the excerpt.
+The evidence files and their digests stay local. An interrupted launcher retains
+its Pi audit. The optional Diana export only runs after successful completion.
+
+To index an exported run, use the Diana server's configured Langfuse project.
+Select **Remote indexing**, create the index stream, collect a source batch,
+and publish or reconcile it. The run index uses the saved source identity.
+Diana retains the per-call messages and tool payloads.
+
+Invoke the command without `--html` to print the field catalog. It includes the
+optional analysis, retrieval, research protocol, and target-scoring blocks.
+Gene Discovery requires the model directory, model binding, and data path on
+the target host. Set those environment variables or enter the paths in the editor.
+
+### Native Pi with Qwen/vLLM
+
+The [Gene Discovery Qwen](configs/gene_discovery_qwen.yaml) and
+[Agent-only Qwen](configs/agent_only_qwen.yaml) examples select `agent: pi` and
+`qwen-gateway/qwen3.8-27b-fp8`. Add the `qwen-gateway` entry from
+[`pi_qwen_models.json`](configs/pi_qwen_models.json) to the native Pi
+`models.json` in the active `PI_CODING_AGENT_DIR`. Use the target host's
+AlphaCore gateway URL with `/v1` appended. The sample uses the default loopback
+gateway. Supply the tenant credential as `POOL_API_KEY` in the execution
+environment, and check the model through `/v1/models` before requesting generation.
+Pi sends a stable `X-Conversation-ID` for the lifetime of each invocation.
+
 ### Public database retrieval
 
 The Gene Discovery YAML grants `bio_database_retrieve` and configures its sources under

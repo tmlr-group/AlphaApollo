@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bio Workflow Studio</title>
+  <style>/* STYLES */</style>
+</head>
+<body>
+  <header class="mast">
+    <div class="frame mast-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>APOLLO <span class="brand-separator">/</span> BIO</div>
+      <a href="#export-config" id="export-shortcut">审阅与导出 <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="frame">
+    <section class="scenario" aria-labelledby="studio-title">
+      <div class="scenario-head">
+        <div><h1 id="studio-title">Bio 工作流</h1><p id="profile-note"></p></div>
+        <label class="profile-control" for="profile">工作流
+          <select id="profile"><option value="ranking">K562 冻结排序 · Pi → vLLM</option><option value="gene">Gene Discovery · 多轮 STATE</option><option value="agent">Agent-only · Pi → vLLM</option></select>
+        </label>
+      </div>
+      <p class="flow-scroll-hint" id="flow-scroll-hint">左右滑动查看流程。</p>
+      <div class="flow-scroll" id="flow-scroll" tabindex="0" role="region" aria-label="可滚动的工作流图">
+        <nav class="flow-stage" id="pipeline" aria-label="点击节点查看详情和配置"></nav>
+      </div>
+    </section>
+    <div class="layout">
+      <aside class="index panel" aria-label="配置组件">
+        <h2>组件设置</h2>
+        <label class="search" for="search">搜索字段<input id="search" type="search" placeholder="timeout、cache、压缩" autocomplete="off"></label>
+        <nav id="sections" aria-label="组件列表"></nav>
+        <label class="show-all"><input id="show-all" type="checkbox">显示停用模块的字段</label>
+        <div class="preset" id="preset-box">
+          <label for="preset">快捷配置</label>
+          <select id="preset"></select>
+          <p id="preset-note"></p>
+          <button type="button" id="apply-preset">应用方案</button>
+        </div>
+      </aside>
+      <section class="form panel" id="component-settings" aria-labelledby="section-title">
+        <div id="section-intro"></div>
+        <p id="edit-status" role="status"></p>
+        <div id="edit-links"></div>
+        <div id="fields"></div>
+      </section>
+      <aside class="output panel" id="export-config" aria-label="审阅与导出">
+        <div class="output-head"><h2>审阅与导出</h2><button type="button" id="reset" class="quiet">恢复示例</button></div>
+        <div id="config-health" class="health" role="status"></div>
+        <div class="view-switch" aria-label="选择审阅视图">
+          <button type="button" data-view="review" aria-controls="review-panel" aria-pressed="true">变更</button>
+          <button type="button" data-view="export" aria-controls="export-panel" aria-pressed="false">配置预览</button>
+        </div>
+        <div id="review-panel">
+          <div id="issues" aria-live="polite"></div>
+          <div id="changes"></div>
+        </div>
+        <div id="export-panel" hidden>
+          <div id="files" class="files" aria-label="选择导出文件"></div>
+          <p id="file-note" class="file-note"></p>
+          <textarea aria-label="导出内容" id="preview" readonly spellcheck="false"></textarea>
+          <div class="export-row"><button type="button" id="download">下载文件</button><button type="button" id="copy">复制</button><span id="copy-status" role="status"></span></div>
+        </div>
+        <button type="button" id="bundle" class="primary bundle">下载配置包 <span aria-hidden="true">↓</span></button>
+      </aside>
+    </div>
+    <footer><a href="https://github.com/harbor-framework/harbor/blob/main/src/harbor/models/job/config.py">Harbor 分组件配置</a><a href="https://jsonforms.io/docs/uischema/rules/">JSON Forms 条件规则</a><a href="https://rjsf-team.github.io/react-jsonschema-form/docs/usage/validation/">RJSF 实时校验</a></footer>
+  </main>
+  <script id="editor-data" type="application/json">/* DATA */</script>
+  <script>/* APP */</script>
+</body>
+</html>

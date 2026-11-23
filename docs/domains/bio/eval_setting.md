@@ -50,7 +50,7 @@ icl:
   truncate: false
 model:
   id: qwen3.8-27b-fp8
-  reasoning_effort: xhigh
+  reasoning_effort: medium
   enable_thinking: true
   temperature: 1.0
   top_p: 0.95
@@ -143,7 +143,7 @@ Run up to **8 episodes**, with at most **4 requests per endpoint**. Each episode
 
 ### Qwen methods
 
-All six methods share Qwen, sampling, candidate order, TRAIN examples and episode caps. VC means **STATE**.
+All six methods share Qwen, sampling, candidate order, TRAIN examples and episode caps. Score each candidate by the same standard. Preserve the input order when serializing outputs. VC means **STATE**.
 
 | ID | Method | Evidence and execution | Scores |
 |---|---|---|---|
@@ -154,7 +154,7 @@ All six methods share Qwen, sampling, candidate order, TRAIN examples and episod
 | E | `qwen_pi_apollo_no_vc` | C through Pi and `apollo_action` | Same fusion |
 | F | `qwen_pi_apollo_vc` | D through Pi and `apollo_action` | Same fusion |
 
-Apollo actions are `query_database`, `query_evo2`, `preview_fusion` and `finalize`, plus `query_state` when enabled. New source evidence requires a new preview. The executor combines calibrated native estimates and acquired source predictions using `normalize(mask × (base + 0.001) × exp(delta))`, with `delta` in **[−4, 4]**. Pi OS, web and file tools are disabled.
+Before the first model turn, bind the frozen database scores calibrated on the current split's TRAIN on the complete candidate axis. Mask missing scores. Use `query_database` to retrieve selected excerpts on demand. Apollo actions also include `query_evo2`, `preview_fusion` and `finalize`, plus `query_state` when enabled. New source evidence requires a new preview. The executor combines calibrated native estimates and source predictions using `normalize(mask × (base + 0.001) × exp(delta))`, with `delta` in **[−4, 4]**. Pi OS, web and file tools are disabled.
 
 Without STATE, disable its queries and observations, mask its predictions, and assign it zero fusion weight. Refit the remaining-source mixture on the same TRAIN data; retain native-LM calibration and all ICL examples.
 
@@ -214,7 +214,7 @@ Queries are optional; STATE is available only to D and F. `preview_fusion` calib
 | **2. Prepare** | Bind inputs and grader assets; fit the STATE mapper on TRAIN, validate held-out predictions and freeze the mapper | Prediction diagnostics; fitted mapper; saved precheck decision and hashes |
 | **3. Preflight** | Verify STATE prediction sanity and a matching **Ready** mapper decision; check ICL, tools, tokenizer, resources and development/test bindings | Preflight receipt with prediction, mapper and decision hashes |
 | **4. Run** | Execute each declared Qwen task in an isolated session; retain requests, responses, tool observations and usage | Scores and terminal receipts |
-| **5. Seal** | Require one finite score per candidate for completed tasks; verify baseline/reference hashes and retain every failure | `prediction-seal.json`; status/cost records |
+| **5. Seal** | Require one finite score per candidate for completed tasks; verify baseline/reference hashes and retain every failure | `prediction-seal.json`; actual valid candidate count and effective weight per source; status/cost records |
 | **6. Grade** | Verify the frozen mapper decision; score sealed predictions with PerturbHD on the common index; retain full-axis Qwen scores | Per-task results and grading receipts |
 | **7. Report** | Report paired contrasts, reference rows, completion, tokens, calls, tool attempts, time and cache/source costs | Method table; paired differences; resource summary |
 

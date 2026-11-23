@@ -14,6 +14,7 @@ from alphadiana.data_preprocess.bio import (
 from examples.bio.config import (
     BioExperimentConfig,
     GeneDiscoveryRunConfig,
+    bio_grading_mapping,
     load_bio_experiment_config,
 )
 
@@ -169,6 +170,46 @@ def _run_mapping(tmp_path: Path) -> dict[str, object]:
     }
 
 
+def test_diana_scoring_recipe_round_trips_with_legacy_defaults(tmp_path):
+    raw = _run_mapping(tmp_path)
+    source = tmp_path / "gene.yaml"
+    old = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    recipe = bio_grading_mapping(old.experiment.grading)
+    raw["experiment"]["grading"] = recipe
+    equivalent = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    assert equivalent.digest == old.digest
+    assert equivalent.to_mapping()["experiment"]["grading"] == "bio_perturb_hd"
+
+    raw["experiment"]["task"]["proposal_budget_fraction"] = 0.1
+    recipe["options"]["metrics"].update(budget_fraction=0.1, fdr_target=0.15)
+    recipe["options"]["validation"]["max_calls"] = 2
+    recipe["options"]["sandbox"].update(
+        timeout_seconds=7,
+        max_input_bytes=65536,
+        max_output_bytes=4096,
+        memory="512m",
+        pids_limit=16,
+    )
+    configured = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    assert (
+        configured.digest != old.digest
+        and configured.experiment.grading.digest != old.experiment.grading.digest
+    )
+    assert configured.to_mapping()["experiment"]["grading"] == recipe
+    sandbox = configured.experiment.grading.sandbox
+    assert sandbox.timeout_seconds == 7 and sandbox.max_input_bytes == 65536
+    assert sandbox.max_output_bytes == 4096 and sandbox.memory == "512m"
+    assert sandbox.pids_limit == 16 and configured.experiment.grading.validation_max_calls == 2
+
+    recipe["options"]["sandbox"]["memory"] = "unlimited"
+    with pytest.raises(ValueError, match="bounded size"):
+        GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    recipe["options"]["sandbox"]["memory"] = "512m"
+    recipe["options"]["sandbox"]["entrypoint"] = "/opt/different-program"
+    with pytest.raises(ValueError, match="match the packaged evaluator"):
+        GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+
+
 def test_gene_run_config_resolves_paths_and_has_stable_digest(tmp_path: Path) -> None:
     source = tmp_path / "configs" / "gene.yaml"
     config = GeneDiscoveryRunConfig.from_mapping(
@@ -319,11 +360,17 @@ def test_invalid_prompt_configuration_fails_before_execution(tmp_path, overrides
         )
 
 
-def test_configured_launcher_passes_resolved_prompts(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("agent", ["codex_via_pi", "pi"])
+def test_configured_launcher_passes_resolved_prompts(tmp_path, monkeypatch, agent) -> None:
     from examples.bio import run_gene_discovery as launcher
 
     raw = _run_mapping(tmp_path)
     raw["experiment"]["prompts"] = {"system": "Configured role"}
+    raw["runtime"]["agent"] = agent
+    if agent == "pi":
+        raw["experiment"]["model"].update(
+            name="qwen-gateway/qwen3.8-27b-fp8", reasoning_effort="off"
+        )
     config = GeneDiscoveryRunConfig.from_mapping(
         raw,
         source=tmp_path / "gene.yaml",
@@ -340,6 +387,8 @@ def test_configured_launcher_passes_resolved_prompts(tmp_path, monkeypatch) -> N
     assert launcher.main(["--config", str(tmp_path / "gene.yaml")]) == 0
     assert received["prompts"] == config.experiment.prompts
     assert received["config_digest"] == config.digest
+    assert received["agent"] == agent
+    assert received["model"] == config.experiment.model
 
 
 def test_gene_run_config_rejects_unknown_and_legacy_precomputed_fields(

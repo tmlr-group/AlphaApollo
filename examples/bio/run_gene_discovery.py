@@ -25,6 +25,7 @@ from examples.bio.gene_discovery import (
     DEFAULT_THINKING,
     run_gene_discovery,
 )
+from examples.bio.pi_audit import export_diana_run
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             print(config.digest)
             return 0
         config.write_provenance()
+        pi_audit = config.pi_audit.start(config.inputs.run_dir)
         backend_config = (
             json.loads(config.memory_backend_config_path.read_text(encoding="utf-8"))
             if config.memory_backend_config_path is not None
@@ -138,7 +140,12 @@ def main(argv: list[str] | None = None) -> int:
             retrieval=config.retrieval,
             research_protocol=config.research_protocol,
             proposal_top_k=config.experiment.proposal_top_k,
+            pi_audit_directory=pi_audit,
         )
+        if pi_audit is not None and config.pi_audit.diana_results_dir is not None:
+            exported = export_diana_run(pi_audit, config.pi_audit.diana_results_dir)
+            if exported is not None:
+                print(f"Diana evidence: {exported}", file=sys.stderr)
         print(result)
         return 0
     if args.validate_config:

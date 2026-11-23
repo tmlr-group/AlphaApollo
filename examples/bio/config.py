@@ -7,8 +7,9 @@ import importlib.resources
 import json
 import math
 import os
+import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,8 @@ from alphaapollo.workflows.config import compose_config_mapping
 from alphaapollo.workflows.memory.profiles import NAMED_PROFILES
 
 from .adaptive_vc import AdaptiveVCBudget
+from .pi_audit import GeneDiscoveryPiAuditConfig
+from .pi_backend import pi_model_provider
 from .prompts import BioPromptConfig
 from .tool_config import (
     AnalysisToolConfig,
@@ -47,6 +50,30 @@ def _mapping(value: object, where: str) -> Mapping[str, Any]:
 def _exact_keys(value: Mapping[str, Any], expected: set[str], where: str) -> None:
     if set(value) != expected:
         raise ValueError(f"{where} must contain exactly {sorted(expected)}")
+
+
+def bio_grading_mapping(grading: BioGradingConfig) -> dict[str, Any]:
+    """Serialize the public settings of Diana's typed scoring recipe."""
+    return {
+        "type": grading.type,
+        "options": {
+            "metrics": asdict(grading.metrics),
+            "validation": {"max_calls": grading.validation_max_calls},
+            "sandbox": asdict(grading.sandbox),
+        },
+    }
+
+
+def _experiment_grading(value: object) -> BioGradingConfig:
+    packaged = load_packaged_bio_grading_config()
+    if value == packaged.type:
+        return packaged
+    grading = BioGradingConfig.from_mapping(value)
+    if grading.sandbox.entrypoint != packaged.sandbox.entrypoint:
+        raise ValueError("grading.options.sandbox.entrypoint must match the packaged evaluator")
+    if re.fullmatch(r"[1-9][0-9]*[kKmMgG]", grading.sandbox.memory) is None:
+        raise ValueError("grading.options.sandbox.memory must use a bounded size such as 1g")
+    return grading
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +110,6 @@ class BioExperimentConfig:
         model_name = model["name"]
         reasoning = model["reasoning_effort"]
         tools = raw["tools"]
-        grading_name = raw["grading"]
         if not isinstance(task_type, str) or not task_type:
             raise ValueError("Bio experiment task.type must be non-empty")
         if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds <= 0:
@@ -105,8 +131,6 @@ class BioExperimentConfig:
             or len(set(tools)) != len(tools)
         ):
             raise ValueError("Bio experiment tools must be unique non-empty strings")
-        if grading_name != "bio_perturb_hd":
-            raise ValueError("Bio experiment grading must be 'bio_perturb_hd'")
         top_k = task.get("proposal_top_k")
         if top_k is not None and (
             isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1
@@ -114,7 +138,7 @@ class BioExperimentConfig:
             raise ValueError(
                 "proposal_top_k must be positive or null (derive from evaluation budget)"
             )
-        grading = load_packaged_bio_grading_config()
+        grading = _experiment_grading(raw["grading"])
         if budget != grading.metrics.budget_fraction:
             raise ValueError("Bio task and grading budget fractions must match")
         return cls(
@@ -176,6 +200,7 @@ class GeneDiscoveryRunConfig:
     target_scoring: TargetScoringConfig | None = None
     retrieval: DatabaseRetrievalConfig | None = None
     research_protocol: ResearchProtocolConfig | None = None
+    pi_audit: GeneDiscoveryPiAuditConfig = field(default_factory=GeneDiscoveryPiAuditConfig)
 
     @classmethod
     def from_mapping(
@@ -308,13 +333,17 @@ class GeneDiscoveryRunConfig:
             )
 
         runtime = _mapping(raw["runtime"], "Gene Discovery runtime")
-        _exact_keys(runtime, {"agent", "session"}, "Gene Discovery runtime")
+        _exact_keys(
+            {key: value for key, value in runtime.items() if key != "audit"},
+            {"agent", "session"},
+            "Gene Discovery runtime",
+        )
+        pi_audit = GeneDiscoveryPiAuditConfig.from_mapping(runtime.get("audit", {}), source_path)
         session = _mapping(runtime["session"], "Gene Discovery runtime.session")
         _exact_keys(session, {"timeout_s"}, "Gene Discovery runtime.session")
         agent = runtime["agent"]
         timeout = session["timeout_s"]
-        if agent != "codex_via_pi":
-            raise ValueError("runtime.agent must be 'codex_via_pi'")
+        pi_model_provider(agent, experiment.model)
         if (
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
@@ -371,6 +400,7 @@ class GeneDiscoveryRunConfig:
             analysis=analysis,
             retrieval=retrieval,
             research_protocol=research_protocol,
+            pi_audit=pi_audit,
             target_scoring=TargetScoringConfig.model_validate(raw["target_scoring"])
             if raw.get("target_scoring") is not None
             else None,
@@ -420,7 +450,7 @@ class GeneDiscoveryRunConfig:
                 raise FileNotFoundError(f"configured Gene Discovery file is missing: {path}")
 
     def to_mapping(self) -> dict[str, Any]:
-        grading_name = "bio_perturb_hd"
+        grading = self.experiment.grading
         return {
             "version": 3,
             **(
@@ -445,7 +475,9 @@ class GeneDiscoveryRunConfig:
                     "reasoning_effort": self.experiment.reasoning_effort,
                 },
                 "tools": list(self.experiment.tool_ids),
-                "grading": grading_name,
+                "grading": grading.type
+                if grading == load_packaged_bio_grading_config()
+                else bio_grading_mapping(grading),
                 "prompts": self.experiment.prompts.to_mapping(),
             },
             "inputs": {
@@ -465,6 +497,7 @@ class GeneDiscoveryRunConfig:
             "runtime": {
                 "agent": self.agent,
                 "session": {"timeout_s": self.session_timeout_s},
+                **({"audit": self.pi_audit.to_mapping()} if self.pi_audit.enabled else {}),
             },
             "memory": {
                 "mode": self.memory_mode.value,

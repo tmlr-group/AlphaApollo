@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -262,8 +263,13 @@ def test_adaptive_rounds_withhold_metrics_until_the_final_ranking() -> None:
 @pytest.mark.parametrize(
     "state_rounds,completion", [(1, "complete"), (3, "complete"), (3, "early"), (3, "failed")]
 )
+@pytest.mark.parametrize("custom_protocol", [False, True])
 def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state_rounds: int, completion: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state_rounds: int,
+    completion: str,
+    custom_protocol: bool,
 ) -> None:
     state_output = tmp_path / "state.h5ad"
     state_output.write_bytes(b"state")
@@ -296,9 +302,20 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
         elapsed_ms=1,
     )
 
+    grading = load_packaged_bio_grading_config()
+    if custom_protocol:
+        grading = replace(
+            grading, metrics=replace(grading.metrics, budget_fraction=0.75, fdr_target=0.15)
+        )
+
     class FakeProposer:
-        def __init__(self, _runtime, *, trace_sink, proposal_top_k, **_):
-            assert proposal_top_k == 1  # ceil(2 * 0.05), not a hard-coded top ten.
+        def __init__(self, _runtime, *, trace_sink, proposal_top_k, task_context, **_):
+            assert proposal_top_k == (2 if custom_protocol else 1)
+            assert task_context["metric"] == (
+                "Recall@Budget=75%, with Recall@FDR=15% as guardrail"
+                if custom_protocol
+                else "Recall@Budget=5%, with Recall@FDR=20% as guardrail"
+            )
             self._trace_sink = trace_sink
 
         def __call__(self, context):
@@ -370,7 +387,7 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
             rounds=state_rounds,
             model="test-model",
             thinking="high",
-            grading=load_packaged_bio_grading_config(),
+            grading=grading,
             config_digest="config",
         )
 
@@ -381,6 +398,12 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
         return
     payload = execute()
     assert len(calls) == 1
+    assert payload["task"]["metrics"] == (
+        ["Recall@Budget=75%", "Recall@FDR=15%"]
+        if custom_protocol
+        else ["Recall@Budget=5%", "Recall@FDR=20%"]
+    )
+    assert payload["provenance"]["grading_config_digest"] == grading.digest
     assert payload["comparison"]["delta"]["recall_at_budget"] == 1.0
     assert payload["provenance"]["evaluation_calls_during_episode"] == 0
     assert payload["provenance"]["final_evaluation_calls"] == 1

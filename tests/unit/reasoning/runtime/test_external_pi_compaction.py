@@ -298,6 +298,23 @@ export default function(pi) {
             if r["type"] == "provider_request"
         ]
         assert captured_requests == requests
+        request_kinds = {
+            r["requestId"]: r["kind"] for r in records if r["type"] == "provider_request"
+        }
+        assert list(request_kinds) == list(range(1, len(requests) + 1))
+        compacted = [r for r in records if r["type"] == "compaction_response"]
+        assert [r["requestId"] for r in compacted] == [
+            request_id for request_id, kind in request_kinds.items() if kind == "compaction"
+        ]
+        assert all(r["message"]["usage"]["output"] == 10 for r in compacted)
+        generated = [
+            r["requestId"]
+            for r in records
+            if r["type"] == "message_end" and r.get("message", {}).get("role") == "assistant"
+        ]
+        assert generated and all(
+            request_kinds[request_id] == "generation" for request_id in generated
+        )
         assert any(r["type"] == "session_before_compact" for r in records)
         assert any(r["type"] == "tool_result" and "data" in r["content"][1] for r in records)
         assert (capture / "native-session.jsonl").stat().st_size > 0

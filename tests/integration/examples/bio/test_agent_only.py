@@ -7,6 +7,7 @@ import pytest
 from alphaapollo.reasoning.agents.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 from examples.bio import run_agent_only as runner
+from examples.bio.agent import _external_session_options
 
 
 def config(tmp_path, **overrides):
@@ -34,6 +35,38 @@ def config(tmp_path, **overrides):
 def test_agent_only_rejects_round_count_and_state_or_evaluator(tmp_path, field, value):
     with pytest.raises(ValueError):
         config(tmp_path, **{field: value})
+
+
+def test_agent_only_routes_native_pi_to_the_qualified_provider(tmp_path, monkeypatch):
+    model = "qwen-gateway/qwen3.8-27b-fp8"
+    prepared = config(tmp_path, agent="pi", model=model, reasoning_effort="off")
+    captured = {}
+
+    def make_runtime(**kwargs):
+        captured.update(kwargs)
+        return ExternalAgentRuntime(
+            lambda: FakeExternalSession(
+                answer='{"solution":{"ranking":["G1","G2"],"rationale":"fixture"}}'
+            ),
+            agent="fake",
+            model=model,
+            workspace_root=tmp_path,
+        )
+
+    monkeypatch.setattr(runner, "build_bio_external_agent_runtime", make_runtime)
+    assert runner.run(prepared, source=tmp_path / "config.yaml").is_file()
+    assert captured["agent"] == "pi"
+    options = _external_session_options(
+        agent=captured["agent"],
+        model=captured["model"],
+        bridge=captured["bridge"],
+        supplied=captured["session_options"],
+    )
+    assert options["model"] == model
+    assert options["provider"] == "qwen-gateway"
+    assert options["thinking"] == "off"
+    with pytest.raises(ValueError, match="provider/model"):
+        config(tmp_path, agent="pi", model="qwen3.8-27b-fp8")
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -64,7 +97,7 @@ def test_only_valid_solution_finishes_the_episode(tmp_path, monkeypatch, valid):
         assert not (tmp_path / "output" / "solution.json").exists()
     assert len(calls) == 1
     assert calls[0].tools == ()
-    assert "no fixed reasoning-round" in calls[0].prompt
+    assert "Submit when further investigation is unlikely" in calls[0].prompt
 
 
 def test_timeout_does_not_publish_solution(tmp_path, monkeypatch):
