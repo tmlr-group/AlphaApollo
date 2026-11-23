@@ -1105,15 +1105,13 @@ def test_real_workspace_without_the_shell_is_as_before(tmp_path):
         assert not host.get("Tmpfs") and not host.get("Memory")
         assert host.get("PidsLimit") in (None, 0, 2048)
         assert "/opt/shell-runner.py" not in w._mounts
-        # A call that runs out of time fails alone; the container is restarted and goes on.
+        assert run(w, "write", "d5", path="notes/plan.md", content="right")[0] == 0
+        # As on main, a call that runs out of time ends the workspace (only the
+        # shell lets a slow call fail alone).
         w._timeout = 0.05
         code, text = run(w, "read", "d3", path="notes/plan.md")
-        assert code == 1 and "timed out after 0.05 seconds" in text
-        w._timeout = 20
-        assert w.execution_evidence["calls"][-1]["timed_out"] is True
-        assert run(w, "read", "d4", path="notes/plan.md") == (0, "left")
-        assert run(w, "write", "d5", path="notes/plan.md", content="right")[0] == 0
-        assert not w._failed
+        assert (code, text) == (1, "Read-only workspace failed; this call must not be replayed.")
+        assert w._failed and "timed_out" not in w.execution_evidence["calls"][-1]
     finally:
         w.close()
 

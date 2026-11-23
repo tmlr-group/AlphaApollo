@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -552,8 +553,8 @@ def test_the_socket_stays_short_whatever_tmpdir_is(tmp_path, monkeypatch):
     long_tmp.mkdir(parents=True)
     monkeypatch.setenv("TMPDIR", str(long_tmp))
     monkeypatch.setattr(tempfile, "tempdir", None)
-    runtime = tmp_path / "run"
-    runtime.mkdir(mode=0o700)
+    # A short runtime directory, as /run/user/<uid> is (tmp_path itself may be long).
+    runtime = Path(tempfile.mkdtemp(dir="/tmp"))
     for parent in (None, str(runtime), str(tmp_path / "missing")):
         if parent is None:
             monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
@@ -578,6 +579,7 @@ def test_the_socket_stays_short_whatever_tmpdir_is(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="socket path .* is longer than 107 bytes"):
         RobotRelay()
     assert list(long_tmp.iterdir()) == []
+    runtime.rmdir()
 
 
 def test_robot_cli_options_are_validated():
