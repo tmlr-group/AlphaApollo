@@ -70,6 +70,11 @@ class Profiler:
             raise ValueError("action must be a nonnegative action index")
         if metric is not None and (not isinstance(metric, str) or not 0 < len(metric) <= 256):
             raise ValueError("metric must be a metric name or glob of up to 256 characters")
+        if metric is not None and action is None:
+            raise ValueError(
+                "metric requires action. Call ncu_report with run_id only to list kernel launches, "
+                "then pass a zero-based action index from that overview with metric."
+            )
         run = self.root / run_id
         result = json.loads((run / "result.json").read_text())
         answer = {"id": run_id, "result": result}
@@ -103,8 +108,6 @@ class Profiler:
                 }
                 for a in actions
             ]
-            if metric is not None:
-                raise ValueError("Select an action to query metrics")
         else:
             if action >= len(actions):
                 raise ValueError("Unknown action index")
@@ -169,14 +172,26 @@ def serve(profiler):
         {
             "name": "ncu_report",
             "description": "Query metrics parsed by the NVIDIA ncu_report Python API. "
-            "Without action: kernel launch overview. With action: upstream key metrics and rules. "
-            "An optional metric name or glob selects other collected metrics.",
+            "Call with run_id only for a kernel launch overview, then select a zero-based action "
+            "index for upstream key metrics and rules. An optional metric name or glob selects "
+            "other collected metrics; metric requires action.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "run_id": {"type": "string"},
-                    "action": {"type": "integer", "minimum": 0},
-                    "metric": {"type": "string"},
+                    "run_id": {"type": "string", "description": "The id returned by ncu_profile."},
+                    "action": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Zero-based action index from the kernel launch overview. "
+                        "Required when metric is supplied; omit both for an overview.",
+                    },
+                    "metric": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "description": "Metric name or glob, e.g. dram__*; requires action. "
+                        "Omit to retrieve the selected action's key metrics and rules.",
+                    },
                 },
                 "required": ["run_id"],
                 "additionalProperties": False,
