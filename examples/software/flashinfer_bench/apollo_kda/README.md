@@ -88,6 +88,8 @@ supply `unavailable_evidence` and `unavailable_reason`. The tool returns
 `profiling_unavailable`, `stage=operator_preflight` and the evidence hash without
 running the candidate. This must not be reported as a successful candidate profile.
 An absent worker produces `profiling_queue_timeout`, not zero performance.
+The CPU queue client's `--wait-seconds` must be finite and positive (default
+600 seconds). Invalid bounds are rejected before publishing a diagnostic job.
 
 ## Scope of the first witness
 

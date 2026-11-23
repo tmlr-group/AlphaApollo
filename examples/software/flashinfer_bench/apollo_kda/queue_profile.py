@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import time
 from pathlib import Path
 
@@ -12,8 +13,8 @@ def main():
     p.add_argument("--wait-seconds", type=float, default=600)
     p.add_argument("run", type=Path)
     a = p.parse_args()
-    if a.wait_seconds <= 0:
-        raise ValueError("Positive wait bound required")
+    if not math.isfinite(a.wait_seconds) or a.wait_seconds <= 0:
+        raise ValueError("A finite positive wait bound is required")
     request = json.loads((a.run / "request.json").read_text())
     request["harness_source"] = (a.run / "harness.py").read_text()
     identifier = request["id"]
