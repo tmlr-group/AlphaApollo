@@ -6,17 +6,23 @@ import hashlib
 import json
 import subprocess
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 
 class Profiler:
     def __init__(self, root, launcher, *, workspace=None):
+        if (
+            not isinstance(launcher, Sequence)
+            or isinstance(launcher, (str, bytes))
+            or not launcher
+            or not all(isinstance(x, str) and x for x in launcher)
+        ):
+            raise ValueError("An explicit bounded GPU launcher argv is required")
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.workspace = Path(workspace).resolve() if workspace is not None else None
         self.launcher = tuple(launcher)
-        if not self.launcher or not all(isinstance(x, str) and x for x in self.launcher):
-            raise ValueError("An explicit bounded GPU launcher argv is required")
 
     def profile(self, harness_source, question, kernel_name=None):
         if (
