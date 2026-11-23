@@ -1588,7 +1588,7 @@ def _project_assistant(
             if value:
                 events.append(ExternalEvent(kind="reasoning", content=value, raw=block))
         elif block_type in {"toolCall", "tool_call"}:
-            call_id = str(block.get("id") or "call")
+            call_id = str(block.get("id") or "").strip() or "call"
             if call_id in seen_call_ids:
                 continue
             seen_call_ids.add(call_id)
@@ -1597,7 +1597,7 @@ def _project_assistant(
                     kind="tool_call",
                     tool_call=ToolCall(
                         id=call_id,
-                        name=str(block.get("name") or "tool"),
+                        name=str(block.get("name") or "").strip() or "tool",
                         arguments=encode_arguments(block.get("arguments", block.get("input", {}))),
                     ),
                     raw=block,
@@ -1610,8 +1610,8 @@ def _tool_call_event(record: Mapping[str, Any]) -> ExternalEvent:
     return ExternalEvent(
         kind="tool_call",
         tool_call=ToolCall(
-            id=str(record.get("toolCallId") or "call"),
-            name=str(record.get("toolName") or "tool"),
+            id=str(record.get("toolCallId") or "").strip() or "call",
+            name=str(record.get("toolName") or "").strip() or "tool",
             arguments=encode_arguments(record.get("args", {})),
         ),
         raw=record,
@@ -1627,13 +1627,13 @@ def _tool_result_event(record: Mapping[str, Any]) -> ExternalEvent:
         recorded_raw["result"] = {**dict(result), "content": recorded_content}
     elif not isinstance(result, Mapping) and "result" in record:
         recorded_raw["result"] = recorded_content
-    call_id = record.get("toolCallId")
-    tool_id = record.get("toolName")
+    call_id = str(record.get("toolCallId") or "").strip() or None
+    tool_id = str(record.get("toolName") or "").strip() or None
     return ExternalEvent(
         kind="tool_result",
         content=flatten_content_blocks(recorded_content),
-        call_id=str(call_id) if call_id else None,
-        tool_id=str(tool_id) if tool_id else None,
+        call_id=call_id,
+        tool_id=tool_id,
         failed=bool(record.get("isError")),
         raw=recorded_raw,
     )

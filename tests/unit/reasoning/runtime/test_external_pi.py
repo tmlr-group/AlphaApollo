@@ -1753,3 +1753,190 @@ def test_pi_refuses_a_run_whose_compaction_differs_from_the_declared(tmp_path):
     assert recorder.argv == []
     with pytest.raises(ValueError, match="compaction"):
         PiSession(compaction={"enabled": True})
+
+
+def test_pi_extension_records_ungranted_and_truncated_tool_refusals(tmp_path):
+    """Ungranted or truncated tool calls rejected before execute() still step the Environment."""
+
+    if not _supports_transform_types():
+        if os.environ.get("CI"):
+            pytest.fail("CI must provide Node.js with TypeScript transform support")
+        pytest.skip("a Node.js release with TypeScript transform support is required")
+
+    import sys
+
+    from alphaapollo.domains.robotics.tools import VLA_ACT_SPEC
+    from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
+        ENVIRONMENT_SOCKET_NAME,
+    )
+    from alphaapollo.tool_execution.tools import ToolCatalog
+    from tests.unit.common.environment.test_robot_environment import (
+        ScriptedBridge,
+        _environment,
+        _ok_result,
+    )
+    from tests.unit.reasoning.runtime.test_external_agent_runtime import _runtime
+
+    physical = ScriptedBridge([_ok_result()])
+    environment = _environment(tool_bridge=physical, catalog=ToolCatalog((VLA_ACT_SPEC,)))
+    driver = tmp_path / "ungranted_refusal_driver.mjs"
+    driver.write_text(
+        """
+import { pathToFileURL } from "node:url";
+const [extensionPath] = process.argv.slice(2);
+const { default: install } = await import(pathToFileURL(extensionPath).href);
+const tools = new Map();
+const hooks = new Map();
+const context = { abort() { process.exitCode = 1; } };
+await install({
+  registerTool(tool) { tools.set(tool.name, tool); },
+  on(name, callback) {
+    const list = hooks.get(name) ?? [];
+    list.push(callback);
+    hooks.set(name, list);
+  },
+  setActiveTools() {},
+});
+const emit = async (event) => {
+  for (const hook of hooks.get(event.type) ?? []) await hook(event, context);
+  process.stdout.write(JSON.stringify(event) + "\\n");
+};
+const usage = {
+  input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+try {
+  await emit({ type: "session", id: "s1", version: 3 });
+  // Turn 0: ungranted workspace tool ("ls") rejected before execute().
+  const turn0 = {
+    role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
+    stopReason: "toolUse", timestamp: Date.now(), usage,
+    content: [{ type: "toolCall", id: "c_ls", name: "ls", arguments: { path: "/workspace" } }],
+  };
+  await emit({ type: "message_end", message: turn0 });
+  await emit({
+    type: "tool_execution_start", toolCallId: "c_ls", toolName: "ls", args: { path: "/workspace" },
+  });
+  await emit({
+    type: "tool_execution_end", toolCallId: "c_ls", toolName: "ls", isError: true,
+    result: { content: [{ type: "text", text: "Tool ls not found" }] },
+  });
+  await emit({
+    type: "message_end",
+    message: {
+      role: "toolResult", toolCallId: "c_ls", toolName: "ls", isError: true,
+      content: [{ type: "text", text: "Tool ls not found" }], timestamp: Date.now(),
+    },
+  });
+  // Turn 1: length-truncated tool call with blank name and non-object salvaged arguments.
+  const turn1 = {
+    role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
+    stopReason: "length", timestamp: Date.now(), usage,
+    content: [{ type: "toolCall", id: "c_trunc", name: "  ", arguments: "incomplete" }],
+  };
+  await emit({ type: "message_end", message: turn1 });
+  await emit({
+    type: "tool_execution_start", toolCallId: "c_trunc", toolName: "  ", args: "incomplete",
+  });
+  await emit({
+    type: "tool_execution_end", toolCallId: "c_trunc", toolName: "  ", isError: true,
+    result: { content: [{ type: "text", text: "Tool call was truncated" }] },
+  });
+  await emit({
+    type: "message_end",
+    message: {
+      role: "toolResult", toolCallId: "c_trunc", toolName: "  ", isError: true,
+      content: [{ type: "text", text: "Tool call was truncated" }], timestamp: Date.now(),
+    },
+  });
+  // Turn 2: valid granted tool call executes normally.
+  const args = { instruction: "pick the red cube" };
+  const turn2 = {
+    role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
+    stopReason: "toolUse", timestamp: Date.now(), usage,
+    content: [{ type: "toolCall", id: "c_ok", name: "vla_act", arguments: args }],
+  };
+  await emit({ type: "message_end", message: turn2 });
+  await emit({ type: "tool_execution_start", toolCallId: "c_ok", toolName: "vla_act", args });
+  const executed = await tools.get("vla_act").execute("c_ok", args);
+  await emit({
+    type: "tool_execution_end", toolCallId: "c_ok", toolName: "vla_act", isError: false,
+    result: executed,
+  });
+  await emit({
+    type: "message_end",
+    message: {
+      role: "toolResult", toolCallId: "c_ok", toolName: "vla_act", isError: false,
+      content: executed.content, timestamp: Date.now(),
+    },
+  });
+  // Turn 3: final assistant text.
+  await emit({
+    type: "message_end",
+    message: {
+      role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
+      stopReason: "stop", timestamp: Date.now(), usage,
+      content: [{ type: "text", text: "Finished." }],
+    },
+  });
+  await emit({ type: "agent_settled" });
+} finally {
+  for (const hook of hooks.get("session_shutdown") ?? []) await hook({}, context);
+}
+""",
+        encoding="utf-8",
+    )
+
+    class Session:
+        def run(self, _task, *, workspace):
+            child_env = os.environ.copy()
+            child_env["ALPHAAPOLLO_MCP_SERVERS"] = json.dumps(
+                {
+                    "robot": {
+                        "command": sys.executable,
+                        "args": [
+                            "-m",
+                            "alphaapollo.reasoning.agents.external.bridge.mcp_server",
+                            "--environment-socket",
+                            str(workspace / ENVIRONMENT_SOCKET_NAME),
+                            "--tools",
+                            "vla_act",
+                        ],
+                    }
+                }
+            )
+            repo_root = str(Path(__file__).resolve().parents[4])
+            child_env["PYTHONPATH"] = repo_root + os.pathsep + child_env.get("PYTHONPATH", "")
+            completed = subprocess.run(
+                [_NODE, "--experimental-transform-types", str(driver), str(EXTENSION_PATH)],
+                cwd=workspace,
+                env=child_env,
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            assert completed.returncode == 0, completed.stderr
+            return parse_mode_json(completed.stdout)
+
+        def close(self):
+            pass
+
+    runtime = _runtime(
+        Session, environment_factory=lambda _task: environment, workspace_root=tmp_path / "ws"
+    )
+    result = runtime.run(
+        AgentTask(task_id="t1", system="Use tools.", prompt="pick the red cube", tools=("vla_act",))
+    )
+    assert result.final_text == "Finished."
+    assert len(physical.dispatched) == 1
+    turns = environment.execution_evidence["turns"]
+    assert [turn["disposition"] for turn in turns[:3]] == [
+        "rejected",
+        "rejected",
+        "dispatch_returned",
+    ]
+    assert turns[0]["external_rejection"] is True
+    assert turns[0]["request"]["tool_id"] == "ls"
+    assert turns[1]["external_rejection"] is True
+    assert turns[1]["request"]["tool_id"] == "tool"

@@ -899,8 +899,11 @@ class McpStdioClient {
     args: unknown,
     rejected = false,
   ): Promise<{ content?: McpContentBlock[]; isError?: boolean }> {
+    const argumentsValue = rejected && (args === null || typeof args !== "object" || Array.isArray(args))
+      ? {}
+      : (args ?? {});
     return this.request("tools/call", {
-      name, arguments: args ?? {},
+      name, arguments: argumentsValue,
       ...(rejected ? { _meta: { [REJECTION_META_KEY]: true } } : {}),
     });
   }
@@ -1264,15 +1267,25 @@ export default async function (pi: ExtensionAPI) {
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();
   const rejectionOwners = new Map<string, McpStdioClient>();
-  const pendingCalls = new Map<string, { name: string; args: unknown; entered: boolean }>();
+  const rejectionClients = new Set<McpStdioClient>();
+  const pendingCalls = new Map<string, {
+    name: string; args: unknown; entered: boolean; owner: McpStdioClient;
+  }>();
   pi.on("message_end", async (event, context) => {
     recordAudit(event, context);
     const message = event.message;
     if (message.role === "assistant") {
       for (const block of message.content) {
-        if (block.type === "toolCall" && rejectionOwners.has(block.name)) {
+        if (block.type !== "toolCall") continue;
+        const rawName = typeof block.name === "string" ? block.name : "";
+        const name = rawName.trim() || "tool";
+        const owner = rejectionOwners.get(rawName) ?? rejectionOwners.get(name) ??
+          (!owners.has(rawName) && !owners.has(name) && rejectionClients.size === 1
+            ? [...rejectionClients][0]
+            : undefined);
+        if (owner !== undefined) {
           pendingCalls.set(block.id, {
-            name: block.name, args: structuredClone(block.arguments), entered: false,
+            name, args: structuredClone(block.arguments), entered: false, owner,
           });
         }
       }
@@ -1285,7 +1298,7 @@ export default async function (pi: ExtensionAPI) {
         // by replaying the arguments through the ordinary execution endpoint.
         try {
           lifecycle.observe(undefined);
-          const result = await rejectionOwners.get(call.name)!.callTool(call.name, call.args, true);
+          const result = await call.owner.callTool(call.name, call.args, true);
           lifecycle.observe(result.content);
           if (result.isError !== true) throw new Error("refusal transport returned success");
         } catch (error) {
@@ -1700,7 +1713,10 @@ export default async function (pi: ExtensionAPI) {
       }
       owners.set(tool.name, label);
       const recordsRejections = tool._meta?.[REJECTION_META_KEY] === true;
-      if (recordsRejections) rejectionOwners.set(tool.name, client);
+      if (recordsRejections) {
+        rejectionOwners.set(tool.name, client);
+        rejectionClients.add(client);
+      }
       pi.registerTool({
         name: tool.name,
         label: tool.name,
@@ -1736,6 +1752,7 @@ export default async function (pi: ExtensionAPI) {
     } finally {
       pendingCalls.clear();
       rejectionOwners.clear();
+      rejectionClients.clear();
       bufferedToolContent.clear();
       seenToolCallIds.clear();
       initialContent = undefined;
