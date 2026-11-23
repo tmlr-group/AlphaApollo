@@ -2,8 +2,8 @@
 
 Base: Apollo main `468dfcd22`. Scope: this opt-in FlashInfer example only;
 shared runtime, workflow, tools, scorer and running experiment remain unchanged.
-The independent example is Class A; successful GPU profiling is a separate,
-separate acceptance condition, not an inferred pass from unit tests.
+The independent example is Class A; successful GPU profiling is a separate
+acceptance condition, not an inferred pass from unit tests.
 The later operator-controlled profiling witness below supersedes the initial
 permission failure only for that isolated invocation.
 
