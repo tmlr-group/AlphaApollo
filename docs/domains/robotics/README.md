@@ -3,6 +3,7 @@
 | Document | Purpose |
 |---|---|
 | [eval_setting.md](eval_setting.md) | Evaluation settings for RoboDojo, LIBERO-Pro and RoboCasa: budgets, tiers, tools, VLA, simulator version and protocol rules; agent and model settings are in [shared_setting.md](../shared_setting.md) |
+| [robotics-default-toolset-fixed-system.md](robotics-default-toolset-fixed-system.md) | RoboDojo default toolset (Chinese): design of the default system (v0.1 → v1 / v1.1, now the default configuration), components on top of it, round-2 plan and results |
 
 ## evaluation/
 
