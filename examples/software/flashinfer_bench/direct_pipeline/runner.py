@@ -12,6 +12,7 @@ from pathlib import Path
 
 from direct_config import validate
 from generate import extract_code
+from outcome import classify
 from prompts import history_entry, render
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "evaluation_queue"))
@@ -71,8 +72,9 @@ def score(config, payload, folder):
 
 def feedback(result):
     report = result["metadata"]["flashinfer"]
-    if report.get("scorable") is not True:
-        raise RuntimeError("Unscorable result requires failure classification")
+    kind, _ = classify(result)
+    if kind != "scored":
+        raise RuntimeError("Candidate failure retained; continuation not yet enabled")
     correct = result.get("correct") is True
     reward = 0.0
     if correct:
