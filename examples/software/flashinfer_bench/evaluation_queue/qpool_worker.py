@@ -11,6 +11,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import coordination
 from gpu_ownership import classify, identity
 from queue_state import atomic, digest, eligible_gpu
 from worker_sandbox import command
@@ -19,6 +20,7 @@ R = Path(__file__).resolve().parent
 REASON = os.environ.get("FLASHINFER_QPOOL_REASON", "")
 HOST = os.environ.get("FLASHINFER_QPOOL_HOST", "")
 USER = getpass.getuser()
+COORD = None
 
 
 def qpool(*args):
@@ -202,6 +204,8 @@ def execute(path, gpu, state):
 
 
 def main():
+    global COORD
+    COORD = coordination.load(os.environ.get("FLASHINFER_QUEUE_GROUP"), R, REASON)
     if not REASON or not HOST:
         raise ValueError("Set FLASHINFER_QPOOL_REASON and FLASHINFER_QPOOL_HOST")
     os.umask(0o077)
