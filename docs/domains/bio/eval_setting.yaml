@@ -15,6 +15,53 @@ portability:
   results: runs
   scientific_settings: identical_across_hardware
 
+# Launchers consume these referenced YAML files with their own schemas.
+runnable_profiles:
+  frozen_ranking_k562:
+    entrypoint: examples.bio.frozen_ranking
+    config: ../../../examples/bio/configs/frozen_ranking_k562.yaml
+    evidence: frozen_source_bank_and_split_local_TRAIN_mappers
+    grading: Diana_after_complete_prediction_seal
+  gene_discovery_qwen:
+    entrypoint: examples.bio.run_gene_discovery
+    config: ../../../examples/bio/configs/gene_discovery_qwen.yaml
+    evidence: configured_tools_and_STATE_rounds
+    grading: configured_Diana_protocol
+  agent_only_qwen:
+    entrypoint: examples.bio.run_agent_only
+    config: ../../../examples/bio/configs/agent_only_qwen.yaml
+    evidence: agent_only_task_inputs_and_granted_tools
+    output: validated_solution_json_for_downstream_scoring
+
+# Observed comparison settings. Preserve each scoring population in reports.
+recorded_dynamic_state:
+  scope: {official_splits: [1, 2, 3], hallmarks_per_split: 50}
+  model: qwen3.8-27b-fp8
+  pi_version: "1.5.0"
+  reasoning_effort: medium
+  state_mode: zero_shot
+  initial_cells_per_candidate: 64
+  paired_controls: 64
+  mapper_fit: current_official_split_TRAIN_only
+  evo2_enabled: false
+  append:
+    max_calls: 3
+    max_candidates_per_call: 5
+    cells_per_candidate: 64
+    merge: QC_passing_deltas_weighted_by_cell_count
+  comparisons:
+    k562:
+      cells: [K562]
+      database_weight_by_split: {1: 0.10, 2: 0.10, 3: 0.20}
+      scoring_population: full_official_TEST_axis
+      unsupported_candidates: tied_below_supported
+    rpe1_hepg2_jurkat:
+      cells: [RPE1, HepG2, Jurkat]
+      database_weight_by_split: {1: 0.0, 2: 0.0, 3: 0.0}
+      scoring_population: STATE_supported_TEST_candidates
+      hit_labels: inherit_from_full_official_TEST_population
+      budget_and_recall_denominator: scored_subset
+
 data:
   development_bundle: artifacts/perturbhd-dev10-20261112
   manifest: references/dev10/dataset.yaml
@@ -135,7 +182,7 @@ shared:
     request_timeout: remaining_episode_time
     transient_error_retries: 3
     sdk_retries: 0
-    pi_version_when_used: 0.85.1
+    pi_version_when_used: "1.5.0"
 
   per_episode_budget:
     max_model_requests: 16
@@ -364,7 +411,7 @@ readiness:
     - published_six_method_runner_consuming_this_specification
     - downloadable_frozen_source_and_calibration_asset_manifest
     - qualified_aligned_runtime_compaction_retry_and_budget_implementation
-  development_K562: bundle_preflight_verified
+  development_K562: historical_bundle_preflight_verified_with_Pi_0.85.1
   development_RPE1_HepG2_Jurkat: exact_database_queries_pending
   six_arm_runner_scope: K562_split1_Dev10_only
   state_mapper_admission: require_prediction_sanity_evidence_and_matching_saved_Ready_for_each_STATE_binding
