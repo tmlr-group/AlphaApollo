@@ -103,6 +103,67 @@ Three upright RGB views and measured dual-arm state form public observations.
 the reset observation. No object coordinates, reward internals or layouts are
 model inputs.
 
+## Default toolset (v1.1)
+
+The default RoboDojo Agent configuration is **v1.1**:
+
+- **Default (Qwen via Pi)**: `configs/runs/robodojo_default_toolset.yaml`
+  (points to `robodojo_default_toolset_v1_1.yaml`, `toolset: robodojo_default_v1_1`).
+- **Default for GPT debugging (GPT via Pi)**: `configs/runs/robodojo_default_toolset_gpt.yaml`
+  (points to `robodojo_default_toolset_v1_1_gpt.yaml`).
+
+### What v1.1 configures by default
+
+- **Tools (11)**: 7 robot tools (`observe`, `locate`, `move`, `grasp`, `release`,
+  `wait`, `finish`; RGB and camera calibration only — simulator depth is off and
+  no VLA is started) plus Pi's 4 general tools (`read`, `bash`, `edit`, `write`).
+  `grep`, `find`, and `ls` are withheld (`bash` runs them).
+- **Container and `robot` module**: general tools run inside a per-episode
+  rootless Podman container (`--network=none`, read-only rootfs, `cap-drop=ALL`,
+  `noexec` mounts, 128 PIDs / 2 GB RAM / 2 CPUs, scientific Python image
+  `sha256:84fe93d4...` with `numpy`, `Pillow`, `opencv-python-headless`, `scipy`).
+  Programs import `robot` to call the granted robot tools over the host Unix
+  socket relay (`finish` is disallowed from programs).
+- **Context and budgets**: Pi Coding Agent runtime; all images stay in context
+  (no `image_history_messages` cap); Qwen uses `context_limit: 131072` with Pi
+  compaction (`reserveTokens: 16384`, `keepRecentTokens: 20000`),
+  `episode_timeout_s: 6000`, `tool_timeout_s: 120`, and `bash_timeout_s: 600`
+  (120 s idle timeout after the last robot action).
+- **v1.1 guardrails**:
+  - Qwen sets `thinking_token_budget: 1536` (only sent to vLLM/Qwen, never to OpenAI).
+  - The system prompt writes programs only for 3+ operations on measured `locate`
+    targets and drops the `notes/` rule.
+  - Relay `stop_after_failure: true` and `max_actions_per_call: 16`: after the
+    first no-contact `grasp`, `unreachable` `move`, or `move` stopping > 1.5 cm
+    from its target, the program gets at most 2 recovery `release`/`move`
+    actions before being stopped.
+- **Optional add-ons (off by default)**:
+  - Skills (`pick_and_place`): `robodojo_default_toolset_v1_1_skills.yaml`
+  - Single-view `locate` (MoGe-2): `robodojo_default_toolset_v1_1_single_view.yaml`
+  - VLA (`vla_act`): `robodojo_default_toolset_v1_1_vla.yaml`
+
+### Debug with GPT first (Pi Coding Agent login)
+
+Before running full Qwen batches, debug with
+`configs/runs/robodojo_default_toolset_gpt.yaml` (`gpt-6.1-terra`,
+`thinking: low`, `provider: openai`).
+
+Sign in directly inside **Pi Coding Agent** on the run host:
+
+```bash
+pi
+# Inside Pi, run: /login openai
+# On a remote/headless host, complete OAuth in a browser and paste the redirect URL back into Pi.
+
+# Verify login readiness:
+pi auth check --provider openai --json
+```
+
+Pi stores its credentials on the host (`auth.json`), never inside the episode
+container. The GPT recipe sets `sampling: null`, `context_limit: null`, and
+`audit_directory: null`, so `thinking_token_budget` is omitted and Pi manages
+the context window itself.
+
 ## Sources and recipes
 
 Pins are centralized in `alphaapollo/domains/robotics/runtime/versions.json`:

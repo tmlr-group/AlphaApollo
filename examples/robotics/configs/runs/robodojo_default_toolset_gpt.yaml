@@ -1,0 +1,12 @@
+# Default RoboDojo Agent recipe with GPT via Pi Coding Agent (v1.1).
+# Points to robodojo_default_toolset_v1_1_gpt.yaml (gpt-6.1-terra, thinking: low,
+# provider: openai). Recommended for debugging before running full Qwen batches.
+# Sign in directly inside Pi Coding Agent on the run host (`pi` -> `/login openai`,
+# verify with `pi auth check --provider openai --json`). No credentials enter the
+# episode container, and sampling/thinking_token_budget are null for OpenAI.
+defaults:
+  - robodojo_default_toolset_v1_1_gpt
+  - _self_
+
+execution:
+  run_id: robodojo-default-toolset-gpt
