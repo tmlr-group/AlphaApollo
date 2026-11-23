@@ -859,14 +859,19 @@ def test_real_bash_is_bounded_and_leaves_no_process_behind(tmp_path):
         assert code == 1 and "allocated" not in text
         assert "MemoryError" in text or "exited with code 137" in text
         assert processes(w, "m2") == idle
-        # Several processes each below the limit, together above it, are stopped
-        # (by the memory cgroup, or by the runner's watch without it).
+        # Several processes each below the limit, together above it: the memory
+        # cgroup kills one of them; without it the runner's watch stops the command.
         hogs = (
             'for i in 1 2 3; do python -c "import time; x = bytearray(300 * 1024**2); '
-            "x[::4096] = b'x' * len(x[::4096]); time.sleep(30)\" & done; wait; echo survived"
+            "x[::4096] = b'x' * len(x[::4096]); time.sleep(5)\" & done; codes=; "
+            'for p in $(jobs -p); do wait $p; codes="$codes $?"; done; echo "codes:$codes"'
         )
         code, text = run(w, "bash", "m3", command=hogs)
-        assert code == 1 and "survived" not in text
+        if w.execution_evidence["resource_limits"]["enforcement"]["memory"] == "cgroup":
+            assert "codes:" in text and "137" in text.split("codes:")[1]
+        else:
+            assert code == 1 and "codes:" not in text
+            assert "together its processes used more than 512 MiB of memory" in text
         assert processes(w, "m4") == idle
         # A timeout kills the whole tree, including processes that left the group.
         command = (

@@ -1128,7 +1128,7 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             what = (
                 f"more than {self._shell.options.pids_limit} processes and threads"
                 if "processes" in exceeded
-                else f"more than {self._shell.options.memory}B of memory"
+                else f"more than {memory_bytes(self._shell.options.memory) // 2**20} MiB of memory"
             )
             text += f"\n\n[The command was stopped: together its processes used {what}.]"
         if watch:
