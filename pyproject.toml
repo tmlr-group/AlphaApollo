@@ -205,6 +205,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "alphaapollo.domains.robotics" = ["robodojo_detail_descriptions.json"]
+"alphaapollo.domains.robotics.skills" = ["*/SKILL.md", "*/scripts/*.py"]
 "alphaapollo.domains.robotics.runtime" = ["versions.json", "scene_ref.schema.json"]
 "alphaapollo.domains.robotics.runtime.backends.robodojo" = [
     "rdsim_hostenv.requirements.txt",

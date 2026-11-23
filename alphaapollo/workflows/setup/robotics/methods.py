@@ -40,7 +40,7 @@ from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
 from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT, VLAStallPolicy
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records.values import _freeze_json_mapping, _thaw_json
 from alphaapollo.tool_execution.tools.episode_workspace import (
     EPISODE_SPECS,
     WORKSPACE_TOOL_IDS,
@@ -49,6 +49,11 @@ from alphaapollo.tool_execution.tools.episode_workspace import (
     interface_sha256 as workspace_interface_sha256,
 )
 from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
+from alphaapollo.tool_execution.tools.pi_shell_tools import (
+    SHELL_TOOL_IDS,
+    PiShellTools,
+    ShellOptions,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -121,6 +126,8 @@ class _AgentMethodSpec:
     region_identification: Mapping[str, Any] | None = None
     task_requirements: Mapping[str, tuple[str, ...]] | None = None
     toolset: str | None = None
+    # (name, one-line description) of the skills a v1 toolset lists in its prompt.
+    toolset_skills: tuple[tuple[str, str], ...] | None = None
     locate_service: str | None = None
 
     @property
@@ -300,12 +307,12 @@ def _resolve_toolset_capabilities(
             f"driver.options.toolset must be one of {list(default_toolset.TOOLSET_IDS)}, "
             f"got {options['toolset']!r}"
         )
-    single_view = options["toolset"] == default_toolset.TOOLSET_SINGLE_VIEW_ID
+    single_view = options["toolset"] in default_toolset.SINGLE_VIEW_TOOLSET_IDS
     service = options.get("locate_service")
     if single_view != (service is not None):
         raise ConfigError(
             "driver.options.locate_service is required by, and only allowed with, "
-            f"toolset {default_toolset.TOOLSET_SINGLE_VIEW_ID!r}"
+            f"the toolsets {list(default_toolset.SINGLE_VIEW_TOOLSET_IDS)}"
         )
     if service is not None and (
         not isinstance(service, str) or not service.startswith(("http://", "https://"))
@@ -323,6 +330,13 @@ def _resolve_toolset_capabilities(
             "task_requirements",
             "action_feedback",
             "vla_review",
+            # A vla_act toolset owns its vla_act bounds, receipts and instruction rule.
+            "max_vla_actions",
+            "min_vla_actions",
+            "vla_action_receipts",
+            "idle_fallback",
+            "vla_stall_policy",
+            "require_original_vla_instruction",
         )
         if key in options
     )
@@ -334,18 +348,49 @@ def _resolve_toolset_capabilities(
             "remove cross-episode memory"
         )
     # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.
-    workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
+    v1 = options["toolset"] in default_toolset.V1_FAMILY_TOOLSET_IDS
+    if v1:
+        # v1 owns its general tools: Pi's read, bash, edit and write, all or none.
+        try:
+            workspace_tools = default_toolset.validate_general_tool_ids(
+                tools, options["toolset"], available=WORKSPACE_TOOL_IDS
+            )
+        except ValueError as exc:
+            raise ConfigError(f"{where} is invalid: {exc}") from exc
+    else:
+        workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
     if bool(workspace_tools) != (options.get("workspace") is not None):
         raise ConfigError(
             "the toolset grants workspace file tools only together with driver.options.workspace "
             f"(tools {list(workspace_tools)})"
         )
+    if v1 and workspace_tools:
+        # The v1 prompt tells the model to run programs that import the robot module.
+        workspace = options["workspace"]
+        for name in ("shell", "robot_cli"):
+            entry = workspace.get(name) if isinstance(workspace, Mapping) else None
+            if not isinstance(entry, Mapping) or entry.get("enabled") is not True:
+                raise ConfigError(
+                    f"toolset {options['toolset']!r} with general tools requires "
+                    f"driver.options.workspace.{name}.enabled"
+                )
+        # The v1.1 prompt says a program stops at its first failed grasp or move.
+        if (
+            options["toolset"] in default_toolset.V1_1_PROMPT_TOOLSET_IDS
+            and workspace["robot_cli"].get("stop_after_failure") is not True
+        ):
+            raise ConfigError(
+                f"toolset {options['toolset']!r} with general tools requires "
+                "driver.options.workspace.robot_cli.stop_after_failure: true"
+            )
     try:
         granted = default_toolset.validate_tool_ids(
             [t for t in tools if t not in workspace_tools], options["toolset"]
         )
     except ValueError as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
+    if "vla_act" in granted and config.deployment is None and config.policy is None:
+        raise ConfigError("granting vla_act requires deployment or policy")
     backend_options = config.environment.options.get("backend", {}).get("options", {})
     if "locate" in granted and not (
         backend_options.get("enable_calibration") or backend_options.get("enable_depth")
@@ -371,8 +416,14 @@ def _resolve_toolset_capabilities(
 WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide", "compaction_guide")
 
 
-def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
-    """Validate the opt-in episode workspace before any resource is built."""
+def _workspace_options(
+    value: object, runtime: ResourceConfig, tools: Sequence[str] | None = None
+) -> dict[str, Any]:
+    """Validate the opt-in episode workspace before any resource is built.
+
+    ``tools`` are the granted workspace tools: ``bash`` and ``edit`` are
+    granted exactly when the shell is enabled.
+    """
 
     options = _closed_options(
         value,
@@ -385,6 +436,9 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
             "file_tools",
             "node",
             "pi_package",
+            "shell",
+            "robot_cli",
+            "skills",
         },
         required={"image"},
         where="driver.options.workspace",
@@ -439,6 +493,130 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
         resolved.update(file_tools="pi", node=options["node"], pi_package=options["pi_package"])
     elif "node" in options or "pi_package" in options:
         raise ConfigError("driver.options.workspace.node and pi_package require file_tools: pi")
+    shell = _shell_options(options.get("shell"), file_tools)
+    robot_cli = _robot_cli_options(options)
+    if robot_cli is not None:
+        # One limit for a command that drove the robot: robot_cli.bash_timeout_s is
+        # both the relay's admission window and the shell's extended command limit.
+        try:
+            shell = asdict(
+                ShellOptions(**{**shell, "robot_timeout_s": robot_cli["bash_timeout_s"]})
+            )
+        except ValueError as exc:
+            raise ConfigError(
+                "driver.options.workspace.robot_cli.bash_timeout_s must be within "
+                "[driver.options.workspace.shell.timeout_s, 1800]"
+            ) from exc
+        resolved["robot_cli"] = robot_cli
+    if shell is not None:
+        resolved["shell"] = shell
+    if _workspace_skills(options):
+        # Absent when off, so earlier configurations resolve exactly as before.
+        resolved["skills"] = True
+    if tools is not None:
+        granted = [tool for tool in SHELL_TOOL_IDS if tool in set(tools)]
+        if granted and shell is None:
+            raise ConfigError(
+                f"granting {granted} requires driver.options.workspace.shell.enabled: true"
+            )
+        if shell is not None and not granted:
+            raise ConfigError(
+                "driver.options.workspace.shell is enabled but neither bash nor edit is granted"
+            )
+    return resolved
+
+
+def _shell_options(value: object, file_tools: str) -> dict[str, Any] | None:
+    """Validate ``workspace.shell``; ``None`` unless it is enabled.
+
+    The longer limit of a command that drove the robot is not a shell key: it is
+    ``robot_cli.bash_timeout_s`` (see :func:`_workspace_options`).
+    """
+
+    where = "driver.options.workspace.shell"
+    if value is None:
+        return None
+    options = _closed_options(
+        value,
+        allowed={"enabled", "timeout_s", "pids_limit", "memory", "cpus"},
+        required={"enabled"},
+        where=where,
+    )
+    if type(options["enabled"]) is not bool:
+        raise ConfigError(f"{where}.enabled must be a boolean")
+    limits = {key: value for key, value in options.items() if key != "enabled"}
+    try:
+        resolved = asdict(ShellOptions(**limits))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where}: {str(exc).removeprefix('shell.')}") from exc
+    if not options["enabled"]:
+        return None
+    if file_tools != "pi":
+        raise ConfigError(f"{where} requires driver.options.workspace.file_tools: pi")
+    return resolved
+
+
+# Skills are programs: they need the container shell to run and the robot entry to act.
+WORKSPACE_SKILLS_REQUIRE = ("shell", "robot_cli")
+
+
+def _workspace_skills(options: Mapping[str, Any]) -> bool:
+    """Whether the read-only skills directory is mounted and listed in the prompt."""
+
+    skills = _closed_options(
+        options.get("skills", {}),
+        allowed={"enabled"},
+        required=set(),
+        where="driver.options.workspace.skills",
+    )
+    enabled = skills.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ConfigError("driver.options.workspace.skills.enabled must be a boolean")
+    for name in WORKSPACE_SKILLS_REQUIRE if enabled else ():
+        entry = options.get(name)
+        if not isinstance(entry, Mapping) or entry.get("enabled") is not True:
+            raise ConfigError(
+                f"driver.options.workspace.skills requires driver.options.workspace.{name}.enabled"
+            )
+    return enabled
+
+
+def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The opt-in ``robot`` module for programs run by the container ``bash``."""
+
+    if "robot_cli" not in workspace:
+        return None
+    where = "driver.options.workspace.robot_cli"
+    options = _closed_options(
+        workspace["robot_cli"],
+        allowed={"enabled", "bash_timeout_s", "max_actions_per_call", "stop_after_failure"},
+        required={"enabled"},
+        where=where,
+    )
+    if type(options["enabled"]) is not bool:
+        raise ConfigError(f"{where}.enabled must be a boolean")
+    timeout = options.get("bash_timeout_s", 600)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not 0 < timeout <= 1800
+    ):
+        raise ConfigError(f"{where}.bash_timeout_s must be within (0, 1800]")
+    actions = options.get("max_actions_per_call", 64)
+    if type(actions) is not int or not 1 <= actions <= 128:
+        raise ConfigError(f"{where}.max_actions_per_call must be an integer within 1..128")
+    stop_after_failure = options.get("stop_after_failure", False)
+    if type(stop_after_failure) is not bool:
+        raise ConfigError(f"{where}.stop_after_failure must be a boolean")
+    if not options["enabled"]:
+        return None  # Off is the same method as leaving the option out.
+    shell = workspace.get("shell")
+    if not isinstance(shell, Mapping) or shell.get("enabled") is not True:
+        raise ConfigError(f"{where} requires driver.options.workspace.shell.enabled")
+    resolved = {"bash_timeout_s": timeout, "max_actions_per_call": actions}
+    if stop_after_failure:
+        # Absent when off, so earlier configurations resolve (and hash) exactly as before.
+        resolved["stop_after_failure"] = True
     return resolved
 
 
@@ -448,6 +626,57 @@ def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | Non
     if workspace is None or workspace.get("file_tools") != "pi":
         return None
     return PiFileTools(workspace["node"], workspace["pi_package"])
+
+
+def _with_conversation_header(runtime_spec, toolset):
+    """The runtime a RoboDojo default-toolset method runs Pi with: the routing header on.
+
+    Every default toolset (v0, v0.1 and v1 alike, so arms compared in one batch
+    are served alike) sends ``X-Conversation-ID`` so a balancing gateway keeps an
+    episode on one replica's prefix cache. Transport only: the option is added to
+    the options the session is built from, never to the configuration the method
+    and runtime identities (``session_config_sha256``) are computed from.
+    """
+
+    session = runtime_spec.session_options
+    if (
+        toolset is None
+        or session is None
+        or runtime_spec.options.get("agent") not in ("pi", "codex_via_pi")
+    ):
+        return runtime_spec
+    return replace(
+        runtime_spec,
+        session_options=_freeze_json_mapping({**session, "conversation_header": True}, "session"),
+    )
+
+
+def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...] | None:
+    """The (name, one-line description) of each skill a validated workspace mounts.
+
+    The toolset lists them in its system prompt. Which skills exist is decided by the
+    skills package, not here.
+    """
+
+    if workspace is None or not workspace.get("skills"):
+        return None
+    try:
+        from alphaapollo.domains.robotics.skills import discover_skills
+    except ImportError as exc:
+        raise ConfigError(
+            "driver.options.workspace.skills is enabled, but this build has no "
+            "alphaapollo.domains.robotics.skills.discover_skills to list them"
+        ) from exc
+    return tuple((str(name), str(description)) for name, description in discover_skills())
+
+
+def workspace_shell_tools(workspace: Mapping[str, Any] | None) -> PiShellTools | None:
+    """Pi's bash and edit, when a validated workspace option enables the shell."""
+
+    pi_tools = workspace_pi_tools(workspace)
+    if pi_tools is None or workspace.get("shell") is None:
+        return None
+    return PiShellTools(pi_tools, ShellOptions(**workspace["shell"]))
 
 
 def _grounded_grasp_identity(tool_ids: Sequence[str]) -> dict[str, Any]:
@@ -699,18 +928,44 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
     workspace = (
-        _workspace_options(driver_options["workspace"], runtime)
+        _workspace_options(driver_options["workspace"], runtime, capabilities.workspace_tool_ids)
         if "workspace" in driver_options
         else None
     )
+    if workspace is not None and "robot_cli" in workspace and tool_timeout is None:
+        # Every action a program relays is bounded by the Environment's tool timeout.
+        raise ConfigError(
+            "driver.options.workspace.robot_cli requires driver.options.tool_timeout_s"
+        )
+    if (
+        workspace is not None
+        and "robot_cli" in workspace
+        and tool_timeout >= workspace["robot_cli"]["bash_timeout_s"]
+    ):
+        # The relay admits an action only while a whole tool timeout is left in
+        # the bash call; programs act during bash_timeout_s - tool_timeout_s.
+        raise ConfigError(
+            "driver.options.tool_timeout_s must be smaller than "
+            "driver.options.workspace.robot_cli.bash_timeout_s"
+        )
     runtime_spec = runtime_resources._bind_runtime_tools(
         runtime_name, runtime_spec, capabilities.runtime_tool_ids, environment_backed=True
     )
     prompt_layers = None
+    toolset_skills = None
     if toolset is not None:
-        from alphaapollo.domains.robotics.tools.default_toolset import SYSTEM_PROMPT_BY_TOOLSET
+        from alphaapollo.domains.robotics.tools import default_toolset
 
-        effective_system_prompt = SYSTEM_PROMPT_BY_TOOLSET[toolset]
+        toolset_skills = _toolset_skills(workspace)
+        try:
+            # v0 prompts are fixed; a v1 prompt follows the grant (general tools, skills).
+            effective_system_prompt = default_toolset.system_prompt(
+                toolset,
+                general_tools=bool(capabilities.workspace_tool_ids),
+                skills=toolset_skills,
+            )
+        except ValueError as exc:
+            raise ConfigError(f"driver.options.toolset: {exc}") from exc
     else:
         effective_system_prompt = driver_options["system_prompt"]
     if "prompt_layers" in driver_options:
@@ -750,6 +1005,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         region_identification=region_identification,
         task_requirements=task_requirements,
         toolset=toolset,
+        toolset_skills=toolset_skills,
         locate_service=driver_options.get("locate_service"),
     )
     if runtime.type == "external":
@@ -1139,14 +1395,35 @@ def _build_evaluation_method(
     )
 
 
+def _checks_locate_service(toolset: str | None) -> bool:
+    """Whether a run checks its single-view locate service (/health, identity, faults).
+
+    The v1 family does; v0 single view calls its service as on earlier methods.
+    """
+
+    from alphaapollo.domains.robotics.tools import default_toolset
+
+    return toolset in default_toolset.V1_FAMILY_TOOLSET_IDS
+
+
 def _agent_method_identity(
     config: RoboticsRunConfig,
     *,
     spec: _AgentMethodSpec,
     pi_configured_default: bool,
     pi_runner_version: str | None,
+    locate_service_identity: Mapping[str, str] | None = None,
+    vla_service_identity: Mapping[str, Any] | None = None,
 ) -> Mapping[str, Any]:
-    """Record method-affecting options without deployment locations or credentials."""
+    """Record method-affecting options without deployment locations or credentials.
+
+    ``locate_service_identity`` is what a single-view locate service reported at
+    ``/health`` (model, weight and code digests); it is required with the locate
+    service of a v1 single-view toolset (v0 single view records none, as before).
+    ``vla_service_identity`` is what a shared VLA service reported at run start
+    (checkpoint digest, policy config, serving code); it is required with a vla_act
+    toolset on a shared (external) deployment.
+    """
 
     runtime_resource = spec.runtime
     runtime_options = _thaw_json(spec.runtime_spec.options)
@@ -1354,7 +1631,25 @@ def _agent_method_identity(
     if spec.toolset is not None:
         from alphaapollo.domains.robotics.tools.default_toolset import toolset_identity
 
-        method_identity["toolset"] = toolset_identity(spec.toolset)
+        method_identity["toolset"] = toolset_identity(
+            spec.toolset,
+            general_tools=bool(spec.capabilities.workspace_tool_ids),
+            skills=spec.toolset_skills,
+        )
+    if spec.locate_service is not None and _checks_locate_service(spec.toolset):
+        # The model and code that answer single-view locate, not where they run.
+        if locate_service_identity is None:
+            raise ValueError("a locate service needs the identity its /health reported")
+        method_identity["locate_service"] = dict(locate_service_identity)
+    if spec.toolset is not None:
+        from alphaapollo.domains.robotics.tools import default_toolset
+
+        if spec.toolset in default_toolset.VLA_TOOLSET_IDS:
+            # The toolset's own vla_act bound, and the policy that answers it.
+            method_identity["max_vla_actions"] = default_toolset.VLA_MAX_ACTIONS
+            method_identity["vla_service"] = _vla_service_identity(config, vla_service_identity)
+        elif vla_service_identity is not None:
+            raise ValueError("a VLA service identity is only recorded with a vla_act toolset")
     if spec.task_requirements:
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()
@@ -1384,6 +1679,12 @@ def _agent_method_identity(
         # The interface digest changes whenever the README or a tool spec does.
         aids = spec.workspace.get("memory_aids", [])
         pi_tools = workspace_pi_tools(spec.workspace)
+        shell_tools = workspace_shell_tools(spec.workspace)
+        robot_cli = None
+        if spec.workspace.get("robot_cli") is not None:
+            from alphaapollo.domains.robotics.environment.robot_relay import module_identity
+
+            robot_cli = module_identity(**spec.workspace["robot_cli"])
         method_identity["workspace"] = {
             "layout": "episode_workspace_v1",
             "image": spec.workspace["image"],
@@ -1393,6 +1694,8 @@ def _agent_method_identity(
                 pi_tools,
                 facts_guide="facts_guide" in aids,
                 compaction="compaction_guide" in aids,
+                **({} if shell_tools is None else {"shell": shell_tools}),
+                **({} if robot_cli is None else {"robot_cli": robot_cli}),
             ),
         }
         if aids:
@@ -1400,6 +1703,17 @@ def _agent_method_identity(
             method_identity["workspace"]["memory_aids"] = list(aids)
         if pi_tools is not None:
             method_identity["workspace"]["file_tools"] = {"kind": "pi", **pi_tools.identity()}
+        if shell_tools is not None:
+            # Absent without the shell, so earlier identities stay unchanged.
+            method_identity["workspace"]["shell"] = shell_tools.identity()
+        if robot_cli is not None:
+            # Programs can act on the robot: a different method from the same tools.
+            method_identity["workspace"]["robot_cli"] = robot_cli
+        if spec.workspace.get("skills"):
+            # The mounted skill files are part of the method: a changed skill is another one.
+            from alphaapollo.domains.robotics.skills import skills_identity
+
+            method_identity["workspace"]["skills"] = skills_identity()
     if pi_configured_default:
         method_identity.update(
             agent="pi",
@@ -1428,6 +1742,41 @@ def _agent_method_identity(
     if memory_identity is not None:
         method_identity["memory"] = memory_identity
     return method_identity
+
+
+def _shared_vla_deployment(config: RoboticsRunConfig) -> Mapping[str, Any] | None:
+    """The options of an operator-owned shared RoboDojo policy service, if one is used."""
+
+    deployment = config.deployment
+    if (
+        deployment is None
+        or deployment.type != "robodojo_native"
+        or deployment.options.get("lifecycle") != "external"
+    ):
+        return None
+    return deployment.options
+
+
+def _vla_service_identity(
+    config: RoboticsRunConfig, reported: Mapping[str, Any] | None
+) -> Mapping[str, Any]:
+    """The checkpoint and serving code behind vla_act, never where they run."""
+
+    if _shared_vla_deployment(config) is not None:
+        if reported is None:
+            raise ValueError("a shared VLA service needs the identity it reported at run start")
+        return {"lifecycle": "external", **reported}
+    if reported is not None:
+        raise ValueError("only a shared (external) VLA service reports an identity at run start")
+    deployment = config.deployment
+    if deployment is not None and deployment.type == "robodojo_native":
+        # A run-owned service per episode: the adapter checks this digest at every start.
+        return {
+            "lifecycle": "managed",
+            "checkpoint_sha256": deployment.options["checkpoint_sha256"],
+        }
+    source = deployment if deployment is not None else config.policy
+    return {"lifecycle": "other", "type": None if source is None else source.type}
 
 
 def _build_robotics_workflow_method(
@@ -1466,6 +1815,35 @@ def _build_robotics_workflow_method(
     memory = build_robotics_episode_memory(config, root=root)
     if memory is not None:
         owned.append(memory)
+    locate_service_identity = None
+    if (
+        single_agent is not None
+        and single_agent.locate_service is not None
+        and _checks_locate_service(single_agent.toolset)
+    ):
+        from alphaapollo.domains.robotics.tools.default_toolset import SingleViewClient
+
+        # Before any episode: a run against a dead or malformed service does not start.
+        locate_service_identity = SingleViewClient(single_agent.locate_service).health()
+    vla_service = vla_service_identity = None
+    shared_vla = _shared_vla_deployment(config)
+    if (
+        single_agent is not None
+        and single_agent.toolset is not None
+        and shared_vla is not None
+        and "vla_act" in tool_ids
+    ):
+        from alphaapollo.domains.robotics.policy.serving.robodojo import shared_policy_identity
+
+        # Before any episode: a run against a dead or different VLA service does not start.
+        vla_service_identity = shared_policy_identity(
+            port=shared_vla["port"], checkpoint_sha256=shared_vla["checkpoint_sha256"]
+        )
+        vla_service = {
+            "port": shared_vla["port"],
+            "checkpoint_sha256": shared_vla["checkpoint_sha256"],
+            "identity": vla_service_identity,
+        }
     session = session_type(
         adapter=adapter,
         load_artifact=load_artifact,
@@ -1483,6 +1861,8 @@ def _build_robotics_workflow_method(
         task_requirements=single_agent.task_requirements if single_agent else None,
         toolset=single_agent.toolset if single_agent else None,
         locate_service=single_agent.locate_service if single_agent else None,
+        locate_service_identity=locate_service_identity,
+        **({"vla_service": vla_service} if vla_service is not None else {}),
         action_feedback=single_agent.action_feedback if single_agent else False,
         act_motion_policies=single_agent.act_motion_policies if single_agent else False,
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
@@ -1512,9 +1892,15 @@ def _build_robotics_workflow_method(
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
     pi_tools = workspace_pi_tools(single_agent.workspace if single_agent is not None else None)
+    shell_tools = workspace_shell_tools(
+        single_agent.workspace if single_agent is not None else None
+    )
     specs.update(
         (workspace_spec.tool_id, workspace_spec)
-        for workspace_spec in (EPISODE_SPECS if pi_tools is None else pi_tools.specs)
+        for workspace_spec in (
+            *(EPISODE_SPECS if pi_tools is None else pi_tools.specs),
+            *(() if shell_tools is None else shell_tools.specs),
+        )
         if workspace_spec.tool_id in capabilities.workspace_tool_ids
     )
     runtimes: dict[str, Any] = {}
@@ -1522,7 +1908,9 @@ def _build_robotics_workflow_method(
     runtime_identities: dict[str, Any] = {}
     for name, selected in sorted(spec.runtime_tools.items()):
         runtime, backend = runtime_resources._build_runtime(
-            spec.runtimes[name],
+            _with_conversation_header(
+                spec.runtimes[name], single_agent.toolset if single_agent else None
+            ),
             environment_factory=session.environment_factory,
             verifier_formats=formats.get(name, {}),
             tools=tuple(specs[tool].to_openai_tool() for tool in selected),
@@ -1590,6 +1978,8 @@ def _build_robotics_workflow_method(
                 spec=single_agent,
                 pi_configured_default=pi_configured_default,
                 pi_runner_version=pi_runner_version,
+                locate_service_identity=locate_service_identity,
+                vla_service_identity=vla_service_identity,
             )
         )
         method_identity.update(

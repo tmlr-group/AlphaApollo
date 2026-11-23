@@ -166,7 +166,79 @@ const MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_BUFFERED_TOOL_IMAGE_RESULTS = 128;
 const OMITTED_IMAGES_TEXT = "[earlier image content omitted]";
 const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
+// Set by PiSession: gateways keep requests sharing this header value on one
+// replica, so a conversation reuses its prefix cache. Transport only.
+const CONVERSATION_ID_ENV_KEY = "ALPHAAPOLLO_PI_CONVERSATION_ID";
+const CONVERSATION_HEADER = "X-Conversation-ID";
+const CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:";
+
+/** Whether a model's endpoint is OpenAI's own API (no vLLM-only request fields). */
+export function isOpenAIEndpoint(model: { baseUrl?: string } | undefined): boolean {
+  let host = "";
+  try { host = new URL(model?.baseUrl ?? "").hostname; } catch { /* no usable endpoint */ }
+  return /(^|\.)openai\.com$/i.test(host);
+}
+
+/** Set the routing header for an OpenAI-compatible endpoint; OpenAI's own API never gets it. */
+export function routeConversation(
+  headers: Record<string, string | null>, model: { api?: string; baseUrl?: string } | undefined,
+): boolean {
+  const id = process.env[CONVERSATION_ID_ENV_KEY];
+  if (!id || model?.api !== "openai-completions") return false;
+  let host = "";
+  try { host = new URL(model.baseUrl ?? "").hostname; } catch { /* no usable endpoint */ }
+  if (/(^|\.)openai\.com$/i.test(host)) return false;
+  // Header names are case-insensitive: replace an operator-configured spelling.
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase() === CONVERSATION_HEADER.toLowerCase()) delete headers[name];
+  }
+  headers[CONVERSATION_HEADER] = id;
+  return true;
+}
 const REJECTION_META_KEY = "alphaapollo/rejected-tool-call";
+
+// When /tokenize cannot count (the gateway or a loaded replica keeps failing), the
+// request goes on with a conservative estimate instead of ending the episode: no
+// new counting attempt starts after this window, ...
+const TOKENIZE_RETRY_WINDOW_MS = 20000;
+// ... text counts as one token per 2 bytes of its JSON (real text is about 3-4),
+// each inline image as this many tokens (a 640x480 camera frame is about 300) ...
+const ESTIMATE_BYTES_PER_TOKEN = 2;
+const ESTIMATE_IMAGE_TOKENS = 2048;
+// ... and at least this many completion tokens stay available.
+const ESTIMATE_MIN_COMPLETION_TOKENS = 4096;
+// The last request /tokenize counted: an estimate adds only what was appended since.
+let lastCounted: { bytes: number; images: number; count: number } | undefined;
+
+/** Bytes of the counted payload without inline image data, and the number of images. */
+function payloadSize(countedPayload: Record<string, unknown>): { bytes: number; images: number } {
+  let images = 0;
+  const text = JSON.stringify(countedPayload, (_key, value) => {
+    if (typeof value === "string" && value.startsWith("data:")) {
+      images += 1;
+      return "";
+    }
+    return value;
+  });
+  return { bytes: Buffer.byteLength(text), images };
+}
+
+/** A prompt-token estimate that errs high, so less is left for the completion. */
+export function estimatePromptTokens(countedPayload: Record<string, unknown>): number {
+  const { bytes, images } = payloadSize(countedPayload);
+  const last = lastCounted;
+  if (last !== undefined && bytes >= last.bytes && images >= last.images) {
+    return last.count + Math.ceil((bytes - last.bytes) / ESTIMATE_BYTES_PER_TOKEN) +
+      (images - last.images) * ESTIMATE_IMAGE_TOKENS;
+  }
+  // History was replaced (compaction) or nothing was counted yet.
+  return Math.ceil(bytes / ESTIMATE_BYTES_PER_TOKEN) + images * ESTIMATE_IMAGE_TOKENS;
+}
+
+/** Forget the last counted request (tests). */
+export function resetTokenizeCalibration(): void {
+  lastCounted = undefined;
+}
 
 /** vLLM counting follows Core's OpenAI-compatible render contract. No history trimming. */
 export async function fitContext(
@@ -226,10 +298,16 @@ export async function fitContext(
   const body = JSON.stringify(countedPayload);
   let attempts = 0;
   let retryWaitMs = 0;
-  let response: Response;
+  let response: Response | undefined;
   let counted: { count?: unknown; max_model_len?: unknown } | undefined;
+  let fallback: string | undefined;
+  const callerAborted = () => signal?.aborted === true;
   while (true) {
-    requestSignal.throwIfAborted();
+    if (callerAborted()) signal!.throwIfAborted();
+    if (deadline.aborted) {
+      fallback = "deadline";
+      break;
+    }
     attempts += 1;
     // Transient gateway/replica failures (429, 502-504, connection reset, attempt
     // timeout) share one bounded backoff; the deadline or a caller cancel is never retried.
@@ -245,46 +323,70 @@ export async function fitContext(
       }
       failure = `HTTP ${attempt.status}`;
     } catch (error) {
-      requestSignal.throwIfAborted();
+      if (callerAborted()) signal!.throwIfAborted();
       if (!attemptSignal.aborted) {
-        if (!(error instanceof TypeError)) throw error;
-        failure = "connection error";
+        if (!(error instanceof TypeError || error instanceof SyntaxError)) throw error;
+        failure = error instanceof SyntaxError ? "invalid JSON" : "connection error";
       }
       attempt = undefined;
     }
     // Release the rejected connection before waiting; never replay generation.
-    await attempt?.body?.cancel();
+    await attempt?.body?.cancel().catch(() => {});
     const retryAfter = attempt?.headers.get("Retry-After") ?? null;
-    requestSignal.throwIfAborted();
+    if (callerAborted()) signal!.throwIfAborted();
     const seconds = retryAfter === null || retryAfter.trim() === "" ? NaN : Number(retryAfter);
     const afterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 :
       Math.max(0, Date.parse(retryAfter ?? "") - Date.now()) || 0;
     const baseMs = 250 * 2 ** (attempts - 1);
-    const waitMs = Math.min(Math.max(0, deadlineMs - (performance.now() - started)),
-      Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
+    const rawWaitMs = Math.max(baseMs, afterMs) + Math.random() * baseMs / 2;
+    const elapsedMs = performance.now() - started;
+    const pastDeadline = elapsedMs + rawWaitMs >= deadlineMs;
+    // No new attempt after the counting deadline or retry window: the estimate takes over.
+    const retry = attempts < maxAttempts && !pastDeadline &&
+      elapsedMs + rawWaitMs < TOKENIZE_RETRY_WINDOW_MS;
+    const waitMs = retry ? rawWaitMs : 0;
     console.error(TOKENIZE_RETRY_PREFIX + JSON.stringify({ kind, attempt: attempts,
-      failure, max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
-      wait_ms: attempts < maxAttempts ? Math.ceil(waitMs) : 0,
-      elapsed_ms: Math.ceil(performance.now() - started) }));
-    if (attempts === maxAttempts) throw new Error(`context_limit tokenize failed: ${failure}`);
+      failure, max_attempts: maxAttempts, retry_planned: retry,
+      wait_ms: retry ? Math.ceil(waitMs) : 0,
+      elapsed_ms: Math.ceil(elapsedMs) }));
+    if (!retry) {
+      fallback = pastDeadline ? "deadline" : failure;
+      break;
+    }
     const waiting = performance.now();
     try {
       await delay(waitMs, undefined, { signal: requestSignal });
     } catch (error) {
-      requestSignal.throwIfAborted();
+      if (callerAborted()) signal!.throwIfAborted();
+      if (deadline.aborted) {
+        retryWaitMs += performance.now() - waiting;
+        fallback = "deadline";
+        break;
+      }
       throw error;
     }
     retryWaitMs += performance.now() - waiting;
   }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
+  if (response !== undefined && !response.ok) {
+    await response.body?.cancel().catch(() => {});
+    fallback = `HTTP ${response.status}`;
   }
-  const count = counted?.count;
   const serverLimit = counted?.max_model_len;
-  if (!Number.isSafeInteger(count) || (count as number) < 1 ||
-      !Number.isSafeInteger(serverLimit) || (serverLimit as number) < limit) {
+  if (fallback === undefined && Number.isSafeInteger(serverLimit) && (serverLimit as number) < limit) {
     throw new Error("context_limit tokenize returned invalid count or smaller server context");
+  }
+  let count = counted?.count;
+  if (fallback === undefined && (!Number.isSafeInteger(count) || (count as number) < 1 ||
+      !Number.isSafeInteger(serverLimit))) {
+    fallback = "invalid count";
+  }
+  if (fallback === undefined) {
+    lastCounted = { ...payloadSize(countedPayload), count: count as number };
+  } else {
+    // Counting failed: never end the episode for it. Estimate high and keep a
+    // minimum completion budget; the estimate is marked in the budget record.
+    const floor = Math.min(ESTIMATE_MIN_COMPLETION_TOKENS, Math.floor(limit / 4));
+    count = Math.max(1, Math.min(estimatePromptTokens(countedPayload), limit - Math.max(1, floor)));
   }
   const remaining = limit - (count as number);
   if (remaining < 1) {
@@ -300,6 +402,7 @@ export async function fitContext(
   return {
     payload: { ...payload, [field]: maxTokens },
     budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind,
+      ...(fallback === undefined ? {} : { tokenize_fallback: true, tokenize_failure: fallback }),
       ...(attempts === 1 ? {} : {
         tokenize_attempts: attempts,
         tokenize_retry_wait_ms: Math.ceil(retryWaitMs),
@@ -803,8 +906,11 @@ class McpStdioClient {
     args: unknown,
     rejected = false,
   ): Promise<{ content?: McpContentBlock[]; isError?: boolean }> {
+    const argumentsValue = rejected && (args === null || typeof args !== "object" || Array.isArray(args))
+      ? {}
+      : (args ?? {});
     return this.request("tools/call", {
-      name, arguments: args ?? {},
+      name, arguments: argumentsValue,
       ...(rejected ? { _meta: { [REJECTION_META_KEY]: true } } : {}),
     });
   }
@@ -878,6 +984,12 @@ export default async function (pi: ExtensionAPI) {
   const tokenizeTimeoutRaw = process.env[TOKENIZE_TIMEOUT_ENV_KEY];
   const tokenizeTimeoutMs = tokenizeTimeoutRaw === undefined ? undefined : Number(tokenizeTimeoutRaw);
   const auditPath = process.env[AUDIT_ENV_KEY];
+  // Pi reuses these headers for its own retries of the same request.
+  if (process.env[CONVERSATION_ID_ENV_KEY]) {
+    pi.on("before_provider_headers", (event, context) => {
+      if (routeConversation(event.headers, context.model)) process.stderr.write(`${CONVERSATION_HEADER_PREFIX}1\n`);
+    });
+  }
   let audit: ReturnType<typeof openAudit> | undefined;
   const reportModelCalls = process.env[MODEL_CALLS_ENV_KEY] === "1";
   let modelCallOpen = false;
@@ -1002,9 +1114,12 @@ export default async function (pi: ExtensionAPI) {
     process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
   };
   if (requestOptionsConfigured) {
-    const applySampling = (payload: unknown): Record<string, unknown> => {
+    const applySampling = (payload: unknown, model?: { baseUrl?: string }): Record<string, unknown> => {
       if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
         throw new Error("sampling requires an object payload");
+      }
+      if (sampling?.thinking_token_budget !== undefined && isOpenAIEndpoint(model)) {
+        throw new Error("thinking_token_budget is for OpenAI-compatible servers, not OpenAI's API");
       }
       const result = { ...(payload as Record<string, unknown>), ...sampling };
       if (sampling?.max_tokens !== undefined && "max_completion_tokens" in result) {
@@ -1020,7 +1135,7 @@ export default async function (pi: ExtensionAPI) {
       payload: unknown, context: ExtensionContext, kind: "generation" | "compaction", signal?: AbortSignal,
     ): Record<string, unknown> | Promise<Record<string, unknown>> => {
       reportModelCall("begin");
-      const result = applySampling(payload);
+      const result = applySampling(payload, context.model);
       const finish = (ready: Record<string, unknown>, budget?: Record<string, unknown>) => {
         recordAudit({ type: "provider_request", kind, payload: ready, ...(budget ? { budget } : {}) }, context);
         recordTiming("request_sent", context, { kind });
@@ -1083,8 +1198,10 @@ export default async function (pi: ExtensionAPI) {
         if (inputs.customInstructions !== event.customInstructions) {
           recordAudit({ type: "compaction_guide", merged_split_turn: inputs.merged }, context);
         }
+        const headers = { ...auth.headers };
+        routeConversation(headers, context.model);
         const compaction = await compact(
-          inputs.preparation as any, context.model, auth.apiKey, auth.headers,
+          inputs.preparation as any, context.model, auth.apiKey, headers,
           inputs.customInstructions, event.signal, pi.getThinkingLevel(),
           async (model, messages, options) => {
             const stream = streamSimple(model, messages, {
@@ -1157,15 +1274,25 @@ export default async function (pi: ExtensionAPI) {
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();
   const rejectionOwners = new Map<string, McpStdioClient>();
-  const pendingCalls = new Map<string, { name: string; args: unknown; entered: boolean }>();
+  const rejectionClients = new Set<McpStdioClient>();
+  const pendingCalls = new Map<string, {
+    name: string; args: unknown; entered: boolean; owner: McpStdioClient;
+  }>();
   pi.on("message_end", async (event, context) => {
     recordAudit(event, context);
     const message = event.message;
     if (message.role === "assistant") {
       for (const block of message.content) {
-        if (block.type === "toolCall" && rejectionOwners.has(block.name)) {
+        if (block.type !== "toolCall") continue;
+        const rawName = typeof block.name === "string" ? block.name : "";
+        const name = rawName.trim() || "tool";
+        const owner = rejectionOwners.get(rawName) ?? rejectionOwners.get(name) ??
+          (!owners.has(rawName) && !owners.has(name) && rejectionClients.size === 1
+            ? [...rejectionClients][0]
+            : undefined);
+        if (owner !== undefined) {
           pendingCalls.set(block.id, {
-            name: block.name, args: structuredClone(block.arguments), entered: false,
+            name, args: structuredClone(block.arguments), entered: false, owner,
           });
         }
       }
@@ -1178,7 +1305,7 @@ export default async function (pi: ExtensionAPI) {
         // by replaying the arguments through the ordinary execution endpoint.
         try {
           lifecycle.observe(undefined);
-          const result = await rejectionOwners.get(call.name)!.callTool(call.name, call.args, true);
+          const result = await call.owner.callTool(call.name, call.args, true);
           lifecycle.observe(result.content);
           if (result.isError !== true) throw new Error("refusal transport returned success");
         } catch (error) {
@@ -1593,7 +1720,10 @@ export default async function (pi: ExtensionAPI) {
       }
       owners.set(tool.name, label);
       const recordsRejections = tool._meta?.[REJECTION_META_KEY] === true;
-      if (recordsRejections) rejectionOwners.set(tool.name, client);
+      if (recordsRejections) {
+        rejectionOwners.set(tool.name, client);
+        rejectionClients.add(client);
+      }
       pi.registerTool({
         name: tool.name,
         label: tool.name,
@@ -1629,6 +1759,7 @@ export default async function (pi: ExtensionAPI) {
     } finally {
       pendingCalls.clear();
       rejectionOwners.clear();
+      rejectionClients.clear();
       bufferedToolContent.clear();
       seenToolCallIds.clear();
       initialContent = undefined;

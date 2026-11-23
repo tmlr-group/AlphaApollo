@@ -5,12 +5,17 @@ import json
 import os
 import socket
 import subprocess
+import time
 
 import pytest
 
 from alphaapollo.tool_execution.tools._readonly_worker import execute, normalized_path
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest
-from alphaapollo.tool_execution.tools.readonly_podman import PodmanReadOnlyWorkspaceExecutor
+from alphaapollo.tool_execution.tools.readonly_podman import (
+    SETUP_TIMEOUT_S,
+    PodmanReadOnlyWorkspaceExecutor,
+    WorkspaceSetupError,
+)
 
 IMAGE = "sha256:" + "a" * 64
 
@@ -87,9 +92,41 @@ def test_failure_preserves_primary_and_cleanup_uncertainty(tmp_path, monkeypatch
 
     monkeypatch.setattr(w, "_prepare", failed_prepare)
     monkeypatch.setattr(w, "_close", failed_close)
-    with pytest.raises(TimeoutError, match="first failure"):
+    # Reported as an infrastructure failure of the setup, with the primary cause.
+    with pytest.raises(
+        WorkspaceSetupError, match=r"setup failed \(infrastructure\).*TimeoutError: first failure"
+    ) as failure:
         w.prepare(ExecutionContext(session_id="s", actor="solver"))
+    assert isinstance(failure.value.__cause__, TimeoutError)
     assert w.execution_evidence["cleanup_unconfirmed"]
+
+
+def test_setup_gets_its_own_longer_deadline(tmp_path, monkeypatch):
+    """A loaded host may need longer than one tool call to create and start the container."""
+
+    seen = []
+    w = workspace(tmp_path, timeout_s=20)
+    w.claim_environment("env")
+    monkeypatch.setattr(w, "_prepare", lambda deadline: seen.append(deadline - time.monotonic()))
+
+    def first_call(tool, arguments, deadline):
+        seen.append(deadline - time.monotonic())
+        w._container = "c" * 64
+
+    monkeypatch.setattr(w, "_read_worker", first_call)
+    monkeypatch.setattr(w, "_close", lambda: None)
+    w.prepare(ExecutionContext(session_id="s", actor="solver", timeout_s=200))
+    assert w.setup_timeout_s == SETUP_TIMEOUT_S == 120
+    assert all(115 < left <= 120 for left in seen) and len(seen) == 2
+    # The caller's own limit still bounds it.
+    seen.clear()
+    (tmp_path / "second").mkdir()
+    w2 = workspace(tmp_path / "second", timeout_s=20)
+    w2.claim_environment("env2")
+    monkeypatch.setattr(w2, "_prepare", lambda deadline: seen.append(deadline - time.monotonic()))
+    monkeypatch.setattr(w2, "_read_worker", lambda *a: None)
+    w2.prepare(ExecutionContext(session_id="s", actor="solver", timeout_s=30))
+    assert 25 < seen[0] <= 30
 
 
 def test_owner_mismatch_never_removes_container(tmp_path, monkeypatch):

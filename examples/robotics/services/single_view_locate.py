@@ -2,7 +2,8 @@
 
 POST /locate with JSON {image_png_b64, intrinsics, extrinsics, pixel, table_height_m}
 returns {valid, point, depth_m, scale} or {valid: false, reason}. GET /health returns
-the model identity.
+{ok, model, weights_sha256, code_sha256} (code_sha256: this file); a v1-family run records them in
+its method identity and checks them again at every episode start (v0 does not).
 
 Only what the toolset is allowed to use comes in: one RGB image, its calibration
 (camera-to-world extrinsics, OpenCV axes), the marked pixel and the table height,
@@ -78,7 +79,13 @@ class Model:
             digest = hashlib.sha256()
             for block in iter(lambda: handle.read(1 << 24), b""):
                 digest.update(block)
-        self.identity = {"model": "MoGe-2 ViT-L (normal)", "weights_sha256": digest.hexdigest()}
+        with open(__file__, "rb") as handle:
+            code = hashlib.sha256(handle.read()).hexdigest()
+        self.identity = {
+            "model": "MoGe-2 ViT-L (normal)",
+            "weights_sha256": digest.hexdigest(),
+            "code_sha256": code,
+        }
 
     def depth(self, png: bytes, fx: float) -> np.ndarray:
         from PIL import Image

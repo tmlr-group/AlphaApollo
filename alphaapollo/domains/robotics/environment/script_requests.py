@@ -54,7 +54,15 @@ class ScriptRequestBroker:
     admission; existing Environment/runtime mechanisms own in-flight stopping.
     """
 
-    def __init__(self, environment, *, allowed_tool_ids, deadline_monotonic, max_requests=32):
+    def __init__(
+        self,
+        environment,
+        *,
+        allowed_tool_ids,
+        deadline_monotonic,
+        max_requests=32,
+        origin=None,
+    ):
         if (
             not isinstance(environment, RobotEnvironment)
             or environment.state is not EnvironmentState.ACTIVE
@@ -93,6 +101,12 @@ class ScriptRequestBroker:
         self._cancelled = threading.Event()
         self._closed = False
         self._rows = deque(maxlen=max_requests)
+        # Where the requests come from (for example the bash call that started the
+        # program); recorded in every admitted step's scope. Absent by default.
+        self._origin = None if origin is None else json.loads(json.dumps(dict(origin)))
+        # The last admitted step's transition, for the owner that must end its own
+        # call when a script's request ended the Episode. Never sent to the script.
+        self.last_transition = None
 
     @property
     def session_token(self):
@@ -115,6 +129,7 @@ class ScriptRequestBroker:
                     "cancelled": self._cancelled.is_set(),
                     "closed": self._closed,
                     "executes_agent_code": False,
+                    **({} if self._origin is None else {"origin": deepcopy(self._origin)}),
                     "requests": list(self._rows),
                 }
             )
@@ -225,8 +240,10 @@ class ScriptRequestBroker:
                         "channel_id": self._channel,
                         "sequence": request["sequence"],
                         "request_id": request["id"],
+                        **({} if self._origin is None else {"origin": deepcopy(self._origin)}),
                     },
                 )
+                self.last_transition = transition
                 observation = transition.observation
                 if not isinstance(observation, str):
                     raise TypeError("script protocol requires a public text observation")

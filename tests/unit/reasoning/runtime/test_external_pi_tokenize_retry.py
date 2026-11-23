@@ -136,29 +136,39 @@ if (["recover", "retry_after", "transient"].some(prefix => scenario.startsWith(p
   assert.equal(result.budget.tokenize_attempts, attempts.length);
   assert.ok(result.budget.tokenize_retry_wait_ms > 0);
   if (retryAt) assert.ok(attempts[1].time >= retryAt, "respect both forms of Retry-After");
-} else {
-  assert.ok(failure, "fail closed without a generation fallback");
+} else if (["persistent", "deadline", "http400", "http401", "http500", "invalid_count"]
+    .includes(scenario)) {
+  // Counting failed: the request goes on with a conservative estimate, marked as such.
+  assert.equal(failure, undefined);
+  assert.equal(result.budget.tokenize_fallback, true);
+  assert.equal(result.budget.kind, kind);
+  assert.ok(result.budget.prompt_tokens >= 1);
+  assert.equal(result.payload.max_tokens, 262144 - result.budget.prompt_tokens);
   if (scenario === "persistent") {
     assert.equal(attempts.length, 4);
-    assert.match(failure.message, /tokenize failed: HTTP 429/);
+    assert.equal(result.budget.tokenize_failure, "HTTP 429");
     assert.ok(elapsed < 5000, "attempt bound is independent of the larger deadline");
-  } else if (scenario.startsWith("cancel")) {
+  } else if (scenario === "deadline") {
+    assert.equal(attempts.length, 1);
+    assert.equal(result.budget.tokenize_failure, "deadline");
+    assert.ok(elapsed < 1000, "Retry-After must not reset or exceed the original deadline");
+  } else {
+    assert.equal(attempts.length, 1, "other HTTP failures are not retried");
+    assert.equal(result.budget.tokenize_failure,
+      scenario === "invalid_count" ? "invalid count" : `HTTP ${scenario.slice(4)}`);
+  }
+} else {
+  assert.ok(failure, "a cancel or an exhausted context still fails");
+  if (scenario.startsWith("cancel")) {
     assert.equal(attempts.length, scenario === "cancel_before" ? 0 : 1);
     assert.match(failure.message, /fixture cancellation/);
     assert.ok(elapsed < 1000);
-  } else if (scenario === "deadline") {
-    assert.equal(attempts.length, 1);
-    assert.equal(failure.name, "TimeoutError");
-    assert.ok(elapsed < 1000, "Retry-After must not reset or exceed the original deadline");
-  } else if (scenario === "exhausted") {
+  } else {
+    assert.equal(scenario, "exhausted");
     assert.equal(attempts.length, 1);
     // pi.py parses these counts into the auditable context-exhaustion record.
     assert.equal(failure.message, "prompt exhausts context_limit; history was not " +
       "truncated (prompt_tokens=262149, context_limit=262144)");
-  } else {
-    assert.equal(attempts.length, 1, "other HTTP failures are not retried");
-    const expected = scenario === "invalid_count" ? /invalid count/ : new RegExp(scenario.slice(4));
-    assert.match(failure.message, expected);
   }
 }
 console.log(JSON.stringify({ scenario, calls: attempts.length, elapsed_ms: Math.ceil(elapsed) }));

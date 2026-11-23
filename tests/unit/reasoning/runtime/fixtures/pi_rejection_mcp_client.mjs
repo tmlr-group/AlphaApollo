@@ -25,6 +25,7 @@ try {
   const stream = async () => {
     const content = requestIndex++ === 0 ? [
       { type: "toolCall", id: "bad", name: "vla_act", arguments: { instruction: "wrong subgoal" } },
+      { type: "toolCall", id: "ungranted", name: "ls", arguments: { path: "/workspace" } },
       { type: "toolCall", id: "good", name: "vla_act", arguments: { instruction: "pick the red cube" } },
     ] : [{ type: "text", text: "Finished." }];
     const message = {

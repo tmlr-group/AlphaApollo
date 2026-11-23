@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -170,6 +171,8 @@ class AgentEpisodeSession:
         task_requirements: Mapping[str, Sequence[str]] | None = None,
         toolset: str | None = None,
         locate_service: str | None = None,
+        locate_service_identity: Mapping[str, str] | None = None,
+        vla_service: Mapping[str, Any] | None = None,
     ) -> None:
         # Declared per-task requirement lines (by native task name), appended to the
         # system prompt as their own section. An opt-in observation condition: the
@@ -182,17 +185,63 @@ class AgentEpisodeSession:
         # An opt-in toolset brings its own tools, descriptions and system prompt.
         self._toolset = toolset
         self._locate_service = locate_service
+        # What the service reported at run start; every episode start must see the same.
+        self._locate_service_identity = (
+            dict(locate_service_identity) if locate_service_identity is not None else None
+        )
+        # A shared VLA service a vla_act toolset attaches to: its loopback port and the
+        # identity it reported at run start (checked again at every episode start).
+        self._vla_service = None
+        if vla_service is not None:
+            if set(vla_service) != {"port", "checkpoint_sha256", "identity"}:
+                raise ValueError("vla_service needs port, checkpoint_sha256 and identity")
+            self._vla_service = {
+                "port": vla_service["port"],
+                "checkpoint_sha256": vla_service["checkpoint_sha256"],
+                "identity": dict(vla_service["identity"]),
+            }
         if toolset is not None:
             from alphaapollo.domains.robotics.tools import default_toolset
 
             if toolset not in default_toolset.TOOLSET_IDS:
                 raise ValueError(f"unknown robotics toolset {toolset!r}")
-            if (toolset == default_toolset.TOOLSET_SINGLE_VIEW_ID) != (locate_service is not None):
+            if (toolset in default_toolset.SINGLE_VIEW_TOOLSET_IDS) != (locate_service is not None):
                 raise ValueError(
                     "locate_service is required by, and only allowed with, single view"
                 )
+            # The v1 family checks its locate service (/health identity); v0 does not.
+            checked = (
+                locate_service is not None and toolset in default_toolset.V1_FAMILY_TOOLSET_IDS
+            )
+            if checked != (locate_service_identity is not None):
+                raise ValueError(
+                    "a v1 single-view locate_service needs the identity its /health "
+                    "reported; v0 takes none"
+                )
             self._tool_ids = default_toolset.validate_tool_ids(tool_ids, toolset)
-            system_prompt = default_toolset.SYSTEM_PROMPT_BY_TOOLSET[toolset]
+            # The toolset owns its vla_act contract (bounds, receipts, instruction).
+            vla_options = {
+                "vla_review": vla_review,
+                "require_original_vla_instruction": require_original_vla_instruction,
+                "vla_action_receipts": vla_action_receipts,
+                "min_vla_actions": min_vla_actions is not None,
+                "idle_fallback": idle_fallback is not None,
+                "vla_stall_policy": vla_stall_policy is not None,
+            }
+            clashing = sorted(name for name, value in vla_options.items() if value)
+            if clashing:
+                raise ValueError(f"the robotics toolset owns vla_act; remove {clashing}")
+            if vla_service is not None and toolset not in default_toolset.VLA_TOOLSET_IDS:
+                raise ValueError("vla_service is only allowed with a vla_act toolset")
+            if toolset in default_toolset.V1_FAMILY_TOOLSET_IDS:
+                # A v1 prompt depends on the grant (general tools, skills), which the
+                # caller knows; it must still be one the toolset builds.
+                if not default_toolset.is_system_prompt(toolset, system_prompt):
+                    raise ValueError(
+                        f"toolset {toolset!r} needs a prompt from default_toolset.system_prompt"
+                    )
+            else:
+                system_prompt = default_toolset.SYSTEM_PROMPT_BY_TOOLSET[toolset]
             public_time_budget = True
         else:
             self._tool_ids = validate_evaluation_tool_ids(tool_ids)
@@ -514,6 +563,7 @@ class AgentEpisode:
         self._provider: AgenticVLAProvider | None = None
         self._evidence_environment: RobotEnvironment | None = None
         self._idle_fallback: IdleFallbackEnvironment | None = None
+        self._toolset: Any = None
         self._result: AgentResult | None = None
         self._closed = False
         self._completed = False
@@ -540,6 +590,8 @@ class AgentEpisode:
 
     def prepare(self) -> None:
         interaction = self.interaction
+        self._check_locate_service()
+        self._check_vla_service()
 
         task = interaction.task
         instruction = self._planner_instruction()
@@ -558,7 +610,7 @@ class AgentEpisode:
             "session_id": episode_id,
             "actor": "robotics-agent",
         }
-        if (
+        if self._session._toolset is None and (
             self._session._require_original_vla_instruction
             or ("vla_act" in self._session._tool_ids and not self._session._vla_review)
             or {"grasp_plan", "execute_grasp"}.intersection(self._session._tool_ids)
@@ -600,6 +652,52 @@ class AgentEpisode:
             metadata=task_metadata,
             task_payload=payload,
         )
+
+    def _check_locate_service(self) -> None:
+        """Refuse to start against a dead or different single-view locate service.
+
+        Raised before the model sees the task, so the episode is infrastructure-invalid
+        (retried or recorded as missing), never a model failure or a silent two-view run.
+        """
+
+        url = self._session._locate_service
+        if url is None or self._session._locate_service_identity is None:
+            return
+        from alphaapollo.domains.robotics.tools.default_toolset import (
+            SingleViewClient,
+            SingleViewServiceError,
+        )
+
+        identity = SingleViewClient(url).health()
+        if identity != self._session._locate_service_identity:
+            raise SingleViewServiceError(
+                f"single-view locate service {url} now reports {identity}, not the "
+                f"{self._session._locate_service_identity} this run started with"
+            )
+
+    def _check_vla_service(self) -> None:
+        """Refuse to start against a dead or different shared VLA service.
+
+        Raised before the model sees the task, so the episode is infrastructure-invalid
+        (retried or recorded as missing), never a model failure.
+        """
+
+        service = self._session._vla_service
+        if service is None:
+            return
+        from alphaapollo.domains.robotics.policy.serving.robodojo import (
+            SharedPolicyServiceError,
+            shared_policy_identity,
+        )
+
+        identity = shared_policy_identity(
+            port=service["port"], checkpoint_sha256=service["checkpoint_sha256"]
+        )
+        if identity != service["identity"]:
+            raise SharedPolicyServiceError(
+                f"shared VLA service now reports {identity}, not the "
+                f"{service['identity']} this run started with"
+            )
 
     def environment_factory(self, _task: object) -> object:
         robot = self._build_environment()
@@ -711,17 +809,48 @@ class AgentEpisode:
         toolset = None
         if self._session._toolset is not None:
             from alphaapollo.domains.robotics.tools.default_toolset import (
+                TOOLSET_ID,
+                TOOLSET_V1_ID,
+                V1_FAMILY_TOOLSET_IDS,
                 DefaultToolset,
                 SingleViewClient,
             )
 
             service = self._session._locate_service
+            vla = None
+            if "vla_act" in self._session._tool_ids:
+                # vla_act reuses the common executor and its action capability check;
+                # the toolset only shapes arguments and receipts.
+                from alphaapollo.domains.robotics.tools.default_toolset import (
+                    VLA_DEFAULT_ACTIONS,
+                    VLA_MAX_ACTIONS,
+                )
+
+                vla = RoboticsToolExecutor(
+                    build_robotics_tool_executors(
+                        episode=episode,
+                        tool_ids=("vla_act",),
+                        vla_provider=provider,
+                        vla_default_max_actions=VLA_DEFAULT_ACTIONS,
+                        vla_max_actions_limit=VLA_MAX_ACTIONS,
+                        vla_action_receipts=True,
+                    ),
+                    enforce_action_capabilities=interaction.supports_action_capabilities,
+                )
             toolset = DefaultToolset(
-                episode, single_view=SingleViewClient(service) if service else None
+                episode,
+                single_view=SingleViewClient(service) if service else None,
+                single_view_faults=self._session._toolset in V1_FAMILY_TOOLSET_IDS,
+                provider=(
+                    TOOLSET_V1_ID if self._session._toolset in V1_FAMILY_TOOLSET_IDS else TOOLSET_ID
+                ),
+                vla=vla,
+                vla_task_instruction=None if vla is None else interaction.task.instruction,
             )
             toolset_executors = {
                 tool_id: toolset for tool_id in self._session._tool_ids if tool_id != "finish"
             }
+            self._toolset = toolset
         executors = (
             toolset_executors
             if toolset is not None
@@ -762,7 +891,11 @@ class AgentEpisode:
             allowed_tool_ids=tuple(executors),
         )
         tool_specs = list(self._session.tool_specs())
-        if "vla_act" in self._session._tool_ids and not self._session._vla_review:
+        if (
+            "vla_act" in self._session._tool_ids
+            and not self._session._vla_review
+            and toolset is None
+        ):
             from alphaapollo.domains.robotics.tools import vla_act_spec
             from alphaapollo.domains.robotics.tools._shared import thaw_json
 
@@ -851,27 +984,57 @@ class AgentEpisode:
             workspace_readme,
         )
         from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
+        from alphaapollo.tool_execution.tools.pi_shell_tools import PiShellTools, ShellOptions
 
         aids = set(options.get("memory_aids", ()))
-        readme = workspace_readme(facts_guide="facts_guide" in aids)
+        pi_tools = (
+            PiFileTools(options["node"], options["pi_package"])
+            if options.get("file_tools") == "pi"
+            else None
+        )
+        # Validated options: with the robot module, shell.robot_timeout_s is
+        # robot_cli.bash_timeout_s (one value for the relay and the command limit).
+        shell = (
+            PiShellTools(pi_tools, ShellOptions(**options["shell"]))
+            if options.get("shell") is not None
+            else None
+        )
+        robot_cli = options.get("robot_cli")
+        readme = workspace_readme(
+            facts_guide="facts_guide" in aids,
+            shell=shell,
+            robot_cli=robot_cli is not None,
+            robot_stop=bool(robot_cli and robot_cli.get("stop_after_failure")),
+        )
         kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
         try:
             (kit / "robokit").mkdir()
             (kit / "robokit/README.md").write_text(readme, encoding="utf-8")
+            files = {"robokit/README.md": readme}
+            if options.get("skills"):
+                # Read-only at /workspace/skills, like the README beside it.
+                from alphaapollo.domains.robotics.skills import skill_files
+
+                for name, text in skill_files().items():
+                    (kit / name).parent.mkdir(parents=True, exist_ok=True)
+                    (kit / name).write_text(text, encoding="utf-8")
+                    files[name] = text
             # The executor keeps the registered text; the directory is not needed after.
             workspace = PodmanEpisodeWorkspaceExecutor(
                 str(kit),
-                {"robokit/README.md": hashlib.sha256(readme.encode()).hexdigest()},
+                {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()},
                 image=options["image"],
                 python_executable=options.get("python", "/usr/local/bin/python"),
                 timeout_s=options.get("timeout_s", 20),
                 keep_key_frames="protect_key_frames" in aids,
-                pi_tools=(
-                    PiFileTools(options["node"], options["pi_package"])
-                    if options.get("file_tools") == "pi"
-                    else None
-                ),
+                pi_tools=pi_tools,
+                shell=shell,
             )
+            if robot_cli is not None:
+                # Programs run by the container bash reach the robot through this relay.
+                from alphaapollo.domains.robotics.environment.robot_relay import RobotRelay
+
+                workspace.attach_robot(RobotRelay(**robot_cli))
         finally:
             shutil.rmtree(kit)
         return {
@@ -895,6 +1058,7 @@ class AgentEpisode:
             evidence["robotics_execution"] = self._evidence_environment.execution_evidence
         if self._idle_fallback is not None:
             evidence["idle_fallback"] = self._idle_fallback.audit
+        evidence.update(self._locate_service_evidence())
         if self._result is not None:
             workflow = self._result.metadata.get("workflow")
             if workflow is not None:
@@ -909,6 +1073,22 @@ class AgentEpisode:
                     "message": str(exc),
                 }
         return evidence
+
+    def _locate_service_evidence(self) -> dict[str, Any]:
+        """The service identity and this episode's single-view calls, when it has them.
+
+        ``locate_service.service_faults > 0`` marks an episode in which single-view
+        locate failed for a service reason at least once.
+        """
+
+        if self._session._locate_service_identity is None or self._toolset is None:
+            return {}
+        return {
+            "locate_service": {
+                **self._session._locate_service_identity,
+                **deepcopy(self._toolset.single_view_audit),
+            }
+        }
 
     def complete(self, result: AgentResult) -> AgenticRunOutcome:
         if self._closed or self._completed:
@@ -971,6 +1151,7 @@ class AgentEpisode:
                 # inference snapshot, even if the failure carries an older one.
                 evidence["vla_inferences"] = list(self._provider.evidence)
             evidence["robotics_execution"] = self._evidence_environment.execution_evidence
+            evidence.update(self._locate_service_evidence())
             return AgenticRunFailure(
                 str(exc),
                 evidence=evidence,

@@ -15,17 +15,26 @@ the host, which owns them, and returned through :meth:`take_image`.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import hashlib
 import json
+import math
+import os
 import re
+import stat
 import threading
 import time
 from collections.abc import Iterable
 from pathlib import Path
 
 from alphaapollo.tool_execution.tools import ToolCatalog
-from alphaapollo.tool_execution.tools._bounded_write_worker import MAX_WRITE_BYTES, writable_path
+from alphaapollo.tool_execution.tools._bounded_write_worker import (
+    MAX_WRITE_BYTES,
+    MAX_WRITTEN_BYTES,
+    MAX_WRITTEN_FILES,
+    writable_path,
+)
 from alphaapollo.tool_execution.tools._harness_area import MAX_OBS_FILE_BYTES, HarnessArea, is_image
 from alphaapollo.tool_execution.tools._readonly_worker import normalized_path
 from alphaapollo.tool_execution.tools.base import ToolSpec
@@ -34,7 +43,22 @@ from alphaapollo.tool_execution.tools.bounded_workspace import (
     PodmanBoundedWorkspaceExecutor,
 )
 from alphaapollo.tool_execution.tools.pi_file_tools import OPERATIONS, PiFileTools
-from alphaapollo.tool_execution.tools.readonly_podman import WorkspaceRefusal
+from alphaapollo.tool_execution.tools.pi_shell_tools import (
+    CALL_OVERHEAD_S,
+    FILE_SIZE_LIMIT_BYTES,
+    MAX_COMMAND_BYTES,
+    OUTPUT_LIMIT_BYTES,
+    SHELL_TOOL_IDS,
+    SUPERVISOR,
+    TMP_SIZE,
+    PiShellTools,
+    memory_bytes,
+)
+from alphaapollo.tool_execution.tools.readonly_podman import (
+    _IDLE,
+    REAPING_IDLE,
+    WorkspaceRefusal,
+)
 
 _PATH = {"type": "string", "description": "Workspace path; /workspace is the root."}
 EPISODE_SPECS = (
@@ -86,7 +110,137 @@ EPISODE_SPECS = (
     ),
     WRITE_SPEC,
 )
-WORKSPACE_TOOL_IDS = ("read", "ls", "grep", "find", "write")
+# ``edit`` and ``bash`` exist only with the opt-in shell (pi_shell_tools.py).
+WORKSPACE_TOOL_IDS = ("read", "ls", "grep", "find", "write", *SHELL_TOOL_IDS)
+# Shell limits and the cgroup controller each needs, and what stands in for a
+# limit whose controller the engine cannot use (see _extra_container_arguments).
+_CGROUP_CONTROLLERS = {"pids_limit": "pids", "memory": "memory", "cpus": "cpu"}
+# Without its cgroup controller: the runner samples the container's tasks and the
+# resident memory of its processes every 0.1 s and stops the command past the limit
+# ("runner_watch"; RLIMIT_NPROC, whose count is shared by the user's containers, is
+# only a backstop at 4x, and RLIMIT_AS bounds each process); CPU affinity can be
+# widened by the command ("none").
+_LIMIT_FALLBACKS = {"pids_limit": "runner_watch", "memory": "runner_watch", "cpus": "none"}
+# While a command runs the host samples notes/ and scripts/ (host-backed bind mounts)
+# and stops the command when they exceed either bound, far above the write quota;
+# the quota itself is applied after the call (_resync).
+AGENT_AREA_MAX_BYTES = 64 * 1024 * 1024
+AGENT_AREA_MAX_ENTRIES = 2000
+# ... or when the file system holding them falls below this much free space during
+# the call (a file a command deleted but keeps open is not in the walk).
+AGENT_AREA_MIN_FREE_BYTES = 1024**3
+_WATCH_INTERVAL_S = 0.5
+# After asking the command to stop, how long before the container itself is stopped.
+_HARD_STOP_S = 3.0
+# PID 1 with the shell: an init that reaps orphans, undumpable so that a command (same
+# user) can neither ptrace it nor write its memory to keep code running between calls.
+_IDLE_UNDUMPABLE = (
+    "import ctypes\nif ctypes.CDLL(None).prctl(4,0,0,0,0):raise SystemExit(1)\n" + REAPING_IDLE
+)
+_O_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_directory(parent_fd: int, name: str) -> int | None:
+    """Open ``name`` under ``parent_fd`` as a directory, never through a symlink.
+
+    A directory whose mode differs from 0700 (``chmod 000`` or ``chmod 0500``) is
+    restored to 0700 first, through an O_PATH descriptor of that very inode.
+    ``None`` when it is not a directory.
+    """
+
+    handle = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.chmod(f"/proc/self/fd/{handle}", 0o700)
+        return os.open(f"/proc/self/fd/{handle}", _O_DIRECTORY & ~os.O_NOFOLLOW)
+    finally:
+        os.close(handle)
+
+
+def _open_agent_root(directory: Path) -> int:
+    """Open a top-level agent mount directory, restoring 0700 if a command changed it."""
+
+    handle = os.open(directory, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(str(directory))
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.chmod(f"/proc/self/fd/{handle}", 0o700)
+        return os.open(f"/proc/self/fd/{handle}", _O_DIRECTORY & ~os.O_NOFOLLOW)
+    finally:
+        os.close(handle)
+
+
+def remove_entry(parent_fd: int, name: str) -> None:
+    """Remove ``name`` under ``parent_fd`` with everything below it.
+
+    Top-down: each directory is made listable before it is read, so ``chmod 000``
+    on nested directories cannot stop the removal; symlinks are removed, never
+    followed. Iterative, so depth is bounded only by open descriptors.
+    """
+
+    pending = [(parent_fd, name)]
+    directories: list[tuple[int, str]] = []
+    opened: list[int] = []
+    try:
+        while pending:
+            directory_fd, entry = pending.pop()
+            inner = _open_directory(directory_fd, entry)
+            if inner is None:
+                os.unlink(entry, dir_fd=directory_fd)
+                continue
+            opened.append(inner)
+            directories.append((directory_fd, entry))
+            pending.extend((inner, child) for child in os.listdir(inner))
+        for directory_fd, entry in reversed(directories):
+            os.rmdir(entry, dir_fd=directory_fd)
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
+
+
+def agent_area_usage(directories: Iterable[Path], *, max_entries: int) -> tuple[int, int]:
+    """Bytes on disk and entries below ``directories``; stops counting past ``max_entries``.
+
+    Descriptor-based and never follows a symlink; unlistable directories are
+    made listable (see :func:`_open_directory`). Entries removed while the walk
+    runs are skipped.
+    """
+
+    total = entries = 0
+    stack: list[int] = []
+    try:
+        for directory in directories:
+            stack.append(_open_agent_root(Path(directory)))
+        while stack and entries <= max_entries:
+            descriptor = stack.pop()
+            try:
+                with os.scandir(descriptor) as listing:
+                    for entry in listing:
+                        entries += 1
+                        if entries > max_entries:
+                            break
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                            total += max(info.st_size, info.st_blocks * 512)
+                            if stat.S_ISDIR(info.st_mode):
+                                inner = _open_directory(descriptor, entry.name)
+                                if inner is not None:
+                                    stack.append(inner)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+            finally:
+                os.close(descriptor)
+    finally:
+        for descriptor in stack:
+            os.close(descriptor)
+    return total, entries
+
+
 # The same text for every task; it describes the layout, never the task.
 WORKSPACE_README = """# Episode workspace
 
@@ -144,10 +298,84 @@ def compaction_guide(*, facts_guide: bool = False) -> str:
     return COMPACTION_GUIDE + _COMPACTION_FACTS if facts_guide else COMPACTION_GUIDE
 
 
-def workspace_readme(*, facts_guide: bool = False) -> str:
-    """The README the agent reads, with the opt-in facts guide appended."""
+# With the opt-in shell this replaces the README's sentence about writing; like the
+# rest of the README it is the same for every task.
+_WRITE_RULE = (
+    "You may write text to notes/<name> and scripts/<name> with `write`; scripts are never run."
+)
+SHELL_GUIDE = """You may write text to notes/<name> and scripts/<name> with `write` and change it
+with `edit` (at most 16 KiB per file, 32 files and 256 KiB per episode).
 
-    return WORKSPACE_README + FACTS_GUIDE if facts_guide else WORKSPACE_README
+`bash` runs a command in this container, starting in /workspace:
+- There is no network. Only notes/, scripts/ and /tmp can be written; /tmp is scratch
+  space of {tmp} that may be emptied when a command is stopped.
+- Files cannot be executed directly. Run `python scripts/x.py` or `sh scripts/x.sh`,
+  not `./scripts/x.py`.
+- {stopped} Everything it started ends with it:
+  nothing keeps running in the background between calls.
+- After each command, anything in notes/ or scripts/ that is not a plain UTF-8 text file
+  within the limits above is removed, and the result says so. Keep large or binary
+  output in /tmp.
+- When a result is truncated it names a "Full output" file; that file is not kept.
+  Run the command again with a filter such as `| tail -n 50` or `| grep`."""
+_STOPPED = "A command is stopped after {timeout:g} seconds."
+# With the robot module a command may run longer while a program it runs keeps acting.
+_STOPPED_ROBOT = (
+    "A command is stopped after {timeout:g} seconds without a robot action by a program it\n"
+    "  runs, and after {robot:g} seconds in any case."
+)
+
+# Opt-in robot module (driver.options.workspace.robot_cli); the same text for every task.
+ROBOT_MODULE_GUIDE = """
+A program you run with `bash` can act on the robot through the `robot` module:
+
+    from robot import observe, locate, move, grasp, release, wait
+
+Each function takes the arguments of the tool with the same name and returns the same
+result as a dict. `python -m robot --help` lists them; `python -m robot <tool> --json
+'<arguments>'` calls one from the shell. Every call a program makes is one robot action
+and uses the episode's steps exactly like calling the tool yourself. A program cannot
+call `finish`. Results that come with camera images list the saved files under "images"
+(obs/call_N/...); the program gets paths, not pixels. When the `bash` call returns, its
+result is the program's output followed by the current camera images. A program is
+stopped when the episode ends or after the robot actions allowed in one `bash` call.
+"""
+# With robot_cli.stop_after_failure only (the relay's rule; its help text says the same).
+ROBOT_STOP_GUIDE = """A program is also stopped after its first grasp without contact or its first
+move that ends unreachable or stalled more than 1.5 cm from its target; before that
+it may still make up to two release or move calls to open and lift clear.
+"""
+
+
+def workspace_readme(
+    *,
+    facts_guide: bool = False,
+    shell: PiShellTools | None = None,
+    robot_cli: bool = False,
+    robot_stop: bool = False,
+) -> str:
+    """The README the agent reads, with the opt-in guides.
+
+    Without the shell and the robot module it is byte-identical to the README
+    of earlier methods; ``robot_stop`` adds the stop-after-failure rule.
+    """
+
+    readme = WORKSPACE_README
+    if shell is not None:
+        options = shell.options
+        stopped = (
+            _STOPPED_ROBOT.format(timeout=options.timeout_s, robot=options.max_timeout_s)
+            if robot_cli and options.max_timeout_s > options.timeout_s
+            else _STOPPED.format(timeout=options.timeout_s)
+        )
+        guide = SHELL_GUIDE.format(tmp=TMP_SIZE.upper() + "B", stopped=stopped)
+        if readme.count(_WRITE_RULE) != 1:
+            raise RuntimeError("the workspace README lost its writing rule")
+        readme = readme.replace(_WRITE_RULE, guide)
+    readme = readme + FACTS_GUIDE if facts_guide else readme
+    if robot_cli and robot_stop:
+        return readme + ROBOT_MODULE_GUIDE + ROBOT_STOP_GUIDE
+    return readme + ROBOT_MODULE_GUIDE if robot_cli else readme
 
 
 def interface_sha256(
@@ -156,20 +384,38 @@ def interface_sha256(
     *,
     facts_guide: bool = False,
     compaction: bool = False,
+    shell: PiShellTools | None = None,
+    robot_cli: dict | None = None,
 ) -> str:
     """Digest of what the agent is told: the README, the granted tool specs and,
     with the compaction guide, the focus its context summaries are written with.
 
     With Pi's file tools it also covers the Pi version and our adapter, which
-    together decide what the tools return.
+    together decide what the tools return; with the shell, its adapter and the
+    limits a command runs under.
     """
 
     granted = set(tool_ids)
     specs = EPISODE_SPECS if pi_tools is None else pi_tools.specs
+    if shell is not None:
+        specs = (*specs, *shell.specs)
     tools = [spec.to_openai_tool() for spec in specs if spec.tool_id in granted]
-    contract: dict = {"readme": workspace_readme(facts_guide=facts_guide), "tools": tools}
+    contract: dict = {
+        "readme": workspace_readme(
+            facts_guide=facts_guide,
+            shell=shell,
+            robot_cli=robot_cli is not None,
+            robot_stop=bool(robot_cli and robot_cli.get("stop_after_failure")),
+        ),
+        "tools": tools,
+    }
+    if robot_cli is not None:
+        # The robot module's identity: its file, protocol and per-call limits.
+        contract["robot_cli"] = dict(robot_cli)
     if pi_tools is not None:
         contract["pi_file_tools"] = pi_tools.identity()
+    if shell is not None:
+        contract["shell"] = shell.identity()
     if compaction:
         contract["compaction_guide"] = compaction_guide(facts_guide=facts_guide)
     return hashlib.sha256(
@@ -194,21 +440,48 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
     _capture_bytes = 65536
 
     def __init__(
-        self, root, files, *, max_calls=256, keep_key_frames=False, pi_tools=None, **options
+        self,
+        root,
+        files,
+        *,
+        max_calls=256,
+        keep_key_frames=False,
+        pi_tools=None,
+        shell=None,
+        **options,
     ):
         if type(keep_key_frames) is not bool:
             raise TypeError("keep_key_frames must be boolean")
         super().__init__(root, files, max_calls=max_calls, **options)
         if pi_tools is not None and not isinstance(pi_tools, PiFileTools):
             raise TypeError("pi_tools must be PiFileTools")
+        if shell is not None and (not isinstance(shell, PiShellTools) or pi_tools is None):
+            raise TypeError("shell must be PiShellTools and requires pi_tools")
         self._pi = pi_tools
-        self.catalog = ToolCatalog(EPISODE_SPECS if pi_tools is None else pi_tools.specs)
+        self._shell = shell
+        specs = EPISODE_SPECS if pi_tools is None else pi_tools.specs
+        self.catalog = ToolCatalog(specs if shell is None else (*specs, *shell.specs))
+        # None until the container exists; then the limits the engine enforces as cgroup
+        # limits (a subset of _CGROUP_CONTROLLERS); runner rlimits cover the rest.
+        self._cgroup_limits: frozenset[str] | None = None
+        self._shell_observed: dict = {}
+        self._shell_receipts: dict[str, dict] = {}
         self._keep_key_frames = keep_key_frames
         self._harness: HarnessArea | None = None
         self._images: dict[str, tuple[str, bytes]] = {}
         self._current_call: str | None = None
         self._export_digest: str | None = None
         self._image_lock = threading.Lock()
+
+    @property
+    def _survives_timeout(self):
+        """With the shell a call that runs out of time fails alone; without it, as
+        on earlier methods, it ends the workspace."""
+
+        return self._shell is not None
+
+    def _init_program(self):
+        return _IDLE if self._shell is None else _IDLE_UNDUMPABLE
 
     # -- harness interface (host side) -----------------------------------
     def put(self, path: str, data: bytes) -> dict:
@@ -282,7 +555,73 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
                     "resource_scope": "fixed file worker; no aggregate cgroup quota claim",
                 }
             )
+            if self._shell is not None:
+                evidence.update(self._shell_evidence())
             return evidence
+
+    def _shell_evidence(self):
+        """What bounds a command, as enforced on this engine rather than as configured."""
+
+        options = self._shell.options
+        if self._cgroup_limits is None:
+            enforcement, scope = None, "shell enabled; the container was not created"
+        else:
+            # Per limit: a cgroup limit on the container, or the runner's fallback.
+            enforcement = {
+                name: "cgroup" if name in self._cgroup_limits else fallback
+                for name, fallback in _LIMIT_FALLBACKS.items()
+            }
+            scope = (
+                "per limit: cgroup = enforced on the container (memory without swap); "
+                "runner_watch = the runner samples the container's tasks or the resident "
+                "memory of its processes every 0.1 s and stops the command past the limit "
+                "(a burst shorter than that is not seen; RLIMIT_NPROC at 4x and RLIMIT_AS "
+                "per process remain as backstops); "
+                "none = not contained (CPU affinity is set but the command can widen it)"
+            )
+        return {
+            "fixed_file_operations_only": False,
+            "shell_enabled": True,
+            "resource_scope": scope,
+            "resource_limits": {
+                "requested": {
+                    "pids_limit": options.pids_limit,
+                    "memory": options.memory,
+                    "cpus": options.cpus,
+                },
+                "enforcement": enforcement,
+                # As the runner of the last command saw them from inside.
+                "observed": dict(self._shell_observed),
+                "file_size_bytes": FILE_SIZE_LIMIT_BYTES,
+                "tmp_size": TMP_SIZE,
+                # Host-side watch of notes/ and scripts/ while a command runs.
+                "agent_area_watch": {
+                    "max_bytes": AGENT_AREA_MAX_BYTES,
+                    "max_entries": AGENT_AREA_MAX_ENTRIES,
+                    "min_free_bytes": AGENT_AREA_MIN_FREE_BYTES,
+                    "interval_s": _WATCH_INTERVAL_S,
+                },
+            },
+        }
+
+    def take_shell_receipt(self, call_id: str) -> dict | None:
+        """What a ``bash`` call did (exit code, time, output sizes), at most once."""
+
+        with self._image_lock:
+            return self._shell_receipts.pop(call_id, None)
+
+    def note_robot_activity(self) -> None:
+        """Tell the running ``bash`` call that its command drove the robot.
+
+        Such a call may run up to ``shell.robot_timeout_s`` (set from
+        ``robot_cli.bash_timeout_s``) instead of ``shell.timeout_s``, while the
+        last robot action is less than ``shell.timeout_s`` ago. Called by the
+        robot relay before and after it steps each action of the program, on
+        the thread of the ``bash`` step.
+        """
+
+        if self._shell is not None and self._temporary is not None:
+            (self._temporary / "robot-activity").touch()
 
     # -- container layout --------------------------------------------------
     def _configure_mounts(self, data, reader, metadata):
@@ -320,6 +659,85 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         for name in ("robokit", "skills", "memory"):
             if (data / name).is_dir():
                 self._mounts["/workspace/" + name] = data / name
+        self._mounts.update(self._extra_mounts())
+
+    def _extra_mounts(self):
+        """Further read-only mounts as ``{container path: host path}``.
+
+        The one place to add a file or directory to the container; options
+        for ``podman create`` go in :meth:`_extra_container_arguments` and
+        variables for commands in :meth:`_shell_environment`.
+        """
+
+        mounts = {}
+        if self._shell is not None:
+            runner = self._temporary / "shell-runner.py"
+            runner.write_bytes(SUPERVISOR.read_bytes())
+            runner.chmod(0o444)
+            mounts["/opt/shell-runner.py"] = runner
+        if self._robot is not None:
+            # The robot module and its Unix socket, both read-only (see attach_robot).
+            mounts.update(self._robot.mounts)
+        return mounts
+
+    def _extra_container_arguments(self):
+        arguments = super()._extra_container_arguments()
+        if self._shell is None:
+            return arguments
+        options = self._shell.options
+        # Each limit is passed only when its controller is delegated to this engine:
+        # rootless cgroup v1 ignores all of them, and a cgroup v2 host may delegate
+        # only some (Podman refuses to start a container with --cpus and no cpu).
+        host = self._engine_info.get("host", {})
+        controllers = (
+            set(host.get("cgroupControllers") or ()) if host.get("cgroupVersion") == "v2" else set()
+        )
+        self._cgroup_limits = frozenset(
+            name for name, controller in _CGROUP_CONTROLLERS.items() if controller in controllers
+        )
+        if "pids_limit" in self._cgroup_limits:
+            arguments.append(f"--pids-limit={options.pids_limit}")
+        if "memory" in self._cgroup_limits:
+            # Without --memory-swap the container may use as much swap again.
+            arguments += [f"--memory={options.memory}", f"--memory-swap={options.memory}"]
+        if "cpus" in self._cgroup_limits:
+            arguments.append(f"--cpus={options.cpus:g}")
+        # Scratch space for commands; the root file system stays read-only.
+        return [*arguments, f"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size={TMP_SIZE}"]
+
+    def _shell_environment(self):
+        """Variables added to the fixed environment of every command.
+
+        With the robot module, ``PYTHONPATH`` lets a program ``import robot``.
+        """
+
+        return {} if self._robot is None else dict(self._robot.container_environment)
+
+    def call_timeout_s(self, tool_id):
+        """The time one call of ``tool_id`` may take when the tool sets its own limit.
+
+        A ``bash`` command may run up to the shell's longest limit (with the robot
+        module, ``robot_cli.bash_timeout_s``), longer than the Environment's
+        per-action tool timeout; the Environment gives such a call this much time.
+        Until one call has completed, a workspace tool may take ``setup_timeout_s``.
+        ``None`` for every other call, which keeps the workspace ``timeout_s``,
+        and for tools the workspace does not serve (robot tools keep the
+        Environment's per-action timeout).
+        """
+
+        if tool_id not in {spec.tool_id for spec in self.catalog.list_specs()}:
+            return None
+        if self._shell is not None and tool_id == "bash":
+            return self._shell.options.max_timeout_s + CALL_OVERHEAD_S
+        if not any(row.get("completed") for row in self._calls):
+            # Until one call has completed, a call may take as long as the setup:
+            # the first Node and engine round trips are the slowest on a loaded host.
+            return max(self._timeout, self.setup_timeout_s)
+        return None
+
+    def _call_timeout_s(self, request):
+        own = self.call_timeout_s(request.tool_id)
+        return super()._call_timeout_s(request) if own is None else own
 
     def _validate_kernel_facts(self, facts):
         if (
@@ -336,6 +754,96 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         ):
             raise RuntimeError("episode workspace kernel isolation check failed")
 
+    # -- agent files ----------------------------------------------------------
+    def _recover(self):
+        super()._recover()
+        # The stopped call may have been in the middle of a write.
+        self._resync()
+
+    def _resync(self):
+        """Make the record of the agent's files match notes/ and scripts/ again.
+
+        The fixed worker refuses to run when the two differ. Entries that break
+        the write rules (a name other than notes/<name> or scripts/<name>, not
+        a plain UTF-8 text file, over 16 KiB, over the episode quota) are
+        removed; the result lists them as ``(path, reason)``.
+        """
+
+        kept, removed, total = {}, [], 0
+        entries = []
+        bases = {}
+        try:
+            for directory in ("notes", "scripts"):
+                bases[directory] = _open_agent_root(self._temporary / "agent" / directory)
+                entries += [
+                    (f"{directory}/{name}", directory, name)
+                    for name in os.listdir(bases[directory])
+                ]
+            # Files the harness already knows keep their place in the quota.
+            for path, directory, name in sorted(
+                entries, key=lambda e: (e[0] not in self._written, e[0])
+            ):
+                reason, text = None, None
+                try:
+                    writable_path(path)
+                    reason, text = self._read_agent_file(
+                        bases[directory], name, files=len(kept), total=total
+                    )
+                except UnicodeDecodeError:
+                    reason = "not UTF-8 text"
+                except ValueError:
+                    reason = "not named notes/<name> or scripts/<name>"
+                if reason is None:
+                    kept[path] = text
+                    total += len(text.encode("utf-8"))
+                    continue
+                try:
+                    remove_entry(bases[directory], name)
+                except FileNotFoundError:
+                    pass
+                removed.append((path, reason))
+        finally:
+            for descriptor in bases.values():
+                os.close(descriptor)
+        for path in [name for name in self._files if name.startswith(("notes/", "scripts/"))]:
+            del self._files[path]
+        self._files.update(kept)
+        self._written = {
+            path: hashlib.sha256(text.encode("utf-8")).hexdigest() for path, text in kept.items()
+        }
+        return removed
+
+    @staticmethod
+    def _read_agent_file(base_fd, name, *, files, total):
+        """``(reason, None)`` for an entry the rules remove, else ``(None, text)``.
+
+        Opened once, without following a symlink or blocking on a FIFO; the type,
+        size, mode and content all come from that one descriptor, so an entry
+        swapped while this runs is never read or changed through its name.
+        """
+
+        try:
+            descriptor = os.open(
+                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=base_fd
+            )
+        except OSError:
+            return "not a plain file", None  # a symlink, socket, unreadable entry
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return "not a plain file", None
+            if info.st_size > MAX_WRITE_BYTES:
+                return "larger than 16 KiB", None
+            if files >= MAX_WRITTEN_FILES or total + info.st_size > MAX_WRITTEN_BYTES:
+                return "over the episode quota", None
+            os.fchmod(descriptor, 0o600)
+            data = os.read(descriptor, MAX_WRITE_BYTES + 1)
+            if len(data) > MAX_WRITE_BYTES or len(data) != info.st_size:
+                return "not a plain file", None  # still being written
+            return None, data.decode("utf-8")
+        finally:
+            os.close(descriptor)
+
     # -- requests ------------------------------------------------------------
     def _preflight(self, request, context):
         if self._pi is None:
@@ -350,6 +858,13 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
                 or not 0 <= value <= 100000
             ):
                 return self._error(request, "invalid_arguments", "Use a bounded number.")
+        if request.tool_id == "bash":
+            command = request.arguments.get("command")
+            if (
+                not isinstance(command, str)
+                or len(command.encode("utf-8", "replace")) > MAX_COMMAND_BYTES
+            ):
+                return self._error(request, "invalid_arguments", "Use a command of at most 32 KiB.")
         trimmed = {
             k: v for k, v in request.arguments.items() if k not in ("offset", "limit", "context")
         }
@@ -424,29 +939,64 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
     def _pi_call(self, tool, arguments, deadline):
         """Run Pi's own tool; its file operations run in this container."""
 
-        result = self._pi.call(
-            {
-                "tool": tool,
-                "arguments": dict(arguments),
-                "call_id": self._current_call or "prepare",
-                "engine": self._engine,
-                "engine_env": self._env,
-                "container": self._container,
-                "python": self._python,
-                "written": self._written,
-            },
-            timeout_s=max(0.001, deadline - time.monotonic()),
-        )
-        if not result["kernel_facts"]:
+        request = {
+            "tool": tool,
+            "arguments": dict(arguments),
+            "call_id": self._current_call or "prepare",
+            "engine": self._engine,
+            "engine_env": self._env,
+            "container": self._container,
+            "python": self._python,
+            "written": self._written,
+        }
+        tools = self._pi
+        if self._shell is not None and tool in SHELL_TOOL_IDS:
+            tools = self._shell
+            request["shell"] = self._shell_request(deadline)
+
+        def call():
+            return tools.call(request, timeout_s=max(0.001, deadline - time.monotonic()))
+
+        watch: dict = {}
+        if tool == "bash":
+            # Set by the area watch or the robot relay: the command is stopped like
+            # at a timeout (pi_shell_tools.mjs), and the container restarted after.
+            stop = threading.Event()
+
+            def call():  # noqa: F811 - a bash call can be stopped while it runs
+                with self._watching_agent_area(stop, watch):
+                    return tools.call(
+                        request, timeout_s=max(0.001, deadline - time.monotonic()), stop=stop
+                    )
+
+        if self._robot is not None and tool == "bash":
+            # The command runs on a helper thread while the robot actions of its
+            # program are stepped here, on the thread of this bash step. Actions are
+            # admitted until the longest time this command may run; the relay stops
+            # the program when the episode ends or the call's actions are used up.
+            result = self._robot.during_bash(
+                self._current_call,
+                call,
+                timeout_s=request["shell"]["robot_timeout_s"],
+                stop=stop.set,
+            )
+        else:
+            result = call()
+        # A command is not a file operation, and Pi refuses a malformed edit before
+        # it reads the file; every other call reports the kernel facts it ran under.
+        if not result["kernel_facts"] and not (
+            tools is self._shell and (tool == "bash" or result["isError"])
+        ):
             raise RuntimeError("Pi file tool made no workspace operation")
         for facts in result["kernel_facts"]:
             self._validate_kernel_facts(facts)
-        self._facts = result["kernel_facts"][-1]
+            self._facts = facts
         for written in result["writes"]:
             path = normalized_path(arguments.get("path", ""))
-            content = arguments.get("content")
+            # Pi's edit computes the new text; the adapter returns it with the receipt.
+            content = written.pop("content", None) if tool == "edit" else arguments.get("content")
             if (
-                tool != "write"
+                tool not in ("write", "edit")
                 or not isinstance(content, str)
                 or written
                 != {
@@ -461,6 +1011,8 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         texts = [b["text"] for b in result["content"] if b.get("type") == "text"]
         images = [b for b in result["content"] if b.get("type") == "image"]
         text = "\n".join(t for t in texts if isinstance(t, str))
+        if tool == "bash":
+            text = self._finish_bash(result["shell"], text, watch)
         if len(images) > 1 or len(text.encode("utf-8")) > _PI_OUTPUT_BYTES:
             raise RuntimeError("Pi file tool returned an oversized result")
         if result["isError"]:
@@ -472,3 +1024,220 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             with self._image_lock:
                 self._images[self._current_call] = (media, data)
         return text
+
+    def _shell_request(self, deadline):
+        """The limits one command runs under, within what is left of this call."""
+
+        options = self._shell.options
+        # The call's deadline leaves CALL_OVERHEAD_S around the command; the limits
+        # shrink only when the Environment gave this call less time than that.
+        budget = max(1, math.floor(deadline - time.monotonic() - CALL_OVERHEAD_S / 2))
+        activity = self._temporary / "robot-activity"
+        activity.unlink(missing_ok=True)
+        limits = {"file_size": FILE_SIZE_LIMIT_BYTES}
+        enforced = self._cgroup_limits or frozenset()
+        if "pids_limit" not in enforced:
+            limits["processes"] = options.pids_limit
+        if "memory" not in enforced:
+            limits["address_space"] = memory_bytes(options.memory)
+            limits["memory"] = memory_bytes(options.memory)
+        if "cpus" not in enforced:
+            limits.update(
+                cpu_affinity=max(1, math.ceil(options.cpus)),
+                cpu_offset=int(self._nonce[:8], 16),
+            )
+        return {
+            "timeout_s": min(options.timeout_s, budget),
+            "robot_timeout_s": min(options.max_timeout_s, budget),
+            "activity_file": str(activity),
+            "output_limit": OUTPUT_LIMIT_BYTES,
+            "limits": limits,
+            "threads": max(1, math.ceil(options.cpus)),
+            "env": self._shell_environment(),
+        }
+
+    @contextlib.contextmanager
+    def _watching_agent_area(self, stop, verdict):
+        """Watch notes/ and scripts/ while a command runs; stop it past the bounds.
+
+        They are host directories (bind mounts) whose quota is applied only after
+        the call, so a command could otherwise fill the host file system until
+        its time limit. Past a bound ``stop`` is set (the command is stopped like
+        at a timeout) and, if the call has not ended ``_HARD_STOP_S`` later, the
+        container is stopped. ``verdict`` then holds what was seen.
+        """
+
+        agent = self._temporary / "agent"
+        directories = (agent / "notes", agent / "scripts")
+        finished = threading.Event()
+
+        def free_bytes():
+            info = os.statvfs(agent)
+            return info.f_bavail * info.f_frsize
+
+        def watch():
+            try:
+                free_at_start = free_bytes()
+                while not finished.wait(_WATCH_INTERVAL_S):
+                    size, entries = agent_area_usage(
+                        directories, max_entries=AGENT_AREA_MAX_ENTRIES
+                    )
+                    free = free_bytes()
+                    if (
+                        size > AGENT_AREA_MAX_BYTES
+                        or entries > AGENT_AREA_MAX_ENTRIES
+                        or (free < AGENT_AREA_MIN_FREE_BYTES and free < free_at_start)
+                    ):
+                        verdict.update(bytes=size, entries=entries, free_bytes=free)
+                        break
+                else:
+                    return
+            except Exception as error:  # noqa: BLE001 - an unreadable area stops the command
+                verdict.update(error=type(error).__name__)
+            stop.set()
+            if not finished.wait(_HARD_STOP_S):
+                verdict["container_stopped"] = True
+                try:
+                    self._run(
+                        ["stop", "--time", "0", self._container],
+                        time.monotonic() + 30,
+                        cleanup=True,
+                    )
+                except Exception:  # noqa: BLE001 - the lost runner then restarts it again
+                    pass
+
+        watcher = threading.Thread(target=watch, name="agent-area-watch", daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            finished.set()
+            watcher.join()
+
+    def _container_is_idle(self):
+        """True when, seen from the engine, only the container's init is running.
+
+        Checked from the host after each command, independently of what the
+        runner inside reported. A process that is still exiting gets a moment.
+        """
+
+        for attempt in range(5):
+            if attempt:
+                time.sleep(0.2)
+            try:
+                code, output = self._run(
+                    ["top", self._container, "pid"], time.monotonic() + 30, cleanup=True
+                )
+            except Exception:  # noqa: BLE001 - unknown means not idle
+                return False
+            if code:
+                return False
+            if output.split() == ["PID", "1"]:
+                return True
+        return False
+
+    def _finish_bash(self, facts, text, watch=None):
+        """Record what the command did and bring the agent's files back under the rules."""
+
+        runner = facts.get("runner") or {}
+        watch = watch or {}
+        # The runner's status is trusted only for a command that ended by itself
+        # and was not stopped; otherwise, or when the engine shows any process
+        # besides init, the container is restarted: that ends everything in it.
+        doubt = bool(
+            facts.get("lost")
+            or facts.get("timed_out")
+            or facts.get("output_capped")
+            or facts.get("stopped_by_host")
+            or watch
+            or not isinstance(runner.get("exit_code"), int)
+            or runner.get("stopped") is not False
+            or runner.get("processes_left")
+        )
+        restarted = doubt or not self._container_is_idle()
+        if restarted:
+            # Nothing confirmed that the command and its children ended.
+            super()._recover()
+        exceeded = runner.get("exceeded") or {}
+        if exceeded:
+            what = (
+                f"more than {self._shell.options.pids_limit} processes and threads"
+                if "processes" in exceeded
+                else f"more than {memory_bytes(self._shell.options.memory) // 2**20} MiB of memory"
+            )
+            text += f"\n\n[The command was stopped: together its processes used {what}.]"
+        if watch:
+            text += (
+                "\n\n[The command was stopped: while it ran, notes/ and scripts/ grew past "
+                f"{AGENT_AREA_MAX_BYTES // (1024 * 1024)} MiB or {AGENT_AREA_MAX_ENTRIES} "
+                "entries, or the host disk ran low. Use /tmp for large or many files.]"
+            )
+        self._shell_observed = {
+            key: runner[key] for key in ("limits", "cgroup", "shell") if key in runner
+        }
+        removed = self._resync()
+        if removed:
+            listed = "; ".join(f"{path} ({reason})" for path, reason in removed[:10])
+            more = f" and {len(removed) - 10} more" if len(removed) > 10 else ""
+            text += (
+                f"\n\n[Removed from the workspace: {listed}{more}. notes/<name> and "
+                "scripts/<name> hold plain UTF-8 text files of at most 16 KiB, 32 files and "
+                "256 KiB per episode; use /tmp for anything else.]"
+            )
+        receipt = {
+            key: facts.get(key)
+            for key in (
+                "command_bytes",
+                "exit_code",
+                "duration_s",
+                "timeout_s",
+                "timed_out",
+                "timeout_extended",
+                "output_bytes",
+                "output_capped",
+            )
+        }
+        receipt.update(
+            returned_bytes=len(text.encode("utf-8")),
+            container_restarted=restarted,
+            removed_files=[path for path, _ in removed],
+            stopped_by_host=bool(facts.get("stopped_by_host")),
+        )
+        if exceeded:
+            receipt["limit_exceeded"] = dict(exceeded)
+        if watch:
+            receipt["agent_area_exceeded"] = dict(watch)
+        self._calls[-1]["shell"] = receipt
+        with self._image_lock:
+            self._shell_receipts[self._current_call] = receipt
+        return text
+
+    # -- robot module (opt-in) -------------------------------------------------
+    # A relay object that owns a Unix socket and the read-only ``robot`` module.
+    # Both are mounted into the container (_extra_mounts); programs find the
+    # module through PYTHONPATH in the fixed environment of every ``bash``
+    # command (_shell_environment). The relay serves a program only while the
+    # ``bash`` call that started it runs (_pi_call).
+    _robot = None
+
+    def attach_robot(self, relay):
+        """Mount ``relay`` into this workspace's container; call before ``prepare``."""
+
+        with self._lock:
+            if self._container is not None or self._closed or self._robot is not None:
+                raise RuntimeError("the robot module must be attached once, before the container")
+            if not callable(getattr(relay, "during_bash", None)) or not relay.mounts:
+                raise TypeError("attach_robot requires a robot relay")
+            self._robot = relay
+
+    @property
+    def robot_relay(self):
+        return self._robot
+
+    def _close(self):
+        try:
+            super()._close()
+        finally:
+            if self._robot is not None:
+                # The socket and module directory go with the container.
+                self._robot.close()

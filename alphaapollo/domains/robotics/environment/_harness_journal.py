@@ -230,6 +230,7 @@ class HarnessJournal:
             except Exception as exc:  # noqa: BLE001 - the workspace is an auxiliary record
                 self._record_error(exc)
         request = evidence.get("request", {})
+        scope = evidence.get("scope")
         self._workspace.append(
             "receipts.jsonl",
             {
@@ -240,15 +241,31 @@ class HarnessJournal:
                 "args": _bounded(request.get("arguments", {}), _MAX_ARGS_BYTES),
                 "disposition": evidence.get("disposition"),
                 "result": _receipt_result(request.get("tool_id"), payload.get("tool", payload)),
+                **self._shell_receipt(request),
                 "done": bool(transition.done),
                 "obs_before": obs_before,
                 "obs_after": obs_after,
+                # Present only for an action a program relayed (robot module).
+                **(
+                    {"origin": scope["origin"]}
+                    if isinstance(scope, Mapping) and "origin" in scope
+                    else {}
+                ),
             },
         )
         try:
             self._record_entity(sequence, after, request, payload)
         except Exception as exc:  # noqa: BLE001 - the receipt is already written
             self._record_error(exc)
+
+    def _shell_receipt(self, request: Mapping[str, Any]) -> dict[str, Any]:
+        """For a ``bash`` call: exit code, time and output sizes before and after truncation."""
+
+        take = getattr(self._workspace, "take_shell_receipt", None)
+        receipt = (
+            take(request.get("call_id")) if request.get("tool_id") == "bash" and take else None
+        )
+        return {} if receipt is None else {"shell": receipt}
 
     def _record_entity(
         self, sequence: int, sim_step: Any, request: Mapping[str, Any], payload: Mapping[str, Any]

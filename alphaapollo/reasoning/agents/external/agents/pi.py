@@ -78,6 +78,8 @@ __all__ = [
     "AUDIT_ENV",
     "MODEL_CALLS_ENV",
     "RUN_ID_ENV",
+    "CONVERSATION_ID_ENV",
+    "CONVERSATION_HEADER",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
@@ -117,6 +119,12 @@ EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
 
 #: Opaque per-invocation identifier available to operator-configured model headers.
 RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
+#: Gateway routing ID the bundled extension sends as ``CONVERSATION_HEADER`` with each
+#: OpenAI-compatible model request, so one conversation keeps reusing one replica's
+#: prefix cache. Transport only: the model never sees it.
+CONVERSATION_ID_ENV = "ALPHAAPOLLO_PI_CONVERSATION_ID"
+CONVERSATION_HEADER = "X-Conversation-ID"
+_CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:"
 _TURN_LIMIT_ENV = "ALPHAAPOLLO_PI_MAX_TURNS"
 _TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
 _PUBLIC_LIFECYCLE_ENV = "ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"
@@ -148,6 +156,7 @@ _SESSION_ENV_KEYS = (
     MODEL_CALLS_ENV,
     EXACT_SYSTEM_ENV,
     RUN_ID_ENV,
+    CONVERSATION_ID_ENV,
     _TURN_LIMIT_ENV,
     _PUBLIC_LIFECYCLE_ENV,
 )
@@ -179,6 +188,9 @@ def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | f
         "seed",
         "max_tokens",
         "skip_special_tokens",
+        # vLLM's cap on reasoning tokens (needs its reasoning parser); the extension
+        # refuses to send it to OpenAI's own API.
+        "thinking_token_budget",
     }
     if unknown:
         raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
@@ -193,11 +205,11 @@ def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | f
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"sampling.{name} must be a number")
-        if name in ("seed", "top_k", "max_tokens"):
+        if name in ("seed", "top_k", "max_tokens", "thinking_token_budget"):
             if not isinstance(value, int) or abs(value) > 2**53 - 1:
                 raise ValueError(f"sampling.{name} must be a JavaScript-safe integer")
-            if name == "max_tokens" and value < 1:
-                raise ValueError("sampling.max_tokens must be positive")
+            if name in ("max_tokens", "thinking_token_budget") and value < 1:
+                raise ValueError(f"sampling.{name} must be positive")
             if name == "top_k" and value < -1:
                 raise ValueError("sampling.top_k must be at least -1")
         elif not math.isfinite(value):
@@ -421,6 +433,7 @@ class PiSession:
         audit_directory: str | Path | None = None,
         experimental_public_lifecycle_continuation: bool = False,
         continuation: bool = False,
+        conversation_header: bool = False,
         max_turns: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
@@ -442,6 +455,10 @@ class PiSession:
             )
         if not isinstance(continuation, bool):
             raise TypeError("continuation must be a bool")
+        if not isinstance(conversation_header, bool):
+            raise TypeError("conversation_header must be a bool")
+        self._conversation_header = conversation_header
+        self._routing_id: str | None = None
         if max_turns is not None and (
             type(max_turns) is not int or not 1 <= max_turns <= 2**53 - 1
         ):
@@ -453,6 +470,8 @@ class PiSession:
         self._conversation_id: str | None = None
         self._conversation_failed = False
         self._sampling = _normalize_sampling(sampling)
+        if "thinking_token_budget" in self._sampling and provider in ("openai", "openai-codex"):
+            raise ValueError("sampling.thinking_token_budget is not sent to OpenAI's own API")
         if context_limit is not None:
             if type(context_limit) is not int or not 1 <= context_limit <= 2**53 - 1:
                 raise ValueError("context_limit must be a positive JavaScript-safe integer")
@@ -723,6 +742,13 @@ class PiSession:
             else _clean_session_environment(os.environ)
         )
         run_env[RUN_ID_ENV] = run_id
+        routing_id = run_id
+        if self._continuation:
+            # Rounds of one continued conversation resend the same prefix: keep
+            # their routing ID so they reach the replica that already cached it.
+            routing_id = self._routing_id = self._routing_id or run_id
+        if self._conversation_header:
+            run_env[CONVERSATION_ID_ENV] = routing_id
         compaction = pi_compaction_settings(run_env)
         if self._compaction is not None and compaction != self._compaction:
             raise RuntimeError(
@@ -852,6 +878,23 @@ class PiSession:
         outcome = replace(
             outcome, provider_metadata={**outcome.provider_metadata, "pi_run_id": run_id}
         )
+        if self._conversation_header:
+            # ``requests`` counts the model requests the extension acknowledged
+            # sending the header with; 0 means none carried it.
+            outcome = replace(
+                outcome,
+                provider_metadata={
+                    **outcome.provider_metadata,
+                    "conversation_header": {
+                        "name": CONVERSATION_HEADER,
+                        "id": routing_id,
+                        "requests": sum(
+                            line.startswith(_CONVERSATION_HEADER_PREFIX)
+                            for line in run.stderr.splitlines()
+                        ),
+                    },
+                },
+            )
         if audit is not None:
             if not (audit / "events.jsonl").stat().st_size and not (
                 run.timed_out or run.cancelled or run.returncode != 0
@@ -914,12 +957,16 @@ class PiSession:
         if self._context_limit is not None:
             if not budgets and not (run.timed_out or run.cancelled):
                 raise RuntimeError("pi extension did not acknowledge context_limit")
+            # Requests whose prompt was estimated because /tokenize kept failing
+            # (each budget says so); recorded only when there were any.
+            fallbacks = sum(1 for budget in budgets if budget.get("tokenize_fallback") is True)
             outcome = replace(
                 outcome,
                 provider_metadata={
                     **outcome.provider_metadata,
                     "context_limit": self._context_limit,
                     "context_budgets": budgets,
+                    **({"context_tokenize_fallbacks": fallbacks} if fallbacks else {}),
                 },
             )
         compaction_requests = []
@@ -1541,7 +1588,7 @@ def _project_assistant(
             if value:
                 events.append(ExternalEvent(kind="reasoning", content=value, raw=block))
         elif block_type in {"toolCall", "tool_call"}:
-            call_id = str(block.get("id") or "call")
+            call_id = str(block.get("id") or "").strip() or "call"
             if call_id in seen_call_ids:
                 continue
             seen_call_ids.add(call_id)
@@ -1550,7 +1597,7 @@ def _project_assistant(
                     kind="tool_call",
                     tool_call=ToolCall(
                         id=call_id,
-                        name=str(block.get("name") or "tool"),
+                        name=str(block.get("name") or "").strip() or "tool",
                         arguments=encode_arguments(block.get("arguments", block.get("input", {}))),
                     ),
                     raw=block,
@@ -1563,8 +1610,8 @@ def _tool_call_event(record: Mapping[str, Any]) -> ExternalEvent:
     return ExternalEvent(
         kind="tool_call",
         tool_call=ToolCall(
-            id=str(record.get("toolCallId") or "call"),
-            name=str(record.get("toolName") or "tool"),
+            id=str(record.get("toolCallId") or "").strip() or "call",
+            name=str(record.get("toolName") or "").strip() or "tool",
             arguments=encode_arguments(record.get("args", {})),
         ),
         raw=record,
@@ -1580,13 +1627,13 @@ def _tool_result_event(record: Mapping[str, Any]) -> ExternalEvent:
         recorded_raw["result"] = {**dict(result), "content": recorded_content}
     elif not isinstance(result, Mapping) and "result" in record:
         recorded_raw["result"] = recorded_content
-    call_id = record.get("toolCallId")
-    tool_id = record.get("toolName")
+    call_id = str(record.get("toolCallId") or "").strip() or None
+    tool_id = str(record.get("toolName") or "").strip() or None
     return ExternalEvent(
         kind="tool_result",
         content=flatten_content_blocks(recorded_content),
-        call_id=str(call_id) if call_id else None,
-        tool_id=str(tool_id) if tool_id else None,
+        call_id=call_id,
+        tool_id=tool_id,
         failed=bool(record.get("isError")),
         raw=recorded_raw,
     )

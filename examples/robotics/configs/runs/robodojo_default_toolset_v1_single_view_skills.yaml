@@ -1,0 +1,16 @@
+# The RoboDojo default toolset v1 with single-view locate and skills together: the
+# changes of robodojo_default_toolset_v1_single_view.yaml and
+# robodojo_default_toolset_v1_skills.yaml on top of robodojo_default_toolset_v1.yaml.
+defaults:
+  - robodojo_default_toolset_v1
+  - _self_
+
+driver:
+  options:
+    toolset: robodojo_default_v1_single_view
+    locate_service: ${oc.env:ALPHAAPOLLO_LOCATE_SERVICE_URL,http://127.0.0.1:18990}
+    workspace:
+      skills:
+        enabled: true
+execution:
+  run_id: robodojo-default-toolset-v1-single-view-skills
