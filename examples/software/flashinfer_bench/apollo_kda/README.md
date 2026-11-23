@@ -56,6 +56,10 @@ cannot choose launcher commands or GPU identifiers. An optional `kernel_name`
 filter is retained in the immutable request for the operator launcher; it must
 be passed as an argv value, never interpolated into a shell command. `ncu_report(run_id)` returns
 the retained status and a bounded summary. Neither tool returns an official score.
+Malformed JSON, non-object messages and envelopes missing a valid version or
+method return JSON-RPC errors while the stdio server continues serving subsequent
+messages. Valid notifications remain silent; tool failures continue to use the
+existing `isError` response.
 
 For CPU-only agents, configure `ncu_mcp.py --config FILE` with:
 

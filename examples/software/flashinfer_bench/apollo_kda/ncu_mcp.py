@@ -142,6 +142,15 @@ def main():
     serve(profiler)
 
 
+def _send_error(identifier, code, message):
+    print(
+        json.dumps(
+            {"jsonrpc": "2.0", "id": identifier, "error": {"code": code, "message": message}}
+        ),
+        flush=True,
+    )
+
+
 def serve(profiler):
     """The newline-delimited stdio MCP transport used by Apollo's Pi extension."""
     import sys
@@ -199,7 +208,19 @@ def serve(profiler):
         },
     ]
     for line in sys.stdin:
-        request = json.loads(line)
+        try:
+            request = json.loads(line)
+        except json.JSONDecodeError:
+            # Keep stdout protocol-only and avoid echoing arbitrary request contents.
+            _send_error(None, -32700, "Parse error")
+            continue
+        if (
+            not isinstance(request, dict)
+            or request.get("jsonrpc") != "2.0"
+            or not isinstance(request.get("method"), str)
+        ):
+            _send_error(None, -32600, "Invalid Request")
+            continue
         if "id" not in request:
             continue
         method = request.get("method")
@@ -225,16 +246,7 @@ def serve(profiler):
             except Exception as exc:
                 result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
         else:
-            print(
-                json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": request["id"],
-                        "error": {"code": -32601, "message": "Method not found"},
-                    }
-                ),
-                flush=True,
-            )
+            _send_error(request["id"], -32601, "Method not found")
             continue
         print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
