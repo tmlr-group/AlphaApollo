@@ -20,6 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+bio-graphrag = ["graphrag==3.3.0; python_version >= '3.11' and python_version < '3.14'"]
 # Interaction commands are independently installable from the inference API.
 cli = ["alphacore-cli>=0.2.1,<0.3"]
 # Prepared dataset contracts and formal integer scoring are owned by Diana.
