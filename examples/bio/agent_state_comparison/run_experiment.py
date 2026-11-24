@@ -78,8 +78,13 @@ def publish_capture(root, value):
                 stream.write(b"\n")
         # Both files receive the same producer values; the complete lock is last.
         temporary[0].chmod(0o400)
-        for source, destination in zip(temporary, destinations, strict=True):
-            source.replace(destination)
+        # Claim the reference exclusively. A concurrent writer cannot replace it.
+        os.link(temporary[0], destinations[0])
+        try:
+            os.link(temporary[1], destinations[1])
+        except BaseException:
+            destinations[0].unlink()
+            raise
     finally:
         for path in temporary:
             path.unlink(missing_ok=True)
