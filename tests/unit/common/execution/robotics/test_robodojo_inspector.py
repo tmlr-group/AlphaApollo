@@ -263,3 +263,163 @@ def test_inspector_http_endpoints_cache_headers_and_live_rescan(inspector_mod, t
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_diagnostics_full_tool_inventory_and_skill_stats(inspector_mod, tmp_path: Path):
+    batch_dir = tmp_path / "r003_skills"
+    ep_dir, _ = _write_fixture_episode(batch_dir, "T3-arrange_largest_number-l0")
+    ep_file = ep_dir / "run" / "episodes" / "ep001" / "episode.json"
+    payload = json.loads(ep_file.read_text(encoding="utf-8"))
+
+    sys_prompt = (
+        "You control a bimanual robot.\n\n"
+        "## Skills\n"
+        "Read a skill's SKILL.md before you use it.\n"
+        "- pick_place (skills/pick_place/SKILL.md): Reliable pick and place routine.\n"
+        "- towel_fold (skills/towel_fold/SKILL.md): Two-arm cloth folding routine.\n\n"
+        "## Rules\n"
+        "Be careful."
+    )
+    (ep_dir / "recipe.yaml").write_text(
+        "driver:\n  options:\n    workspace:\n      skills:\n        enabled: true\n",
+        encoding="utf-8",
+    )
+
+    turn0 = payload["driver_attempts"][0]["decision"]["evidence"]["agent"]["trajectory"]["turns"][0]
+    turn0["generation_request"]["messages"][0]["content"] = sys_prompt
+    turn0["generation_request"]["tools"] = [
+        {"type": "function", "function": {"name": "vla_act"}},
+        {"type": "function", "function": {"name": "custom_probe"}},
+    ]
+    # Multi-tool turn: read SKILL.md + bash script run + grasp
+    turn0["generation_response"]["tool_calls"] = [
+        {
+            "id": "call-read",
+            "function": {
+                "name": "read",
+                "arguments": json.dumps({"path": "/workspace/skills/pick_place/SKILL.md"}),
+            },
+        },
+        {
+            "id": "call-bash",
+            "function": {
+                "name": "bash",
+                "arguments": json.dumps({"command": "python3 skills/pick_place/run.py --dry"}),
+            },
+        },
+        {
+            "id": "call-grasp",
+            "function": {"name": "grasp", "arguments": json.dumps({"arms": ["left"]})},
+        },
+    ]
+    turn1 = {
+        "index": 1,
+        "generation_request": {"model": "gpt-6.1-terra", "messages": []},
+        "generation_response": {"content": "Done.", "tool_calls": []},
+        "environment_transition": {"observation": "", "metadata": {}},
+    }
+    payload["driver_attempts"][0]["decision"]["evidence"]["agent"]["trajectory"]["turns"].append(
+        turn1
+    )
+    ep_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    catalog = inspector_mod.TrajectoryCatalog([str(tmp_path)])
+    cat = catalog.list_catalog()
+    ep_id = cat["batches"][0]["episodes"][0]["id"]
+    ep_data = catalog.get_episode_payload(ep_id)
+    diag = ep_data["diagnostics"]
+
+    # Every tool call across all turns is counted, and 0-count standard tools are included.
+    counts = diag["tool_counts"]
+    assert counts["read"] == 1
+    assert counts["bash"] == 1
+    assert counts["grasp"] == 1
+    assert counts["text_only"] == 1
+    for zero_tool in ("observe", "locate", "move", "release", "wait", "finish", "edit", "write"):
+        assert counts[zero_tool] == 0
+    assert counts["vla_act"] == 0
+    assert counts["custom_probe"] == 0
+
+    inv = diag["tool_inventory"]
+    assert inv["total_calls"] == 3
+    assert inv["text_only_turns"] == 1
+    group_ids = [g["id"] for g in inv["groups"]]
+    assert group_ids == ["robot", "general", "other"]
+
+    # Skills stats accurately reflect mounted skills, doc reads, and script runs.
+    sk = diag["skill_stats"]
+    assert sk["enabled"] is True
+    assert sk["mounted_count"] == 2
+    assert sk["total_doc_reads"] == 1
+    assert sk["total_script_runs"] == 1
+    by_name = {c["name"]: c for c in sk["calls"]}
+    assert by_name["pick_place"]["doc_reads"] == 1
+    assert by_name["pick_place"]["script_runs"] == 1
+    assert by_name["towel_fold"]["doc_reads"] == 0
+    assert by_name["towel_fold"]["script_runs"] == 0
+
+
+def test_diagnostics_skill_stats_when_disabled(inspector_mod, tmp_path: Path):
+    batch_dir = tmp_path / "r004_no_skills"
+    _write_fixture_episode(batch_dir, "T1-basic-l0")
+    catalog = inspector_mod.TrajectoryCatalog([str(tmp_path)])
+    ep_id = catalog.list_catalog()["batches"][0]["episodes"][0]["id"]
+    sk = catalog.get_episode_payload(ep_id)["diagnostics"]["skill_stats"]
+    assert sk["enabled"] is False
+    assert sk["mounted_count"] == 0
+    assert sk["mounted"] == []
+    assert sk["calls"] == []
+
+
+def test_catalog_summary_reads_env_steps_and_credits_from_episodes_jsonl(
+    inspector_mod, tmp_path: Path
+):
+    batch_dir = tmp_path / "r002_live_schema"
+    ep_dir, _ = _write_fixture_episode(batch_dir, "T10-cover_blocks-l0")
+    # Simulate real AlphaApollo result.json (uses solver_tool_calls & termination_reason)
+    (ep_dir / "run" / "episodes" / "ep001" / "result.json").write_text(
+        json.dumps(
+            {
+                "correct": True,
+                "termination_reason": "task_success",
+                "solver_tool_calls": 522,
+                "prompt_tokens": 3391513,
+                "completion_tokens": 3393,
+                "wall_seconds": 1486.4,
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Simulate real episodes.jsonl (uses env_steps, credits, tokens_total, terminal)
+    (batch_dir / "episodes.jsonl").write_text(
+        json.dumps(
+            {
+                "episode": "T10-cover_blocks-l0",
+                "terminal": "task_success",
+                "native_score": 1.0,
+                "env_steps": 522,
+                "model_turns": 80,
+                "credits": 6.8,
+                "tokens_total": 3394906,
+                "wall_s": 1486,
+                "model": "gpt-6.1-terra",
+                "layout": 0,
+                "success": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    catalog = inspector_mod.TrajectoryCatalog([str(tmp_path)])
+    cat = catalog.list_catalog()
+    batch = cat["batches"][0]
+    ep = batch["episodes"][0]
+    assert ep["policy_steps"] == 522
+    assert ep["turns"] == 80
+    assert ep["credits"] == 6.8
+    assert ep["total_tokens"] == 3394906
+    assert ep["wall_s"] == 1486
+    assert ep["terminal_reason"] == "task_success"
+    assert ep["outcome"] == "task_success"
+    assert batch["total_credits"] == 6.8

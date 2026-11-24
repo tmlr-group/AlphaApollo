@@ -51,6 +51,21 @@ SKELETON_LINKS = (
     "link8",
     "camera",
 )
+ROBOT_TOOLS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
+OPTIONAL_ROBOT_TOOLS = ("vla_act", "pick_and_place")
+GENERAL_TOOLS = ("bash", "read", "edit", "write")
+SKILL_BULLET_RE = re.compile(
+    r"^\s*[-*]\s+([A-Za-z0-9][A-Za-z0-9_-]*)\s*"
+    r"\((?:[^)]*?/)?skills/([A-Za-z0-9][A-Za-z0-9_-]*)/SKILL\.md\)\s*:\s*(.+)$"
+)
+SKILL_MD_PATH_RE = re.compile(r"(?:^|[\s'\"(\[/])skills/([A-Za-z0-9][A-Za-z0-9_-]*)/SKILL\.md\b")
+SKILL_REF_RE = re.compile(
+    r"(?:^|[\s'\"(\[/])skills/([A-Za-z0-9][A-Za-z0-9_-]*)(?:/([^\s'\"`;|&)\]]+))?"
+)
+RECIPE_SKILLS_ENABLED_RE = re.compile(
+    r"(?ms)^\s*skills:\s*(?:\{\s*enabled:\s*true\s*\}|\n(?:\s+[^\n]*\n)*?\s+enabled:\s*true\b)"
+)
+RECIPE_SKILLS_DEFAULT_RE = re.compile(r"(?m)^\s*-\s+[A-Za-z0-9_.-]*skills[A-Za-z0-9_.-]*\s*$")
 
 
 def quat_xyzw_rotate(
@@ -134,6 +149,9 @@ def summarize_tool_call(name: str, args: Any) -> str:
         cmd = str(args.get("command", "")).strip().splitlines()
         first = cmd[0][:48] if cmd else ""
         return f"bash({first})"
+    if name in ("read", "edit", "write"):
+        fpath = str(args.get("path") or args.get("file_path") or args.get("file") or "")
+        return f"{name}({fpath[:52]})"
     return f"{name}({json.dumps(args, ensure_ascii=False)[:56]})"
 
 
@@ -263,23 +281,86 @@ class TrajectoryCatalog:
         score = eval_data.get("native_score")
         if score is None:
             score = hint.get("native_score")
+        is_success = (
+            res.get("correct") is True
+            or hint.get("success") is True
+            or (isinstance(score, (int, float)) and float(score) == 1.0)
+        )
         outcome = (
             res.get("outcome")
             or hint.get("outcome")
-            or ("task_success" if score == 1.0 else "task_failure")
+            or ("task_success" if is_success else "task_failure")
         )
-        terminal_reason = res.get("terminal_reason") or hint.get("terminal_reason") or ""
-        policy_steps = (
-            res.get("policy_steps")
-            if res.get("policy_steps") is not None
-            else hint.get("policy_steps")
+        terminal_reason = (
+            res.get("terminal_reason")
+            or res.get("termination_reason")
+            or hint.get("terminal_reason")
+            or hint.get("terminal")
+            or ""
         )
+        policy_steps = next(
+            (
+                int(v)
+                for v in (
+                    res.get("policy_steps"),
+                    hint.get("policy_steps"),
+                    hint.get("env_steps"),
+                    res.get("solver_tool_calls"),
+                )
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ),
+            None,
+        )
+        turns = next(
+            (
+                int(v)
+                for v in (hint.get("model_turns"), hint.get("turns"))
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ),
+            None,
+        )
+        wall_s = next(
+            (
+                int(round(float(v)))
+                for v in (hint.get("wall_s"), res.get("wall_seconds"))
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ),
+            None,
+        )
+        credits = next(
+            (
+                round(float(v), 2)
+                for v in (hint.get("credits"), hint.get("est_credits"))
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ),
+            None,
+        )
+        if credits is None and isinstance(hint.get("usd"), (int, float)):
+            credits = round(float(hint["usd"]) * 25.0, 2)
+        total_tokens = next(
+            (
+                int(v)
+                for v in (hint.get("total_tokens"), hint.get("tokens_total"))
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ),
+            None,
+        )
+        if (
+            total_tokens is None
+            and isinstance(res.get("prompt_tokens"), (int, float))
+            and isinstance(res.get("completion_tokens"), (int, float))
+        ):
+            total_tokens = int(res["prompt_tokens"]) + int(res["completion_tokens"])
+
         case_info = case_data.get("case") or {}
         task = case_info.get("task") or hint.get("task") or name
-        layout_id = (
-            case_info.get("layout_id")
-            if case_info.get("layout_id") is not None
-            else hint.get("layout_id")
+        layout_id = next(
+            (
+                v
+                for v in (case_info.get("layout_id"), hint.get("layout_id"), hint.get("layout"))
+                if v is not None
+            ),
+            None,
         )
 
         batch_dir = ep_dir.parent
@@ -295,11 +376,11 @@ class TrajectoryCatalog:
             "score": float(score) if isinstance(score, (int, float)) else None,
             "outcome": outcome,
             "terminal_reason": terminal_reason,
-            "turns": hint.get("model_turns"),
+            "turns": turns,
             "policy_steps": policy_steps,
-            "wall_s": hint.get("wall_s"),
-            "credits": hint.get("est_credits"),
-            "total_tokens": hint.get("total_tokens"),
+            "wall_s": wall_s,
+            "credits": credits,
+            "total_tokens": total_tokens,
             "model": hint.get("model") or "",
             "has_images": bool((ep_dir / "artifacts").is_dir()),
             "mtime": int(ep_dir.stat().st_mtime) if ep_dir.exists() else 0,
@@ -371,14 +452,12 @@ class TrajectoryCatalog:
                 1 for e in b["episodes"] if e["outcome"] == "task_success" or e["score"] == 1.0
             )
             b["mean_score"] = round(sum(scores) / len(scores), 3) if scores else None
-            b["total_credits"] = round(
-                sum(
-                    float(e["credits"])
-                    for e in b["episodes"]
-                    if isinstance(e["credits"], (int, float))
-                ),
-                2,
-            )
+            credit_vals = [
+                float(e["credits"])
+                for e in b["episodes"]
+                if isinstance(e["credits"], (int, float))
+            ]
+            b["total_credits"] = round(sum(credit_vals), 2) if credit_vals else None
 
         batches.sort(key=lambda b: -max((e["mtime"] for e in b["episodes"]), default=0))
         return {
@@ -655,8 +734,17 @@ class TrajectoryCatalog:
 
         system_prompt = ""
         task_prompt = ""
+        declared_tools: list[str] = []
         if raw_turns:
-            msgs0 = (raw_turns[0].get("generation_request") or {}).get("messages") or []
+            req0 = raw_turns[0].get("generation_request") or {}
+            for tdef in req0.get("tools") or []:
+                if not isinstance(tdef, dict):
+                    continue
+                fn = tdef.get("function") if isinstance(tdef.get("function"), dict) else {}
+                tname = fn.get("name") or tdef.get("name")
+                if isinstance(tname, str) and tname and tname not in declared_tools:
+                    declared_tools.append(tname)
+            msgs0 = req0.get("messages") or []
             if len(msgs0) >= 1 and isinstance(msgs0[0].get("content"), str):
                 system_prompt = msgs0[0]["content"]
             if len(msgs0) >= 2:
@@ -869,7 +957,13 @@ class TrajectoryCatalog:
             if isinstance(u.get("cost"), dict)
         )
 
-        diagnostics = self._compute_diagnostics(turns_out, control_steps)
+        diagnostics = self._compute_diagnostics(
+            turns_out,
+            control_steps,
+            declared_tools=declared_tools,
+            system_prompt=system_prompt,
+            recipe_yaml=recipe_yaml,
+        )
         res = d.get("result") or {}
         wall_s = None
         if turns_out:
@@ -1019,10 +1113,151 @@ class TrajectoryCatalog:
         }
 
     @staticmethod
-    def _compute_diagnostics(
-        turns: list[dict[str, Any]], steps: list[dict[str, Any]]
+    def _compute_skill_stats(
+        turns: list[dict[str, Any]],
+        system_prompt: str = "",
+        recipe_yaml: str = "",
     ) -> dict[str, Any]:
-        tool_counts: dict[str, int] = {}
+        mounted_map: OrderedDict[str, dict[str, str]] = OrderedDict()
+
+        # 1. Parse ## Skills section and explicit skills/<name>/SKILL.md mentions in system_prompt
+        if system_prompt:
+            in_skills_sec = False
+            for line in system_prompt.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("## "):
+                    in_skills_sec = stripped.lower().startswith("## skills")
+                    continue
+                if in_skills_sec:
+                    m = SKILL_BULLET_RE.match(line)
+                    if m:
+                        sname = m.group(1)
+                        mounted_map[sname] = {
+                            "name": sname,
+                            "description": m.group(3).strip(),
+                            "path": f"skills/{m.group(2)}/SKILL.md",
+                        }
+                        continue
+                for m in SKILL_MD_PATH_RE.finditer(line):
+                    sname = m.group(1)
+                    if sname not in mounted_map:
+                        mounted_map[sname] = {
+                            "name": sname,
+                            "description": "",
+                            "path": f"skills/{sname}/SKILL.md",
+                        }
+
+        # 2. Check recipe.yaml for skills enabled or explicit skill paths
+        recipe_enabled = False
+        if recipe_yaml:
+            if RECIPE_SKILLS_ENABLED_RE.search(recipe_yaml) or RECIPE_SKILLS_DEFAULT_RE.search(
+                recipe_yaml
+            ):
+                recipe_enabled = True
+            for m in SKILL_MD_PATH_RE.finditer(recipe_yaml):
+                sname = m.group(1)
+                if sname not in mounted_map:
+                    mounted_map[sname] = {
+                        "name": sname,
+                        "description": "",
+                        "path": f"skills/{sname}/SKILL.md",
+                    }
+
+        # 3. Count per-skill doc_reads and script_runs across every tool call
+        usage_map: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+        def ensure_skill(sname: str) -> dict[str, Any]:
+            if sname not in usage_map:
+                info = mounted_map.get(sname) or {}
+                usage_map[sname] = {
+                    "name": sname,
+                    "description": info.get("description", ""),
+                    "mounted": sname in mounted_map,
+                    "doc_reads": 0,
+                    "script_runs": 0,
+                    "read_turns": [],
+                    "script_turns": [],
+                }
+            return usage_map[sname]
+
+        for sname in mounted_map:
+            ensure_skill(sname)
+
+        for t in turns:
+            tidx = t["index"]
+            for tc in t.get("tool_calls") or []:
+                tname = tc.get("name") or ""
+                args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                if tname == "read":
+                    target = str(
+                        args.get("path") or args.get("file_path") or args.get("file") or ""
+                    )
+                    for m in SKILL_REF_RE.finditer(target):
+                        entry = ensure_skill(m.group(1))
+                        entry["doc_reads"] += 1
+                        if tidx not in entry["read_turns"]:
+                            entry["read_turns"].append(tidx)
+                elif tname == "bash":
+                    cmd = str(args.get("command") or "")
+                    seen_read: set[str] = set()
+                    seen_run: set[str] = set()
+                    for m in SKILL_REF_RE.finditer(cmd):
+                        sname = m.group(1)
+                        rel = (m.group(2) or "").strip()
+                        if rel == "SKILL.md" or rel.endswith("/SKILL.md"):
+                            if sname not in seen_read:
+                                seen_read.add(sname)
+                                entry = ensure_skill(sname)
+                                entry["doc_reads"] += 1
+                                if tidx not in entry["read_turns"]:
+                                    entry["read_turns"].append(tidx)
+                        elif rel:
+                            if sname not in seen_run:
+                                seen_run.add(sname)
+                                entry = ensure_skill(sname)
+                                entry["script_runs"] += 1
+                                if tidx not in entry["script_turns"]:
+                                    entry["script_turns"].append(tidx)
+
+        mounted_list = list(mounted_map.values())
+        calls_list = []
+        for entry in usage_map.values():
+            calls_list.append(
+                {
+                    **entry,
+                    "total_calls": entry["doc_reads"] + entry["script_runs"],
+                }
+            )
+        enabled = bool(mounted_list or recipe_enabled or calls_list)
+        if not enabled:
+            return {
+                "enabled": False,
+                "mounted_count": 0,
+                "mounted": [],
+                "calls": [],
+                "total_doc_reads": 0,
+                "total_script_runs": 0,
+            }
+        return {
+            "enabled": True,
+            "mounted_count": len(mounted_list),
+            "mounted": mounted_list,
+            "calls": calls_list,
+            "total_doc_reads": sum(c["doc_reads"] for c in calls_list),
+            "total_script_runs": sum(c["script_runs"] for c in calls_list),
+        }
+
+    @classmethod
+    def _compute_diagnostics(
+        cls,
+        turns: list[dict[str, Any]],
+        steps: list[dict[str, Any]],
+        *,
+        declared_tools: list[str] | None = None,
+        system_prompt: str = "",
+        recipe_yaml: str = "",
+    ) -> dict[str, Any]:
+        raw_counts: dict[str, int] = {}
         move_profiles = {
             "approach": {"calls": 0, "steps": 0},
             "precision": {"calls": 0, "steps": 0},
@@ -1037,10 +1272,16 @@ class TrajectoryCatalog:
         for t in turns:
             idx = t["index"]
             tool = t["primary_tool"]
-            tool_counts[tool] = tool_counts.get(tool, 0) + 1
             rc = t["receipt"]
             tcs = t["tool_calls"]
             args = tcs[0]["args"] if tcs else {}
+
+            if tcs:
+                for tc in tcs:
+                    tc_name = tc.get("name") or "unknown"
+                    raw_counts[tc_name] = raw_counts.get(tc_name, 0) + 1
+            else:
+                raw_counts["text_only"] = raw_counts.get("text_only", 0) + 1
 
             if tool == "text_only":
                 anomalies.append(
@@ -1122,8 +1363,51 @@ class TrajectoryCatalog:
                             }
                         )
 
+        declared_set = set(declared_tools or [])
+        robot_names = list(ROBOT_TOOLS)
+        for opt in OPTIONAL_ROBOT_TOOLS:
+            if opt in declared_set or opt in raw_counts:
+                robot_names.append(opt)
+        general_names = list(GENERAL_TOOLS)
+        known_names = set(robot_names) | set(general_names) | {"text_only"}
+        extra_names = sorted((declared_set | set(raw_counts.keys())) - known_names)
+        other_names = ["text_only", *extra_names]
+
+        robot_items = [
+            {"name": n, "category": "robot", "count": raw_counts.get(n, 0)} for n in robot_names
+        ]
+        general_items = [
+            {"name": n, "category": "general", "count": raw_counts.get(n, 0)} for n in general_names
+        ]
+        other_items = [
+            {
+                "name": n,
+                "category": "special" if n == "text_only" else "other",
+                "count": raw_counts.get(n, 0),
+            }
+            for n in other_names
+        ]
+        all_items = [*robot_items, *general_items, *other_items]
+        tool_counts = {item["name"]: item["count"] for item in all_items}
+        tool_inventory = {
+            "total_calls": sum(v for k, v in raw_counts.items() if k != "text_only"),
+            "text_only_turns": raw_counts.get("text_only", 0),
+            "move_profiles": move_profiles,
+            "items": all_items,
+            "groups": [
+                {"id": "robot", "label": "机器人工具", "items": robot_items},
+                {"id": "general", "label": "通用编程工具", "items": general_items},
+                {"id": "other", "label": "其他 / 纯文本", "items": other_items},
+            ],
+        }
+        skill_stats = cls._compute_skill_stats(
+            turns, system_prompt=system_prompt, recipe_yaml=recipe_yaml
+        )
+
         return {
             "tool_counts": tool_counts,
+            "tool_inventory": tool_inventory,
+            "skill_stats": skill_stats,
             "move_profiles": move_profiles,
             "long_precision_count": len(long_precision_turns),
             "long_precision_steps": sum(x["steps_used"] for x in long_precision_turns),

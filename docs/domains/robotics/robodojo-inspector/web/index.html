@@ -68,14 +68,26 @@
         <div class="timeline-section">
           <div class="timeline-label-row">
             <span class="tl-title">Planner 轮次轴 (Turns)</span>
-            <div class="tl-legend">
+            <div class="tl-legend" id="tl-legend">
               <span><i class="dot observe"></i>observe</span>
               <span><i class="dot locate"></i>locate</span>
               <span><i class="dot move"></i>move(approach)</span>
               <span><i class="dot move-prec"></i>move(precision)</span>
               <span><i class="dot grasp"></i>grasp</span>
               <span><i class="dot release"></i>release</span>
-              <span><i class="dot error"></i>异常/早停</span>
+              <span class="legend-warn-wrap" tabindex="0">
+                <i class="dot error"></i>异常/早停 ⓘ
+                <div class="legend-warn-tip">
+                  <b>红点异常触发条件（5 类）</b>
+                  <ul>
+                    <li><code>text_only</code>：无工具调用纯文本输出（直接结束回合）</li>
+                    <li><code>receipt.error</code>：工具执行或校验报错（如旧图/非法参数）</li>
+                    <li><code>move unreachable / stalled</code>：运动不可达或卡死</li>
+                    <li><code>locate valid=false</code>：双视角三角化重投影超差 (&gt; 3.0 px)</li>
+                    <li><code>grasp contact=false</code>：闭合后夹爪开口 ≤ 4.0 mm（空抓）</li>
+                  </ul>
+                </div>
+              </span>
             </div>
           </div>
           <div class="turn-tape" id="turn-tape"></div>
@@ -200,13 +212,16 @@
         </section>
 
         <!-- Right Inspector Panel -->
-        <aside class="inspector-panel card">
-          <nav class="tab-bar" id="inspector-tabs">
-            <button type="button" class="tab active" data-tab="turn">本轮决策与反馈</button>
-            <button type="button" class="tab" data-tab="stream">全部轮次流</button>
-            <button type="button" class="tab" data-tab="context">Planner 上下文</button>
-            <button type="button" class="tab" data-tab="diag">统计与异常诊断</button>
-          </nav>
+        <aside class="inspector-panel card" id="inspector-panel">
+          <div class="inspector-header">
+            <nav class="tab-bar" id="inspector-tabs">
+              <button type="button" class="tab active" data-tab="turn">本轮决策与反馈</button>
+              <button type="button" class="tab" data-tab="stream">全部轮次流</button>
+              <button type="button" class="tab" data-tab="context">Planner 上下文</button>
+              <button type="button" class="tab" data-tab="diag">统计与异常诊断</button>
+            </nav>
+            <button type="button" id="btn-wide-inspector" class="wide-toggle-btn" title="展开宽屏阅读模式，便于查看上下文与诊断细节 (Esc 退出)">⛶ 宽屏阅读</button>
+          </div>
 
           <div class="tab-content active" id="tab-turn"></div>
 
@@ -220,6 +235,13 @@
                 <option value="grasp">grasp</option>
                 <option value="release">release</option>
                 <option value="observe">observe</option>
+                <option value="wait">wait</option>
+                <option value="finish">finish</option>
+                <option value="bash">bash</option>
+                <option value="read">read</option>
+                <option value="edit">edit</option>
+                <option value="write">write</option>
+                <option value="text_only">text_only</option>
                 <option value="issues">仅异常/截断/无接触</option>
               </select>
             </div>
@@ -227,11 +249,17 @@
           </div>
 
           <div class="tab-content" id="tab-context">
-            <div class="ctx-subtabs" id="ctx-subtabs">
-              <button type="button" class="chip active" data-ctx="task">任务与评分档 (CONTEXT.md)</button>
-              <button type="button" class="chip" data-ctx="sys">系统提示词 (System Prompt)</button>
-              <button type="button" class="chip" data-ctx="messages">本轮完整消息栈 (Messages)</button>
-              <button type="button" class="chip" data-ctx="recipe">配方与版本 (Recipe)</button>
+            <div class="ctx-toolbar">
+              <div class="ctx-subtabs" id="ctx-subtabs">
+                <button type="button" class="chip active" data-ctx="task">任务与评分档 (CONTEXT.md)</button>
+                <button type="button" class="chip" data-ctx="sys">系统提示词 (System Prompt)</button>
+                <button type="button" class="chip" data-ctx="messages">本轮完整消息栈 (Messages)</button>
+                <button type="button" class="chip" data-ctx="recipe">配方与版本 (Recipe)</button>
+              </div>
+              <div class="ctx-actions">
+                <button type="button" id="btn-md-toggle" class="mini-action-btn" title="在 Markdown 排版视图与纯文本原文之间切换">排版视图</button>
+                <button type="button" id="btn-wide-ctx" class="mini-action-btn" title="展开/退出宽屏阅读模式">⛶ 宽屏阅读</button>
+              </div>
             </div>
             <div id="ctx-body" class="ctx-body"></div>
           </div>
@@ -241,6 +269,9 @@
       </div>
     </main>
   </div>
+
+  <!-- Wide Inspector Backdrop -->
+  <div class="inspector-backdrop" id="inspector-backdrop" hidden></div>
 
   <!-- Camera Lightbox Modal -->
   <div class="lightbox" id="lightbox" hidden>
