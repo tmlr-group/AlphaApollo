@@ -157,6 +157,25 @@ The default RoboDojo Agent configuration is **v1.1**:
   seconds; a second reply without a tool call in a row ends the run. The follow-up is
   never sent after `episode_ended`, a recorded `finish`, or an exhausted step budget.
 
+### v1.2.1 candidate (not the default)
+
+`robodojo_default_toolset_v1_2_1.yaml` (Qwen) and `robodojo_default_toolset_v1_2_1_gpt.yaml`
+(GPT) are v1.1 with execution changes that add no parameter, under evaluation. Toolset
+`robodojo_default_v1_2_1`:
+
+- `move`: without `max_steps` the step budget follows the distance and the turn (three
+  times the steps the profile needs, plus 6, at most 96); profile `approach` (the
+  default) switches to 0.01 m / 0.05 rad steps for the last 0.03 m / 0.15 rad and
+  arrives within 5 mm. `precision` keeps small steps the whole way.
+- `grasp` and `release` stop once the opening stops changing (at most 0.2 mm in one
+  step, after at least 3 steps; `stop_reason: "settled"`); `steps` is the most to use.
+- `locate`: a two-view mark whose epipolar suggestion moves the second line of sight by
+  at most 1 cm at the point is measured with the suggestion and returned with
+  `corrected: true`, `correction_m` and the `original` result.
+- v1.2's `contact: false` text for thin objects is kept; v1.2's profile advice is not.
+  The pick steps name no profile.
+- `session.continue_limit: 2`.
+
 ### Debug with GPT first (Pi Coding Agent login)
 
 Before running full Qwen batches, debug with

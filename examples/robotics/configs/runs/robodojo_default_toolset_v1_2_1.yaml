@@ -1,0 +1,28 @@
+# RoboDojo default toolset v1.2.1, Qwen (the pool model) via Pi. Everything is
+# robodojo_default_toolset_v1_1.yaml except task-independent changes from the analysis
+# of the v1.1 and v1.2 GPT fast10 batches (r001, r002):
+# - toolset robodojo_default_v1_2_1: execution changes that add no parameter. A move's
+#   step budget follows its distance and turn (M1); profile "approach" slows to
+#   precision steps for the last 3 cm and arrives within 5 mm (M2); grasp and release
+#   stop once the fingers stop moving (G1); a two-view mark within 1 cm of its epipolar
+#   suggestion is measured with the suggestion and reported as corrected (L1). The
+#   grasp description and the pick steps say that contact = false may also mean an
+#   object thinner than the contact gap, which a short lift tells apart (v1.2's B).
+#   v1.2's profile advice (A) is not kept: the pick steps name no profile.
+# - session.continue_limit: 2 (F1): when the model replies without a tool call while the
+#   episode is still live, Pi sends a follow-up with the remaining steps and seconds, at
+#   most twice in a row.
+defaults:
+  - robodojo_default_toolset_v1_1
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      session:
+        continue_limit: 2
+driver:
+  options:
+    toolset: robodojo_default_v1_2_1
+execution:
+  run_id: robodojo-default-toolset-v1-2-1

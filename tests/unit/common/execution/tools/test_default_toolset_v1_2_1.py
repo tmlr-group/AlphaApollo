@@ -1,0 +1,284 @@
+"""robodojo_default_v1_2_1: v1.1 with execution changes M1, M2, G1, L1 and v1.2's text B."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from alphaapollo.domains.robotics.runtime import BackendRobotEpisode, EpisodeResetContext
+from alphaapollo.domains.robotics.runtime.backends.robodojo import RoboDojoBackend
+from alphaapollo.domains.robotics.runtime.locate_geometry import _ray, project_point
+from alphaapollo.domains.robotics.tools import default_toolset as dt
+from alphaapollo.tool_execution.workspace import ArtifactStore
+from tests.unit.common.execution.robotics.test_robodojo_backend import task
+from tests.unit.common.execution.tools.test_default_toolset import (
+    SKILLS,
+    GripperRPC,
+    _calibration,
+    _png,
+    call,
+)
+
+V1_2_1 = dt.TOOLSET_V1_2_1_ID
+
+
+@pytest.fixture(params=[False, True], ids=["v1_1", "v1_2_1"])
+def rig(request, tmp_path):
+    rpc = GripperRPC()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    behavior = dt.toolset_behavior(V1_2_1 if request.param else dt.TOOLSET_V1_1_ID)
+    tools = dt.DefaultToolset(episode, behavior=behavior)
+    yield rpc, episode, tools, request.param
+    episode.close()
+
+
+def test_v1_2_1_ids_grants_and_behaviour():
+    assert dt.V1_2_1_TOOLSET_IDS == ("robodojo_default_v1_2_1",)
+    assert V1_2_1 in dt.TOOLSET_IDS
+    assert V1_2_1 in dt.V1_FAMILY_TOOLSET_IDS
+    assert V1_2_1 in dt.PROGRAM_STOP_TOOLSET_IDS
+    assert V1_2_1 not in dt.V1_1_PROMPT_TOOLSET_IDS
+    assert V1_2_1 not in dt.SINGLE_VIEW_TOOLSET_IDS
+    assert dt.TOOL_IDS_BY_TOOLSET[V1_2_1] == dt.TOOL_IDS
+    assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[V1_2_1] == ()
+    # The default stays v1.1; every other toolset keeps v1.1's execution.
+    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_1_ID
+    assert dt.toolset_behavior(V1_2_1) == dt.ToolBehavior(True, True, True, True)
+    for toolset in dt.TOOLSET_IDS:
+        if toolset != V1_2_1:
+            assert dt.toolset_behavior(toolset) == dt.ToolBehavior()
+    assert dt.toolset_identity(V1_2_1)["version"] == "v1.2.1"
+
+
+def test_v1_2_1_changes_four_descriptions_and_no_schema():
+    v1, new = dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_1_ID], dt.SPECS_BY_TOOLSET[V1_2_1]
+    assert list(new) == list(v1)
+    changed = {tool for tool in v1 if v1[tool] != new[tool]}
+    assert changed == {"locate", "move", "grasp", "release"}
+    for tool in changed:
+        assert new[tool].parameters == v1[tool].parameters
+        assert new[tool].source == v1[tool].source
+    move = new["move"].description
+    assert "slowing" not in v1["move"].description
+    assert f"1 to {dt.MOVE_DISTANCE_MAX_STEPS}" in move and "plus 6" in move
+    assert "0.03 m and 0.15 rad" in move and "arrives within 0.005 m" in move
+    assert dt._CONTACT_V1_2 in new["grasp"].description
+    assert '"settled"' in new["grasp"].description and '"settled"' in new["release"].description
+    assert "corrected is true" in new["locate"].description
+    assert "0.01 m at the point" in new["locate"].description
+
+
+@pytest.mark.parametrize("general_tools", [True, False])
+@pytest.mark.parametrize("skills", [None, SKILLS])
+def test_v1_2_1_prompt_is_v1_1_with_the_new_pick_steps(skills, general_tools):
+    if skills and not general_tools:
+        pytest.skip("skills need the general tools")
+    v1_1 = dt.system_prompt(dt.TOOLSET_V1_1_ID, general_tools=general_tools, skills=skills)
+    new = dt.system_prompt(V1_2_1, general_tools=general_tools, skills=skills)
+    assert new == v1_1.replace(dt._V1_PICK, dt._V1_2_1_PICK) != v1_1
+    assert dt.is_system_prompt(V1_2_1, new)
+    pick = new[new.index("## Pick") : new.index("## Recover")]
+    assert "profile" not in pick  # no profile advice (v1.2's A is not kept)
+    assert "the images show the object between the fingers" in pick  # v1.2's B
+
+
+def test_move_budget_follows_distance_and_turn():
+    approach, precision = dt.PROFILES["approach"], dt.PROFILES["precision"]
+    # 0.30 m: 7 approach steps to the 0.03 m zone, then 3 precision steps.
+    assert dt.move_budget([(0.30, 0.0)], approach, slowdown=True) == 3 * 10 + 6
+    assert dt.move_budget([(0.30, 0.0)], approach, slowdown=False) == 3 * 8 + 6
+    # A turn in place of 1.2 rad: 6 steps of 0.2 rad to the 0.15 rad zone, then 3.
+    assert dt.move_budget([(0.0, 1.2)], approach, slowdown=True) == 3 * 9 + 6
+    # The larger arm decides; the cap holds.
+    assert dt.move_budget([(0.1, 0), (0.3, 0)], approach, slowdown=True) == 36
+    assert dt.move_budget([(2.0, 0)], precision, slowdown=False) == dt.MOVE_DISTANCE_MAX_STEPS
+    assert dt.move_budget([(0.0, 0.0)], approach, slowdown=True) == dt.STALL_WINDOW
+
+
+def _commanded_steps(rpc, arm="left"):
+    positions = [
+        np.asarray(kw["targets"][arm]["position"])
+        for op, kw in rpc.calls
+        if op.startswith("eef_joint_target")
+    ]
+    return [float(np.linalg.norm(b - a)) for a, b in zip(positions, positions[1:], strict=False)]
+
+
+def test_approach_slows_down_for_the_last_centimetres(rig):
+    rpc, _, tools, new = rig
+    _, start = call(tools, "observe")
+    pose = start["arms"]["left"]["pose"]
+    goal = [*pose[:2], pose[2] - 0.25, *pose[3:]]
+    rpc.calls.clear()
+    _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": goal}])
+    assert receipt["stop_reason"] == "reached"
+    steps = [s for s in _commanded_steps(rpc) if s > 1e-9]
+    if new:
+        # 0.04 m steps up to the edge of the slow zone (0.03 m left), then 0.01 m steps.
+        # (Differences between consecutive commands: one fewer than the steps.)
+        assert receipt["steps_used"] == 9
+        assert steps == pytest.approx([0.04] * 4 + [0.02] + [0.01] * 3, abs=1e-3)
+    else:
+        assert receipt["steps_used"] == 6
+        assert steps == pytest.approx([0.04] * 5, abs=1e-3)
+    tolerance = dt.PROFILES["precision" if new else "approach"]["tol_m"]
+    assert receipt["arms"]["left"]["position_error_m"] <= tolerance
+
+
+def test_slowdown_moves_precision_profile_unchanged(rig):
+    rpc, _, tools, _ = rig
+    _, start = call(tools, "observe")
+    pose = start["arms"]["left"]["pose"]
+    goal = [*pose[:2], pose[2] - 0.05, *pose[3:]]
+    _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": goal}], profile="precision")
+    assert (receipt["stop_reason"], receipt["steps_used"]) == ("reached", 5)
+
+
+def test_distance_budget_lets_a_long_move_finish_in_one_call(rig):
+    _, _, tools, new = rig
+    _, start = call(tools, "observe")
+    pose = start["arms"]["left"]["pose"]
+    goal = [*pose[:2], pose[2] - 0.30, *pose[3:]]
+    _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": goal}], profile="precision")
+    if new:
+        assert (receipt["stop_reason"], receipt["steps_used"]) == ("reached", 30)
+    else:
+        assert (receipt["stop_reason"], receipt["steps_used"]) == ("max_steps", dt.MOVE_MAX_STEPS)
+    # max_steps still caps the call.
+    _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": pose}], max_steps=2)
+    assert (receipt["stop_reason"], receipt["steps_used"]) == ("max_steps", 2)
+
+
+def test_max_steps_range(rig):
+    _, episode, tools, new = rig
+    pose = [0, 0, 0.5, 0, 0, 0]
+    _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": pose}], max_steps=30)
+    if new:
+        assert "error" not in receipt
+    else:
+        assert "from 1 to 24" in receipt["error"]
+    used = episode.status().episode_steps_used
+    _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": pose}], max_steps=97)
+    limit = dt.MOVE_DISTANCE_MAX_STEPS if new else dt.MOVE_MAX_STEPS
+    assert receipt["error"].startswith("bad_argument") and f"from 1 to {limit}" in receipt["error"]
+    assert episode.status().episode_steps_used == used
+
+
+def test_gripper_stops_once_settled(rig):
+    rpc, _, tools, new = rig
+    rpc.object_width_m["left"] = 0.03
+    _, receipt = call(tools, "grasp", arms=["left"])
+    assert receipt["arms"]["left"]["contact"] is True
+    if new:
+        # The fake fingers reach their opening at once: settled after the minimum.
+        assert (receipt["stop_reason"], receipt["steps_used"]) == ("settled", dt.GRIPPER_MIN_STEPS)
+    else:
+        assert (receipt["stop_reason"], receipt["steps_used"]) == ("completed", 10)
+    _, receipt = call(tools, "release", arms=["left"])
+    assert receipt["arms"]["left"]["opening_m"] == pytest.approx(dt.GRIPPER_MAX_OPENING_M)
+    expected = ("settled", dt.GRIPPER_MIN_STEPS) if new else ("completed", 10)
+    assert (receipt["stop_reason"], receipt["steps_used"]) == expected
+    # steps below the minimum still caps the call.
+    _, receipt = call(tools, "grasp", arms=["left"], steps=2)
+    assert (receipt["stop_reason"], receipt["steps_used"]) == ("completed", 2)
+
+
+def test_gripper_settle_waits_for_moving_fingers(tmp_path):
+    class SlowGripper(GripperRPC):
+        """Fingers close 14 mm per step down to the object (as in r001/r002)."""
+
+        def request(self, op, **kwargs):
+            before = list(self.gripper)
+            reply = super().request(op, **kwargs)
+            if op == "chunk_step":
+                for index in (0, 1):
+                    step = 0.014 / dt.GRIPPER_MAX_OPENING_M
+                    target = self.gripper[index]
+                    if target < before[index]:
+                        self.gripper[index] = max(target, before[index] - step)
+            return reply
+
+    rpc = SlowGripper()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "a"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    try:
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(V1_2_1))
+        rpc.object_width_m["left"] = 0.03
+        _, receipt = call(tools, "grasp", arms=["left"])
+        # 0.088 -> 0.030 at 14 mm per step takes 5 steps; one more shows it settled.
+        assert (receipt["stop_reason"], receipt["steps_used"]) == ("settled", 6)
+        assert receipt["arms"]["left"]["contact"] is True
+    finally:
+        episode.close()
+
+
+def _pair():
+    first = _calibration("fixed_camera", [0, -0.4, 1.3], [0, 0.1, 0.75])
+    second = _calibration("left_wrist_camera", [-0.3, -0.1, 1.0], [0.05, 0.1, 0.76])
+    point = np.asarray([0.05, 0.1, 0.76])
+    p1 = tuple(int(round(v)) for v in project_point(first, point))
+    p2 = np.asarray(project_point(second, point))
+    # Unit normal of the first mark's epipolar line in the second image.
+    a, u = _ray(first, p1)
+    near, far = (np.asarray(project_point(second, a + d * u)) for d in (0.5, 0.9))
+    along = (far - near) / np.linalg.norm(far - near)
+    normal = np.asarray([-along[1], along[0]])
+    return first, second, point, p1, p2, normal
+
+
+@pytest.mark.parametrize("offset_px,corrected", [(8, True), (25, False)])
+def test_auto_correct_marks_takes_only_small_corrections(offset_px, corrected):
+    first, second, point, p1, p2, normal = _pair()
+    mark = tuple(int(round(v)) for v in p2 + offset_px * normal)
+    raw = dt.triangulate_marks([first, second], [p1, mark], _ray, project_point)
+    assert not raw["valid"] and raw["suggestion"] is not None
+    result = dt.auto_correct_marks([first, second], [p1, mark], raw["suggestion"])
+    if not corrected:
+        assert result is None
+        return
+    assert result["valid"] and 0 < result["correction_m"] <= dt.LOCATE_AUTO_CORRECT_M
+    assert np.allclose(result["point"], point, atol=0.01)
+    assert max(result["reprojection_error_px"]) <= dt.LOCATE_MAX_REPROJECTION_PX
+
+
+def test_locate_reports_a_corrected_mark(rig, monkeypatch):
+    _, episode, tools, new = rig
+    tools._start()
+    first, second, _, p1, p2, normal = _pair()
+    meta = {
+        c.camera: {
+            "width": 640,
+            "height": 480,
+            "intrinsics": [[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]],
+            "extrinsics": np.asarray(c.camera_to_world).tolist(),
+        }
+        for c in (first, second)
+    }
+    views = [SimpleNamespace(name=name, orientation="upright", artifact_ref=None) for name in meta]
+    monkeypatch.setattr(type(episode), "camera_metadata", lambda self: meta)
+    monkeypatch.setattr(type(episode), "observe", lambda self: SimpleNamespace(rgb_views=views))
+    monkeypatch.setattr(tools, "_load_view", lambda view: _png())
+    step = tools._steps_used()
+    tools._delivered = {"head": step, "left_wrist": step}
+    mark = [int(round(v)) for v in p2 + 8 * normal]
+    marks = [
+        {"camera": "head", "x": p1[0], "y": p1[1]},
+        {"camera": "left_wrist", "x": mark[0], "y": mark[1]},
+    ]
+    response, receipt = call(tools, "locate", points=marks)
+    if not new:
+        assert receipt["valid"] is False and "corrected" not in receipt
+        return
+    assert receipt["valid"] is True and receipt["corrected"] is True
+    assert 0 < receipt["correction_m"] <= dt.LOCATE_AUTO_CORRECT_M
+    assert receipt["original"]["valid"] is False
+    assert receipt["original"]["reason"] == "the two marks are not on the same physical point"
+    assert set(receipt["suggestion"]) == {"camera", "x", "y"}
+    assert len(response.annotated) == 2

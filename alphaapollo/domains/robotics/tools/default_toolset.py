@@ -30,7 +30,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -84,11 +84,22 @@ V1_1_PROMPT_TOOLSET_IDS = (*V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
 # an object thinner than CONTACT_MIN_OPENING_M" with a short lift to tell them apart
 # (grasp description and the pick steps). Everything else is v1.1's.
 TOOLSET_V1_2_ID = "robodojo_default_v1_2"
+# v1.2.1: v1.1 with execution changes that need no new parameter (distance-based move
+# budget M1, automatic slowdown M2, gripper stops when settled G1, small locate
+# corrections applied L1) and v1.2's thin-object contact text (B). v1.2's profile
+# advice (A) is not kept.
+TOOLSET_V1_2_1_ID = "robodojo_default_v1_2_1"
 V1_2_TOOLSET_IDS = (TOOLSET_V1_2_ID,)
+V1_2_1_TOOLSET_IDS = (TOOLSET_V1_2_1_ID,)
 # Toolsets whose prompt states the relay's stop after a failed grasp or move.
-PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS)
+PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS, *V1_2_1_TOOLSET_IDS)
 # Toolsets whose prompt is built from the grant (general tools, skills).
-V1_FAMILY_TOOLSET_IDS = (*V1_TOOLSET_IDS, *V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS)
+V1_FAMILY_TOOLSET_IDS = (
+    *V1_TOOLSET_IDS,
+    *V1_1_PROMPT_TOOLSET_IDS,
+    *V1_2_TOOLSET_IDS,
+    *V1_2_1_TOOLSET_IDS,
+)
 SINGLE_VIEW_TOOLSET_IDS = (
     TOOLSET_SINGLE_VIEW_ID,
     TOOLSET_V1_SINGLE_VIEW_ID,
@@ -100,6 +111,7 @@ TOOLSET_IDS = (
     *V1_1_TOOLSET_IDS,
     *VLA_TOOLSET_IDS,
     *V1_2_TOOLSET_IDS,
+    *V1_2_1_TOOLSET_IDS,
 )
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 PICK_PLACE_TOOL_ID = "pick_and_place"
@@ -119,6 +131,7 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_1_SINGLE_VIEW_ID: TOOL_IDS,
     TOOLSET_V1_1_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
     TOOLSET_V1_2_ID: TOOL_IDS,
+    TOOLSET_V1_2_1_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -133,11 +146,13 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_1_SINGLE_VIEW_ID: ("locate",),
     TOOLSET_V1_1_VLA_ID: (VLA_TOOL_ID,),
     TOOLSET_V1_2_ID: (),
+    TOOLSET_V1_2_1_ID: (),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
 TOOLSET_V1_1_VERSION = "v1.1"
 TOOLSET_V1_2_VERSION = "v1.2"
+TOOLSET_V1_2_1_VERSION = "v1.2.1"
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -187,6 +202,30 @@ PICK_MAX_DEPTH_M = 0.08
 PICK_LIFT_M = 0.05
 PICK_MOVE_CALLS = 3  # move calls per stage while it stops at max_steps
 LOCATE_MAX_REPROJECTION_PX = 3.0
+# v1.2.1 execution (each one a ToolBehavior flag; the v1.1 handler is unchanged without it).
+# M2: "approach" switches to precision steps this many precision steps from the goal
+# (0.03 m, 0.15 rad) and arrives within the precision tolerance.
+MOVE_SLOW_ZONE_STEPS = 3
+# M1: without max_steps the budget is MOVE_BUDGET_FACTOR times the steps the profile
+# needs for the distance and the turn, plus STALL_WINDOW. The arm covers about half of
+# a commanded 0.04 m step (r001/r002, 408 reached approach moves: median 2.0 times the
+# nominal steps, 90th percentile 3.0); precision steps track closely (1.25 times).
+MOVE_BUDGET_FACTOR = 3
+# M1: largest move budget, four times v1's fixed MOVE_MAX_STEPS. It covers a 1.2 m
+# straight motion in approach steps (30 nominal steps) at the factor above and bounds the
+# time of one call.
+MOVE_DISTANCE_MAX_STEPS = 4 * MOVE_MAX_STEPS
+# G1: a grasp or release ends once the opening changed by at most GRIPPER_SETTLED_M in
+# one step, after at least GRIPPER_MIN_STEPS (the first step may not move the fingers
+# yet). GRIPPER_SETTLED_M is two units of the reported opening (0.1 mm); free fingers
+# move 14 to 30 mm per step.
+GRIPPER_MIN_STEPS = 3
+GRIPPER_SETTLED_M = 0.0002
+# L1: a failed two-view mark is replaced by its epipolar suggestion when that moves the
+# second camera's line of sight by at most this distance at the measured point, twice
+# the precision arrival tolerance. In pixels that is about 13 px for a wrist camera at
+# 0.3 m and 4 px for the head camera at 0.8 m, whatever the image resolution.
+LOCATE_AUTO_CORRECT_M = 2 * PROFILES["precision"]["tol_m"]
 VLA_DEFAULT_ACTIONS = 50  # policy actions (one control step each) per vla_act call
 VLA_MAX_ACTIONS = 100
 VLA_INSTRUCTION_MAX_CHARS = 300
@@ -831,6 +870,79 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_ID] = {
     "grasp": _v1_spec(SPECS_BY_ID["grasp"], GRASP_V1_2_DESCRIPTION),
 }
 
+# v1.2.1: v1.1's descriptions with the four execution changes (M1, M2, G1, L1) stated
+# where they change a contract, and v1.2's contact paragraph (B).
+_A_SLOW_M = _fmt(MOVE_SLOW_ZONE_STEPS * _P["step_m"])
+_A_SLOW_RAD = _fmt(MOVE_SLOW_ZONE_STEPS * _P["step_rad"])
+_PROFILES_V1 = f"""- profile "approach" (default): steps of up to {_fmt(_A["step_m"])} m, arrives within {_fmt(_A["tol_m"])} m and
+  {_fmt(_A["tol_rad"])} rad. For free space.
+{_PRECISION_V1}"""
+_PROFILES_V1_2_1 = f"""- profile "approach" (default): steps of up to {_fmt(_A["step_m"])} m and {_fmt(_A["step_rad"])} rad, then steps of
+  {_fmt(_P["step_m"])} m and {_fmt(_P["step_rad"])} rad for the last {_A_SLOW_M} m and {_A_SLOW_RAD} rad; arrives within {_fmt(_P["tol_m"])} m and
+  {_fmt(_P["tol_rad"])} rad. Use it for every motion, including the last centimetres before contact.
+- profile "precision": steps of up to {_fmt(_P["step_m"])} m the whole way, same arrival. Only for a
+  motion that is in contact or near it along its whole path, such as a push."""
+_MAX_STEPS_V1 = f"""- max_steps: 1 to {MOVE_MAX_STEPS} control steps (default {MOVE_MAX_STEPS})."""
+_MAX_STEPS_V1_2_1 = f"""- max_steps: optional, 1 to {MOVE_DISTANCE_MAX_STEPS}. By default the budget follows the distance and the
+  turn ({_fmt(MOVE_BUDGET_FACTOR)} times the steps the profile needs, plus {STALL_WINDOW}); max_steps lowers it."""
+_LOCATE_SUGGESTION_V1 = """- When valid is false, suggestion: the pixel in the second camera that agrees with
+  your first mark and is closest to your second mark. Look at that pixel in the
+  marked image. If it lies on the same feature, call locate again with it. If it does
+  not, the first mark is on something else: choose another feature."""
+_LOCATE_SUGGESTION_V1_2_1 = f"""- When the second mark is off the first mark's line of sight by at most
+  {_fmt(LOCATE_AUTO_CORRECT_M)} m at the point, the tool uses the nearest pixel on that line instead
+  (green ring in the marked image): valid is true, corrected is true, correction_m
+  says how far it moved, and original holds your mark's result. Check that the ring
+  is on the feature you meant.
+- Otherwise, when valid is false, suggestion: that nearest pixel in the second camera.
+  Look at it in the marked image. If it lies on the same feature, call locate again
+  with it. If it does not, the first mark is on something else: choose another
+  feature."""
+_GRIPPER_STEPS_V1 = (
+    f"""Optional steps: 1 to {GRIPPER_MAX_STEPS} control steps (default {GRIPPER_DEFAULT_STEPS})."""
+)
+_GRIPPER_STEPS_V1_2_1 = f"""The fingers close until they stop moving (stop_reason
+"settled", at least {GRIPPER_MIN_STEPS} control steps). Optional steps: the most control steps to use,
+1 to {GRIPPER_MAX_STEPS} (default {GRIPPER_DEFAULT_STEPS}); stop_reason "completed" when they ran out."""
+_RELEASE_STEPS_V1 = (
+    f"""Optional steps: 1 to {GRIPPER_MAX_STEPS} (default {GRIPPER_DEFAULT_STEPS})."""
+)
+_RELEASE_STEPS_V1_2_1 = f"""The fingers open until they reach that opening or stop
+moving (stop_reason "settled", at least {GRIPPER_MIN_STEPS} control steps). Optional steps: the most
+control steps to use, 1 to {GRIPPER_MAX_STEPS} (default {GRIPPER_DEFAULT_STEPS}); stop_reason "completed" when they ran out."""
+
+
+def _v1_2_1_text(text: str, *pairs: tuple[str, str]) -> str:
+    for old, new in pairs:
+        text = _v1_2_text(text, old, new)
+    return text
+
+
+MOVE_V1_2_1_DESCRIPTION = _v1_2_1_text(
+    MOVE_V1_DESCRIPTION,
+    (_PROFILES_V1, _PROFILES_V1_2_1),
+    (_MAX_STEPS_V1, _MAX_STEPS_V1_2_1),
+)
+LOCATE_V1_2_1_DESCRIPTION = _v1_2_1_text(
+    LOCATE_V1_DESCRIPTION, (_LOCATE_SUGGESTION_V1, _LOCATE_SUGGESTION_V1_2_1)
+)
+GRASP_V1_2_1_DESCRIPTION = _v1_2_1_text(
+    GRASP_V1_DESCRIPTION,
+    (_CONTACT_V1, _CONTACT_V1_2),
+    (_GRIPPER_STEPS_V1, _GRIPPER_STEPS_V1_2_1),
+)
+RELEASE_V1_2_1_DESCRIPTION = _v1_2_1_text(
+    RELEASE_V1_DESCRIPTION, (_RELEASE_STEPS_V1, _RELEASE_STEPS_V1_2_1)
+)
+# The schemas are v1's: max_steps was already a plain integer, checked by the handler.
+SPECS_BY_TOOLSET[TOOLSET_V1_2_1_ID] = {
+    **V1_SPECS_BY_ID,
+    "locate": _v1_spec(SPECS_BY_ID["locate"], LOCATE_V1_2_1_DESCRIPTION),
+    "move": _v1_spec(SPECS_BY_ID["move"], MOVE_V1_2_1_DESCRIPTION),
+    "grasp": _v1_spec(SPECS_BY_ID["grasp"], GRASP_V1_2_1_DESCRIPTION),
+    "release": _v1_spec(SPECS_BY_ID["release"], RELEASE_V1_2_1_DESCRIPTION),
+}
+
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
 # ---------------------------------------------------------------------------
@@ -1081,6 +1193,24 @@ _V1_2_PICK = """## Pick, carry, place
    release, then lift clear. Confirm that the object stayed in place.
 """ + _V1_PICK[_V1_PICK.index("Build the grasp pose") :]
 
+# v1.2.1: v1.1's steps without profile advice ("approach", the default, now ends with
+# precision steps) and with v1.2's check of a grasp without contact (B).
+_V1_2_1_PICK = _v1_2_1_text(
+    _V1_PICK,
+    (
+        """2. Descend with profile "precision". Check that both fingers have room.
+3. grasp. If contact is false, release, locate again and correct the pose.
+4. Lift 0.03 to 0.05 m with profile "precision" and confirm that the object
+   follows.""",
+        """2. Descend to the grasp height. Check that both fingers have room.
+3. grasp. If contact is false and the images show the object between the fingers,
+   lift 0.03 m and check whether it follows before you decide. If it does not
+   follow, or nothing is between the fingers, release, locate again and correct
+   the pose.
+4. Lift 0.03 to 0.05 m and confirm that the object follows.""",
+    ),
+)
+
 # The two lines a vla_act toolset adds, at the end of "## Pick, carry, place" (as in v0).
 _VLA_LINES = """vla_act lets a learned policy attempt the task or one step of it; it reports no
 result, so check the images and measure again before you continue by hand."""
@@ -1181,6 +1311,16 @@ def build_system_prompt_v1_2(
     return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, pick=_V1_2_PICK)
 
 
+def build_system_prompt_v1_2_1(
+    skills: Sequence[tuple[str, str]] | None = None,
+    *,
+    general_tools: bool = True,
+) -> str:
+    """The v1.2.1 system prompt: v1.1's with the v1.2.1 "Pick, carry, place" steps."""
+
+    return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, pick=_V1_2_1_PICK)
+
+
 def _build_prompt(
     workspace: str,
     skills: Sequence[tuple[str, str]] | None,
@@ -1221,7 +1361,8 @@ def system_prompt(
 
     The v0 prompts are fixed texts: the grant does not change them and they have no
     skills. A v1 prompt is ``build_system_prompt`` for this grant, a v1.1 prompt
-    ``build_system_prompt_v1_1`` and a v1.2 prompt ``build_system_prompt_v1_2``.
+    ``build_system_prompt_v1_1``, a v1.2 prompt ``build_system_prompt_v1_2`` and a v1.2.1
+    prompt ``build_system_prompt_v1_2_1``.
     """
 
     if toolset in V1_TOOLSET_IDS:
@@ -1232,6 +1373,8 @@ def system_prompt(
         )
     if toolset in V1_2_TOOLSET_IDS:
         return build_system_prompt_v1_2(skills, general_tools=general_tools)
+    if toolset in V1_2_1_TOOLSET_IDS:
+        return build_system_prompt_v1_2_1(skills, general_tools=general_tools)
     if skills:
         raise ValueError(f"toolset {toolset!r} has no skills; use {TOOLSET_V1_ID!r}")
     return SYSTEM_PROMPT_BY_TOOLSET[toolset]
@@ -1253,6 +1396,8 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         build = build_system_prompt
     elif toolset in V1_2_TOOLSET_IDS:
         build = build_system_prompt_v1_2
+    elif toolset in V1_2_1_TOOLSET_IDS:
+        build = build_system_prompt_v1_2_1
     else:
         build = partial(build_system_prompt_v1_1, vla=toolset in VLA_TOOLSET_IDS)
     if text == build(general_tools=False):
@@ -1352,6 +1497,8 @@ def toolset_identity(
         version = TOOLSET_V1_VERSION
     elif toolset in V1_2_TOOLSET_IDS:
         version = TOOLSET_V1_2_VERSION
+    elif toolset in V1_2_1_TOOLSET_IDS:
+        version = TOOLSET_V1_2_1_VERSION
     else:
         version = TOOLSET_V1_1_VERSION
     content = {"tools": texts, "system_prompt": prompt, "general_tools": granted, "skills": listed}
@@ -1426,6 +1573,48 @@ def _rounded(values: Sequence[float], digits: int = 3) -> list[float]:
 # ---------------------------------------------------------------------------
 
 
+def _profile_steps(distance: float, step: float, near_step: float | None) -> int:
+    """Steps to cover ``distance``; with ``near_step`` the last zone uses that step (M2)."""
+
+    def count(length: float, size: float) -> int:
+        return math.ceil(length / size - 1e-9)  # 0.15 / 0.05 is three steps, not four
+
+    if near_step is None:
+        return count(max(0.0, distance), step)
+    zone = MOVE_SLOW_ZONE_STEPS * near_step
+    far = max(0.0, distance - zone)
+    return count(far, step) + count(min(max(0.0, distance), zone), near_step)
+
+
+def _slowdown_step(remaining: float, step: float, near_step: float) -> float:
+    """M2: the step for ``remaining`` (a distance or an angle) with the slow zone."""
+
+    outside = remaining - MOVE_SLOW_ZONE_STEPS * near_step
+    if outside <= 1e-9:
+        return near_step
+    return max(near_step, min(step, outside))
+
+
+def move_budget(
+    errors: Iterable[tuple[float, float]], profile: Mapping[str, float], *, slowdown: bool
+) -> int:
+    """M1: control steps for a move whose arms start (position, angle) errors away.
+
+    MOVE_BUDGET_FACTOR times the steps the profile needs for the larger of the distance
+    and the turn of any arm, plus STALL_WINDOW, at most MOVE_DISTANCE_MAX_STEPS.
+    """
+
+    near = PROFILES["precision"] if slowdown else None
+    needed = 0
+    for position_error, angle_error in errors:
+        needed = max(
+            needed,
+            _profile_steps(position_error, profile["step_m"], near and near["step_m"]),
+            _profile_steps(angle_error, profile["step_rad"], near and near["step_rad"]),
+        )
+    return min(MOVE_DISTANCE_MAX_STEPS, MOVE_BUDGET_FACTOR * needed + STALL_WINDOW)
+
+
 class ToolsetResponse(ToolResponse):
     """A model-visible receipt plus the images that go with it.
 
@@ -1477,6 +1666,41 @@ class _Marked:
     pixel: tuple[int, int]
 
 
+@dataclass(frozen=True)
+class ToolBehavior:
+    """Execution choices that differ between toolset versions; the defaults are v1.1's.
+
+    One flag per change so that an ablation turns exactly one of them on or off.
+    """
+
+    # M1: without max_steps a move's budget follows its distance and turn (up to
+    # MOVE_DISTANCE_MAX_STEPS) instead of the fixed MOVE_MAX_STEPS.
+    move_distance_budget: bool = False
+    # M2: profile "approach" takes precision steps in the last MOVE_SLOW_ZONE_STEPS
+    # precision steps and arrives within the precision tolerance.
+    move_slowdown: bool = False
+    # G1: grasp and release stop once the opening has settled (steps is the most).
+    gripper_settle: bool = False
+    # L1: a failed two-view mark within LOCATE_AUTO_CORRECT_M of its suggestion is
+    # measured with the suggestion and reported as corrected.
+    locate_auto_correct: bool = False
+
+
+V1_2_1_BEHAVIOR = ToolBehavior(
+    move_distance_budget=True,
+    move_slowdown=True,
+    gripper_settle=True,
+    locate_auto_correct=True,
+)
+BEHAVIOR_BY_TOOLSET = {TOOLSET_V1_2_1_ID: V1_2_1_BEHAVIOR}
+
+
+def toolset_behavior(toolset: str) -> ToolBehavior:
+    """The execution behaviour of a toolset (v1.1's unless the toolset declares one)."""
+
+    return BEHAVIOR_BY_TOOLSET.get(toolset, ToolBehavior())
+
+
 # ---------------------------------------------------------------------------
 # Episode-bound handler
 # ---------------------------------------------------------------------------
@@ -1495,9 +1719,11 @@ class DefaultToolset:
         provider: str = TOOLSET_ID,
         vla: Any | None = None,
         vla_task_instruction: str | None = None,
+        behavior: ToolBehavior | None = None,
     ) -> None:
         self.episode = episode
         self.frame = frame
+        self.behavior = ToolBehavior() if behavior is None else behavior
         # The toolset family recorded as the provenance of every action it sends.
         self.provider = provider
         # Single-view depth client (ablation); None keeps locate two-view only.
@@ -1723,6 +1949,15 @@ class DefaultToolset:
                 )
             )
         result = triangulate_marks(calibrations, stored, _ray, project_point)
+        original = None
+        if (
+            self.behavior.locate_auto_correct
+            and not result["valid"]
+            and result.get("suggestion") is not None
+        ):
+            corrected = auto_correct_marks(calibrations, stored, result["suggestion"])
+            if corrected is not None:
+                original, result = result, corrected
         receipt: dict[str, Any] = {"valid": result["valid"]}
         if result["valid"]:
             receipt["point"] = _rounded(result["point"], 4)
@@ -1731,6 +1966,25 @@ class DefaultToolset:
         if all(math.isfinite(v) for v in errors):
             receipt["reprojection_error_px"] = [round(v, 1) for v in errors]
         suggestion = None
+        if original is not None:
+            # L1: measured with the suggestion; the model's own result is kept beside it.
+            suggestion = _visible_pixel(
+                result["mark"],
+                metadata[CAMERAS[marks[1].camera]],
+                views[CAMERAS[marks[1].camera]].orientation,
+            )
+            receipt["corrected"] = True
+            receipt["correction_m"] = round(result["correction_m"], 4)
+            receipt["suggestion"] = {
+                "camera": marks[1].camera,
+                "x": suggestion[0],
+                "y": suggestion[1],
+            }
+            receipt["original"] = {"valid": False, "reason": original["reason"]}
+            if all(math.isfinite(v) for v in original["reprojection_error_px"]):
+                receipt["original"]["reprojection_error_px"] = [
+                    round(v, 1) for v in original["reprojection_error_px"]
+                ]
         if not result["valid"]:
             receipt["reason"] = result["reason"]
             if result.get("suggestion") is not None:
@@ -2019,15 +2273,35 @@ class DefaultToolset:
         if profile_name not in PROFILES:
             raise _ModelError("bad_argument", f"profile must be one of {list(PROFILES)}")
         profile = PROFILES[profile_name]
-        max_steps = args.get("max_steps", MOVE_MAX_STEPS)
-        if type(max_steps) is not int or not 1 <= max_steps <= MOVE_MAX_STEPS:
-            raise _ModelError(
-                "bad_argument",
-                f"max_steps = {max_steps!r} must be an integer from 1 to {MOVE_MAX_STEPS}",
-            )
-        budget = self._budget(max_steps, remaining_steps)
+        # M2: "approach" ends in precision steps and arrives within the precision tolerance.
+        slowdown = self.behavior.move_slowdown and profile_name == "approach"
+        tolerance = PROFILES["precision"] if slowdown else profile
+        if self.behavior.move_distance_budget:
+            max_steps = args.get("max_steps")
+            if max_steps is not None and (
+                type(max_steps) is not int or not 1 <= max_steps <= MOVE_DISTANCE_MAX_STEPS
+            ):
+                raise _ModelError(
+                    "bad_argument",
+                    f"max_steps = {max_steps!r} must be an integer from 1 to "
+                    f"{MOVE_DISTANCE_MAX_STEPS}, or omitted",
+                )
+        else:
+            max_steps = args.get("max_steps", MOVE_MAX_STEPS)
+            if type(max_steps) is not int or not 1 <= max_steps <= MOVE_MAX_STEPS:
+                raise _ModelError(
+                    "bad_argument",
+                    f"max_steps = {max_steps!r} must be an integer from 1 to {MOVE_MAX_STEPS}",
+                )
         start = self.episode.observe()
         goal_rotations = {arm: site_rotation(pose) for arm, pose in goals.items()}
+        if self.behavior.move_distance_budget:
+            # M1: the budget follows the distance and the turn still to go.
+            needed = move_budget(
+                self._errors(start, goals, goal_rotations).values(), profile, slowdown=slowdown
+            )
+            max_steps = needed if max_steps is None else min(needed, max_steps)
+        budget = self._budget(max_steps, remaining_steps)
         unreachable = self._unreachable(goals, goal_rotations)
         if unreachable:
             arm = unreachable[0]
@@ -2055,7 +2329,9 @@ class DefaultToolset:
         while True:
             observation = self.episode.observe()
             errors = self._errors(observation, goals, goal_rotations)
-            if all(p <= profile["tol_m"] and r <= profile["tol_rad"] for p, r in errors.values()):
+            if all(
+                p <= tolerance["tol_m"] and r <= tolerance["tol_rad"] for p, r in errors.values()
+            ):
                 stop_reason = "reached"
                 break
             improved = False
@@ -2075,7 +2351,7 @@ class DefaultToolset:
             step_targets = dict(hold)
             for arm in goals:
                 step_targets[arm] = self._interpolate(
-                    observation, arm, goals[arm], goal_rotations[arm], profile
+                    observation, arm, goals[arm], goal_rotations[arm], profile, slowdown=slowdown
                 )
             try:
                 transition = self._send(step_targets, deadline=deadline)
@@ -2093,8 +2369,8 @@ class DefaultToolset:
         errors = self._errors(final, goals, goal_rotations)
         per_arm = {
             arm: {
-                "pose_reached": errors[arm][0] <= profile["tol_m"]
-                and errors[arm][1] <= profile["tol_rad"],
+                "pose_reached": errors[arm][0] <= tolerance["tol_m"]
+                and errors[arm][1] <= tolerance["tol_rad"],
                 "position_error_m": round(errors[arm][0], 4),
                 "orientation_error_rad": round(errors[arm][1], 3),
             }
@@ -2126,8 +2402,12 @@ class DefaultToolset:
             )
         return errors
 
-    def _interpolate(self, observation, arm, goal, goal_rotation, profile):
-        """Next link target: at most one profile step from the measured site pose."""
+    def _interpolate(self, observation, arm, goal, goal_rotation, profile, *, slowdown=False):
+        """Next link target: at most one profile step from the measured site pose.
+
+        With ``slowdown`` (M2) the translation and the turn each take precision steps once
+        they are within MOVE_SLOW_ZONE_STEPS precision steps of the goal.
+        """
 
         from scipy.spatial.transform import Rotation
 
@@ -2136,12 +2416,18 @@ class DefaultToolset:
         site = np.asarray(self._arm_pose(observation, arm)[:3])
         delta = np.asarray(goal[:3]) - site
         distance = float(np.linalg.norm(delta))
-        if distance > profile["step_m"]:
-            delta *= profile["step_m"] / distance
         turn = (goal_rotation * current.inv()).as_rotvec()
         angle = float(np.linalg.norm(turn))
-        if angle > profile["step_rad"]:
-            turn *= profile["step_rad"] / angle
+        step_m, step_rad = profile["step_m"], profile["step_rad"]
+        if slowdown:
+            # Fast steps stop at the edge of the slow zone; inside it, precision steps.
+            near = PROFILES["precision"]
+            step_m = _slowdown_step(distance, step_m, near["step_m"])
+            step_rad = _slowdown_step(angle, step_rad, near["step_rad"])
+        if distance > step_m:
+            delta *= step_m / distance
+        if angle > step_rad:
+            turn *= step_rad / angle
         rotation = Rotation.from_rotvec(turn) * current
         return link_target(site + delta, rotation)
 
@@ -2190,12 +2476,19 @@ class DefaultToolset:
             )
         return steps
 
-    def _hold_steps(self, requested, remaining_steps, *, deadline):
-        """Hold both arms still for ``requested`` steps, or fewer if the episode ends."""
+    def _hold_steps(self, requested, remaining_steps, *, deadline, settle=None):
+        """Hold both arms still for ``requested`` steps, or fewer if the episode ends.
+
+        ``settle`` (G1) maps arms to a target opening in metres (or None): the hold then
+        also ends, as "settled", once after at least GRIPPER_MIN_STEPS steps every listed
+        arm's opening changed by at most GRIPPER_SETTLED_M in the last step or is that
+        close to its target.
+        """
 
         steps = self._budget(requested, remaining_steps)
         start = self.episode.observe()
         hold = self._hold_targets(start)
+        last = None if settle is None else {arm: self._opening(start, arm) for arm in settle}
         used, stop_reason = 0, "completed"
         while used < steps:
             try:
@@ -2210,6 +2503,17 @@ class DefaultToolset:
             if transition.done:
                 stop_reason = "episode_ended"
                 break
+            if settle is not None:
+                now = self.episode.observe()
+                openings = {arm: self._opening(now, arm) for arm in settle}
+                if used >= GRIPPER_MIN_STEPS and all(
+                    abs(openings[arm] - last[arm]) <= GRIPPER_SETTLED_M
+                    or (target is not None and abs(openings[arm] - target) <= GRIPPER_SETTLED_M)
+                    for arm, target in settle.items()
+                ):
+                    stop_reason = "settled"
+                    break
+                last = openings
         if stop_reason == "completed" and steps < requested:
             # The episode had fewer steps left than requested and they are now used up.
             stop_reason = "episode_ended"
@@ -2232,7 +2536,10 @@ class DefaultToolset:
         for arm in arms:
             self._closed[arm] = True
             self._partial.pop(arm, None)
-        used, stop_reason = self._hold_steps(steps, remaining_steps, deadline=deadline)
+        settle = dict.fromkeys(arms) if self.behavior.gripper_settle else None
+        used, stop_reason = self._hold_steps(
+            steps, remaining_steps, deadline=deadline, settle=settle
+        )
         observation = self.episode.observe()
         receipt = self._action_receipt(
             observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
@@ -2270,7 +2577,13 @@ class DefaultToolset:
                 self._partial.pop(arm, None)
             else:
                 self._partial[arm] = float(opening) / GRIPPER_MAX_OPENING_M
-        used, stop_reason = self._hold_steps(steps, remaining_steps, deadline=deadline)
+        settle = None
+        if self.behavior.gripper_settle:
+            target = GRIPPER_MAX_OPENING_M if opening is None else float(opening)
+            settle = dict.fromkeys(arms, target)
+        used, stop_reason = self._hold_steps(
+            steps, remaining_steps, deadline=deadline, settle=settle
+        )
         observation = self.episode.observe()
         receipt = self._action_receipt(
             observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
@@ -2793,6 +3106,32 @@ def triangulate_marks(calibrations, pixels, ray, project) -> dict[str, Any]:
         result["reason"] = "the two rays meet behind a camera"
     result["suggestion"] = _epipolar_suggestion(first, a, u, second, pixels[1], project)
     return result
+
+
+def auto_correct_marks(calibrations, pixels, suggestion) -> dict[str, Any] | None:
+    """L1: the triangulation with the second mark moved to its epipolar suggestion.
+
+    Returns the valid result with ``mark`` (the stored second pixel used) and
+    ``correction_m`` (how far the second camera's line of sight moved at the measured
+    point), or None when that is more than LOCATE_AUTO_CORRECT_M or still not valid.
+    """
+
+    from alphaapollo.domains.robotics.runtime.locate_geometry import _ray, project_point
+
+    second = calibrations[1]
+    mark = (
+        int(round(min(max(suggestion[0], 0), second.width - 1))),
+        int(round(min(max(suggestion[1], 0), second.height - 1))),
+    )
+    result = triangulate_marks(calibrations, [pixels[0], mark], _ray, project_point)
+    if not result["valid"]:
+        return None
+    origin, direction = _ray(second, pixels[1])
+    offset = np.asarray(result["point"]) - origin
+    correction = float(np.linalg.norm(offset - (offset @ direction) * direction))
+    if correction > LOCATE_AUTO_CORRECT_M:
+        return None
+    return {**result, "mark": mark, "correction_m": correction}
 
 
 def _epipolar_suggestion(first, origin, direction, second, pixel, project):
