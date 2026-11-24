@@ -10,8 +10,8 @@ K562:
   train_examples: {path: assets/k562/train-examples.json, sha256: REPLACE}
   train_prediction: {path: assets/k562/released-train-predictions.h5ad, sha256: REPLACE}
   analysis: {path: assets/k562/analysis.yaml, sha256: REPLACE}
-  precheck_spec: {path: assets/k562/precheck-spec.json, sha256: REPLACE}
-  precheck_decision: {path: assets/k562/precheck-run/decision.json, sha256: REPLACE}
+  precheck_spec: {path: assets/k562/precheck-spec.json, reference_path: assets/k562/approved/precheck-spec.json}
+  precheck_decision: {path: assets/k562/precheck-run/decision.json, reference_path: assets/k562/precheck-run/decision.reference.json}
 RPE1:
   model_id: state-fewshot-rpe1
   gpu: '7'
@@ -20,8 +20,8 @@ RPE1:
   train_examples: {path: assets/rpe1/train-examples.json, sha256: REPLACE}
   train_prediction: {path: assets/rpe1/released-train-predictions.h5ad, sha256: REPLACE}
   analysis: {path: assets/rpe1/analysis.yaml, sha256: REPLACE}
-  precheck_spec: {path: assets/rpe1/precheck-spec.json, sha256: REPLACE}
-  precheck_decision: {path: assets/rpe1/precheck-run/decision.json, sha256: REPLACE}
+  precheck_spec: {path: assets/rpe1/precheck-spec.json, reference_path: assets/rpe1/approved/precheck-spec.json}
+  precheck_decision: {path: assets/rpe1/precheck-run/decision.json, reference_path: assets/rpe1/precheck-run/decision.reference.json}
 HepG2:
   model_id: state-fewshot-hepg2
   gpu: '7'
@@ -30,8 +30,8 @@ HepG2:
   train_examples: {path: assets/hepg2/train-examples.json, sha256: REPLACE}
   train_prediction: {path: assets/hepg2/released-train-predictions.h5ad, sha256: REPLACE}
   analysis: {path: assets/hepg2/analysis.yaml, sha256: REPLACE}
-  precheck_spec: {path: assets/hepg2/precheck-spec.json, sha256: REPLACE}
-  precheck_decision: {path: assets/hepg2/precheck-run/decision.json, sha256: REPLACE}
+  precheck_spec: {path: assets/hepg2/precheck-spec.json, reference_path: assets/hepg2/approved/precheck-spec.json}
+  precheck_decision: {path: assets/hepg2/precheck-run/decision.json, reference_path: assets/hepg2/precheck-run/decision.reference.json}
 Jurkat:
   model_id: state-fewshot-jurkat
   gpu: '7'
@@ -40,5 +40,5 @@ Jurkat:
   train_examples: {path: assets/jurkat/train-examples.json, sha256: REPLACE}
   train_prediction: {path: assets/jurkat/released-train-predictions.h5ad, sha256: REPLACE}
   analysis: {path: assets/jurkat/analysis.yaml, sha256: REPLACE}
-  precheck_spec: {path: assets/jurkat/precheck-spec.json, sha256: REPLACE}
-  precheck_decision: {path: assets/jurkat/precheck-run/decision.json, sha256: REPLACE}
+  precheck_spec: {path: assets/jurkat/precheck-spec.json, reference_path: assets/jurkat/approved/precheck-spec.json}
+  precheck_decision: {path: assets/jurkat/precheck-run/decision.json, reference_path: assets/jurkat/precheck-run/decision.reference.json}

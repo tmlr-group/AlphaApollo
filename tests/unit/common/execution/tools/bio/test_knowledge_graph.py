@@ -1,9 +1,9 @@
 """The optional KG backend uses the same executor, artifacts and MCP serving path."""
 
-import hashlib
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +24,8 @@ def composition(tmp_path):
 
     path = tmp_path / "process.txt"
     path.write_text("A\tPPI\tB\nB\tbinds\tC\n")
+    reference = tmp_path / "approved-process.txt"
+    reference.write_text("A\tPPI\tB\nB\tbinds\tC\n")
     ref = prepare_snapshot(
         [
             {
@@ -37,7 +39,7 @@ def composition(tmp_path):
                 "inputs": {
                     "process": {
                         "path": str(path),
-                        "sha256": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
+                        "reference_path": str(reference),
                     }
                 },
             }
@@ -62,8 +64,11 @@ def call(executor, arguments):
     return response, json.loads(response.stdout) if response.stdout else None
 
 
-def test_function_call_publishes_provenance_mapping_and_artifact(tmp_path):
+@pytest.mark.parametrize("legacy_export", [False, True])
+def test_function_call_publishes_provenance_mapping_and_artifact(tmp_path, legacy_export):
     config = composition(tmp_path)
+    if legacy_export:
+        config["snapshot"]["sha256"] = "sha256:" + "a" * 64
     executor = make_kg_executor(config)
     try:
         response, payload = call(executor, {"candidate_ids": ["TASK_A", "TASK_B"], "max_hops": 2})
@@ -71,8 +76,10 @@ def test_function_call_publishes_provenance_mapping_and_artifact(tmp_path):
         result = payload["result"]
         assert len(result["edges"]) == 2
         assert [c["status"] for c in result["candidates"]] == ["evidence", "unmapped"]
-        assert result["snapshot_digest"] == config["snapshot"]["sha256"]
-        assert len(result["binding_digest"]) == 71
+        assert result["schema_version"] == 2
+        assert result["sources"][0]["revision"] == "constructed-v1"
+        assert result["candidates"][0]["node_ids"] == config["candidate_nodes"]["TASK_A"]
+        assert not {"snapshot_digest", "database_digest", "binding_digest"} & result.keys()
         assert str(tmp_path) not in json.dumps(payload)
         store = ArtifactStore(config["artifact_root"])
         assert json.loads(store.get(response.artifacts[0]))["data"] == result
@@ -83,6 +90,16 @@ def test_function_call_publishes_provenance_mapping_and_artifact(tmp_path):
         assert absent_relation["result"]["candidates"][0]["status"] == "no_match"
     finally:
         executor.close()
+
+
+def test_manifest_without_hash_still_requires_matching_reference(tmp_path):
+    config = composition(tmp_path)
+    manifest = Path(config["snapshot"]["path"])
+    values = json.loads(manifest.read_bytes())
+    values["node_count"] += 1
+    manifest.write_text(json.dumps(values))
+    with pytest.raises(ValueError, match="changed JSON evidence"):
+        make_kg_executor(config)
 
 
 @pytest.mark.parametrize(

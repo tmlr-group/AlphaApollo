@@ -625,7 +625,7 @@ class BioScientificToolExecutor:
                     request,
                     context,
                     kind="knowledge_graph",
-                    revision="bio-kg-curation-v1",
+                    revision="bio-kg-query-v2",
                     input_ids=(),
                     data=data,
                 )
