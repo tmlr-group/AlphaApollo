@@ -240,6 +240,20 @@ def test_inspector_http_endpoints_cache_headers_and_live_rescan(inspector_mod, t
             assert resp.headers.get("Cache-Control") == "public, max-age=86400, immutable"
             assert resp.read() == PNG_1X1
 
+        # Optional JPEG streaming endpoint (transcodes when Pillow is available, else PNG fallback).
+        jpeg_url = f"{art_url}&fmt=jpeg"
+        with opener.open(jpeg_url) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Cache-Control") == "public, max-age=86400, immutable"
+            ctype = resp.headers.get("Content-Type", "")
+            payload = resp.read()
+            if inspector_mod._PILImage is not None:
+                assert ctype == "image/jpeg"
+                assert payload.startswith(b"\xff\xd8")
+            else:
+                assert ctype == "image/png"
+                assert payload == PNG_1X1
+
         # 4. New batch directory added on disk is discovered without restarting the server.
         _write_fixture_episode(scan_root / "r002", "T5-classify_objects-l1")
         with opener.open(f"http://127.0.0.1:{port}/api/catalog") as resp:

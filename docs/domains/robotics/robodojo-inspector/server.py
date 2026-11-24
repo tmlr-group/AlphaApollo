@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import math
 import mimetypes
@@ -23,6 +24,11 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+try:
+    from PIL import Image as _PILImage
+except ImportError:  # pragma: no cover - optional speedup when Pillow is installed
+    _PILImage = None
 
 ENV_ROOTS_VAR = "ROBODOJO_INSPECTOR_ROOTS"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -1133,8 +1139,12 @@ class TrajectoryCatalog:
 class InspectorHTTPHandler(BaseHTTPRequestHandler):
     catalog: TrajectoryCatalog
     web_dir: Path
+    _jpeg_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
+    _jpeg_lock = threading.Lock()
+    _jpeg_cache_max = 1500
 
-    server_version = "RoboDojoInspector/1.1"
+    protocol_version = "HTTP/1.1"
+    server_version = "RoboDojoInspector/1.2"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         msg = fmt % args
@@ -1184,6 +1194,49 @@ class InspectorHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if not head_only:
             self.wfile.write(data)
+
+    def _send_bytes(
+        self,
+        data: bytes,
+        content_type: str,
+        immutable: bool = False,
+        *,
+        head_only: bool = False,
+    ) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header(
+            "Cache-Control",
+            "public, max-age=86400, immutable"
+            if immutable
+            else "no-store, no-cache, must-revalidate",
+        )
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(data)
+
+    def _encode_jpeg_cached(self, path: Path, quality: int) -> bytes | None:
+        if _PILImage is None:
+            return None
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, quality)
+        with self._jpeg_lock:
+            cached = self._jpeg_cache.get(key)
+            if cached is not None:
+                self._jpeg_cache.move_to_end(key)
+                return cached
+        with _PILImage.open(path) as im:
+            rgb = im.convert("RGB") if im.mode != "RGB" else im
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=quality)
+            jpeg_bytes = buf.getvalue()
+        with self._jpeg_lock:
+            self._jpeg_cache[key] = jpeg_bytes
+            self._jpeg_cache.move_to_end(key)
+            while len(self._jpeg_cache) > self._jpeg_cache_max:
+                self._jpeg_cache.popitem(last=False)
+        return jpeg_bytes
 
     def do_HEAD(self) -> None:
         self._handle_get_or_head(head_only=True)
@@ -1237,14 +1290,28 @@ class InspectorHTTPHandler(BaseHTTPRequestHandler):
                 art_path = (ep_dir / "artifacts" / h[:2] / h).resolve()
                 if not art_path.is_relative_to((ep_dir / "artifacts").resolve()):
                     return self._send_json({"error": "forbidden"}, status=403, head_only=head_only)
-                return self._send_file(art_path, "image/png", immutable=True, head_only=head_only)
+                fmt = (qs.get("fmt") or ["png"])[0].lower()
+                if fmt in ("jpeg", "jpg") and art_path.is_file():
+                    raw_q = (qs.get("q") or ["82"])[0]
+                    try:
+                        quality = max(40, min(95, int(raw_q)))
+                    except ValueError:
+                        quality = 82
+                    jpeg_bytes = self._encode_jpeg_cached(art_path, quality)
+                    if jpeg_bytes is not None:
+                        return self._send_bytes(
+                            jpeg_bytes, "image/jpeg", immutable=True, head_only=head_only
+                        )
+                return self._send_file(
+                    art_path, "image/png", immutable=True, head_only=head_only
+                )
 
             self._send_json({"error": f"not found: {route}"}, status=404, head_only=head_only)
         except KeyError as exc:
             self._send_json({"error": str(exc)}, status=404, head_only=head_only)
         except (ValueError, FileNotFoundError) as exc:
             self._send_json({"error": str(exc)}, status=400, head_only=head_only)
-        except BrokenPipeError:
+        except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as exc:
             self._send_json(

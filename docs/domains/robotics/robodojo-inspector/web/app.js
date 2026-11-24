@@ -31,7 +31,11 @@
     playLoopTurn: false,
     fps: 16,
     playTimer: null,
-    imageCache: new Map(), // hash -> HTMLImageElement
+    playWaitingForImages: false,
+    playLastAdvanceTs: 0,
+    imageCache: new Map(), // `${epId}:${hash}:${fmt}` -> HTMLImageElement
+    inFlightImages: new Set(),
+    lastRenderedImg: { head: null, left_wrist: null, right_wrist: null },
     turnContextCache: new Map(), // `${epId}:${turn}` -> payload
     lightboxCam: null,
     // 3D camera orbit state
@@ -110,21 +114,35 @@
   }
 
   // ---------- Image Loader ----------
-  function getArtifactImage(epId, hash) {
+  function getArtifactImage(epId, hash, fmt = "jpeg") {
     if (!epId || !hash) return null;
-    const key = `${epId}:${hash}`;
-    if (state.imageCache.has(key)) return state.imageCache.get(key);
-    if (state.imageCache.size > 450) {
+    const key = `${epId}:${hash}:${fmt}`;
+    if (state.imageCache.has(key)) {
+      const cached = state.imageCache.get(key);
+      // Touch LRU order
+      state.imageCache.delete(key);
+      state.imageCache.set(key, cached);
+      return cached;
+    }
+    if (state.imageCache.size >= 900) {
       const oldest = state.imageCache.keys().next().value;
       state.imageCache.delete(oldest);
     }
     const img = new Image();
     img.decoding = "async";
-    img.onload = () => {
+    img._failed = false;
+    state.inFlightImages.add(key);
+    const onDone = (failed) => {
+      state.inFlightImages.delete(key);
+      if (failed) img._failed = true;
       renderCameras();
       if (state.lightboxCam) renderLightbox();
+      maybeAdvancePlayback();
     };
-    img.src = `/api/artifact?id=${encodeURIComponent(epId)}&hash=${encodeURIComponent(hash)}`;
+    img.onload = () => onDone(false);
+    img.onerror = () => onDone(true);
+    const fmtParam = fmt === "jpeg" ? "&fmt=jpeg" : "";
+    img.src = `/api/artifact?id=${encodeURIComponent(epId)}&hash=${encodeURIComponent(hash)}${fmtParam}`;
     state.imageCache.set(key, img);
     return img;
   }
@@ -132,11 +150,19 @@
   function preloadStepNeighborhood(centerStep) {
     const ep = state.episode;
     if (!ep) return;
+    const maxInFlight = 9;
     for (let offset = 1; offset <= 6; offset++) {
+      if (state.inFlightImages.size >= maxInFlight) break;
       const s = ep.steps[centerStep + offset];
       if (!s) break;
       for (const cam of CAMERAS) {
-        if (s.views[cam]) getArtifactImage(ep.id, s.views[cam]);
+        if (state.inFlightImages.size >= maxInFlight) break;
+        const h = s.views[cam];
+        if (!h) continue;
+        const key = `${ep.id}:${h}:jpeg`;
+        if (!state.imageCache.has(key)) {
+          getArtifactImage(ep.id, h, "jpeg");
+        }
       }
     }
   }
@@ -257,6 +283,7 @@
       return;
     }
     state.episode = data;
+    state.lastRenderedImg = { head: null, left_wrist: null, right_wrist: null };
     state.turnIndex = 0;
     state.stepIndex = data.turns.length > 0 ? data.turns[0].step_after : 0;
 
@@ -334,8 +361,8 @@
       el.classList.toggle("active", idx === state.turnIndex);
     });
 
-    preloadStepNeighborhood(state.stepIndex);
     renderCameras();
+    preloadStepNeighborhood(state.stepIndex);
     render3DWorkspace();
     renderArmTelemetry();
     renderTurnInspector();
@@ -458,7 +485,7 @@
     ctx.restore();
   }
 
-  function renderSingleCameraCanvas(canvas, cam) {
+  function renderSingleCameraCanvas(canvas, cam, { lossless = false } = {}) {
     const ctx = canvas.getContext("2d");
     const ep = state.episode;
     ctx.clearRect(0, 0, 640, 480);
@@ -502,9 +529,22 @@
       badgeEl.innerHTML = tags.join("");
     }
 
-    const img = getArtifactImage(ep.id, hash);
-    if (img && img.complete && img.naturalWidth > 0) {
+    const fmt = lossless ? "png" : "jpeg";
+    const img = getArtifactImage(ep.id, hash, fmt);
+    const ready = Boolean(img && img.complete && img.naturalWidth > 0);
+    if (ready) {
       ctx.drawImage(img, 0, 0, 640, 480);
+      if (!lossless) state.lastRenderedImg[cam] = img;
+    } else if (hash && state.lastRenderedImg[cam]) {
+      // Keep previous frame visible while the next frame loads to avoid black flicker
+      ctx.drawImage(state.lastRenderedImg[cam], 0, 0, 640, 480);
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+      ctx.fillRect(542, 8, 90, 22);
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "11px sans-serif";
+      ctx.fillText("缓冲中…", 564, 23);
+      ctx.restore();
     } else {
       ctx.fillStyle = "#090d16";
       ctx.fillRect(0, 0, 640, 480);
@@ -645,7 +685,7 @@
   function renderLightbox() {
     if (!state.lightboxCam) return;
     $("lightbox-title").textContent = `${state.lightboxCam} · Step ${state.stepIndex} (Turn ${state.turnIndex})`;
-    renderSingleCameraCanvas($("lightbox-canvas"), state.lightboxCam);
+    renderSingleCameraCanvas($("lightbox-canvas"), state.lightboxCam, { lossless: true });
   }
 
   // ---------- 3D Dual-Arm Kinematic & Workspace Renderer ----------
@@ -1264,11 +1304,79 @@
   }
 
   // ---------- Playback Engine ----------
+  function currentStepImagesReady() {
+    const ep = state.episode;
+    if (!ep) return true;
+    const turn = ep.turns[state.turnIndex];
+    for (const cam of CAMERAS) {
+      let hash = null;
+      if (state.camMode === "planner_in" && turn && turn.planner_input_views[cam]) {
+        hash = turn.planner_input_views[cam].hash;
+      } else {
+        const st = ep.steps[state.stepIndex] || ep.steps[0];
+        hash = st && st.views ? st.views[cam] : null;
+      }
+      if (!hash) continue;
+      const img = getArtifactImage(ep.id, hash, "jpeg");
+      if (img && !img._failed && !(img.complete && img.naturalWidth > 0)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function advancePlaybackFrame() {
+    if (!state.playing || !state.episode) return stopPlayback();
+    state.playWaitingForImages = false;
+    state.playTimer = null;
+    if (state.playLoopTurn) {
+      const t = state.episode.turns[state.turnIndex];
+      if (!t || t.step_after <= t.step_before) return stopPlayback();
+      const next = state.stepIndex + 1 > t.step_after ? t.step_before : state.stepIndex + 1;
+      state.stepIndex = next;
+      updateAllViews();
+    } else {
+      if (state.stepIndex >= state.episode.steps.length - 1) {
+        return stopPlayback();
+      }
+      selectStep(state.stepIndex + 1);
+    }
+    state.playLastAdvanceTs = performance.now();
+    scheduleNextPlaybackTick();
+  }
+
+  function scheduleNextPlaybackTick() {
+    if (state.playTimer) {
+      clearTimeout(state.playTimer);
+      state.playTimer = null;
+    }
+    if (!state.playing || !state.episode) return;
+    const intervalMs = Math.max(16, Math.round(1000 / state.fps));
+    const elapsed = performance.now() - state.playLastAdvanceTs;
+    const waitMs = Math.max(0, intervalMs - elapsed);
+    if (currentStepImagesReady()) {
+      state.playWaitingForImages = false;
+      state.playTimer = setTimeout(advancePlaybackFrame, waitMs);
+    } else {
+      // Wait for current frame images to finish loading instead of outrunning the network
+      state.playWaitingForImages = true;
+      state.playTimer = setTimeout(advancePlaybackFrame, 2500);
+    }
+  }
+
+  function maybeAdvancePlayback() {
+    if (!state.playing || !state.playWaitingForImages) return;
+    if (currentStepImagesReady()) {
+      scheduleNextPlaybackTick();
+    }
+  }
+
   function stopPlayback() {
     state.playing = false;
     state.playLoopTurn = false;
+    state.playWaitingForImages = false;
     if (state.playTimer) {
-      clearInterval(state.playTimer);
+      clearTimeout(state.playTimer);
       state.playTimer = null;
     }
     $("btn-play").textContent = "▶ 播放";
@@ -1287,27 +1395,13 @@
       const t = ep.turns[state.turnIndex];
       if (t) state.stepIndex = t.step_before;
       $("btn-play-turn").classList.add("primary");
+      updateAllViews();
     } else {
       if (state.stepIndex >= ep.steps.length - 1) state.stepIndex = 0;
       $("btn-play").textContent = "⏸ 暂停";
     }
-
-    const intervalMs = Math.max(16, Math.round(1000 / state.fps));
-    state.playTimer = setInterval(() => {
-      if (!state.episode) return stopPlayback();
-      if (state.playLoopTurn) {
-        const t = state.episode.turns[state.turnIndex];
-        if (!t || t.step_after <= t.step_before) return stopPlayback();
-        const next = state.stepIndex + 1 > t.step_after ? t.step_before : state.stepIndex + 1;
-        state.stepIndex = next;
-        updateAllViews();
-      } else {
-        if (state.stepIndex >= state.episode.steps.length - 1) {
-          return stopPlayback();
-        }
-        selectStep(state.stepIndex + 1);
-      }
-    }, intervalMs);
+    state.playLastAdvanceTs = performance.now();
+    scheduleNextPlaybackTick();
   }
 
   function syncCamModeButtons() {
