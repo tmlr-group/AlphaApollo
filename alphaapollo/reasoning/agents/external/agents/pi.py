@@ -126,6 +126,9 @@ CONVERSATION_ID_ENV = "ALPHAAPOLLO_PI_CONVERSATION_ID"
 CONVERSATION_HEADER = "X-Conversation-ID"
 _CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:"
 _TURN_LIMIT_ENV = "ALPHAAPOLLO_PI_MAX_TURNS"
+# The extension's bound on consecutive follow-ups after a reply without a tool call
+# while the bridged episode is still live (0 = off, the extension's default).
+CONTINUE_LIMIT_ENV = "ALPHAAPOLLO_PI_CONTINUE_LIMIT"
 _TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
 _PUBLIC_LIFECYCLE_ENV = "ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
@@ -435,6 +438,7 @@ class PiSession:
         continuation: bool = False,
         conversation_header: bool = False,
         max_turns: int | None = None,
+        continue_limit: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -464,6 +468,11 @@ class PiSession:
         ):
             raise ValueError("max_turns must be a positive JavaScript-safe integer")
         self._max_turns = max_turns
+        if continue_limit is not None and (
+            type(continue_limit) is not int or not 0 <= continue_limit <= 2**53 - 1
+        ):
+            raise ValueError("continue_limit must be a non-negative JavaScript-safe integer")
+        self._continue_limit = continue_limit
         self._continuation = continuation
         self._conversation_directory: tempfile.TemporaryDirectory[str] | None = None
         self._conversation_context: tuple[Path, str] | None = None
@@ -628,6 +637,7 @@ class PiSession:
             or self._sampling
             or self._context_limit is not None
             or self._max_turns is not None
+            or self._continue_limit is not None
             or self._audit_directory is not None
             or self._exact_system_prompt(task)
         ):
@@ -756,6 +766,9 @@ class PiSession:
             )
         if self._max_turns is not None:
             run_env[_TURN_LIMIT_ENV] = str(self._max_turns)
+        if self._continue_limit is not None:
+            # Declared in the recipe: overrides any value in the caller's environment.
+            run_env[CONTINUE_LIMIT_ENV] = str(self._continue_limit)
         if self._public_lifecycle_enabled:
             lifecycle = self._public_lifecycle_context
             self._public_lifecycle_context = None

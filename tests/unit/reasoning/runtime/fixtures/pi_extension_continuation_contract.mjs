@@ -102,7 +102,41 @@ try {
     usage: { output: 1010, reasoning: 1000 } } }, context);
   assert.equal(sent.length, 5);
   assert.match(sent[4].content, /A reply without a tool call/);
+  assert.match(sent[4].content, /fix a requirement of the task that is not met yet/);
   assert.equal(records().at(-1).lost_text_tokens, 0);
+
+  // The RoboDojo default toolset's state block: steps_remaining and seconds_remaining,
+  // then episode_ended or a recorded finish once the episode is over.
+  const toolset = (fields) => [{
+    type: "text", text: JSON.stringify({ content: JSON.stringify(fields), ok: true }),
+  }];
+  const second = await load();
+  const turnEnd2 = second.handlers.get("turn_end");
+  const toolResult2 = second.handlers.get("tool_result");
+  toolResult2({ toolCallId: "t1", content: toolset({
+    arms: {}, executed: true, stop_reason: "reached", steps_remaining: 206, seconds_remaining: 3832.4,
+  }), details: {} }, context);
+  turnEnd2(silentTurn("stop", [{ type: "text" }]), context);
+  assert.equal(second.sent.length, 1);
+  assert.match(second.sent[0].content, /206 control steps and 3832 seconds remain/);
+  assert.equal(records().at(-1).episode_state.remaining, 206);
+  assert.equal(records().at(-1).episode_state.terminated, false);
+  toolResult2({ toolCallId: "t2", content: toolset({
+    executed: true, steps_remaining: 0, seconds_remaining: 900,
+  }), details: {} }, context);
+  turnEnd2(silentTurn(), context);
+  assert.equal(records().at(-1).skipped, "step_budget_exhausted");
+  toolResult2({ toolCallId: "t3", content: toolset({
+    executed: true, steps_remaining: 120, seconds_remaining: 900, episode_ended: true,
+  }), details: {} }, context);
+  turnEnd2(silentTurn(), context);
+  assert.equal(records().at(-1).skipped, "environment_terminated");
+  toolResult2({ toolCallId: "t4", content: toolset({
+    finish: "recorded", steps_remaining: 120, seconds_remaining: 900,
+  }), details: {} }, context);
+  turnEnd2(silentTurn(), context);
+  assert.equal(records().at(-1).skipped, "environment_terminated");
+  assert.equal(second.sent.length, 1);
 } finally {
   process.stderr.write = originalWrite;
 }

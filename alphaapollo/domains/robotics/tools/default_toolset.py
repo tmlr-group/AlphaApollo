@@ -78,14 +78,29 @@ TOOLSET_V1_1_VLA_ID = "robodojo_default_v1_1_vla"
 VLA_TOOLSET_IDS = (TOOLSET_V1_1_VLA_ID,)
 # Toolsets whose prompt is the v1.1 one (with the vla_act lines for VLA_TOOLSET_IDS).
 V1_1_PROMPT_TOOLSET_IDS = (*V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
+# v1.2: v1.1 with three task-independent changes from the r001 analysis (GPT, fast10):
+# "precision" only for the last centimetres before contact and the grasp-check lift
+# (move description and the pick steps), and contact = false explained as "nothing, or
+# an object thinner than CONTACT_MIN_OPENING_M" with a short lift to tell them apart
+# (grasp description and the pick steps). Everything else is v1.1's.
+TOOLSET_V1_2_ID = "robodojo_default_v1_2"
+V1_2_TOOLSET_IDS = (TOOLSET_V1_2_ID,)
+# Toolsets whose prompt states the relay's stop after a failed grasp or move.
+PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS)
 # Toolsets whose prompt is built from the grant (general tools, skills).
-V1_FAMILY_TOOLSET_IDS = (*V1_TOOLSET_IDS, *V1_1_PROMPT_TOOLSET_IDS)
+V1_FAMILY_TOOLSET_IDS = (*V1_TOOLSET_IDS, *V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS)
 SINGLE_VIEW_TOOLSET_IDS = (
     TOOLSET_SINGLE_VIEW_ID,
     TOOLSET_V1_SINGLE_VIEW_ID,
     TOOLSET_V1_1_SINGLE_VIEW_ID,
 )
-TOOLSET_IDS = (*V0_TOOLSET_IDS, *V1_TOOLSET_IDS, *V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
+TOOLSET_IDS = (
+    *V0_TOOLSET_IDS,
+    *V1_TOOLSET_IDS,
+    *V1_1_TOOLSET_IDS,
+    *VLA_TOOLSET_IDS,
+    *V1_2_TOOLSET_IDS,
+)
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 PICK_PLACE_TOOL_ID = "pick_and_place"
 VLA_TOOL_ID = "vla_act"
@@ -103,6 +118,7 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_1_ID: TOOL_IDS,
     TOOLSET_V1_1_SINGLE_VIEW_ID: TOOL_IDS,
     TOOLSET_V1_1_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
+    TOOLSET_V1_2_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -116,10 +132,12 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_1_ID: (),
     TOOLSET_V1_1_SINGLE_VIEW_ID: ("locate",),
     TOOLSET_V1_1_VLA_ID: (VLA_TOOL_ID,),
+    TOOLSET_V1_2_ID: (),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
 TOOLSET_V1_1_VERSION = "v1.1"
+TOOLSET_V1_2_VERSION = "v1.2"
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -782,6 +800,37 @@ VLA_ACT_SPEC = ToolSpec(
 )
 SPECS_BY_TOOLSET[TOOLSET_V1_1_VLA_ID] = {**V1_SPECS_BY_ID, VLA_TOOL_ID: VLA_ACT_SPEC}
 
+# v1.2: move and grasp keep v1's text except one paragraph each.
+_PRECISION_V1 = f"""- profile "precision": steps of up to {_fmt(_P["step_m"])} m, arrives within {_fmt(_P["tol_m"])} m. For motion
+  close to contact or with a load."""
+_PRECISION_V1_2 = f"""- profile "precision": steps of up to {_fmt(_P["step_m"])} m, arrives within {_fmt(_P["tol_m"])} m. Use it
+  only for the last few centimetres before contact and for the short lift that checks
+  a grasp. Every other motion, including carrying a held object and moving between
+  targets, uses "approach": "precision" needs {_fmt(_A["step_m"] / _P["step_m"])} times as many control steps
+  for the same distance."""
+_CONTACT_V1 = """- contact: true when the fingers stopped before closing fully, so something is
+  between them; false when they closed fully and nothing was grasped."""
+_CONTACT_MM = _fmt(CONTACT_MIN_OPENING_M * 1000)
+_CONTACT_V1_2 = f"""- contact: true when the fingers stopped more than {_CONTACT_MM} mm apart, so something is
+  between them. false when they closed to {_CONTACT_MM} mm or less: either nothing was
+  grasped, or the object is thinner than that (cloth, paper, a thin sheet). Only a
+  short lift tells these apart."""
+
+
+def _v1_2_text(text: str, old: str, new: str) -> str:
+    if text.count(old) != 1:
+        raise RuntimeError("the v1 text that v1.2 replaces has changed")
+    return text.replace(old, new)
+
+
+MOVE_V1_2_DESCRIPTION = _v1_2_text(MOVE_V1_DESCRIPTION, _PRECISION_V1, _PRECISION_V1_2)
+GRASP_V1_2_DESCRIPTION = _v1_2_text(GRASP_V1_DESCRIPTION, _CONTACT_V1, _CONTACT_V1_2)
+SPECS_BY_TOOLSET[TOOLSET_V1_2_ID] = {
+    **V1_SPECS_BY_ID,
+    "move": _v1_spec(SPECS_BY_ID["move"], MOVE_V1_2_DESCRIPTION),
+    "grasp": _v1_spec(SPECS_BY_ID["grasp"], GRASP_V1_2_DESCRIPTION),
+}
+
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
 # ---------------------------------------------------------------------------
@@ -1010,6 +1059,28 @@ Build the grasp pose from a located point yourself: the height to hold the objec
 at, and a yaw that closes the fingers across its narrow side. Pushing, pressing and
 folding do not follow these steps. Choose the motion the task asks for."""
 
+# v1.2: steps 1 to 6 use "approach" except the last centimetres before contact and the
+# grasp-check lift, and a grasp without contact may still hold a thin object.
+_V1_2_PICK = """## Pick, carry, place
+1. Open the gripper. Move above the object, about 0.10 m higher than the grasp
+   height. Turn to the grasp orientation while still above the object, not during
+   the descent.
+2. Descend with profile "approach" to about 0.03 m above the grasp height, then
+   with profile "precision" for the rest. Check that both fingers have room.
+3. grasp. If contact is false and the images show the object between the fingers,
+   lift 0.03 m with profile "precision" and check whether it follows before you
+   decide. If it does not follow, or nothing is between the fingers, release,
+   locate again and correct the pose.
+4. Lift 0.03 to 0.05 m with profile "precision" and confirm that the object
+   follows.
+5. Carry with profile "approach" at a height that clears everything on the table,
+   including the other arm. The whole gripper and forearm need clearance, not only
+   the grasp site.
+6. Move above the destination with profile "approach", descend with "approach" to
+   a few centimetres above the placement and with "precision" for the rest,
+   release, then lift clear. Confirm that the object stayed in place.
+""" + _V1_PICK[_V1_PICK.index("Build the grasp pose") :]
+
 # The two lines a vla_act toolset adds, at the end of "## Pick, carry, place" (as in v0).
 _VLA_LINES = """vla_act lets a learned policy attempt the task or one step of it; it reports no
 result, so check the images and measure again before you continue by hand."""
@@ -1100,12 +1171,23 @@ def build_system_prompt_v1_1(
     return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, vla=vla)
 
 
+def build_system_prompt_v1_2(
+    skills: Sequence[tuple[str, str]] | None = None,
+    *,
+    general_tools: bool = True,
+) -> str:
+    """The v1.2 system prompt: v1.1's with the v1.2 "Pick, carry, place" steps."""
+
+    return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, pick=_V1_2_PICK)
+
+
 def _build_prompt(
     workspace: str,
     skills: Sequence[tuple[str, str]] | None,
     general_tools: bool,
     *,
     vla: bool = False,
+    pick: str = _V1_PICK,
 ) -> str:
     if type(general_tools) is not bool:
         raise TypeError("general_tools must be a boolean")
@@ -1125,7 +1207,7 @@ def _build_prompt(
         sections.append(workspace)
     if listed:
         sections.append(f"{_V1_SKILLS}\n{listed}")
-    sections += [f"{_V1_PICK}\n{_VLA_LINES}" if vla else _V1_PICK, _V1_RECOVER, _V1_FINISH]
+    sections += [f"{pick}\n{_VLA_LINES}" if vla else pick, _V1_RECOVER, _V1_FINISH]
     return "\n\n".join(sections)
 
 
@@ -1139,7 +1221,7 @@ def system_prompt(
 
     The v0 prompts are fixed texts: the grant does not change them and they have no
     skills. A v1 prompt is ``build_system_prompt`` for this grant, a v1.1 prompt
-    ``build_system_prompt_v1_1``.
+    ``build_system_prompt_v1_1`` and a v1.2 prompt ``build_system_prompt_v1_2``.
     """
 
     if toolset in V1_TOOLSET_IDS:
@@ -1148,6 +1230,8 @@ def system_prompt(
         return build_system_prompt_v1_1(
             skills, general_tools=general_tools, vla=toolset in VLA_TOOLSET_IDS
         )
+    if toolset in V1_2_TOOLSET_IDS:
+        return build_system_prompt_v1_2(skills, general_tools=general_tools)
     if skills:
         raise ValueError(f"toolset {toolset!r} has no skills; use {TOOLSET_V1_ID!r}")
     return SYSTEM_PROMPT_BY_TOOLSET[toolset]
@@ -1167,6 +1251,8 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         return text == SYSTEM_PROMPT_BY_TOOLSET[toolset]
     if toolset in V1_TOOLSET_IDS:
         build = build_system_prompt
+    elif toolset in V1_2_TOOLSET_IDS:
+        build = build_system_prompt_v1_2
     else:
         build = partial(build_system_prompt_v1_1, vla=toolset in VLA_TOOLSET_IDS)
     if text == build(general_tools=False):
@@ -1262,7 +1348,12 @@ def toolset_identity(
         }
     granted = list(GENERAL_TOOL_IDS) if general_tools else []
     listed = [list(pair) for pair in normalize_skills(skills)]
-    version = TOOLSET_V1_VERSION if toolset in V1_TOOLSET_IDS else TOOLSET_V1_1_VERSION
+    if toolset in V1_TOOLSET_IDS:
+        version = TOOLSET_V1_VERSION
+    elif toolset in V1_2_TOOLSET_IDS:
+        version = TOOLSET_V1_2_VERSION
+    else:
+        version = TOOLSET_V1_1_VERSION
     content = {"tools": texts, "system_prompt": prompt, "general_tools": granted, "skills": listed}
     if version != TOOLSET_V1_VERSION:
         content["version"] = version

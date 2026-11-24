@@ -374,9 +374,9 @@ def _resolve_toolset_capabilities(
                     f"toolset {options['toolset']!r} with general tools requires "
                     f"driver.options.workspace.{name}.enabled"
                 )
-        # The v1.1 prompt says a program stops at its first failed grasp or move.
+        # The v1.1 and v1.2 prompts say a program stops at its first failed grasp or move.
         if (
-            options["toolset"] in default_toolset.V1_1_PROMPT_TOOLSET_IDS
+            options["toolset"] in default_toolset.PROGRAM_STOP_TOOLSET_IDS
             and workspace["robot_cli"].get("stop_after_failure") is not True
         ):
             raise ConfigError(
