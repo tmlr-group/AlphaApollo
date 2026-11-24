@@ -1,5 +1,6 @@
 """robodojo_default_v1_2_1: v1.1 with execution changes M1, M2, G1, L1 and v1.2's text B."""
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 import numpy as np
@@ -37,7 +38,7 @@ def rig(request, tmp_path):
 
 
 def test_v1_2_1_ids_grants_and_behaviour():
-    assert dt.V1_2_1_TOOLSET_IDS == ("robodojo_default_v1_2_1",)
+    assert dt.V1_2_1_TOOLSET_IDS == ("robodojo_default_v1_2_1", "robodojo_default_v1_2_2")
     assert V1_2_1 in dt.TOOLSET_IDS
     assert V1_2_1 in dt.V1_FAMILY_TOOLSET_IDS
     assert V1_2_1 in dt.PROGRAM_STOP_TOOLSET_IDS
@@ -49,7 +50,7 @@ def test_v1_2_1_ids_grants_and_behaviour():
     assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_1_ID
     assert dt.toolset_behavior(V1_2_1) == dt.ToolBehavior(True, True, True, True)
     for toolset in dt.TOOLSET_IDS:
-        if toolset != V1_2_1:
+        if toolset not in dt.V1_2_1_TOOLSET_IDS:
             assert dt.toolset_behavior(toolset) == dt.ToolBehavior()
     assert dt.toolset_identity(V1_2_1)["version"] == "v1.2.1"
 
@@ -301,3 +302,97 @@ def test_locate_reports_a_corrected_mark(rig, monkeypatch):
     assert receipt["original"]["reason"] == "the two marks are not on the same physical point"
     assert set(receipt["suggestion"]) == {"camera", "x", "y"}
     assert len(response.annotated) == 2
+
+
+# ---------------------------------------------------------------------------
+# v1.2.2: reach limit, release fall wait, two steady grasp steps
+# ---------------------------------------------------------------------------
+
+V1_2_2 = dt.TOOLSET_V1_2_2_ID
+
+
+def test_v1_2_2_changes_three_contracts():
+    assert dt.toolset_behavior(V1_2_2) == dt.replace(
+        dt.toolset_behavior(V1_2_1),
+        move_reach_limit=True,
+        release_fall_wait=True,
+        grasp_two_steady=True,
+    )
+    v121, v122 = dt.SPECS_BY_TOOLSET[V1_2_1], dt.SPECS_BY_TOOLSET[V1_2_2]
+    assert {tool for tool in v121 if v121[tool] != v122[tool]} == {"move", "grasp", "release"}
+    assert "at_reach_limit" in v122["move"].description
+    assert dt.RELEASE_MIN_STEPS == 7  # 3 + ceil(sqrt(2 * 0.10 / 9.81) * 25)
+    assert dt.system_prompt(V1_2_2) == dt.system_prompt(V1_2_1)
+    assert dt.toolset_identity(V1_2_2)["version"] == "v1.2.2"
+
+
+class BlockedRPC(GripperRPC):
+    """The left grasp site cannot go below a floor height (something under it)."""
+
+    floor_z = None
+
+    def request(self, op, **kwargs):
+        before = deepcopy(self.positions)
+        reply = super().request(op, **kwargs)
+        if op == "chunk_step" and self.floor_z is not None and self.positions[0][2] < self.floor_z:
+            self.positions[0] = [*before[0][:2], self.floor_z]
+        return reply
+
+
+@pytest.mark.parametrize(
+    ("reach_error", "expected"),
+    [(0.012, ("reached", True)), (0.0, ("stalled", False))],
+    ids=["predicted", "not-predicted"],
+)
+def test_reach_limit_turns_a_predicted_stop_into_reached(tmp_path, reach_error, expected):
+    rpc = BlockedRPC()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "a"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    try:
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(V1_2_2))
+        _, start = call(tools, "observe")
+        pose = start["arms"]["left"]["pose"]
+        goal = [*pose[:2], pose[2] - 0.10, *pose[3:]]
+        # The site stops 12 mm above the goal; the reach prediction says 12 mm or 0.
+        rpc.floor_z = rpc.positions[0][2] - 0.10 + 0.012
+        rpc.reach_error = reach_error
+        _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": goal}])
+        left = receipt["arms"]["left"]
+        assert (receipt["stop_reason"], left["pose_reached"]) == expected
+        assert left["position_error_m"] == pytest.approx(0.012, abs=1e-3)
+        assert left.get("at_reach_limit", False) is expected[1]
+    finally:
+        episode.close()
+
+
+def test_release_waits_and_grasp_needs_two_steady_steps(tmp_path):
+    class SlowGripper(GripperRPC):
+        def request(self, op, **kwargs):
+            before = list(self.gripper)
+            reply = super().request(op, **kwargs)
+            if op == "chunk_step":
+                for index in (0, 1):
+                    step = 0.014 / dt.GRIPPER_MAX_OPENING_M
+                    if self.gripper[index] < before[index]:
+                        self.gripper[index] = max(self.gripper[index], before[index] - step)
+            return reply
+
+    rpc = SlowGripper()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "a"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    try:
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(V1_2_2))
+        rpc.object_width_m["left"] = 0.03
+        _, receipt = call(tools, "grasp", arms=["left"])
+        # 5 moving steps, then two steady ones (v1.2.1 stops after one: 6).
+        assert (receipt["stop_reason"], receipt["steps_used"]) == ("settled", 7)
+        _, receipt = call(tools, "release", arms=["left"])
+        assert (receipt["stop_reason"], receipt["steps_used"]) == ("settled", dt.RELEASE_MIN_STEPS)
+    finally:
+        episode.close()

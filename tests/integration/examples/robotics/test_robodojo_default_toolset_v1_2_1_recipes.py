@@ -89,3 +89,19 @@ def test_v1_2_1_prompt_needs_the_relay_rule(prepared, monkeypatch, tmp_path, int
     changed["driver"]["options"]["workspace"]["robot_cli"]["stop_after_failure"] = False
     with pytest.raises(ConfigError, match="requires driver.options.workspace.robot_cli.stop"):
         _validate(changed)
+
+
+@pytest.mark.parametrize(
+    ("base", "name"),
+    [
+        (V1_2_1, "robodojo_default_toolset_v1_2_2.yaml"),
+        (V1_2_1_GPT, "robodojo_default_toolset_v1_2_2_gpt.yaml"),
+    ],
+)
+def test_v1_2_2_changes_only_the_toolset(prepared, monkeypatch, tmp_path, integrated, base, name):
+    before = _compose_v1(monkeypatch, tmp_path, base)
+    raw = _compose_v1(monkeypatch, tmp_path, name)
+    assert _changed(before, raw) == {"execution.run_id", "driver.options.toolset"}
+    spec = _validate(raw)
+    assert spec.toolset == default_toolset.TOOLSET_V1_2_2_ID
+    assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()
