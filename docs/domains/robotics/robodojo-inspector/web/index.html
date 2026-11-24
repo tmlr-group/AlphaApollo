@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AlphaApollo Robotics · RoboDojo Harness Inspector</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <!-- Left Sidebar: Batch & Episode Browser -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-bar">
+        <div class="brand-logo">R</div>
+        <div>
+          <div class="brand-title">RoboDojo Inspector</div>
+          <div class="brand-sub">AlphaApollo Harness 可视化调试台</div>
+        </div>
+      </div>
+
+      <form class="path-loader" id="path-form" title="输入服务器上的批次目录或单回合目录路径（只读加载）">
+        <input
+          id="path-input"
+          type="text"
+          placeholder="加载服务器路径，如 /path/to/batch_dir"
+          autocomplete="off"
+        />
+        <button type="submit" id="path-submit">加载</button>
+      </form>
+      <div id="path-msg" class="path-msg" hidden></div>
+
+      <div class="batch-picker-wrap">
+        <div class="batch-label-row">
+          <label for="batch-select" class="field-label">实验批次 (Batch)</label>
+          <button type="button" id="btn-refresh-catalog" class="mini-refresh-btn" title="重新扫描目录以发现新产生的实验批次/回合">↻ 刷新目录</button>
+        </div>
+        <select id="batch-select"></select>
+        <div id="batch-summary" class="batch-summary"></div>
+      </div>
+
+      <div class="filter-chips" id="ep-filters">
+        <button type="button" class="chip active" data-filter="all">全部</button>
+        <button type="button" class="chip" data-filter="success">成功</button>
+        <button type="button" class="chip" data-filter="early_stop">早停放弃</button>
+        <button type="button" class="chip" data-filter="step_limit">步数耗尽</button>
+      </div>
+
+      <div class="episode-list" id="episode-list">
+        <div class="empty-hint">正在扫描轨迹目录…</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <!-- Top Header & Dual Timeline Bar -->
+      <header class="top-bar">
+        <div class="ep-header-row">
+          <div class="ep-title-group">
+            <button type="button" id="toggle-sidebar" class="icon-btn" title="折叠/展开左侧目录">☰</button>
+            <h1 id="ep-title">请选择左侧轨迹回合</h1>
+            <span id="ep-outcome-badge" class="outcome-badge">—</span>
+            <span id="ep-score-badge" class="score-badge">Score —</span>
+          </div>
+          <div class="ep-kpis" id="ep-kpis"></div>
+        </div>
+
+        <!-- Turn Tape -->
+        <div class="timeline-section">
+          <div class="timeline-label-row">
+            <span class="tl-title">Planner 轮次轴 (Turns)</span>
+            <div class="tl-legend">
+              <span><i class="dot observe"></i>observe</span>
+              <span><i class="dot locate"></i>locate</span>
+              <span><i class="dot move"></i>move(approach)</span>
+              <span><i class="dot move-prec"></i>move(precision)</span>
+              <span><i class="dot grasp"></i>grasp</span>
+              <span><i class="dot release"></i>release</span>
+              <span><i class="dot error"></i>异常/早停</span>
+            </div>
+          </div>
+          <div class="turn-tape" id="turn-tape"></div>
+        </div>
+
+        <!-- Sim Step Scrubber & Playback Controls -->
+        <div class="transport-bar">
+          <div class="transport-btns">
+            <button type="button" id="btn-prev-turn" class="ctrl-btn" title="上一轮 (快捷键 [ )">⏮ 上一轮</button>
+            <button type="button" id="btn-step-back" class="ctrl-btn" title="后退 1 个控制步 (←)">-1步</button>
+            <button type="button" id="btn-play" class="ctrl-btn primary" title="播放/暂停仿真步 (Space)">▶ 播放</button>
+            <button type="button" id="btn-play-turn" class="ctrl-btn" title="仅循环回放当前轮次的机械臂动作">↻ 本轮动作</button>
+            <button type="button" id="btn-step-fwd" class="ctrl-btn" title="前进 1 个控制步 (→)">+1步</button>
+            <button type="button" id="btn-next-turn" class="ctrl-btn" title="下一轮 (快捷键 ] )">下一轮 ⏭</button>
+            <select id="play-speed" class="speed-select" title="回放倍速">
+              <option value="8">8 fps (慢放)</option>
+              <option value="16" selected>16 fps (1×)</option>
+              <option value="32">32 fps (2×)</option>
+              <option value="60">60 fps (4×)</option>
+            </select>
+          </div>
+
+          <div class="scrubber-wrap">
+            <span class="step-counter" id="step-readout">Step 0 / 0 · Turn 0</span>
+            <input type="range" id="step-slider" min="0" max="0" value="0" />
+          </div>
+        </div>
+      </header>
+
+      <!-- Center Split: Visual Stage (Left) + Inspector Tabs (Right) -->
+      <div class="work-grid">
+        <!-- Left Visual Stage -->
+        <section class="visual-stage">
+          <!-- Camera Panel -->
+          <div class="card camera-card">
+            <div class="card-head">
+              <div class="card-title-wrap">
+                <h2>多视角相机观测 (640×480 RGB)</h2>
+                <span class="muted-note" id="cam-mode-desc">显示当前仿真步实测画面 · 悬停读取像素坐标，点击放大</span>
+              </div>
+              <div class="cam-controls">
+                <div class="seg-group" id="cam-view-mode">
+                  <button type="button" class="seg active" data-mode="live">实时仿真步画面</button>
+                  <button type="button" class="seg" data-mode="planner_in">Planner 决策输入图</button>
+                </div>
+                <label class="chk-label" title="在相机画面上叠加 locate 像素点、极线、三角化 3D 点以及机械臂抓取点/目标点投影">
+                  <input type="checkbox" id="chk-overlay" checked /> 叠加定位/目标投影
+                </label>
+              </div>
+            </div>
+
+            <div class="camera-grid">
+              <div class="cam-box" data-cam="head">
+                <div class="cam-head">
+                  <span><b>head</b> (fixed_camera)</span>
+                  <span class="cam-badges" id="badge-head"></span>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-head" width="640" height="480"></canvas>
+                  <div class="pixel-hud" id="hud-head" hidden>x=0, y=0</div>
+                </div>
+              </div>
+
+              <div class="cam-box" data-cam="left_wrist">
+                <div class="cam-head">
+                  <span><b>left_wrist</b> (左腕相机)</span>
+                  <span class="cam-badges" id="badge-left_wrist"></span>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-left_wrist" width="640" height="480"></canvas>
+                  <div class="pixel-hud" id="hud-left_wrist" hidden>x=0, y=0</div>
+                </div>
+              </div>
+
+              <div class="cam-box" data-cam="right_wrist">
+                <div class="cam-head">
+                  <span><b>right_wrist</b> (右腕相机)</span>
+                  <span class="cam-badges" id="badge-right_wrist"></span>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-right_wrist" width="640" height="480"></canvas>
+                  <div class="pixel-hud" id="hud-right_wrist" hidden>x=0, y=0</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3D Dual-Arm Kinematics & Arm State Telemetry -->
+          <div class="kinematics-row">
+            <div class="card canvas3d-card">
+              <div class="card-head">
+                <div>
+                  <h2>双臂 3D 运动学与工作空间轨迹</h2>
+                  <span class="muted-note">鼠标拖拽旋转 · 滚轮缩放 · 展示桌面 (z=0.765m)、双臂连杆骨架、轨迹与目标点</span>
+                </div>
+                <div class="seg-group" id="view3d-presets">
+                  <button type="button" class="seg active" data-preset="iso">3D 等轴</button>
+                  <button type="button" class="seg" data-preset="top">俯视 XY</button>
+                  <button type="button" class="seg" data-preset="front">正视 XZ</button>
+                  <button type="button" class="seg" data-preset="side">侧视 YZ</button>
+                </div>
+              </div>
+              <div class="canvas3d-wrap">
+                <canvas id="canvas-3d" width="760" height="360"></canvas>
+                <div class="legend-3d">
+                  <span><i class="swatch left-arm"></i>左臂 (x=-0.30)</span>
+                  <span><i class="swatch right-arm"></i>右臂 (x=+0.30)</span>
+                  <span><i class="swatch target-pt"></i>本轮目标位姿</span>
+                  <span><i class="swatch locate-pt"></i>locate 3D 测点</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card arm-telemetry-card">
+              <div class="card-head">
+                <h2>双臂实时本体状态 &amp; 夹爪开口</h2>
+                <span class="muted-note" id="step-score-pill">原生分: 0.00</span>
+              </div>
+              <div id="arm-cards" class="arm-cards"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Inspector Panel -->
+        <aside class="inspector-panel card">
+          <nav class="tab-bar" id="inspector-tabs">
+            <button type="button" class="tab active" data-tab="turn">本轮决策与反馈</button>
+            <button type="button" class="tab" data-tab="stream">全部轮次流</button>
+            <button type="button" class="tab" data-tab="context">Planner 上下文</button>
+            <button type="button" class="tab" data-tab="diag">统计与异常诊断</button>
+          </nav>
+
+          <div class="tab-content active" id="tab-turn"></div>
+
+          <div class="tab-content" id="tab-stream">
+            <div class="stream-toolbar">
+              <input type="search" id="stream-search" placeholder="过滤工具名 / stop_reason / 坐标…" />
+              <select id="stream-tool-filter">
+                <option value="all">全部工具</option>
+                <option value="locate">locate</option>
+                <option value="move">move</option>
+                <option value="grasp">grasp</option>
+                <option value="release">release</option>
+                <option value="observe">observe</option>
+                <option value="issues">仅异常/截断/无接触</option>
+              </select>
+            </div>
+            <div id="stream-list" class="stream-list"></div>
+          </div>
+
+          <div class="tab-content" id="tab-context">
+            <div class="ctx-subtabs" id="ctx-subtabs">
+              <button type="button" class="chip active" data-ctx="task">任务与评分档 (CONTEXT.md)</button>
+              <button type="button" class="chip" data-ctx="sys">系统提示词 (System Prompt)</button>
+              <button type="button" class="chip" data-ctx="messages">本轮完整消息栈 (Messages)</button>
+              <button type="button" class="chip" data-ctx="recipe">配方与版本 (Recipe)</button>
+            </div>
+            <div id="ctx-body" class="ctx-body"></div>
+          </div>
+
+          <div class="tab-content" id="tab-diag"></div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- Camera Lightbox Modal -->
+  <div class="lightbox" id="lightbox" hidden>
+    <div class="lightbox-inner">
+      <div class="lightbox-head">
+        <span id="lightbox-title">Camera</span>
+        <span id="lightbox-pixel" class="mono">x=—, y=—</span>
+        <button type="button" id="lightbox-close" class="ctrl-btn">关闭 (Esc)</button>
+      </div>
+      <canvas id="lightbox-canvas" width="640" height="480"></canvas>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
