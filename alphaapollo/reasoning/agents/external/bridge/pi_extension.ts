@@ -1488,9 +1488,17 @@ export default async function (pi: ExtensionAPI) {
   let idleResults = 0;
   let idleLimitReached = false;
   let idleNudged = false;
+  // How far the episode has gone, in whichever form the tool results report it: steps
+  // used, or the steps remaining of the RoboDojo default toolset's state block. With
+  // only the first form read, no result of that toolset ever counted as idle.
+  const progressMark = (): number | undefined =>
+    episodeState.used !== undefined
+      ? episodeState.used
+      : episodeState.remaining === undefined ? undefined : -episodeState.remaining;
   const countIdle = (before: number | undefined, context: { abort(): void }): void => {
     if (idleLimit === 0 || idleLimitReached) return;
-    idleResults = episodeState.used !== undefined && episodeState.used === before ? idleResults + 1 : 0;
+    const now = progressMark();
+    idleResults = now !== undefined && now === before ? idleResults + 1 : 0;
     if (idleResults === 0) idleNudged = false;
     if (idleNudge > 0 && !idleNudged && idleResults >= idleNudge && idleResults < idleLimit) {
       idleNudged = true;
@@ -1690,7 +1698,7 @@ export default async function (pi: ExtensionAPI) {
     try {
       // A tool executed: the model is acting again, so the follow-up bound resets.
       consecutiveContinuations = 0;
-      const stepsBefore = episodeState.used;
+      const stepsBefore = progressMark();
       readEpisodeState(event.content);
       countIdle(stepsBefore, context);
       recordAudit(event, context);

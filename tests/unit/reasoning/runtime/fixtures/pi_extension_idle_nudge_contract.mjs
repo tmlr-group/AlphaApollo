@@ -66,6 +66,42 @@ try {
   toolResult({ toolCallId: "h", content: state(700), details: {} }, context);
   toolResult({ toolCallId: "i", content: state(700), details: {} }, context);
   assert.equal(aborts, 1);
+
+  // The RoboDojo default toolset reports the steps that remain instead of the steps
+  // used: its results count the same way (qw3: one workspace command sent five turns
+  // running at step 0 was never counted).
+  const remaining = (steps) => [{
+    type: "text",
+    text: JSON.stringify({ content: JSON.stringify({
+      result: "same answer", steps_remaining: steps, seconds_remaining: 5000,
+    }), ok: true }),
+  }];
+  const laterHandlers = new Map();
+  const laterSent = [];
+  let laterAborts = 0;
+  const laterContext = { abort() { laterAborts += 1; } };
+  await loadExtension({
+    on(name, handler) { laterHandlers.get(name) ?? laterHandlers.set(name, handler); },
+    setActiveTools() {},
+    sendUserMessage(content, options) { laterSent.push({ content, options }); },
+  });
+  const later = laterHandlers.get("tool_result");
+  later({ toolCallId: "a", content: remaining(1050), details: {} }, laterContext);
+  later({ toolCallId: "b", content: remaining(1050), details: {} }, laterContext);
+  assert.equal(laterSent.length, 0);
+  later({ toolCallId: "c", content: remaining(1050), details: {} }, laterContext);
+  assert.equal(laterSent.length, 1);
+  assert.match(laterSent[0].content, /1050 control steps and 5000 seconds remain/);
+  // A call that used steps ends the streak.
+  later({ toolCallId: "d", content: remaining(970), details: {} }, laterContext);
+  later({ toolCallId: "e", content: remaining(970), details: {} }, laterContext);
+  assert.equal(laterSent.length, 1);
+  assert.equal(laterAborts, 0);
+  later({ toolCallId: "f", content: remaining(970), details: {} }, laterContext);
+  later({ toolCallId: "g", content: remaining(970), details: {} }, laterContext);
+  later({ toolCallId: "h", content: remaining(970), details: {} }, laterContext);
+  assert.equal(laterSent.length, 2);
+  assert.equal(laterAborts, 1);
 } finally {
   process.stderr.write = originalWrite;
 }
