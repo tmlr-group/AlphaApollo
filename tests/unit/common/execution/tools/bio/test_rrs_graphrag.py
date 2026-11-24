@@ -62,3 +62,18 @@ def test_inconsistent_id_does_not_publish_index(tmp_path):
             encode=encode,
         )
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("invalid", [["1", "0"], [True, False], "10"])
+def test_malformed_encoder_output_cannot_publish_an_index(tmp_path, invalid):
+    path = tmp_path / "relations.sqlite"
+    with pytest.raises(ValueError):
+        build_rrs_index(
+            path,
+            [hop("p", "A", "B", "source")],
+            snapshot="s",
+            model_revision="m",
+            dimension=2,
+            encode=lambda _: [invalid],
+        )
+    assert not list(tmp_path.iterdir())

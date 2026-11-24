@@ -25,7 +25,11 @@ def _identity(row):
 
 def _vector(values, dimension):
     # RRS encoders may return a NumPy row instead of a list.
-    return _unit_vector([float(value) for value in values], dimension)
+    if hasattr(values, "tolist"):
+        values = values.tolist()
+    elif isinstance(values, tuple):
+        values = list(values)
+    return _unit_vector(values, dimension)
 
 
 def iter_rrs_sqlite_edges(store):
