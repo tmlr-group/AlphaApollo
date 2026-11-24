@@ -188,6 +188,34 @@ def _connect_hits(ranked_ids, edges, roots, max_hops, limit):
     return list(selected)
 
 
+def rank_relationships(edges, roots, weights):
+    """Return evidence IDs selected by the local relationship-context builder."""
+    available = sorted(weights)
+    if not available:
+        return []
+    best = min(available, key=lambda k: (-weights[k], k))
+    entities = sorted(set(roots) | {edges[best]["subject"], edges[best]["object"]})
+    _, table = build_relationship_context(
+        selected_entities=[Entity(id=n, short_id=n, title=n) for n in entities],
+        relationships=[
+            Relationship(
+                id=k,
+                short_id=k,
+                source=edges[k]["subject"],
+                target=edges[k]["object"],
+                description=edges[k]["relation"],
+                weight=weights[k],
+            )
+            for k in available
+        ],
+        tokenizer=_ByteBudget(),
+        max_context_tokens=32768,
+        relationship_ranking_attribute="weight",
+        top_k_relationships=len(available),
+    )
+    return table["id"].tolist() if not table.empty else []
+
+
 class GraphRAGLocal:
     def __init__(self, graph, bindings, config):
         from alphadiana.bio.content import same_json_values
@@ -219,27 +247,7 @@ class GraphRAGLocal:
             weights = {
                 k: sum(x * y for x, y in zip(q, self.vectors[k], strict=True)) for k in available
             }
-            best = min(available, key=lambda k: (-weights[k], k))
-            entities = sorted(set(roots) | {edges[best]["subject"], edges[best]["object"]})
-            _, table = build_relationship_context(
-                selected_entities=[Entity(id=n, short_id=n, title=n) for n in entities],
-                relationships=[
-                    Relationship(
-                        id=k,
-                        short_id=k,
-                        source=edges[k]["subject"],
-                        target=edges[k]["object"],
-                        description=edges[k]["relation"],
-                        weight=weights[k],
-                    )
-                    for k in available
-                ],
-                tokenizer=_ByteBudget(),
-                max_context_tokens=32768,
-                relationship_ranking_attribute="weight",
-                top_k_relationships=len(available),
-            )
-            hits = table["id"].tolist() if not table.empty else []
+            hits = rank_relationships(edges, roots, weights)
             ranked = _connect_hits(
                 hits, {k: edges[k] for k in available}, roots, pool["max_hops"], limit
             )
