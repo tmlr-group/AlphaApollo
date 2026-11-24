@@ -38,9 +38,3 @@
 | Document | Purpose |
 |---|---|
 | [robodojo-inspector/README.md](robodojo-inspector/README.md) | Zero-dependency read-only web inspector for live RoboDojo run/batch directories: planner context & input images, calibrated camera projections, 3D dual-arm kinematics and harness diagnostics |
-
-## replay/
-
-| Document | Purpose |
-|---|---|
-| [replay/README.md](replay/README.md) | Static trajectory replay viewer and the scripts that prepare its data |
