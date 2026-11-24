@@ -539,3 +539,23 @@ def test_static_capture_budget_counts_both_decision_locations(composition, monke
     )
     with pytest.raises(ValueError, match="byte budget"):
         composition.runner.capture_size(envelope, one + 100)
+
+
+def test_capture_recovers_if_lock_publication_fails(composition, tmp_path, monkeypatch):
+    import os
+
+    real_link = os.link
+
+    def fail_lock(source, destination):
+        if destination.name == "predictions.lock.json":
+            raise OSError("lock publication failed")
+        return real_link(source, destination)
+
+    # Make the second publication fail after the approved reference is visible.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", fail_lock)
+        with pytest.raises(OSError, match="lock publication failed"):
+            composition.runner.publish_capture(tmp_path, {"episodes": []})
+    assert list(tmp_path.iterdir()) == []
+    composition.runner.publish_capture(tmp_path, {"episodes": []})
+    assert json.loads((tmp_path / "predictions.lock.json").read_text()) == {"episodes": []}
