@@ -1,0 +1,35 @@
+# JSON is a YAML subset. Supply deployment-specific native settings separately.
+{
+  "agent": "apollo",
+  "settings": {
+    "run_id": "flashinfer/apollo",
+    "model": "qwen3.8-27b-fp8",
+    "provider": "kda",
+    "thinking": "medium",
+    "max_turns": 128,
+    "context_limit": 131072,
+    "reuse_session": false,
+    "sampling": {
+      "temperature": 1,
+      "top_p": 0.95,
+      "top_k": 20,
+      "seed": 0
+    },
+    "prompt_profile": "official-baseline-pi-3x100x5-v1",
+    "skills_directory": "/upstream",
+    "audit_directory": "/agent/audit",
+    "workspace_root": "/agent/workspaces",
+    "pi_cli": "/agent-settings/pi",
+    "ncu_config": "/agent-settings/ncu.json",
+    "queue_directory": "/scoring-queue",
+    "system": "Implement the requested GPU kernel in main.py. Use the supplied skills and NCU tools when useful.",
+    "environment": {},
+    "rounds": 10,
+    "timing_protocol": {
+      "warmup_runs": 3,
+      "iterations": 100,
+      "num_trials": 5
+    },
+    "tokenize_timeout_s": 120
+  }
+}
