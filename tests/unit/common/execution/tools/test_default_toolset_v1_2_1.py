@@ -761,3 +761,53 @@ def test_v1_2_3_keeps_two_marks(tmp_path, monkeypatch):
         assert receipt["error"].startswith("bad_argument: points must list exactly two marks")
     finally:
         episode.close()
+
+
+def test_outline_from_points_handles_degenerate_and_vertical_inputs():
+    import math
+
+    # Coincident points must not crash.
+    for count in (2, 3, 4):
+        outline = dt.outline_from_points([[0.1, 0.2, 0.8]] * count)
+        assert outline["center"] == [0.1, 0.2, 0.8]
+        assert outline["length_m"] == 0.0
+        assert outline["long_axis_yaw"] == 0.0
+        if count == 2:
+            assert "width_m" not in outline
+        else:
+            assert outline["width_m"] == 0.0
+
+    # Three collinear points keep their true span instead of extrapolating a fourth point.
+    collinear3 = dt.outline_from_points([[0.0, 0.0, 0.8], [0.05, 0.0, 0.8], [0.10, 0.0, 0.8]])
+    assert collinear3["center"] == pytest.approx([0.05, 0.0, 0.8], abs=1e-4)
+    assert collinear3["length_m"] == pytest.approx(0.10, abs=1e-4)
+    assert collinear3["width_m"] == pytest.approx(0.0, abs=1e-4)
+
+    # Yaw along -y normalizes to +pi/2, staying inside (-pi/2, pi/2].
+    vertical = dt.outline_from_points([[0.0, 0.05, 0.8], [0.0, -0.05, 0.8]])
+    assert vertical["long_axis_yaw"] == pytest.approx(math.pi / 2, abs=1e-3)
+
+
+def test_locate_pairs_rejects_same_camera_in_first_pair_and_accepts_four_pairs(
+    tmp_path, monkeypatch
+):
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_4)
+    try:
+        pair0 = marks_of(point)
+        pair1 = marks_of(point + np.asarray([0.06, 0.0, 0.0]))
+        bad_first = [pair0[0], pair0[0], *pair1]
+        _, receipt = call(tools, "locate", points=bad_first)
+        assert "points[0] and points[1] must be in two different cameras" in receipt["error"]
+        bad_second = [*pair0, pair1[0], pair1[0]]
+        _, receipt = call(tools, "locate", points=bad_second)
+        assert "points[2] and points[3] must be in two different cameras" in receipt["error"]
+        # Four pairs (the maximum) with outline: all valid and annotated.
+        corners = _corners(0.0, center=(point[0], point[1]), half=(0.03, 0.02), z=point[2])
+        marks = [m for corner in corners for m in marks_of(np.asarray(corner))]
+        response, receipt = call(tools, "locate", points=marks, outline=True)
+        assert len(receipt["points"]) == 4 and all(p["valid"] for p in receipt["points"])
+        assert receipt["outline"]["length_m"] == pytest.approx(0.06, abs=0.01)
+        assert receipt["outline"]["width_m"] == pytest.approx(0.04, abs=0.01)
+        assert len(response.annotated) == 2
+    finally:
+        episode.close()

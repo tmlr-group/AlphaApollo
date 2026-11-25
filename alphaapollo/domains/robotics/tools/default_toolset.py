@@ -2083,12 +2083,13 @@ class DefaultToolset:
             marks.append(_Marked(camera, (point["x"], point["y"])))
         if len(marks) == 2 and marks[0].camera == marks[1].camera:
             raise _ModelError("bad_argument", "the two marks must be in two different cameras")
-        for pair in range(2, len(marks), 2):
-            if marks[pair].camera == marks[pair + 1].camera:
-                raise _ModelError(
-                    "bad_argument",
-                    f"points[{pair}] and points[{pair + 1}] must be in two different cameras",
-                )
+        if len(marks) > 2:
+            for pair in range(0, len(marks), 2):
+                if marks[pair].camera == marks[pair + 1].camera:
+                    raise _ModelError(
+                        "bad_argument",
+                        f"points[{pair}] and points[{pair + 1}] must be in two different cameras",
+                    )
         step = self._steps_used()
         for mark in marks:
             if self._delivered.get(mark.camera) != step:
@@ -3680,13 +3681,17 @@ def outline_from_points(points: Sequence[Sequence[float]]) -> dict[str, Any]:
         yaw = math.atan2(delta[1], delta[0])
     else:
         if len(xy) == 3:
+            e1, e2 = xy[1] - xy[0], xy[2] - xy[0]
+            if abs(float(e1[0] * e2[1] - e1[1] * e2[0])) > 1e-9:
 
-            def _cos(i: int) -> float:
-                a, b = xy[(i + 1) % 3] - xy[i], xy[(i + 2) % 3] - xy[i]
-                return abs(float(a @ b)) / max(float(np.linalg.norm(a) * np.linalg.norm(b)), 1e-9)
+                def _cos(i: int) -> float:
+                    a, b = xy[(i + 1) % 3] - xy[i], xy[(i + 2) % 3] - xy[i]
+                    return abs(float(a @ b)) / max(
+                        float(np.linalg.norm(a) * np.linalg.norm(b)), 1e-9
+                    )
 
-            corner = min(range(3), key=_cos)
-            xy = np.vstack([xy, xy[(corner + 1) % 3] + xy[(corner + 2) % 3] - xy[corner]])
+                corner = min(range(3), key=_cos)
+                xy = np.vstack([xy, xy[(corner + 1) % 3] + xy[(corner + 2) % 3] - xy[corner]])
         best = None
         for i in range(len(xy)):
             for j in range(i + 1, len(xy)):
@@ -3699,13 +3704,16 @@ def outline_from_points(points: Sequence[Sequence[float]]) -> dict[str, Any]:
                 area = (a.max() - a.min()) * (b.max() - b.min())
                 if best is None or area < best[0] - 1e-12:
                     best = (area, u, v, a, b)
-        _, u, v, a, b = best
-        extent_u, extent_v = float(a.max() - a.min()), float(b.max() - b.min())
-        mid_u, mid_v = (a.max() + a.min()) / 2, (b.max() + b.min()) / 2
-        center = mid_u * u + mid_v * v
-        axis = u if extent_u >= extent_v else v
-        length, width = max(extent_u, extent_v), min(extent_u, extent_v)
-        yaw = math.atan2(axis[1], axis[0])
+        if best is None:
+            center, length, width, yaw = xy.mean(axis=0), 0.0, 0.0, 0.0
+        else:
+            _, u, v, a, b = best
+            extent_u, extent_v = float(a.max() - a.min()), float(b.max() - b.min())
+            mid_u, mid_v = (a.max() + a.min()) / 2, (b.max() + b.min()) / 2
+            center = mid_u * u + mid_v * v
+            axis = u if extent_u >= extent_v else v
+            length, width = max(extent_u, extent_v), min(extent_u, extent_v)
+            yaw = math.atan2(axis[1], axis[0])
     if yaw <= -math.pi / 2:
         yaw += math.pi
     elif yaw > math.pi / 2:
