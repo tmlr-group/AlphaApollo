@@ -142,10 +142,12 @@ The default RoboDojo Agent configuration is **v1.1**:
   - Single-view `locate` (MoGe-2): `robodojo_default_toolset_v1_1_single_view.yaml`
   - VLA (`vla_act`): `robodojo_default_toolset_v1_1_vla.yaml`
 
-### v1.2 candidate (not the default)
+### v1.2 (recorded, not the default)
 
 `robodojo_default_toolset_v1_2.yaml` (Qwen) and `robodojo_default_toolset_v1_2_gpt.yaml`
-(GPT) are v1.1 with two task-independent changes, under evaluation:
+(GPT) are v1.1 with two task-independent changes. Evaluated with GPT-6.1 Terra low on
+fast10 it did worse than v1.1 (2/10 vs 4/10), so it stays a recorded variant; its
+`continue_limit` is kept by the later candidates (v1.2.1 onward, PR #818/#819):
 
 - Toolset `robodojo_default_v1_2`: the `move` description and the pick steps keep
   profile `precision` for the last centimetres before contact and the grasp-check lift
