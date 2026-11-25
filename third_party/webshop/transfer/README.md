@@ -9,7 +9,7 @@ The Gradio app deployed as the aforementioned Hugging Face space can be started 
 ## ➡️ Transfer Logic
 The Sim-to-real transfer code follows this general logical flow:
 
-<img src="../assets/transfer-logic.png" width="100%">
+<img src="https://raw.githubusercontent.com/princeton-nlp/WebShop/master/assets/transfer-logic.png" width="100%" alt="WebShop transfer flow">
 
 The contents of this directory each serve the following purposes:
 * `app.py`: Run to launch interactive [Gradio](https://gradio.app/) demo of app
@@ -19,5 +19,5 @@ The contents of this directory each serve the following purposes:
 If you are interested in *transferring an agent's functionality to an new website or platform*, you will need to...
 1. implement two new functions:  `parse_results_<platform>.py` and `parse_item_page_<platform>.py`. The corresponding interfaces and working examples for Amazon can be found [here](https://github.com/princeton-nlp/webshop/tree/master/transfer/predict_help.py#L262) and [here](https://github.com/princeton-nlp/webshop/tree/master/transfer/predict_help.py#L296).
 2. Invoke these functions in the [`run_episode`](https://github.com/princeton-nlp/webshop/tree/master/transfer/app.py#L105) function in the `app.py` file. Specifically, you should add a single call to...
-     * `parse_results...` in the [conditional]((https://github.com/princeton-nlp/webshop/tree/master/transfer/predict_help.py#L220)) handling `Page.RESULTS` page types
-     * `parse_item_page...` in the [conditional]((https://github.com/princeton-nlp/webshop/tree/master/transfer/predict_help.py#L240)) handling `Page.ITEMS` page types
+     * `parse_results...` in the [conditional](https://github.com/princeton-nlp/WebShop/blob/master/transfer/predict_help.py#L220) handling `Page.RESULTS` page types
+     * `parse_item_page...` in the [conditional](https://github.com/princeton-nlp/WebShop/blob/master/transfer/predict_help.py#L240) handling `Page.ITEMS` page types

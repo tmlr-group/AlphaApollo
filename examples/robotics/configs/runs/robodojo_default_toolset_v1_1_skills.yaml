@@ -1,0 +1,14 @@
+# The RoboDojo default toolset v1.1 with skills: the read-only skills directory is
+# mounted at /workspace/skills and the system prompt lists each skill's name and
+# one-line description. Everything else is robodojo_default_toolset_v1_1.yaml.
+defaults:
+  - robodojo_default_toolset_v1_1
+  - _self_
+
+driver:
+  options:
+    workspace:
+      skills:
+        enabled: true
+execution:
+  run_id: robodojo-default-toolset-v1-1-skills

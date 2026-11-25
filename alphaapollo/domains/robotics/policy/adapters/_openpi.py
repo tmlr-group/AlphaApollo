@@ -46,7 +46,6 @@ __all__ = [
     "OpenPIAdapterIdentity",
     "OpenPIAdapterProtocol",
     "QUATERNION_NORM_TOLERANCE",
-    "build_openpi_result",
     "decode_openpi_image",
     "image_dependencies",
     "numeric_vector",
@@ -335,9 +334,26 @@ def validate_openpi_actions(
     }
 
 
-def build_openpi_result(
+def resolve_prediction(prediction, policy: VLAPolicy) -> VLAResult:
+    """Resolve one adapter request through the existing synchronous policy client."""
+    try:
+        inputs = next(prediction)
+        try:
+            output = policy.infer(inputs)
+        except Exception as exc:
+            prediction.throw(exc)
+            raise
+        try:
+            prediction.send(output)
+        except StopIteration as finished:
+            return finished.value
+        raise RuntimeError("OpenPI adapter produced more than one prediction request")
+    finally:
+        prediction.close()
+
+
+def iterate_openpi_result(
     *,
-    policy: VLAPolicy,
     policy_provenance: Mapping[str, Any],
     observation: PublicRobotObservation,
     prompt: str,
@@ -346,7 +362,17 @@ def build_openpi_result(
     adapter_identity: OpenPIAdapterIdentity,
     model_type: str,
     protocol_error: ErrorType,
-) -> VLAResult:
+    require_harness: bool = False,
+    require_task_session: bool = False,
+):
+    service_id = (
+        policy_provenance["server_reported"].get("alphaapollo", {}).get("harness_service_id")
+    )
+    if require_harness and (not isinstance(service_id, str) or not service_id):
+        raise protocol_error(
+            "Harness evaluation requires an identified native model service; "
+            "start it with --harness-port"
+        )
     if not isinstance(observation, PublicRobotObservation):
         raise TypeError("observation must be a PublicRobotObservation")
     if not isinstance(prompt, str) or not prompt.strip():
@@ -359,13 +385,48 @@ def build_openpi_result(
                 adapter_scope.parent_id, input=input_evidence, stage="prepared"
             )
         with occurrence("policy_client", remote_model_evidence="unavailable") as policy_scope:
-            output = policy.infer(inputs)
-            if policy_scope is not None and isinstance(output, Mapping):
+            from alphaapollo.domains.robotics.policy.sampling import prediction_request
+
+            output = yield from prediction_request(inputs, policy_provenance["server_reported"])
+            if not isinstance(output, Mapping):
+                raise protocol_error("OpenPI policy output must be a mapping")
+            if require_harness and output.get("alphaapollo_harness_service_id") != service_id:
+                raise protocol_error(
+                    "Harness inference came from a different model-service instance"
+                )
+            session_id = output.get("alphaapollo_policy_session_id")
+            if require_task_session and (
+                output.get("alphaapollo_policy_scope") != "task"
+                or not isinstance(session_id, str)
+                or not session_id
+            ):
+                raise protocol_error("The model service did not use a task-scoped policy session")
+            if policy_scope is not None:
                 receipt = output.get("alphaapollo_inference")
                 record_service_receipt(policy_scope, receipt)
         if adapter_scope is not None:
             adapter_scope.journal.update(adapter_scope.parent_id, stage="output_validation")
         actions, output_evidence = validate_actions(output)
+        if require_harness and session_id is not None:
+            output_evidence["policy_session_id"] = session_id
+            output_evidence["policy_scope"] = output.get("alphaapollo_policy_scope")
+        if "batch_timing" in output:
+            batch = output["batch_timing"]
+            if not isinstance(batch, Mapping) or any(
+                type(batch.get(key)) is not int or batch[key] < 1
+                for key in ("batch_size", "bucket_size")
+            ):
+                raise protocol_error(
+                    "OpenPI batch_timing must contain positive integer batch_size and bucket_size"
+                )
+            if batch["batch_size"] > batch["bucket_size"]:
+                raise protocol_error("OpenPI batch_size must not exceed bucket_size")
+            output_evidence["batching"] = {
+                "batch_size": batch["batch_size"],
+                "bucket_size": batch["bucket_size"],
+            }
+        if "alphaapollo_sampling" in output:
+            output_evidence["sampling"] = dict(output["alphaapollo_sampling"])
         if adapter_scope is not None:
             adapter_scope.journal.update(
                 adapter_scope.parent_id, output=output_evidence, stage="decoded"

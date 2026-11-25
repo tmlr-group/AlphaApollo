@@ -528,21 +528,6 @@ not evidence. The broader six-tool integration is tracked separately in #507.
 
 For real-image acceptance, set `BIO_RETRIEVAL_IMAGE` to the built digest reference
 and run `python -m pytest -q tests/unit/common/execution/tools/bio/test_retrieval.py`.
-This includes two native-content comparisons and three corrupt-capture cases.
-
-On the tested Ubuntu 22.04 rootless deployment, system Podman 3.4.4 lacks the
-container `ImageDigest` inspection field used by the shared backend. An isolated
-Podman 5.8.0 installation supplies that interface. Its shared-memory locking path
-stalled during exec cleanup on that host; a fresh isolated store using
-`[engine] lock_type = "file"` in a scoped `CONTAINERS_CONF` resolved the stall.
-The tested configuration uses `cgroup_manager = "cgroupfs"`, `events_logger = "file"`,
-and the matching distribution's crun/conmon binaries. It retains the canonical
-no-network, capability, memory, and process limits; no timeout increase is needed.
-Use separate storage/runroot/tmp directories for such a deployment test. Do not
-switch an existing store's lock type without following the
-[Podman configuration instructions](https://github.com/containers/common/blob/main/docs/containers.conf.5.md)
-or change the shared system installation for this test.
-
 
 ## Scientific tool bundle (#507, in development)
 
@@ -567,14 +552,10 @@ enrichment receives the DE artifact ID returned by the preceding tool call.
 
 The bundle declares a bounded observation-stream budget (default 2 MiB) so typed
 scientific JSON can reach the model intact. Other Environments retain their 1 KiB
-default. Socket/Environment tests use a backend double and a test session; they
-are not real-model acceptance evidence. Six-tool socket tests cover the chained
-DE-to-enrichment call, foreign DE refusal, forged endpoint credentials, and
-post-termination refusal before another backend call. Constructed-input native,
+default. Constructed-input native,
 actual-image, replay and registered DeepSeek/Pi checks are recorded in
 [the review validation record](../../docs/guides/bio/tool-bundle-review-validation.md).
 Captured-task admission remains pending.
-Retrieval reuses the source commits from #320; neither PR is merged by this integration.
 
 ### Build and verify without a model
 

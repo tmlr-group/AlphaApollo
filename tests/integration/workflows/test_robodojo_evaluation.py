@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from alphadiana.data_preprocess import OutputFormat, read_records
 from alphadiana.data_preprocess.robotics import prepare_robodojo
+from alphadiana.data_preprocess.robotics.protocols import robodojo_memory as memory_panel
 from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
     GENERALIZATION_TASKS,
     ROBODOJO_REVISION,
@@ -39,15 +40,18 @@ from tests.unit.common.execution.robotics.test_robodojo_backend import NativeRPC
 
 
 @pytest.fixture
-def prepared(tmp_path, monkeypatch):
+def prepared(tmp_path, monkeypatch, request):
+    memory = getattr(request, "param", None) == "memory60"
+    horizons = memory_panel.TASK_HORIZONS if memory else TASK_HORIZONS
     cases = []
     source = tmp_path / "native"
     tasks = source / "task/RoboDojo/tasks"
     tasks.mkdir(parents=True)
-    for index, (task, horizon) in enumerate(TASK_HORIZONS.items()):
-        for rollout in range(6):
-            random = task in GENERALIZATION_TASKS and rollout >= 3
-            layout = rollout % 3 if task in GENERALIZATION_TASKS else rollout
+    for index, (task, horizon) in enumerate(horizons.items()):
+        for rollout in range(15 if memory else 6):
+            generalization = not memory and task in GENERALIZATION_TASKS
+            random = generalization and rollout >= 3
+            layout = rollout % 3 if generalization else rollout
             variant = "random" if random else "standard"
             native = task + ("_random" if random else "")
             (tasks / f"{native}.py").write_text(
@@ -84,6 +88,7 @@ def prepared(tmp_path, monkeypatch):
         native_checkout=source,
         output_root=tmp_path / "data",
         output_format=OutputFormat.JSONL,
+        memory=memory,
     )
     env = {
         "APOLLO_ROBODOJO_CHECKOUT": str(source),
@@ -97,13 +102,22 @@ def prepared(tmp_path, monkeypatch):
     }
     for key, value in env.items():
         monkeypatch.setenv(key, value)
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_pi05_direct.yaml"))
+    recipe = "robodojo_memory_harness.yaml" if memory else "robodojo_pi05_direct.yaml"
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs") / recipe)
     raw["dataset"].update(
         path=str(dataset.public_splits["test"]),
         format="jsonl",
         task_payload_path=str(dataset.private_splits["test"]),
     )
-    raw["execution"]["coverage"].update(tasks=["robodojo:6:build_tower"], rollouts=[0, 1])
+    # These CPU peers must coexist with real services on the validation host.
+    with socket.socket() as worker_socket, socket.socket() as policy_socket:
+        worker_socket.bind(("127.0.0.1", 0))
+        policy_socket.bind(("127.0.0.1", 0))
+        raw["environment"]["options"]["backend"]["options"]["port"] = worker_socket.getsockname()[1]
+        raw["deployment"]["options"]["port"] = policy_socket.getsockname()[1]
+    raw["execution"]["coverage"].update(
+        tasks=["robodojo:0:cover_blocks" if memory else "robodojo:6:build_tower"], rollouts=[0, 1]
+    )
     return SimpleNamespace(dataset=dataset, panel=panel, raw=raw)
 
 
@@ -180,7 +194,9 @@ def test_invalid_configuration_precedes_native_start(prepared, kind):
     elif kind == "formal":
         raw["execution"]["scope"] = "formal"
     elif kind == "bad_port":
-        raw["deployment"]["options"]["port"] = 19113
+        raw["deployment"]["options"]["port"] = raw["environment"]["options"]["backend"]["options"][
+            "port"
+        ]
     else:
         raw["environment"]["options"]["backend"]["options"]["worker_command"] = [
             "worker",
@@ -189,6 +205,96 @@ def test_invalid_configuration_precedes_native_start(prepared, kind):
         ]
     with pytest.raises(ConfigError):
         validate_composition_config(parse_run_config(raw))
+
+
+EXTERNAL_POLICY = {
+    "lifecycle": "external",
+    "checkpoint_sha256": "a" * 64,
+    "port": 18830,
+    "startup_timeout_s": 180,
+    "infer_timeout_s": 300,
+}
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ({}, None),
+        ({"command": ["/prepared/policy"]}, "managed-only"),
+        ({"checkpoint": "/prepared/checkpoint"}, "managed-only"),
+        ({"shutdown_timeout_s": 20}, "managed-only"),
+        ({"reuse_for_task": True}, "managed-only"),
+        ({"lifecycle": "shared"}, "lifecycle"),
+    ],
+)
+def test_external_policy_recipe_admits_only_session_fields(prepared, extra, message):
+    raw = copy.deepcopy(prepared.raw)
+    raw["deployment"]["options"] = {**EXTERNAL_POLICY, **extra}
+    config = parse_run_config(raw)
+    if message is None:
+        validate_composition_config(config)
+        return
+    with pytest.raises(ConfigError, match=message):
+        validate_composition_config(config)
+
+
+def test_external_policy_episodes_attach_to_the_shared_service(prepared, peers, monkeypatch):
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
+        ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+
+    class SharedPeer(Policy):
+        def __init__(self, session):
+            super().__init__()
+            self.session = session
+            self.closed = False
+            self._ws = self
+
+        def infer(self, inputs):
+            result = super().infer(inputs)
+            result["service_id"] = "shared-service"
+            result["policy_identity"]["session_id"] = self.session
+            return result
+
+        def close(self):
+            self.closed = True
+
+        def get_server_metadata(self):
+            return {
+                **super().get_server_metadata(),
+                "policy_rng_seed": 0,
+                "implementation": ROBODOJO_SHARED_IMPLEMENTATION,
+                "max_batch": 2,
+                "service_id": "shared-service",
+                "session_id": self.session,
+            }
+
+    sessions = []
+
+    def connect(**kwargs):
+        assert kwargs == {"host": "127.0.0.1", "port": 18830, "startup_timeout_s": 180}
+        sessions.append(SharedPeer(f"session-{len(sessions)}"))
+        return sessions[-1]
+
+    monkeypatch.setattr(serving, "connect_robodojo_policy", connect)
+    prepared.raw["deployment"]["options"] = dict(EXTERNAL_POLICY)
+    config = parse_run_config(prepared.raw)
+    report = run_robotics_evaluation(config)
+    rows = result_rows(config)
+    assert report["coverage"]["valid_success"] == 2
+    assert all(row["result"]["validity"] == "VALID" for row in rows)
+    # No policy process is launched or stopped; each episode is one session on the service.
+    assert peers.policies == [] and len(peers.workers) == 1
+    assert len(sessions) == 2 and all(peer.closed and peer.index == 1 for peer in sessions)
+    ordered = sorted(rows, key=lambda r: r["episode"]["rollout_index"])
+    for row, peer in zip(ordered, sessions, strict=True):
+        evidence = row["execution"]["boundaries"]["robodojo"]
+        assert evidence["policy_metadata"]["session_id"] == peer.session
+        identity = json.loads(Path(evidence["files"]["policy-identity.json"]["path"]).read_text())
+        assert identity["service_id"] == "shared-service"
+        assert identity["session_id"] == peer.session
+    manifest = json.loads((Path(config.output.directory) / "run_manifest.json").read_text())
+    assert manifest["deployment"]["type"] == "task_worker_shared_policy"
 
 
 @pytest.fixture
@@ -333,7 +439,17 @@ def peers(monkeypatch):
             raise ProcessLookupError
         state.killed.append(pid)
 
+    def getpgid(pid):
+        # Constructed peers represent owned session leaders. Model the kernel
+        # ownership lookup used by Core, as well as the signal below.
+        if pid not in {process.pid for process in state.launched}:
+            raise ProcessLookupError
+        return pid
+
+    monkeypatch.setattr(services.os, "getpgid", getpgid)
     monkeypatch.setattr(services.os, "killpg", killpg)
+    # fake processes have no harness to outlive; the real watchdog is covered by unit tests
+    monkeypatch.setattr(services.ManagedProcesses, "_watch", lambda self, process: None)
     monkeypatch.setattr(robodojo, "connect_robodojo", lambda **kw: state.workers[-1])
     monkeypatch.setattr(serving, "connect_robodojo_policy", lambda **kw: state.policies[-1])
     return state
@@ -681,6 +797,53 @@ def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
     assert raw["driver"]["options"]["max_vla_actions"] == 50
 
 
+def test_monocular_depth_grants_depth_tools_only_in_the_rgb_calibration_setting(
+    prepared, monkeypatch
+):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_pi05_agentic.yaml"))
+    raw["runtimes"]["robot_agent"]["options"]["tools"].append("locate_objects")
+    backend = raw["environment"]["options"]["backend"]["options"]
+    backend.pop("enable_depth", None)
+    with pytest.raises(ConfigError, match="monocular_depth"):
+        validate_composition_config(parse_run_config(raw))
+    backend["monocular_depth"] = {"code": "/models/da2", "weights": "/models/da2.pth"}
+    with pytest.raises(ConfigError, match="enable_calibration"):
+        validate_composition_config(parse_run_config(raw))
+    backend["enable_calibration"] = True
+    validate_composition_config(parse_run_config(raw))
+    backend["enable_depth"] = True
+    with pytest.raises(ConfigError, match="without enable_depth"):
+        validate_composition_config(parse_run_config(raw))
+
+
+def test_general_served_recipe_grants_only_the_generic_interface(prepared, monkeypatch):
+    raw = compose_config_mapping(
+        Path("examples/robotics/configs/runs/robodojo_general_served.yaml")
+    )
+    validate_composition_config(parse_run_config(raw))
+    runtime = raw["runtimes"]["robot_agent"]["options"]
+    assert runtime["agent"] == "served"
+    assert set(runtime["tools"]) == {
+        "view_env_state",
+        "view_camera_meta",
+        "inspect_image",
+        "review_history",
+        "control_arm",
+        "finish",
+    }
+    backend = raw["environment"]["options"]["backend"]["options"]
+    assert backend["enable_calibration"] is True and not backend.get("enable_depth", False)
+    profile = raw["evaluation_profile"]
+    assert profile["profile_id"] == "robodojo_fast10_v1"
+    assert (profile["prediction_horizon"], profile["replan_steps"]) == (50, 10)
+    assert profile["episode_timeout_s"] == 6000
+    # Episodes attach to the shared VLA service instead of each starting one.
+    assert raw["deployment"]["options"]["lifecycle"] == "external"
+    assert "command" not in raw["deployment"]["options"]
+
+
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -926,3 +1089,17 @@ def test_exact_layout_configuration_rejects_non_boolean_before_launch(prepared, 
     with pytest.raises(ValueError, match="require_exact_layout must be a boolean"):
         run_robotics_evaluation(parse_run_config(prepared.raw))
     assert not peers.launched
+
+
+def test_memory60_external_policy_is_rejected_before_resource_acquisition(prepared):
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_memory_direct.yaml"))
+    raw["deployment"]["options"] = dict(EXTERNAL_POLICY)
+    with pytest.raises(ConfigError, match="Memory60 task-scoped RNG"):
+        validate_composition_config(parse_run_config(raw))
+
+
+def test_memory60_managed_task_session_remains_supported(prepared):
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_memory_direct.yaml"))
+    config = parse_run_config(raw)
+    validate_composition_config(config)
+    assert config.deployment.options["reuse_for_task"] is True

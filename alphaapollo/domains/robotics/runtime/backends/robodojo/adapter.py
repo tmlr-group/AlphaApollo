@@ -13,10 +13,18 @@ from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
 from alphadiana.data_preprocess.robotics.protocols.robodojo_memory import (
     PROTOCOL as MEMORY_PROTOCOL,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    PROTOCOL as OFFICIAL_PROTOCOL,
+)
 
 from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Control
 from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import Observation
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import _PROTOCOL_SHA256
+
+# Diana's robodojo_fast10 and robodojo_fast5x50 PROTOCOLs, named here so older
+# Diana installs still import. Only fast10 requires each case's exact layout.
+FAST_PROTOCOL = "robodojo_fast10_v1"
+FAST_OFFICIAL_LOOP_PROTOCOL = "robodojo_fast5x50_officialloop_v1"
 
 
 class RoboDojoBackend(Control, Observation):
@@ -36,10 +44,14 @@ class RoboDojoBackend(Control, Observation):
         self._observation = None
         self._status = RobotEpisodeStatus(False, False, None, None, 0)
         self._finished = False
+        self._gripper_command_protocol = None
+        self._motion_reset_reference = None
 
-    def _request(self, op, **args):
+    def _request(self, op, *, before_dispatch=None, **args):
         if self._closed or self._poisoned:
             raise RuntimeError("RoboDojo connection closed or uncertain; motion cannot be replayed")
+        if before_dispatch is not None:
+            before_dispatch()
         try:
             return self._client.request(op, **args)
         except BaseException:
@@ -92,7 +104,13 @@ class RoboDojoBackend(Control, Observation):
             }
             if any(meta.get(k) != v for k, v in expected.items()):
                 raise ValueError("RoboDojo worker task/embodiment metadata does not match")
-            evaluated = task.backend_metadata.get("protocol") in {PROTOCOL, MEMORY_PROTOCOL}
+            evaluated = task.backend_metadata.get("protocol") in {
+                PROTOCOL,
+                MEMORY_PROTOCOL,
+                OFFICIAL_PROTOCOL,
+                FAST_PROTOCOL,
+                FAST_OFFICIAL_LOOP_PROTOCOL,
+            }
             if self._expected_harness_revision is not None and (
                 meta.get("harness_revision") != self._expected_harness_revision
                 or meta.get("episode_lifecycle") != "task"
@@ -106,6 +124,7 @@ class RoboDojoBackend(Control, Observation):
                 and meta.get("max_episode_steps") != task.backend_metadata["max_episode_steps"]
             ):
                 raise ValueError("RoboDojo native horizon differs from the prepared catalog")
+            self._gripper_command_protocol = meta.get("gripper_command_protocol")
             reply = self._request(
                 "reset",
                 seed=context.initial_state_index,
@@ -131,7 +150,11 @@ class RoboDojoBackend(Control, Observation):
                 )
             if reset_meta.get("eval_seed") != context.simulator_seed or not layout_matches:
                 raise ValueError("RoboDojo eval_seed/layout_id differs from the prepared task")
-            if self._require_exact_layout and (
+            # A Fast case names one exact scene; a replacement layout is a different one.
+            exact = self._require_exact_layout or (
+                task.backend_metadata.get("protocol") == FAST_PROTOCOL
+            )
+            if exact and (
                 type(reset_meta.get("layout_id")) is not int
                 or reset_meta["layout_id"] != context.initial_state_index
             ):
@@ -151,6 +174,16 @@ class RoboDojoBackend(Control, Observation):
                 ):
                     raise ValueError("RoboDojo worker did not verify the prepared evaluation case")
             self._observation = self._convert_observation(raw)
+            from alphaapollo.domains.robotics.runtime.backends.robodojo.motion_policy import (
+                capture_reset_reference,
+            )
+
+            self._motion_reset_reference = capture_reset_reference(
+                self._observation,
+                generation=self._episode_id,
+                geometry=self.grasp_geometry(),
+                native_step=self.steps_used,
+            )
             return RobotResetResult(
                 self._observation,
                 info={

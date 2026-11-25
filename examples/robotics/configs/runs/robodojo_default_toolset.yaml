@@ -1,0 +1,14 @@
+# Default RoboDojo Agent recipe (v1.1, Qwen via Pi).
+# Points to robodojo_default_toolset_v1_1.yaml: 7 robot tools + Pi's read/bash/edit/write
+# in a per-episode rootless Podman container with the robot module, all images kept in
+# context (131,072-token limit with Pi compaction), Qwen thinking_token_budget=1536, and
+# relay stop_after_failure (2 recovery moves after the first failed grasp/move; max 16
+# robot actions per bash call).
+# For faster debugging with GPT via Pi Coding Agent login, use
+# robodojo_default_toolset_gpt.yaml.
+defaults:
+  - robodojo_default_toolset_v1_1
+  - _self_
+
+execution:
+  run_id: robodojo-default-toolset

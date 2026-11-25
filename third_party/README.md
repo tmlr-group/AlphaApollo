@@ -42,4 +42,4 @@ different images because both own the same Python import namespace. Host-side
 dataset preparation reads packaged task catalogs rather than simulator
 submodules. Keep the harness submodule clean; AlphaApollo protocol adaptation
 lives outside it.
-See [integration boundaries](../docs/environments/robotics-harness.md).
+See [integration boundaries](../docs/guides/environments/robotics-harness.md).

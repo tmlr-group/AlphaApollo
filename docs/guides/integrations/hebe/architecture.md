@@ -2,8 +2,8 @@
 
 AlphaHebe and AlphaApollo are independent modules. AlphaHebe owns the
 provider-neutral candidate lifecycle; AlphaApollo owns executable Workflow schemas,
-environments, model calls, and execution. The only package allowed to import both is
-`alphaapollo.integrations.hebe`, a replaceable composition layer.
+environments, model calls, and execution. `alphaapollo.integrations.hebe` composes
+AlphaHebe's optimizer with AlphaApollo workflows.
 
 ```text
 alphahebe/
@@ -20,7 +20,7 @@ alphahebe/
   control/         bounded proposal, materialization, comparison, and promotion policy
   evidence/        immutable search feedback and execution evidence crossing control boundaries
   text_opt_methods/ concrete search methods, capabilities, registry, and upstream bridges
-  model_opt/       model-weight optimization
+  model_opt_methods/ model-weight optimization
   search/
     compute.py      artifact-neutral compute budgets and accounting
     trials.py       artifact-neutral bounded trial contract
@@ -39,9 +39,9 @@ alphaapollo/
       main.py       composition root
 ```
 
-No module under `alphahebe` imports AlphaApollo. AlphaApollo core does not import
-AlphaHebe. Another agent system can integrate by implementing AlphaHebe's artifact
-adapter and evidence-collector protocols without adopting AlphaApollo types.
+AlphaHebe's optional `alphahebe.integrations.apollo` adapter loads the versioned
+`alphaapollo.native_runtime` for native training. A separate agent system can
+implement AlphaHebe's artifact-adapter and evidence-collector protocols.
 
 ## Vocabulary
 
@@ -91,7 +91,7 @@ claim an unsupported lifecycle and is intentionally absent.
 - AFlow remains under `text_opt_methods.aflow`: it is a Workflow search method that consumes
   `search.trials` and provider-owned materialization. `search.workflow` is reserved for
   shared Workflow-specific runtime behavior, not for concrete algorithms.
-- OptimizeAnything lives under `text_opt_methods.frontends` as an artifact-to-text frontend. It
+- OptimizeAnything is exposed by `alphahebe.workflows.optimize_anything` as an artifact-to-text frontend. It
   records both the frontend and selected engine and does not own a second candidate
   lifecycle.
 - AFlow's provider-neutral source loading and search mechanics live under

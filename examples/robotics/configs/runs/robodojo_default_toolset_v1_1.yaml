@@ -1,0 +1,30 @@
+# RoboDojo default toolset v1.1, Qwen (the pool model) via Pi. Everything is
+# robodojo_default_toolset_v1.yaml except three task-independent changes:
+# - toolset robodojo_default_v1_1: v1's tools and descriptions; the system prompt writes
+#   a program only for three or more operations on measured targets, says that a
+#   program stops at its first failed grasp or move, and no longer asks for notes/;
+# - robot_cli.stop_after_failure: within one bash call, after the first grasp without
+#   contact or move that ends stalled or unreachable, the program may still run two
+#   release or move actions (open, lift clear) and is then stopped; at most 16 robot
+#   actions per bash call;
+# - sampling.thinking_token_budget: vLLM ends the reasoning after this many tokens
+#   (the server needs a reasoning parser; never sent to OpenAI's own API).
+defaults:
+  - robodojo_default_toolset_v1
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      session:
+        sampling:
+          thinking_token_budget: 1536
+driver:
+  options:
+    toolset: robodojo_default_v1_1
+    workspace:
+      robot_cli:
+        stop_after_failure: true
+        max_actions_per_call: 16
+execution:
+  run_id: robodojo-default-toolset-v1-1

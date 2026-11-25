@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import json
 import os
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -24,6 +26,68 @@ from experiment_config import (
     sha,
     validate_scores,
 )
+
+
+def capture_size(value, limit, *, indentation=0):
+    """Count actual serialized capture bytes before retaining or publishing them."""
+    total = 1 + indentation  # save() appends a newline.
+    for chunk in json.JSONEncoder(indent=2, allow_nan=False).iterencode(value):
+        total += len(chunk.encode()) + chunk.count("\n") * indentation
+        require(total <= limit, "Bio captured content exceeds its byte budget")
+    return total
+
+
+def capture_envelope(receipt, units, episodes, *, revision, preflight_sha):
+    return {
+        "schema_version": 2,
+        "content_version": 1,
+        "capture_revision": revision,
+        "status": "complete",
+        "preflight_sha256": preflight_sha,
+        "preflight_content": copy.deepcopy(receipt),
+        "readout_prechecks": {unit["unit_id"]: unit["readout_precheck"] for unit in units},
+        "episodes": sorted(episodes, key=lambda row: row["episode"]),
+        "benchmark_grade": "not_run",
+    }
+
+
+def publish_capture(root, value):
+    from alphadiana.bio.content import APOLLO_CAPTURE_MAX_BYTES
+
+    destinations = [root / "predictions.reference.json", root / "predictions.lock.json"]
+    require(not any(path.exists() for path in destinations), "capture is already published")
+    temporary = [root / (".capture-" + uuid.uuid4().hex + ".tmp") for _ in destinations]
+    try:
+        with ExitStack() as stack:
+            streams = [
+                stack.enter_context(
+                    os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb")
+                )
+                for path in temporary
+            ]
+            size = 1  # Final newline, matching the existing JSON writer.
+            for chunk in json.JSONEncoder(indent=2, allow_nan=False).iterencode(value):
+                payload = chunk.encode()
+                size += len(payload)
+                require(
+                    size <= APOLLO_CAPTURE_MAX_BYTES, "Bio captured content exceeds its byte budget"
+                )
+                for stream in streams:
+                    stream.write(payload)
+            for stream in streams:
+                stream.write(b"\n")
+        # Both files receive the same producer values; the complete lock is last.
+        temporary[0].chmod(0o400)
+        # Claim the reference exclusively. A concurrent writer cannot replace it.
+        os.link(temporary[0], destinations[0])
+        try:
+            os.link(temporary[1], destinations[1])
+        except BaseException:
+            destinations[0].unlink()
+            raise
+    finally:
+        for path in temporary:
+            path.unlink(missing_ok=True)
 
 
 class ToolBudget:
@@ -472,11 +536,17 @@ def run_episode(recipe, runtime, unit, hallmark, method, root, gpu_lock, llm_slo
                     state_ledger=ledger.snapshot() if ledger else None,
                 )
                 save(run / "receipt.json", stats)
-                return {
+                from alphadiana.bio.content import APOLLO_EPISODE_MAX_BYTES
+
+                captured = {
                     "episode": episode,
                     "directory": run.name,
                     "receipt_sha256": sha(run / "receipt.json"),
+                    "receipt_content": copy.deepcopy(stats),
+                    "scores_content": dict(scores),
                 }
+                capture_size(captured, APOLLO_EPISODE_MAX_BYTES)
+                return captured
             require(
                 len(calls) <= budget.limit - budget.used,
                 "tool batch exceeds the remaining attempt budget",
@@ -600,6 +670,17 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     try:
         runtime, units, db_config, receipt = load_assets(recipe, args.runtime)
+        from alphadiana.bio.content import APOLLO_CAPTURE_MAX_BYTES
+
+        # Account for both decision locations and the fixed attestation fields
+        # that main adds before workers start. The final exact check remains.
+        static_capture_bytes = (
+            capture_size(
+                capture_envelope(receipt, units, [], revision="0" * 32, preflight_sha="0" * 64),
+                APOLLO_CAPTURE_MAX_BYTES - 4096,
+            )
+            + 4096
+        )
         for unit in units:
             record = unit["readout_precheck"]
             destination = args.out / record["path"]
@@ -607,7 +688,9 @@ def main():
             temporary = destination.with_suffix(".tmp")
             temporary.write_bytes(unit["precheck_decision_bytes"])
             temporary.replace(destination)
-            require(sha(destination) == record["sha256"], "consumed precheck snapshot changed")
+            from alphadiana.data_preprocess.bio.state_readout_precheck import require_json_content
+
+            require_json_content(destination.read_bytes(), record["decision"])
     except Exception as exc:
         save(args.out / "admission.json", {"status": "rejected", "reason": str(exc)})
         raise
@@ -696,12 +779,22 @@ def main():
             for hallmark in sorted(unit["rows"])
             for method in recipe.methods
         ]
+        from alphadiana.bio.content import APOLLO_CAPTURE_MAX_BYTES
+
+        captured_size = static_capture_bytes
         failures = []
         for job in as_completed(jobs):
             if job.cancelled():
                 continue
             try:
-                results.append(job.result())
+                result = job.result()
+                # Reserve the extra four-space indentation used by the lock's list.
+                captured_size += capture_size(result, APOLLO_CAPTURE_MAX_BYTES, indentation=4) + 1
+                require(
+                    captured_size <= APOLLO_CAPTURE_MAX_BYTES,
+                    "Bio aggregate capture exceeds its byte budget",
+                )
+                results.append(result)
             except Exception as exc:
                 failures.append(str(exc))
                 # Stop queued work after the first failure; let active calls finish
@@ -716,17 +809,14 @@ def main():
         not failures and len(results) == recipe.episodes,
         f"experiment incomplete: {len(failures)} failed episodes; no TEST grading permitted",
     )
-    save(
-        args.out / "predictions.lock.json",
-        {
-            "schema_version": 2,
-            "status": "complete",
-            "preflight_sha256": sha(args.out / "preflight.json"),
-            "readout_prechecks": {unit["unit_id"]: unit["readout_precheck"] for unit in units},
-            "episodes": sorted(results, key=lambda r: r["episode"]),
-            "benchmark_grade": "not_run",
-        },
+    prediction_lock = capture_envelope(
+        receipt,
+        units,
+        results,
+        revision=uuid.uuid4().hex,
+        preflight_sha=sha(args.out / "preflight.json"),
     )
+    publish_capture(args.out, prediction_lock)
     print("PASS: complete paired predictions locked; run grade_experiment.py separately")
 
 

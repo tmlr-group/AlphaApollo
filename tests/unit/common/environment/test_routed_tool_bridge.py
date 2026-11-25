@@ -197,3 +197,32 @@ def test_internal_route_opt_in_requires_a_boolean(value) -> None:
         RoutedToolBridge(
             {"first": child}, catalog=ToolCatalog((_spec("first"),)), allow_internal_tools=value
         )
+
+
+@pytest.mark.parametrize("later_failure", [False, True])
+def test_close_getter_failure_preserves_first_error_and_closes_later_child(later_failure):
+    calls = []
+
+    class FailingGetter(_RecordingBridge):
+        @property
+        def close(self):
+            calls.append("first getter")
+            raise ValueError("first getter failure")
+
+    class LaterChild(_RecordingBridge):
+        def close(self):
+            calls.append("later close")
+            if later_failure:
+                raise RuntimeError("second close failure")
+            super().close()
+
+    later = LaterChild()
+    bridge = RoutedToolBridge(
+        {"first": FailingGetter(), "second": later},
+        catalog=ToolCatalog((_spec("first"), _spec("second"))),
+    )
+    with pytest.raises(ValueError, match="first getter failure"):
+        bridge.close()
+    assert calls == ["first getter", "later close"]
+    assert not bridge.closed
+    assert later.close_count == (0 if later_failure else 1)

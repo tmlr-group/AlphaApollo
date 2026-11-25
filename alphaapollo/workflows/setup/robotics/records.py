@@ -258,6 +258,7 @@ def write_robot_episode_evidence(
             result,
             evaluator_identity=evaluator_identity,
         ),
+        indent=None,
     )
     return _file_sha256(path)
 

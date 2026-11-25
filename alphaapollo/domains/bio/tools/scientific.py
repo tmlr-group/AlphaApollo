@@ -11,7 +11,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef, require_json_value
@@ -588,7 +588,22 @@ class BioScientificToolExecutor:
 
     @property
     def catalog(self) -> ToolCatalog:
-        return ToolCatalog(spec for spec in BIO_TOOL_SPECS if spec.tool_id in self._allowed)
+        specs = []
+        for spec in BIO_TOOL_SPECS:
+            if spec.tool_id not in self._allowed:
+                continue
+            if (
+                spec.tool_id == "bio_kg_query"
+                and self._knowledge_graph.input_model is not KnowledgeGraphQueryInput
+            ):
+                spec = replace(
+                    spec,
+                    parameters=_schema(self._knowledge_graph.input_model),
+                    description=spec.description
+                    + " Supply question to retrieve cited paths relevant to it.",
+                )
+            specs.append(spec)
+        return ToolCatalog(specs)
 
     def grant_artifact(self, ref: ArtifactRef) -> None:
         """Grant one content-addressed artifact to this executor instance."""
@@ -608,7 +623,11 @@ class BioScientificToolExecutor:
                 self._research_journal.count_attempt(self._research_binding)
             except ValueError:
                 return self._error(request, "research_round_or_budget_invalid", exit_code=2)
-        model = _INPUT_MODELS.get(request.tool_id)
+        model = (
+            _INPUT_MODELS.get(request.tool_id)
+            if request.tool_id != "bio_kg_query"
+            else self._knowledge_graph.input_model
+        )
         if model is None:
             return self._error(request, "unknown_tool", exit_code=2)
         try:
@@ -625,7 +644,7 @@ class BioScientificToolExecutor:
                     request,
                     context,
                     kind="knowledge_graph",
-                    revision="bio-kg-curation-v1",
+                    revision="bio-kg-query-v2",
                     input_ids=(),
                     data=data,
                 )

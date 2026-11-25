@@ -53,6 +53,15 @@ _PACKAGED_FACTORIES: dict[str, CustomVerifierFactory] = {
 }
 
 
+def _packaged_flashinfer(config: Mapping[str, Any]) -> Verifier:
+    from alphaapollo.domains.software.flashinfer import FlashInferVerifier
+
+    return FlashInferVerifier(config)
+
+
+_PACKAGED_FACTORIES["software.flashinfer_bench"] = _packaged_flashinfer
+
+
 def register_custom_verifier(
     name: str,
     factory: CustomVerifierFactory,

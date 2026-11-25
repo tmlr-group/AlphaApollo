@@ -20,6 +20,7 @@ from alphaapollo.domains.robotics.planning.methods.agentic import (
     AgentEpisodeSession,
     AgenticRunFailure,
     AgenticRunOutcome,
+    context_exhaustion_stop,
 )
 from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.reasoning.agents.evidence import agent_trajectory_record, json_value
@@ -93,10 +94,15 @@ class _RecordedStageRuntime(AgentRuntime):
         self._invocations = invocations
         self._session = session
         self._single_agent = single_agent
+        # The single Agent's role prompt is the session prompt; the episode task
+        # extends it per task (declared task requirements), so that one is used.
+        self.episode_system: str | None = None
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         if len(tasks) != 1:
             raise ValueError("a Robotics Workflow stage requires exactly one invocation")
+        if self._single_agent and self.episode_system:
+            tasks = [replace(tasks[0], system=self.episode_system)]
         invocation = _StageInvocation(self._name, tasks[0])
         self._invocations.append(invocation)
         try:
@@ -202,6 +208,9 @@ class RoboticsWorkflowMethod:
                 interaction.raise_if_fatal()
                 return outcome
         except Exception as exc:
+            stop = context_exhaustion_stop(exc)
+            if stop is not None and interaction.fatal_error is None:
+                return stop
             interaction.latch_fatal(exc)
             raise
 
@@ -219,14 +228,21 @@ class RoboticsWorkflowMethod:
             raise RuntimeError("Workflow verifiers have not been bound")
         self._invocations.clear()
         self._verifier_invocations.clear()
-        # Only explicit public attribution enters Workflow templates. The reset
-        # selection travels through the existing private task_payload channel.
+        if self._single_agent:
+            for runtime in self.runtimes.values():
+                runtime.episode_system = task.system
+        # Stage tasks inherit the episode's public context and schema binding.
+        # The reset selection travels through the private task_payload channel.
         workflow_input = WorkflowInput(
             input_id=str(task.metadata.get("session_id", task.task_id)),
             problem=task.prompt,
             metadata={
                 key: json_value(task.metadata[key])
-                for key in ("session_id", "agent_memory_context")
+                for key in (
+                    "session_id",
+                    "agent_memory_context",
+                    "agent_tool_schemas_from_environment",
+                )
                 if key in task.metadata
             },
             task_payload=task.task_payload,

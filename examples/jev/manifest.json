@@ -1,0 +1,549 @@
+{
+  "version": 1,
+  "name": "ordinary_public_delivery",
+  "model": "kev-latest",
+  "objective": "Before solving, choose an effective ordinary workflow for this public task. Prefer fewer model calls and tool permissions when expected answer quality is comparable.",
+  "constraints": [
+    "The public problem is the only task input. Up to two drafting passes; the proposer may be the writer or an independent editor.",
+    "All roles use the same policy model with separate grants; explicit python_execute is the only available tool. Implicit Python is disabled.",
+    "Review is optional. If selected, it judges the proposal; a correction route spends at most one revision. Whole-workflow replicas run once or three times.",
+    "For whole-workflow voting compare exact public texts; a terminal verifier only votes for accepted candidates. All-abstention is a defined outcome."
+  ],
+  "host": {
+    "version": 1,
+    "dataset": {
+      "path": "tasks.jsonl",
+      "format": "jsonl",
+      "id_key": "id",
+      "input_key": "problem"
+    },
+    "output": {
+      "directory": "ordinary-runs",
+      "format": "jsonl"
+    },
+    "execution": {
+      "samples": 1,
+      "resume": false
+    },
+    "environment": {
+      "type": "default",
+      "options": {
+        "enable_python_code": false,
+        "max_tool_calls": 2,
+        "max_steps": 4
+      }
+    },
+    "runtimes": {
+      "writer": {
+        "type": "alphaapollo",
+        "options": {
+          "backend": {
+            "type": "fake",
+            "options": {
+              "verdict": "pass"
+            }
+          },
+          "model": "offline",
+          "max_turns": 3,
+          "tools": []
+        }
+      },
+      "editor": {
+        "type": "alphaapollo",
+        "options": {
+          "backend": {
+            "type": "fake",
+            "options": {
+              "verdict": "pass"
+            }
+          },
+          "model": "offline",
+          "max_turns": 3,
+          "tools": []
+        }
+      },
+      "reviewer": {
+        "type": "alphaapollo",
+        "options": {
+          "backend": {
+            "type": "fake",
+            "options": {
+              "verdict": "pass"
+            }
+          },
+          "model": "offline",
+          "max_turns": 3,
+          "tools": []
+        }
+      }
+    },
+    "verifiers": {
+      "independent_review": {
+        "type": "agent",
+        "options": {
+          "runtime": "reviewer"
+        }
+      }
+    }
+  },
+  "catalog": {
+    "tools": [
+      "python_execute"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "drafts",
+      "question": "How many drafting passes should occur before writing the proposed answer?",
+      "options": [
+        {
+          "id": "one",
+          "description": "Produce an initial draft once.",
+          "ops": []
+        },
+        {
+          "id": "two",
+          "description": "Let the writer improve its own draft in one additional pass.",
+          "ops": [
+            {
+              "op": "edge",
+              "value": {
+                "source": "draft",
+                "target": "draft",
+                "condition": "always",
+                "max_iterations": 1
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "roles",
+      "question": "Who should turn the draft into a proposed answer?",
+      "options": [
+        {
+          "id": "one",
+          "description": "Reuse the writer and its role permissions.",
+          "ops": []
+        },
+        {
+          "id": "two",
+          "description": "Use a separate editor at the same policy model with independent tool permissions.",
+          "ops": []
+        }
+      ]
+    },
+    {
+      "id": "writer_tools",
+      "question": "Which tool grant should the writer receive?",
+      "options": [
+        {
+          "id": "none",
+          "description": "Give the writer no executable tools.",
+          "ops": [
+            {
+              "op": "role",
+              "value": {
+                "id": "writer",
+                "kind": "agent",
+                "target": "writer",
+                "tools": [],
+                "system_prompt": "Produce and improve accurate answers to the public task."
+              }
+            }
+          ]
+        },
+        {
+          "id": "python",
+          "description": "Allow only python_execute for the writer.",
+          "ops": [
+            {
+              "op": "role",
+              "value": {
+                "id": "writer",
+                "kind": "agent",
+                "target": "writer",
+                "tools": [
+                  "python_execute"
+                ],
+                "system_prompt": "Produce and improve accurate answers to the public task."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "editor_tools",
+      "question": "Which tool grant should the editor receive?",
+      "options": [
+        {
+          "id": "none",
+          "description": "Give the editor no executable tools.",
+          "ops": [
+            {
+              "op": "role",
+              "value": {
+                "id": "editor",
+                "kind": "agent",
+                "target": "editor",
+                "tools": [],
+                "system_prompt": "Independently edit the writer's proposal for clarity and accuracy."
+              }
+            }
+          ]
+        },
+        {
+          "id": "python",
+          "description": "Allow only python_execute for the editor.",
+          "ops": [
+            {
+              "op": "role",
+              "value": {
+                "id": "editor",
+                "kind": "agent",
+                "target": "editor",
+                "tools": [
+                  "python_execute"
+                ],
+                "system_prompt": "Independently edit the writer's proposal for clarity and accuracy."
+              }
+            }
+          ]
+        }
+      ],
+      "when": {
+        "roles": "two"
+      }
+    },
+    {
+      "id": "writer_drafts",
+      "question": "How is the initial draft produced?",
+      "options": [
+        {
+          "id": "fixed",
+          "description": "The writer drafts from the public task and, on a second visit, its prior output.",
+          "ops": [
+            {
+              "op": "step",
+              "value": {
+                "id": "draft",
+                "role": "writer",
+                "input_template": "{problem}\nPrevious draft, if any: {previous_output}"
+              }
+            },
+            {
+              "op": "entry_step",
+              "value": "draft"
+            },
+            {
+              "op": "edge",
+              "value": {
+                "source": "draft",
+                "target": "propose",
+                "condition": "always"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "propose_one",
+      "question": "Who writes the proposed answer?",
+      "options": [
+        {
+          "id": "fixed",
+          "description": "The writer reads the draft and writes the proposed answer.",
+          "ops": [
+            {
+              "op": "step",
+              "value": {
+                "id": "propose",
+                "role": "writer",
+                "input_template": "{problem}\nDraft: {candidate}\nProduce the proposed answer."
+              }
+            }
+          ]
+        }
+      ],
+      "when": {
+        "roles": "one"
+      }
+    },
+    {
+      "id": "propose_two",
+      "question": "Who writes the proposed answer?",
+      "options": [
+        {
+          "id": "fixed",
+          "description": "The editor reads the draft and writes the proposed answer.",
+          "ops": [
+            {
+              "op": "step",
+              "value": {
+                "id": "propose",
+                "role": "editor",
+                "input_template": "{problem}\nDraft: {candidate}\nProduce the proposed answer."
+              }
+            }
+          ]
+        }
+      ],
+      "when": {
+        "roles": "two"
+      }
+    },
+    {
+      "id": "review",
+      "question": "Should an independent role check the proposed answer?",
+      "options": [
+        {
+          "id": "no",
+          "description": "Deliver the proposal immediately.",
+          "ops": [
+            {
+              "op": "output_step",
+              "value": "propose"
+            }
+          ]
+        },
+        {
+          "id": "yes",
+          "description": "Check the proposal against the public task before delivery.",
+          "ops": [
+            {
+              "op": "step",
+              "value": {
+                "id": "review",
+                "role": "reviewer"
+              }
+            },
+            {
+              "op": "candidate_from",
+              "value": "propose",
+              "step": "review"
+            },
+            {
+              "op": "edge",
+              "value": {
+                "source": "propose",
+                "target": "review",
+                "condition": "always"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reviewer_tools",
+      "question": "Which tool grant should the reviewer receive?",
+      "options": [
+        {
+          "id": "none",
+          "description": "Give the reviewer no executable tools.",
+          "ops": [
+            {
+              "op": "role",
+              "value": {
+                "id": "reviewer",
+                "kind": "verifier",
+                "target": "independent_review",
+                "tools": [],
+                "output_format": "json",
+                "system_prompt": "Check the candidate against the public task. Return a JSON verdict and feedback.",
+                "input_template": "Public task: {problem}\nCandidate: {candidate}"
+              }
+            }
+          ]
+        },
+        {
+          "id": "python",
+          "description": "Allow only python_execute for the reviewer.",
+          "ops": [
+            {
+              "op": "role",
+              "value": {
+                "id": "reviewer",
+                "kind": "verifier",
+                "target": "independent_review",
+                "tools": [
+                  "python_execute"
+                ],
+                "output_format": "json",
+                "system_prompt": "Check the candidate against the public task. Return a JSON verdict and feedback.",
+                "input_template": "Public task: {problem}\nCandidate: {candidate}"
+              }
+            }
+          ]
+        }
+      ],
+      "when": {
+        "review": "yes"
+      }
+    },
+    {
+      "id": "on_review",
+      "question": "What should happen after the independent review?",
+      "options": [
+        {
+          "id": "submit",
+          "description": "Return the proposal with its verdict, including a negative or inconclusive verdict.",
+          "ops": [
+            {
+              "op": "output_step",
+              "value": "review"
+            }
+          ]
+        },
+        {
+          "id": "revise",
+          "description": "On FAIL or INCONCLUSIVE revise once using feedback. PASS goes directly to final delivery. The final writer uses the latest candidate.",
+          "ops": [
+            {
+              "op": "step",
+              "value": {
+                "id": "revise",
+                "role": "writer"
+              }
+            },
+            {
+              "op": "step",
+              "value": {
+                "id": "deliver",
+                "role": "writer",
+                "input_template": "{problem}\nLatest candidate: {candidate}\nReturn the final public answer."
+              }
+            },
+            {
+              "op": "edge",
+              "value": {
+                "source": "review",
+                "target": "deliver",
+                "condition": "passed"
+              }
+            },
+            {
+              "op": "edge",
+              "value": {
+                "source": "review",
+                "target": "revise",
+                "condition": "not_passed"
+              }
+            },
+            {
+              "op": "edge",
+              "value": {
+                "source": "revise",
+                "target": "deliver",
+                "condition": "always"
+              }
+            },
+            {
+              "op": "output_step",
+              "value": "deliver"
+            }
+          ]
+        }
+      ],
+      "when": {
+        "review": "yes"
+      }
+    },
+    {
+      "id": "revision_input",
+      "question": "Which earlier candidate should the writer use as the starting point of its revision?",
+      "options": [
+        {
+          "id": "proposal",
+          "description": "Read the reviewed proposal and the reviewer's feedback.",
+          "ops": [
+            {
+              "op": "candidate_from",
+              "value": "propose",
+              "step": "revise"
+            },
+            {
+              "op": "input_template",
+              "value": "{problem}\nRevision source: {candidate}\nReview feedback about the proposal: {feedback}\nProduce a corrected answer.",
+              "step": "revise"
+            }
+          ]
+        },
+        {
+          "id": "draft",
+          "description": "Read the last initial draft and the reviewer's feedback.",
+          "ops": [
+            {
+              "op": "candidate_from",
+              "value": "draft",
+              "step": "revise"
+            },
+            {
+              "op": "input_template",
+              "value": "{problem}\nRevision source: {candidate}\nReview feedback about the proposal: {feedback}\nProduce a corrected answer.",
+              "step": "revise"
+            }
+          ]
+        }
+      ],
+      "when": {
+        "on_review": "revise"
+      }
+    },
+    {
+      "id": "replicas",
+      "question": "How many independent copies of the entire workflow should run?",
+      "options": [
+        {
+          "id": "one",
+          "description": "Run the selected workflow once.",
+          "ops": []
+        },
+        {
+          "id": "three",
+          "description": "Run three independent copies, including their review and revision steps if selected.",
+          "ops": []
+        }
+      ]
+    },
+    {
+      "id": "reducer",
+      "question": "Which replica should provide the final task result?",
+      "options": [
+        {
+          "id": "first",
+          "description": "Select the first replica, even if it received a negative verdict.",
+          "ops": [
+            {
+              "op": "ensemble",
+              "value": {
+                "replicas": 3,
+                "strategy": "first"
+              }
+            }
+          ]
+        },
+        {
+          "id": "vote",
+          "description": "Choose the most frequent exact result text; earliest eligible branch breaks ties. Empty outputs and non-passing terminal reviews abstain. All abstentions yield no selected result.",
+          "ops": [
+            {
+              "op": "ensemble",
+              "value": {
+                "replicas": 3,
+                "strategy": "majority_vote",
+                "selection_key": "exact_text"
+              }
+            }
+          ]
+        }
+      ],
+      "when": {
+        "replicas": "three"
+      }
+    }
+  ]
+}

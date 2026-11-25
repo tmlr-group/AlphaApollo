@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import warnings
 from pathlib import Path
@@ -199,11 +198,11 @@ def load_assets(recipe, runtime_path, *, check_database=True, locked_prechecks=N
             split_digest=split.digest,
             model_spec_digest=model.model_spec.digest,
             checkpoint_sha256="sha256:" + model.binding.checkpoint_sha256,
-            readout_sha256="sha256:" + sha(files["readout"]),
+            readout_sha256=model.phenotype_projection_digest,
             feature_ids=tuple(genes),
             cell_context=cell.lower(),
             control_label="non-targeting",
-            control_sha256="sha256:" + sha(files["basal"]),
+            control_sha256="sha256:" + spec["basal"]["sha256"],
             predicted_cells_per_candidate=recipe.state.scout_cells_per_candidate,
             control_cells=recipe.state.controls_per_call,
         )
@@ -212,10 +211,14 @@ def load_assets(recipe, runtime_path, *, check_database=True, locked_prechecks=N
             decision_binding=spec["precheck_decision"],
             base=file_base,
             expected=expected,
+            mapper_values=readout,
             train_ids=train_ids,
             fit_ids=readout["train_candidate_ids"],
             target_ids=rows,
-            locked_path=locked_prechecks[ident] if locked_prechecks is not None else None,
+            locked_path=locked_prechecks[ident]["path"] if locked_prechecks is not None else None,
+            locked_decision=locked_prechecks[ident]["decision"]
+            if locked_prechecks is not None
+            else None,
         )
         for hallmark, mapping in readout["mappings"].items():
             coefficients = np.asarray(mapping["coefficients"], dtype=float)
@@ -390,48 +393,69 @@ def load_readout_precheck(
     decision_binding,
     base,
     expected,
+    mapper_values,
     train_ids,
     fit_ids,
     target_ids,
     locked_path=None,
+    locked_decision=None,
 ):
     """Consume Diana's saved decision using resolved task/method identities only."""
     try:
         from alphadiana.data_preprocess.bio.state_readout_precheck import (
+            EvidenceFile,
             StateReadoutBinding,
             StateReadoutPrecheckSpec,
             load_precheck_decision,
         )
     except ImportError as exc:
         raise ValueError(
-            "install the compatible Diana provider exposing StateReadoutPrecheckDecision v1"
+            "install the compatible Diana provider exposing content-based precheck v2"
         ) from exc
-    spec_path = bound_file(spec_binding, base)
-    spec = StateReadoutPrecheckSpec.model_validate_json(spec_path.read_bytes())
+    require(
+        StateReadoutPrecheckSpec.model_fields["schema_version"].default == 2,
+        "install the compatible Diana provider exposing content-based precheck v2",
+    )
+    spec_ref = EvidenceFile.model_validate(spec_binding)
+    decision_ref = EvidenceFile.model_validate(decision_binding)
+    require(
+        spec_ref.format == decision_ref.format == "json", "precheck bindings require JSON format"
+    )
+    spec_path = base / spec_ref.path
+    spec = StateReadoutPrecheckSpec.model_validate_json(spec_ref.read(base))
     require(
         set(spec.train_ids) == set(train_ids)
         and spec.fit_ids == tuple(fit_ids)
         and set(spec.target_ids) == set(target_ids),
         "precheck official TRAIN, frozen fit membership or target axis mismatch",
     )
-    path = locked_path if locked_path is not None else bound_file(decision_binding, base)
+    if locked_path is None:
+        path = base / decision_ref.path
+        expected_decision = json.loads(decision_ref.read(base))
+    else:
+        require(
+            isinstance(locked_decision, dict), "locked snapshot requires captured decision values"
+        )
+        from alphacore.storage import read_bytes
+        from alphadiana.bio.content import require_json_content
+
+        approved_path = base / decision_ref.reference_path
+        approved = read_bytes(approved_path.parent, approved_path.name, limit=32 * 1024**2)
+        require_json_content(approved, locked_decision)
+        path, expected_decision = locked_path, locked_decision
     decision = load_precheck_decision(
         path,
-        expected_sha256="sha256:" + decision_binding["sha256"],
+        expected_decision=expected_decision,
         expected_spec=spec,
         expected_binding=StateReadoutBinding(**expected),
+        expected_mapper_values=mapper_values,
         evidence_base=spec_path.parent,
+        archive_base=(base / decision_binding["path"]).parent,
     )
     record = {
         "path": f"readout-prechecks/{decision.spec.binding.task_id}.json",
-        "sha256": sha(path),
-        "decision_digest": decision.digest,
-        "spec_digest": decision.spec_digest,
-        "spec_sha256": sha(spec_path),
+        "decision": decision.model_dump(mode="json"),
     }
-    payload = path.read_bytes()
-    require(
-        hashlib.sha256(payload).hexdigest() == decision_binding["sha256"],
-        "consumed precheck bytes changed",
-    )
+    payload = decision.model_dump_json().encode()
+    require(len(payload) <= 32 * 1024**2, "normalized precheck decision exceeds its byte budget")
     return payload, record

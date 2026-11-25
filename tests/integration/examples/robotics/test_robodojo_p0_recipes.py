@@ -61,4 +61,4 @@ def test_development_conditions_preserve_native_execution(prepared, monkeypatch,
     session = raw["runtimes"]["robot_agent"]["options"]["session"]
     assert "max_tokens" not in session["sampling"]
     assert session["image_history_messages"] == 4
-    assert session["context_limit"] == 262144
+    assert session["context_limit"] == 131072

@@ -96,12 +96,11 @@ mixing external text into an on-policy batch.
 `run_batch()` here is bounded concurrency plus order-preserving return, with no
 shared forward pass. The default remains one isolated session per task. An
 external Runtime may opt into `reuse_workspace: true` and `reuse_session: true`;
-the latter is branch-scoped, requires the former, and is currently verified for
-native Codex only. Its first command creates a persistent thread and later Agent
-steps use `codex exec resume <thread-id> -`; different Workflow inputs or
-branches never share a conversation. The configured non-default Runtime model
-is also bound into the provider session, so the recorded identity and actual
-`-m` argument agree. Failures propagate as they do in the AlphaApollo runtime;
+session reuse requires workspace reuse and is supported for Codex and Pi.
+Codex continues its native thread with `codex exec resume <thread-id> -`.
+Pi reopens one Runtime-owned transcript for each task branch. Different Workflow
+inputs and branches have separate conversations. Each Pi invocation starts a
+new turn counter when `session.max_turns` is configured. Failures propagate as they do in the AlphaApollo runtime;
 sessions and workspaces are released on success, failure, and cancellation, and
 a cleanup failure never masks the error that caused it.
 

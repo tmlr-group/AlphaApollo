@@ -210,7 +210,7 @@ def test_parent_endpoint_dispatches_selected_math_tool_and_closes_engine(
     assert os.environ["HTTPS_PROXY"] == "http://localhost:12345"
 
 
-def test_new_endpoint_supports_real_mcp_discovery_failure_guidance_and_shared_budget(tmp_path):
+def test_mixed_math_grant_accepts_more_than_four_calls_over_stdio(tmp_path):
     """Real stdio MCP and loopback transport; invalid calls never start vendors."""
     import sys
 
@@ -239,10 +239,10 @@ def test_new_endpoint_supports_real_mcp_discovery_failure_guidance_and_shared_bu
                     assert result.isError
                     assert result.structuredContent["error"]["code"] == "invalid_arguments"
                     assert "SageMath" in result.structuredContent["guidance"]
-                result = await client.call_tool("python_execute", {"code": "print(42)"})
-                assert result.isError
-                assert result.structuredContent["error"]["code"] == "tool_budget_exhausted"
-                assert "do not retry" in result.structuredContent["guidance"]
+                for tool_id in ("python_execute", "cgal_surface_remesh"):
+                    result = await client.call_tool(tool_id, {})
+                    assert result.isError
+                    assert result.structuredContent["error"]["code"] == "invalid_arguments"
 
     try:
         anyio.run(run)

@@ -26,6 +26,7 @@ from alphaapollo.reasoning.agents.external.agents.codex import CodexSession
 from alphaapollo.reasoning.agents.external.agents.codex_app_server import CodexAppServerSession
 from alphaapollo.reasoning.agents.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.agents.external.agents.pi import CodexViaPiSession, PiSession
+from alphaapollo.reasoning.agents.external.agents.served import ServedExternalSession
 
 __all__ = [
     "ClaudeCodeSession",
@@ -34,4 +35,5 @@ __all__ = [
     "CodexViaPiSession",
     "FakeExternalSession",
     "PiSession",
+    "ServedExternalSession",
 ]

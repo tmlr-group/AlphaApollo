@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
@@ -19,8 +20,11 @@ from alphaapollo.domains.robotics.runtime import (
     read_robot_action_capabilities,
 )
 from alphaapollo.domains.robotics.tools._shared import runtime_failure
+from alphaapollo.domains.robotics.tools.act import ActTools
 from alphaapollo.domains.robotics.tools.catalog import (
+    DEFAULT_ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_EXECUTABLE_SPECS,
+    ROBOTICS_EXPERIMENTAL_SPECS,
     ROBOTICS_TOOL_SPECS,
 )
 from alphaapollo.domains.robotics.tools.control_arm import (
@@ -31,7 +35,9 @@ from alphaapollo.domains.robotics.tools.control_body import (
     CONTROL_BODY_ACTION_REQUIREMENTS,
     DirectBodyTool,
 )
+from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS, GraspTools
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
+from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy, LocateTools
 from alphaapollo.domains.robotics.tools.navigation import NavigateToTool
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
@@ -46,6 +52,7 @@ from alphaapollo.domains.robotics.tools.vla import (
     MAX_ACTIONS_LIMIT,
     VLAActTool,
     VLAProvider,
+    VLAStallPolicy,
 )
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
@@ -133,7 +140,13 @@ class RoboticsToolExecutor:
                 "build_robotics_tool_executors"
             )
         materialized = dict(executors)
-        expected = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
+        from alphaapollo.domains.robotics.tools.default_toolset import (
+            EXECUTABLE_TOOL_IDS as TOOLSET_TOOL_IDS,
+        )
+
+        expected = {
+            spec.tool_id for spec in (*ROBOTICS_EXECUTABLE_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
+        } | set(TOOLSET_TOOL_IDS)
         unexpected = sorted(set(materialized) - expected)
         if unexpected:
             raise ValueError(f"robotics executors contain unknown tool ids: {unexpected}")
@@ -174,7 +187,7 @@ class RoboticsToolExecutor:
             ) as check:
                 try:
                     capabilities = read_robot_action_capabilities(self._episode)
-                    if isinstance(executor, PrimitiveTools):
+                    if isinstance(executor, (PrimitiveTools, ActTools)):
                         requirements = executor.action_requirements(capabilities)
                     require_action_capabilities(requirements, capabilities)
                 except Exception as exc:  # noqa: BLE001 - refusal must not enter a handler
@@ -234,7 +247,19 @@ def build_robotics_tool_executors(
     perception_provider_identity: Mapping[str, Any] | None = None,
     vla_default_max_actions: int = 25,
     vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
+    vla_action_receipts: bool = False,
+    vla_min_actions: int | None = None,
+    vla_deadline_monotonic: float | None = None,
+    vla_stall_policy: VLAStallPolicy | None = None,
     overrides: Mapping[str, ToolExecutor] | None = None,
+    act_ref_resolver=None,
+    act_cancelled=None,
+    locate_policy: LocatePolicy | None = None,
+    episode_deadline_monotonic: float | None = None,
+    clock=None,
+    act_motion_intent: bool = False,
+    act_episode_deadline_monotonic: float | None = None,
+    act_motion_policies: bool = False,
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
 
@@ -250,16 +275,25 @@ def build_robotics_tool_executors(
     RoboticsToolExecutor owns handler cleanup, including shared overrides.
     """
 
-    executable_ids = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
+    if type(act_motion_intent) is not bool:
+        raise TypeError("act_motion_intent must be boolean")
+    if type(act_motion_policies) is not bool:
+        raise TypeError("act_motion_policies must be boolean")
+    executable_ids = {
+        spec.tool_id for spec in (*ROBOTICS_EXECUTABLE_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
+    }
     if tool_ids is None:
-        granted = tuple(spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS)
+        granted = tuple(spec.tool_id for spec in DEFAULT_ROBOTICS_EXECUTABLE_SPECS)
     else:
         if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
             raise TypeError("tool_ids must be a sequence of tool IDs")
         if any(not isinstance(tool_id, str) for tool_id in tool_ids):
             raise TypeError("tool_ids must contain strings")
         granted = tuple(dict.fromkeys(tool_ids))
-        unknown = sorted(set(granted) - {spec.tool_id for spec in ROBOTICS_TOOL_SPECS})
+        unknown = sorted(
+            set(granted)
+            - {spec.tool_id for spec in (*ROBOTICS_TOOL_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)}
+        )
         if unknown:
             raise ValueError(f"robotics grants contain unknown tool ids: {unknown}")
     if overrides is not None and not isinstance(overrides, Mapping):
@@ -282,10 +316,20 @@ def build_robotics_tool_executors(
     if not isinstance(perception_capabilities, PerceptionCapabilities):
         raise TypeError("perception_capabilities must be PerceptionCapabilities")
 
+    if locate_policy is not None and "locate" not in granted:
+        raise ValueError("locate policy requires an explicit locate grant")
+    if clock is not None and not callable(clock):
+        raise TypeError("clock must be callable")
+    clock = time.monotonic if clock is None else clock
     pending = (set(granted) & executable_ids) - set(supplied)
     perception_ids = pending & {"segment", "detect_objects"}
-    inspection_ids = pending & {"view_env_state", "view_camera_meta", "back_project"}
-    primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist"}
+    inspection_ids = pending & {
+        "view_env_state",
+        "view_camera_meta",
+        "back_project",
+        "locate_objects",
+    }
+    primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist", "pick_place"}
     # Check every missing dependency before constructing even an unrelated
     # family. The caller still owns all supplied providers on validation failure.
     if "vla_act" in pending and not isinstance(vla_provider, VLAProvider):
@@ -295,12 +339,52 @@ def build_robotics_tool_executors(
             "perception tools require perception_provider implementing PerceptionProvider"
         )
 
+    if "locate" in supplied:
+        raise ValueError("locate requires the builder-owned episode reference authority")
+    locate = None
+    if "locate" in pending:
+        if not isinstance(locate_policy, LocatePolicy):
+            raise TypeError("locate requires an explicit operator LocatePolicy")
+        if (
+            locate_policy.requires_metric_depth and not perception_capabilities.metric_depth
+        ) or not perception_capabilities.camera_calibration:
+            raise ValueError(
+                "locate requires camera calibration and authorized depth for single-view methods"
+            )
+        if "segment" in locate_policy.methods and not isinstance(
+            perception_provider, PerceptionProvider
+        ):
+            raise TypeError("locate segment requires a perception provider")
+        if "act" in granted and (act_ref_resolver is not None or "act" in supplied):
+            raise ValueError("locate and act must share the builder-owned reference authority")
+        locate = LocateTools(
+            episode,
+            policy=locate_policy,
+            deadline_monotonic=episode_deadline_monotonic,
+            provider=perception_provider,
+            capabilities=perception_capabilities,
+            clock=clock,
+            cancelled=act_cancelled,
+            owns_provider=False,
+        )
+        supplied["locate"] = locate
+        if "act" in pending:
+            act_ref_resolver = locate.resolve
+
+    # back_project and the grasp tools need simulator depth; their grant selects
+    # the grounded-grasp ablation contract for primitives and VLA receipts.
+    grounded = tool_ids is not None and bool(GROUNDED_TOOL_IDS.intersection(granted))
     if "vla_act" in pending:
         supplied["vla_act"] = VLAActTool(
             provider=vla_provider,
             episode=episode,
             default_max_actions=vla_default_max_actions,
             max_actions_limit=vla_max_actions_limit,
+            action_receipts=vla_action_receipts,
+            min_actions=vla_min_actions,
+            episode_deadline_monotonic=vla_deadline_monotonic,
+            stall_policy=vla_stall_policy,
+            measured_jaw_openings=grounded,
         )
     if perception_ids:
         perception = PerceptionTools(
@@ -310,12 +394,54 @@ def build_robotics_tool_executors(
             provider_config_identity=perception_provider_identity,
         )
         supplied.update({tool_id: perception for tool_id in perception_ids})
+    grasp_ids = pending & {"grasp_plan", "execute_grasp"}
+    if grasp_ids:
+        grasp = GraspTools(episode)
+        supplied.update({tool_id: grasp for tool_id in grasp_ids})
+    # Surface maps shown by locate_objects, so pick_place honours only ids it handed out.
+    published_maps: dict[str, tuple[int, frozenset]] | None = (
+        {} if "locate_objects" in inspection_ids and "pick_place" in primitive_ids else None
+    )
     if inspection_ids:
-        inspection = InspectionTools(episode=episode)
+        inspection = InspectionTools(episode=episode, published_maps=published_maps)
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
-        primitives = PrimitiveTools(episode=episode)
+        primitives = PrimitiveTools(
+            episode=episode,
+            allow_target_ref=grounded and "back_project" in granted,
+            grounded=grounded,
+            allow_surface_snap="locate_objects" in granted,
+            published_maps=published_maps,
+        )
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
+    if "act" in pending:
+        if act_motion_policies:
+            from alphaapollo.domains.robotics.tools.motion_policy import MotionPolicyActTools
+
+            act_handler = MotionPolicyActTools
+        elif act_motion_intent:
+            from alphaapollo.domains.robotics.tools.motion_act import MotionIntentActTools
+
+            act_handler = MotionIntentActTools
+        else:
+            act_handler = ActTools
+        if (
+            act_episode_deadline_monotonic is not None
+            and episode_deadline_monotonic is not None
+            and act_episode_deadline_monotonic != episode_deadline_monotonic
+        ):
+            raise ValueError("locate and act require the same original episode deadline")
+        supplied["act"] = act_handler(
+            episode,
+            ref_resolver=act_ref_resolver,
+            cancelled=act_cancelled,
+            clock=clock,
+            episode_deadline_monotonic=(
+                episode_deadline_monotonic
+                if act_episode_deadline_monotonic is None
+                else act_episode_deadline_monotonic
+            ),
+        )
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)
     if "control_body" in pending:
@@ -333,10 +459,15 @@ def build_robotics_tool_executors(
             "retreat",
             "move_to",
             "rotate_wrist",
+            "pick_place",
         }
     ):
         if tool_id in bound:
             action_requirements[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
+    if "act" in bound:
+        action_requirements["act"] = PRIMITIVE_ACTION_REQUIREMENTS
+    for tool_id in {"grasp_plan", "execute_grasp"} & bound.keys():
+        action_requirements[tool_id] = GraspTools.action_requirements
     vla_requirements = None
     if "vla_act" in bound:
         vla_requirements = vla_action_requirements(vla_provider, source="vla_act")
@@ -354,6 +485,8 @@ def build_robotics_tool_executors(
                 source="reviewed control_arm",
             )
         action_requirements["control_arm"] = requirements
+    if locate is not None:
+        locate.owns_provider = not bool(perception_ids)
     return _RoboticsToolBindings(
         bound,
         episode=episode,
