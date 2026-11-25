@@ -149,6 +149,8 @@ const IDLE_LIMIT_PREFIX = "ALPHAAPOLLO_PI_IDLE_LIMIT:";
 // Opt-in, with the idle limit: after this many such results the model is told once
 // per idle streak, steered into the running loop, that nothing has changed.
 const IDLE_NUDGE_ENV_KEY = "ALPHAAPOLLO_PI_IDLE_NUDGE";
+// Pi's own workspace tools: they read or change files, never the robot's scene.
+const WORKSPACE_TOOL_NAMES = new Set(["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"]);
 const IDLE_NUDGE_PREFIX = "ALPHAAPOLLO_PI_IDLE_NUDGE:";
 const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
 // Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
@@ -1577,7 +1579,17 @@ export default async function (pi: ExtensionAPI) {
     episodeState.used !== undefined
       ? episodeState.used
       : episodeState.remaining === undefined ? undefined : -episodeState.remaining;
-  const countIdle = (before: number | undefined, context: { abort(): void }): void => {
+  // Calls made since the episode last advanced, as tool name and arguments. A workspace
+  // tool (reading, writing, running a script) changes nothing in the scene by design:
+  // it counts as idle only when it repeats one of these. Measured (Qwen, T6 l1, set
+  // qs2): a planning phase of read, bash, write and three refused placements at step 0
+  // reached the limit of 12 and ended the episode before its first step.
+  const streakCalls = new Set<string>();
+  const countIdle = (
+    before: number | undefined,
+    context: { abort(): void },
+    call?: { toolName?: unknown; input?: unknown },
+  ): void => {
     if (idleLimit === 0 || idleLimitReached) return;
     // After the episode has ended (or its steps are used up) nothing can change the scene:
     // such results are not idle, and the nudge ("the environment has not terminated") would
@@ -1587,7 +1599,16 @@ export default async function (pi: ExtensionAPI) {
       return;
     }
     const now = progressMark();
-    idleResults = now !== undefined && now === before ? idleResults + 1 : 0;
+    if (now === undefined || now !== before) {
+      idleResults = 0;
+      streakCalls.clear();
+    } else {
+      const name = typeof call?.toolName === "string" ? call.toolName : undefined;
+      const key = name === undefined ? undefined : `${name}:${JSON.stringify(call?.input ?? null)}`;
+      const repeated = key !== undefined && streakCalls.has(key);
+      if (key !== undefined) streakCalls.add(key);
+      if (name === undefined || !WORKSPACE_TOOL_NAMES.has(name) || repeated) idleResults += 1;
+    }
     if (idleResults === 0) idleNudged = false;
     if (idleNudge > 0 && !idleNudged && idleResults >= idleNudge && idleResults < idleLimit) {
       idleNudged = true;
@@ -1789,7 +1810,7 @@ export default async function (pi: ExtensionAPI) {
       consecutiveContinuations = 0;
       const stepsBefore = progressMark();
       readEpisodeState(event.content);
-      countIdle(stepsBefore, context);
+      countIdle(stepsBefore, context, event as { toolName?: unknown; input?: unknown });
       recordAudit(event, context);
       if (imageIsolationFailureReason !== undefined) {
         failImageIsolation(context, imageIsolationFailureReason);
