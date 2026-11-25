@@ -76,6 +76,9 @@ class WorkflowGenerationBinding:
                 raise ConfigError(f"runtime {name!r} backend does not support generation binding")
             if spec.options.get("local_profile") is not None:
                 raise ConfigError("local profiles do not support managed generation binding")
+            configured_backend = config.runtimes[name].options["backend"]
+            if configured_backend.get("options", {}).get("transient_retries", 0):
+                raise ConfigError("managed generation does not support transient_retries")
             if spec.type == "openai_compatible" and spec.options["max_retries"] != 0:
                 raise ConfigError("generation binding requires OpenAI max_retries=0")
 
