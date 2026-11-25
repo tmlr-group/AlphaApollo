@@ -16,7 +16,8 @@ from alphaapollo.workflows.setup.composition import validate_composition_config
 FOCUS = {
     "baseline": "Build a simple correct implementation before speculative optimization.",
     "repair": "Repair the latest reported correctness or candidate execution failure first.",
-    "optimize": "Keep the correct semantics and use profiling to target a measured bottleneck.",
+    "optimize": "Keep the correct semantics and use available timing or profiling evidence "
+    "to target a measured bottleneck.",
     "redesign": "Try another kernel decomposition; keep the public interface and correctness.",
 }
 

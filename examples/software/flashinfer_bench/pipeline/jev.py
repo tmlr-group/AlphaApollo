@@ -110,7 +110,15 @@ class JevAdapter(ApolloAdapter):
         prompt += "\n\nRevision objective: " + FOCUS[choice["focus"]]
         if parent is not None:
             prompt += f"\nmain.py was restored exactly from round {parent}; revise that candidate."
-        prompt += "\nWrite the complete main.py. Use supplied skills and NCU tools when useful."
+        prompt += "\nWrite the complete main.py. Use supplied skills."
+        if self.config.get("ncu_config", True) is None:
+            prompt += (
+                "\nNCU profiling is unavailable and its tools are disabled for this run. "
+                "Use the existing correctness and timing feedback to revise the kernel; "
+                "do not attempt to enable counters or collect a profile."
+            )
+        else:
+            prompt += " Use NCU tools when useful."
         self.task.metadata["flashinfer"]["prompt_sha256"] = hashlib.sha256(
             prompt.encode()
         ).hexdigest()

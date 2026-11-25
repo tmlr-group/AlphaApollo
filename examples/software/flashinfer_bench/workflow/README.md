@@ -165,7 +165,12 @@ new run instead of asking the solver to repair its kernel.
 Run NCU preflight separately. `ERR_NVGPUCTRPERM` means performance-counter access
 is unavailable; successful CUDA scoring does not establish profiling support.
 Record that capability in the run's environment description and communicate it
-to the solver. Do not claim an NCU-guided optimization result without successful
+to the solver. Set `ncu_config: null` explicitly in the frozen run configuration
+when operator preflight establishes unavailability. This omits both NCU tools
+and their MCP server; the adaptive revision prompt directs the solver to existing
+correctness and timing feedback instead. A missing or empty configuration remains
+an error, and a nonempty NCU config path preserves the existing enabled behavior.
+Do not claim an NCU-guided optimization result without successful
 profiling evidence. Keep environment-repair diagnostic replays separate from
 the original run and from the next frozen experiment.
 

@@ -160,9 +160,11 @@ def test_menu_removes_inapplicable_actions(config, tmp_path):
 
 
 @pytest.mark.parametrize("profile", [False, True])
+@pytest.mark.parametrize("ncu_available", [False, True])
 def test_controlled_chain_restores_parent_resets_session_and_stops(
-    config, task, tmp_path, monkeypatch, profile
+    config, task, tmp_path, monkeypatch, profile, ncu_available
 ):
+    config["ncu_config"] = "ncu.json" if ncu_available else None
     if profile:
         from flashinfer_bench.pipeline.prompts.profile import PROFILE, TIMING
 
@@ -223,6 +225,9 @@ def test_controlled_chain_restores_parent_resets_session_and_stops(
     assert len(requests) == 3 and len(runtimes) == 2
     assert all(r.closed for r in runtimes)
     assert restored == [None, "source-1", "source-1"]
+    assert all(
+        ("NCU profiling is unavailable" in r.prompt) == (not ncu_available) for r in requests
+    )
     assert ("private-input" in requests[1].prompt) == profile
     assert adapter.records[0]["feedback"]["workload_metrics"] == ["private-input"]
     if profile:

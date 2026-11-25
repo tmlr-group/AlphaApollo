@@ -152,6 +152,8 @@ def select_and_run(
         "ncu_config",
         "queue_directory",
     ):
+        if key == "ncu_config" and key in config and config[key] is None:
+            continue
         if not isinstance(config.get(key), str) or not config[key].strip():
             raise ValueError(f"KDA configuration requires a nonempty {key}")
         if key not in {"run_id", "pi_cli"} or (key == "pi_cli" and "/" in config[key]):

@@ -11,6 +11,21 @@ def make_runtime(config):
     from alphaapollo.reasoning.agents.external.agents.pi import PiSession
     from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 
+    ncu_config = config["ncu_config"]
+    if ncu_config is not None and (not isinstance(ncu_config, str) or not ncu_config.strip()):
+        raise ValueError("ncu_config must be a nonempty path or explicit null when unavailable")
+    tools = ("read", "write", "edit", "bash", "grep", "find", "ls")
+    mcp_servers = {}
+    if ncu_config is not None:
+        tools += ("ncu_profile", "ncu_report")
+        mcp_servers["flashinfer_ncu"] = {
+            "command": sys.executable,
+            "args": [
+                str(Path(__file__).resolve().parents[1] / "tools/ncu/ncu_mcp.py"),
+                "--config",
+                ncu_config,
+            ],
+        }
     skill_paths = verify(config["skills_directory"])
     audit = Path(config["audit_directory"]).resolve()
     audit.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -27,17 +42,7 @@ def make_runtime(config):
             timeout_s=None,
             tokenize_timeout_s=config.get("tokenize_timeout_s"),
             tool_mode="allowlist",
-            tools=(
-                "read",
-                "write",
-                "edit",
-                "bash",
-                "grep",
-                "find",
-                "ls",
-                "ncu_profile",
-                "ncu_report",
-            ),
+            tools=tools,
             isolate_discovery=True,
             continuation=config.get("reuse_session", True),
             max_turns=config["max_turns"],
@@ -46,16 +51,7 @@ def make_runtime(config):
             audit_directory=audit,
             extra_args=extra,
             env=env,
-            mcp_servers={
-                "flashinfer_ncu": {
-                    "command": sys.executable,
-                    "args": [
-                        str(Path(__file__).resolve().parents[1] / "tools/ncu/ncu_mcp.py"),
-                        "--config",
-                        config["ncu_config"],
-                    ],
-                }
-            },
+            mcp_servers=mcp_servers,
         )
 
     return ExternalAgentRuntime(
