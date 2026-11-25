@@ -3,7 +3,8 @@
 | Document | Purpose |
 |---|---|
 | [eval_setting.md](eval_setting.md) | Evaluation settings for RoboDojo, LIBERO-Pro and RoboCasa: budgets, tiers, tools, VLA, simulator version and protocol rules; agent and model settings are in [shared_setting.md](../shared_setting.md) |
-| [robotics-default-toolset-fixed-system.md](robotics-default-toolset-fixed-system.md) | RoboDojo default toolset (Chinese): design of the default system (v0.1 → v1 / v1.1, now the default configuration), components on top of it, round-2 plan and results |
+| [robotics-default-toolset-fixed-system.md](robotics-default-toolset-fixed-system.md) | RoboDojo default toolset (Chinese): update log (versions, default, what is being validated or not merged), design of the default system (v0.1 → v1.x; the default is v1.1), components on top of it, round-2 results and the GPT harness debugging |
+| [robotics-default-toolset-metrics.md](robotics-default-toolset-metrics.md) | RoboDojo default toolset (Chinese): per-tool evaluation metrics (observe, locate, move, grasp/release, episode end) and their values for each version |
 
 ## evaluation/
 
