@@ -956,7 +956,12 @@ def test_real_bash_is_bounded_and_leaves_no_process_behind(tmp_path):
         else:
             assert enforcement["pids_limit"] == "runner_watch"
             assert observed["limits"]["watched_processes"] == 64
-            assert observed["limits"]["nproc_backstop"] == 256
+            if observed["limits"].get("nproc_backstop_skipped"):
+                # Rootless Podman without subordinate IDs: the container user is the
+                # host user, so only the runner's watch bounds the tasks.
+                assert observed["limits"]["nproc_backstop"] is None
+            else:
+                assert observed["limits"]["nproc_backstop"] == 256
         if enforcement["memory"] == "cgroup":
             assert observed["cgroup"]["memory.max"] == str(512 * 1024**2)
         else:
