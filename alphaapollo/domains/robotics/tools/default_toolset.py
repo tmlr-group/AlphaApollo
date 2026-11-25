@@ -1409,7 +1409,7 @@ _V1_2_4_PROGRAMS_WORKSPACE = """## Workspace and programs
   gives functions with the same keyword arguments as the tools of the same names.
   Each returns the tool's result as a dict, for example r["stop_reason"],
   r["arms"]["left"]["pose"], r["arms"]["left"]["opening_m"] and, after grasp,
-  r["arms"]["left"]["contact"]. The module also has above(point, dz),
+  r["arms"]["left"]["contact"]. The module also has above(point, height),
   distance(a, b) and top_down_pose(point, yaw). numpy and scipy are installed.
   Every call uses control steps and time exactly as the tool does.
 - A program sees numbers, not images. When it returns you get what it printed and
