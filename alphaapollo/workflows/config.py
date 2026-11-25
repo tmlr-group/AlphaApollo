@@ -311,6 +311,10 @@ class ParallelWorkflowConfig:
             row = {}
             for name, source in values.items():
                 _require_identifier(name, "parallel input name")
+                if name == "_omitted_producers":
+                    raise ConfigError(
+                        "parallel input name '_omitted_producers' is reserved for truncated joins"
+                    )
                 _require_identifier(source, "parallel input source")
                 row[name] = source
             copied[step] = MappingProxyType(dict(sorted(row.items())))

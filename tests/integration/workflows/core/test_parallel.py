@@ -629,3 +629,57 @@ def test_public_run_persists_steps_and_refuses_replay_of_existing_evidence(tmp_p
             )
     finally:
         assert owner.close(5).closed
+
+
+def test_join_rejects_reserved_omission_marker():
+    raw = mapping()
+    raw["parallel"]["inputs"]["synthesis"]["_omitted_producers"] = "research"
+    with pytest.raises(ConfigError, match="_omitted_producers"):
+        parse_workflow_config(raw)
+
+
+def test_role_refuses_tool_turn_requiring_its_own_permit(monkeypatch):
+    from alphaapollo.tool_execution.environments.default.parallel import (
+        ParallelToolBridge,
+        ParallelToolEnvironment,
+        ToolInvocationBinding,
+        ToolTurnExecutionError,
+    )
+    from alphaapollo.tool_execution.tools import ToolCatalog, ToolSpec
+
+    class ToolEnvironment(ParallelToolEnvironment):
+        def project_response(self, response):
+            return {
+                "tool_calls": [
+                    {"id": name, "function": {"name": name, "arguments": "{}"}}
+                    for name in ("first", "second")
+                ]
+            }
+
+    with rig(limit=1, role_limit=1) as (executor, _, _, _, _, _, owner, control):
+        control.deadline = time.monotonic() + 3
+        started = []
+
+        def start(request, *args):
+            started.append(request.tool_id)
+            raise AssertionError("conflicting tool turn must fail before admission")
+
+        bindings = {
+            "first": ToolInvocationBinding("generation", start),
+            "second": ToolInvocationBinding("roles", start),
+        }
+        bridge = ParallelToolBridge(
+            owner=owner,
+            bindings=bindings,
+            catalog=ToolCatalog([ToolSpec(name, name, {"type": "object"}) for name in bindings]),
+            allowed_tool_ids=tuple(bindings),
+            max_tool_calls=2,
+        )
+        monkeypatch.setattr(
+            executor._runtimes["research"],
+            "_environment_factory",
+            lambda task: ToolEnvironment(tool_bridge=bridge),
+        )
+        with pytest.raises(ToolTurnExecutionError, match="enclosing role"):
+            executor.run(WorkflowInput("input", "task"))
+        assert not started and not bridge.handles

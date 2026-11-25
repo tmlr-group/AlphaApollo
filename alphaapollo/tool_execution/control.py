@@ -2,8 +2,12 @@
 
 import math
 import time
+from contextvars import ContextVar
 
 from alphaapollo.tool_execution.sandbox.base import CancellationToken
+
+# A DAG role holds this owner/resource for its entire Native invocation.
+held_role_resource = ContextVar("apollo_held_role_resource", default=None)
 
 
 class StopRequested(RuntimeError):

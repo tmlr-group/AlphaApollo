@@ -28,6 +28,7 @@ from alphacore.execution.concurrency import (
     Settlement,
 )
 
+from alphaapollo.tool_execution.control import held_role_resource
 from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
 from alphaapollo.tool_execution.environments.default._environment import DefaultEnvironment
 from alphaapollo.tool_execution.environments.default.bridge import (
@@ -318,6 +319,19 @@ class ParallelToolBridge:
                     for r, e in zip(requests, errors, strict=True)
                 )
             else:
+                # Check every binding before admitting any sibling. The parent
+                # role cannot release its permit until this turn has finished.
+                held = held_role_resource.get()
+                if (
+                    held is not None
+                    and held[0] is self.owner
+                    and any(
+                        self.bindings[request.tool_id].resource == held[1] for request in requests
+                    )
+                ):
+                    raise ToolTurnExecutionError(
+                        "tool and enclosing role must use distinct resources"
+                    )
                 now = time.monotonic()
                 deadline = (
                     None

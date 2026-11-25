@@ -24,7 +24,7 @@ from alphacore.execution.thread_work import ThreadWork
 
 from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import AlphaApolloAgentRuntime
 from alphaapollo.records.workflow import StepResult, WorkflowResult
-from alphaapollo.tool_execution.control import RunControl
+from alphaapollo.tool_execution.control import RunControl, held_role_resource
 from alphaapollo.workflows.generation_binding import WorkflowGenerationBinding
 
 
@@ -87,9 +87,12 @@ class _RoleWork:
 
         def run(control):
             control.check()
-            output = session.executor._run_agent_group(
-                session.plan.get_role(session.plan.get_step(slot.current_step).role).target, [slot]
-            )[0]
+            target = session.plan.get_role(session.plan.get_step(slot.current_step).role).target
+            token = held_role_resource.set((session.binding.owner, session.binding.role_resource))
+            try:
+                output = session.executor._run_agent_group(target, [slot])[0]
+            finally:
+                held_role_resource.reset(token)
             record = StepResult(
                 slot.workflow_input.input_id,
                 slot.current_step,
