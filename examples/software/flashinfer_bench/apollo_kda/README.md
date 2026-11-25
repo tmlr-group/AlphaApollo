@@ -4,6 +4,11 @@ This independent entry point uses Apollo's ExternalAgentRuntime and PiSession.
 It does not modify the Diana Pi pipeline or any running experiment. All additions
 are local to the FlashInfer example. Keep experiment artifacts outside the checkout.
 
+For an opt-in Jev choice between retained and fresh conversations, see
+[Jev selection for the KDA loop](JEV.md). Jev is invoked only through that new
+entry point. Fresh follow-up rounds include the public task and previous frozen
+candidate alongside evaluation feedback.
+
 `skills.lock.json` records the exact two gitlinks from NVlabs/kda. `skills.py ROOT`
 fetches their original trees, including licenses and helper scripts, without editing
 SKILL.md. It never installs skills globally. Review upstream scripts before execution.

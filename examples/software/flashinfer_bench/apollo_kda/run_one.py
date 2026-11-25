@@ -27,25 +27,25 @@ def plain(value):
     return value
 
 
-def main():
+def run(config):
+    """Run an operator-owned configuration through the existing KDA path."""
     from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path)
-    args = parser.parse_args()
-    config = json.loads(args.config.read_text())
     root = Path(config["output_directory"])
     root.mkdir(parents=True, exist_ok=False)
     task_spec = json.loads(Path(config["task_file"]).read_text())
     task = SimpleNamespace(**task_spec)
     runtime = make_runtime(config)
     feedback = ""
+    previous = ""
     history = []
     try:
         for round_index in range(config["rounds"]):
             folder = root / f"round-{round_index + 1:02d}"
             folder.mkdir()
             prompt = task.problem if round_index == 0 else feedback
+            if round_index > 0 and not config.get("reuse_session", True):
+                prompt = task.problem + "\n\nPrevious candidate:\n" + previous + "\n\n" + feedback
             if config.get("prompt_profile"):
                 from prompt_profile import render
 
@@ -91,6 +91,7 @@ def main():
                 f"### {round_index + 1}-th attempt:\n```python\n{result.final_text}\n```\n"
                 f"### Runtime Metrics:\n{json.dumps(record['feedback'])}"
             )
+            previous = result.final_text
             feedback += "\nImprove the existing main.py, retaining correctness."
         (root / "status.json").write_text(
             json.dumps({"status": "complete", "rounds": config["rounds"]})
@@ -100,6 +101,13 @@ def main():
         raise
     finally:
         runtime.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    args = parser.parse_args()
+    run(json.loads(args.config.read_text()))
 
 
 if __name__ == "__main__":
