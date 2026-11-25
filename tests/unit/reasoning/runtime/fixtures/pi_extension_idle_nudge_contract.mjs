@@ -149,6 +149,46 @@ try {
   beforeFinish({ toolCallId: "d", content: finished, details: {} }, finishContext);
   assert.equal(finishSent.length, 0);
   assert.equal(finishAborts, 0);
+
+  // Workspace tools count only when they repeat a call of the same streak (qs2: a
+  // planning phase at step 0 reached the limit and ended the episode before its first
+  // step); robot tools that change nothing count as before.
+  const planHandlers = new Map();
+  const planSent = [];
+  let planAborts = 0;
+  const planContext = { abort() { planAborts += 1; } };
+  await loadExtension({
+    on(name, handler) { planHandlers.get(name) ?? planHandlers.set(name, handler); },
+    setActiveTools() {},
+    sendUserMessage(content, options) { planSent.push({ content, options }); },
+  });
+  const plan = planHandlers.get("tool_result");
+  const call = (id, toolName, input, steps = 1050) =>
+    plan({ toolCallId: id, toolName, input, content: remaining(steps), details: {} }, planContext);
+  for (let n = 0; n < 6; n += 1) call(`p${n}`, "bash", { command: `python3 reach.py --point ${n}` });
+  call("w", "write", { path: "notes/plan.md", content: "plan" });
+  call("r", "read", { path: "skills/stacking/SKILL.md" });
+  assert.equal(planSent.length, 0);
+  // Robot calls that change nothing count (the nudge comes at two, the limit is four).
+  call("q1", "pick_place", { place: { x: 0.1 } });
+  assert.equal(planSent.length, 0);
+  call("q2", "locate_objects", {});
+  assert.equal(planSent.length, 1);
+  // The same command again counts: three of four.
+  call("p0again", "bash", { command: "python3 reach.py --point 0" });
+  assert.equal(planAborts, 0);
+  // A step clears the streak: the same command is new again and not counted.
+  call("go", "pick_place", { place: { x: 0.2 } }, 990);
+  call("p0third", "bash", { command: "python3 reach.py --point 0" }, 990);
+  call("q3", "locate_objects", {}, 990);
+  assert.equal(planSent.length, 1);
+  call("q4", "locate_objects", {}, 990);
+  assert.equal(planSent.length, 2);
+  assert.equal(planAborts, 0);
+  // Repeating the same command keeps counting up to the limit.
+  call("p0fourth", "bash", { command: "python3 reach.py --point 0" }, 990);
+  call("p0fifth", "bash", { command: "python3 reach.py --point 0" }, 990);
+  assert.equal(planAborts, 1);
 } finally {
   process.stderr.write = originalWrite;
 }
