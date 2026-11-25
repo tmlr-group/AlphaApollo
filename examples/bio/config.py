@@ -7,8 +7,9 @@ import importlib.resources
 import json
 import math
 import os
+import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,9 @@ from alphaapollo.workflows.config import compose_config_mapping
 from alphaapollo.workflows.memory.profiles import NAMED_PROFILES
 
 from .adaptive_vc import AdaptiveVCBudget
+from .pi_audit import GeneDiscoveryPiAuditConfig
+from .pi_backend import pi_model_provider, validate_pi_audit_route
+from .pi_profile import PiProfile, load_pi_profile
 from .prompts import BioPromptConfig
 from .tool_config import (
     AnalysisToolConfig,
@@ -47,6 +51,30 @@ def _mapping(value: object, where: str) -> Mapping[str, Any]:
 def _exact_keys(value: Mapping[str, Any], expected: set[str], where: str) -> None:
     if set(value) != expected:
         raise ValueError(f"{where} must contain exactly {sorted(expected)}")
+
+
+def bio_grading_mapping(grading: BioGradingConfig) -> dict[str, Any]:
+    """Serialize the public settings of Diana's typed scoring recipe."""
+    return {
+        "type": grading.type,
+        "options": {
+            "metrics": asdict(grading.metrics),
+            "validation": {"max_calls": grading.validation_max_calls},
+            "sandbox": asdict(grading.sandbox),
+        },
+    }
+
+
+def _experiment_grading(value: object) -> BioGradingConfig:
+    packaged = load_packaged_bio_grading_config()
+    if value == packaged.type:
+        return packaged
+    grading = BioGradingConfig.from_mapping(value)
+    if grading.sandbox.entrypoint != packaged.sandbox.entrypoint:
+        raise ValueError("grading.options.sandbox.entrypoint must match the packaged evaluator")
+    if re.fullmatch(r"[1-9][0-9]*[kKmMgG]", grading.sandbox.memory) is None:
+        raise ValueError("grading.options.sandbox.memory must use a bounded size such as 1g")
+    return grading
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +111,6 @@ class BioExperimentConfig:
         model_name = model["name"]
         reasoning = model["reasoning_effort"]
         tools = raw["tools"]
-        grading_name = raw["grading"]
         if not isinstance(task_type, str) or not task_type:
             raise ValueError("Bio experiment task.type must be non-empty")
         if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds <= 0:
@@ -105,8 +132,6 @@ class BioExperimentConfig:
             or len(set(tools)) != len(tools)
         ):
             raise ValueError("Bio experiment tools must be unique non-empty strings")
-        if grading_name != "bio_perturb_hd":
-            raise ValueError("Bio experiment grading must be 'bio_perturb_hd'")
         top_k = task.get("proposal_top_k")
         if top_k is not None and (
             isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1
@@ -114,7 +139,7 @@ class BioExperimentConfig:
             raise ValueError(
                 "proposal_top_k must be positive or null (derive from evaluation budget)"
             )
-        grading = load_packaged_bio_grading_config()
+        grading = _experiment_grading(raw["grading"])
         if budget != grading.metrics.budget_fraction:
             raise ValueError("Bio task and grading budget fractions must match")
         return cls(
@@ -176,6 +201,10 @@ class GeneDiscoveryRunConfig:
     target_scoring: TargetScoringConfig | None = None
     retrieval: DatabaseRetrievalConfig | None = None
     research_protocol: ResearchProtocolConfig | None = None
+    pi_audit: GeneDiscoveryPiAuditConfig = field(default_factory=GeneDiscoveryPiAuditConfig)
+    pi_settings: Path | None = None
+    pi_models: Path | None = None
+    pi_profile: PiProfile | None = None
 
     @classmethod
     def from_mapping(
@@ -184,6 +213,7 @@ class GeneDiscoveryRunConfig:
         *,
         source: str | Path,
         validate_inputs: bool = True,
+        pi_environment: Mapping[str, str] | None = None,
     ) -> GeneDiscoveryRunConfig:
         source_path = Path(source).resolve()
         raw = _mapping(value, "Gene Discovery run config")
@@ -240,17 +270,30 @@ class GeneDiscoveryRunConfig:
 
         inputs = _mapping(raw["inputs"], "Gene Discovery inputs")
         _exact_keys(
-            inputs,
+            {
+                key: item
+                for key, item in inputs.items()
+                if key not in {"perturbhd_parquet", "split_manifest"}
+            },
             {
                 "state_model_dir",
                 "state_model_binding",
                 "dataset_id",
-                "perturbhd_parquet",
                 "gpu",
                 "cells_per_perturbation",
             },
             "Gene Discovery inputs",
         )
+        split_manifest = _optional_path(
+            inputs.get("split_manifest"), source=source_path, where="inputs.split_manifest"
+        )
+        parquet = _optional_path(
+            inputs.get("perturbhd_parquet"), source=source_path, where="inputs.perturbhd_parquet"
+        )
+        if (split_manifest is None) == (parquet is None):
+            raise ValueError("inputs must bind exactly one of perturbhd_parquet or split_manifest")
+        if split_manifest is not None and raw.get("target_scoring") is not None:
+            raise ValueError("inputs.split_manifest requires target_scoring: null")
         output = _mapping(raw["output"], "Gene Discovery output")
         _exact_keys(output, {"directory"}, "Gene Discovery output")
         gpu = inputs["gpu"]
@@ -272,14 +315,11 @@ class GeneDiscoveryRunConfig:
                 source=source_path,
                 where="inputs.state_model_binding",
             ),
-            perturbhd_parquet=_path(
-                inputs["perturbhd_parquet"],
-                source=source_path,
-                where="inputs.perturbhd_parquet",
-            ),
+            perturbhd_parquet=parquet,
             run_dir=_path(output["directory"], source=source_path, where="output.directory"),
             gpu=gpu,
             cells_per_perturbation=cells,
+            **({"split_manifest": split_manifest} if split_manifest is not None else {}),
         )
         inference_budget = _mapping(raw["inference_budget"], "Gene Discovery inference_budget")
         _exact_keys(
@@ -308,13 +348,31 @@ class GeneDiscoveryRunConfig:
             )
 
         runtime = _mapping(raw["runtime"], "Gene Discovery runtime")
-        _exact_keys(runtime, {"agent", "session"}, "Gene Discovery runtime")
+        _exact_keys(
+            {
+                key: value
+                for key, value in runtime.items()
+                if key not in {"audit", "pi_settings", "pi_models"}
+            },
+            {"agent", "session"},
+            "Gene Discovery runtime",
+        )
+        pi_audit = GeneDiscoveryPiAuditConfig.from_mapping(runtime.get("audit", {}), source_path)
         session = _mapping(runtime["session"], "Gene Discovery runtime.session")
         _exact_keys(session, {"timeout_s"}, "Gene Discovery runtime.session")
         agent = runtime["agent"]
         timeout = session["timeout_s"]
-        if agent != "codex_via_pi":
-            raise ValueError("runtime.agent must be 'codex_via_pi'")
+        pi_model_provider(agent, experiment.model)
+        pi_settings = _optional_path(
+            runtime.get("pi_settings"), source=source_path, where="runtime.pi_settings"
+        )
+        pi_models = _optional_path(
+            runtime.get("pi_models"), source=source_path, where="runtime.pi_models"
+        )
+        if (pi_settings is None) != (pi_models is None):
+            raise ValueError("runtime.pi_settings and runtime.pi_models must be supplied together")
+        if pi_settings is not None and agent != "pi":
+            raise ValueError("runtime Pi profile requires runtime.agent='pi'")
         if (
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
@@ -356,6 +414,18 @@ class GeneDiscoveryRunConfig:
         if memory_mode is not MemoryMode.OFF:
             raise ValueError("adaptive Gene Discovery config requires memory.mode=off")
 
+        pi_profile = None
+        if validate_inputs and pi_settings is not None and pi_models is not None:
+            pi_profile = load_pi_profile(
+                pi_settings, pi_models, experiment.model, environment=pi_environment
+            )
+        if pi_audit.enabled:
+            validate_pi_audit_route(
+                agent,
+                experiment.model,
+                api=pi_profile.api if pi_profile else None,
+                environment=pi_environment if validate_inputs else None,
+            )
         config = cls(
             source=source_path,
             experiment=experiment,
@@ -371,6 +441,10 @@ class GeneDiscoveryRunConfig:
             analysis=analysis,
             retrieval=retrieval,
             research_protocol=research_protocol,
+            pi_audit=pi_audit,
+            pi_settings=pi_settings,
+            pi_models=pi_models,
+            pi_profile=pi_profile,
             target_scoring=TargetScoringConfig.model_validate(raw["target_scoring"])
             if raw.get("target_scoring") is not None
             else None,
@@ -383,22 +457,30 @@ class GeneDiscoveryRunConfig:
         for path, kind in (
             (self.inputs.state_model_dir, "directory"),
             (self.inputs.state_model_binding, "file"),
-            (self.inputs.perturbhd_parquet, "file"),
         ):
             valid = path.is_dir() if kind == "directory" else path.is_file()
             if not valid:
                 raise FileNotFoundError(f"required Gene Discovery {kind} is missing: {path}")
         binding = load_state_model_binding(self.inputs.state_model_binding)
         validate_gene_discovery_binding(binding, self.inputs.dataset_id)
-        validate_gene_discovery_dataset(
-            self.inputs.dataset_id,
-            self.inputs.perturbhd_parquet,
-        )
+        if (parquet := self.inputs.perturbhd_parquet) is not None:
+            if not parquet.is_file():
+                raise FileNotFoundError(f"required Gene Discovery file is missing: {parquet}")
+            validate_gene_discovery_dataset(self.inputs.dataset_id, parquet)
+        else:
+            from alphadiana.data_preprocess.bio.prepare_gene_discovery import (
+                load_gene_discovery_candidate_split,
+            )
+
+            load_gene_discovery_candidate_split(
+                self.inputs.split_manifest, self.inputs.dataset_id, binding
+            )
         checkpoint = self.inputs.state_model_dir / "checkpoints" / "best.ckpt"
-        h5ad_files = (
-            self.inputs.state_model_dir / "eval_best.ckpt" / "adata_pred.h5ad",
-            self.inputs.state_model_dir / "eval_best.ckpt" / "adata_real.h5ad",
-        )
+        evaluation_dir = self.inputs.state_model_dir / "eval_best.ckpt"
+        h5ad_files = []
+        if self.target_scoring is not None:
+            h5ad_files.append(evaluation_dir / "adata_pred.h5ad")
+        h5ad_files.append(evaluation_dir / "adata_real.h5ad")
         for model_file in (
             checkpoint,
             *h5ad_files,
@@ -420,7 +502,7 @@ class GeneDiscoveryRunConfig:
                 raise FileNotFoundError(f"configured Gene Discovery file is missing: {path}")
 
     def to_mapping(self) -> dict[str, Any]:
-        grading_name = "bio_perturb_hd"
+        grading = self.experiment.grading
         return {
             "version": 3,
             **(
@@ -445,14 +527,20 @@ class GeneDiscoveryRunConfig:
                     "reasoning_effort": self.experiment.reasoning_effort,
                 },
                 "tools": list(self.experiment.tool_ids),
-                "grading": grading_name,
+                "grading": grading.type
+                if grading == load_packaged_bio_grading_config()
+                else bio_grading_mapping(grading),
                 "prompts": self.experiment.prompts.to_mapping(),
             },
             "inputs": {
                 "state_model_dir": str(self.inputs.state_model_dir),
                 "state_model_binding": str(self.inputs.state_model_binding),
                 "dataset_id": self.inputs.dataset_id,
-                "perturbhd_parquet": str(self.inputs.perturbhd_parquet),
+                **(
+                    {"perturbhd_parquet": str(self.inputs.perturbhd_parquet)}
+                    if self.inputs.perturbhd_parquet is not None
+                    else {"split_manifest": str(self.inputs.split_manifest)}
+                ),
                 "gpu": self.inputs.gpu,
                 "cells_per_perturbation": self.inputs.cells_per_perturbation,
             },
@@ -465,6 +553,12 @@ class GeneDiscoveryRunConfig:
             "runtime": {
                 "agent": self.agent,
                 "session": {"timeout_s": self.session_timeout_s},
+                **({"audit": self.pi_audit.to_mapping()} if self.pi_audit.enabled else {}),
+                **(
+                    {"pi_settings": str(self.pi_settings), "pi_models": str(self.pi_models)}
+                    if self.pi_settings is not None
+                    else {}
+                ),
             },
             "memory": {
                 "mode": self.memory_mode.value,
@@ -500,12 +594,14 @@ def load_gene_discovery_run_config(
     path: str | Path,
     *,
     validate_inputs: bool = True,
+    pi_environment: Mapping[str, str] | None = None,
 ) -> GeneDiscoveryRunConfig:
     source = Path(path).resolve()
     return GeneDiscoveryRunConfig.from_mapping(
         compose_config_mapping(source),
         source=source,
         validate_inputs=validate_inputs,
+        pi_environment=pi_environment,
     )
 
 

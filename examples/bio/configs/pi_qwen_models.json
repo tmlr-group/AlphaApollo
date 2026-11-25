@@ -1,0 +1,29 @@
+{
+  "providers": {
+    "qwen-gateway": {
+      "baseUrl": "",
+      "api": "openai-completions",
+      "apiKey": "$POOL_API_KEY",
+      "authHeader": true,
+      "headers": {
+        "X-Conversation-ID": "$ALPHAAPOLLO_PI_RUN_ID"
+      },
+      "models": [
+        {
+          "id": "qwen3.8-27b-fp8",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 262144,
+          "maxTokens": 8192,
+          "samplingParams": {"temperature": 0, "top_p": 1},
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": false,
+            "thinkingFormat": "qwen-chat-template",
+            "maxTokensField": "max_tokens"
+          }
+        }
+      ]
+    }
+  }
+}

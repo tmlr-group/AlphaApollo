@@ -10,6 +10,7 @@ mapping_root="${STATE_PUBLIC_MAPPING_ROOT:-${repo_root}/alphaapollo/configs/bio/
 state_python="${STATE_PYTHON:-python}"
 podman_bin="${PODMAN_BIN:-podman}"
 image_tag="${BIO_VC_IMAGE_TAG:-localhost/alphaapollo-bio-vc:v1}"
+pull_policy="${BIO_VC_PULL_POLICY:-never}"
 build_tmp_root="${BUILD_TMP_ROOT:-${TMPDIR:?set BUILD_TMP_ROOT or TMPDIR outside the root filesystem}}"
 podman=("${podman_bin}")
 if [[ -n "${PODMAN_ROOT:-}" ]]; then
@@ -58,6 +59,7 @@ PYTHONPATH="${repo_root}" "${state_python}" \
   --binding "${state_binding}" \
   --mapping-root "${mapping_root}" \
   --model-dir "${model_dir}" \
+  --model-python "${runtime_dir}/bin/python" \
   --output-dir "${context}/identity" >/dev/null
 identity="${context}/identity/state-model-identity.json"
 state_release="$("${state_python}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["release"])' "${identity}")"
@@ -88,7 +90,7 @@ cp -a \
 cp -a "${repo_root}/examples/bio/arc_state_patch/state" "${context}/arc_state_patch/"
 
 "${podman[@]}" build \
-  --pull=false \
+  --pull="${pull_policy}" \
   --network=none \
   --file "${containerfile}" \
   --tag "${image_tag}" \

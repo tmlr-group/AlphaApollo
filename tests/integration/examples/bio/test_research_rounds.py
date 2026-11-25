@@ -74,7 +74,18 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(
             assert task.tools == tools
             assert '"feedback_mode":"evidence_only"' in task.prompt
             assert '"discovery_budget_count":1' in task.prompt
-            assert "No evaluation metric is available during the episode." in task.prompt
+            instructions, _, data = task.prompt.partition("<task_data>")
+            assert "Evaluation scores are withheld until the episode ends." in instructions
+            assert (
+                instructions.index("Call record_experiment_plan")
+                < instructions.index("Call state_predict")
+                < instructions.index("Call record_experiment_interpretation")
+                < instructions.index("submit the ranking")
+            )
+            assert (
+                "research_instruction"
+                not in json.loads(data.split("</task_data>", 1)[0])["task_context"]
+            )
             assert "after a batch has positive recall" not in task.prompt
             assert self.binding.nonce not in task.prompt
             assert '"state_call_id"' not in task.prompt
@@ -155,6 +166,7 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(
             self.closed = True
 
     def build(**kwargs):
+        assert kwargs["audit_directory"] == tmp_path / "pi-audit"
         assert not sessions or sessions[-1].closed
         args = kwargs["bridge"]["args"]
         payload = json.loads(Path(args[args.index("--config") + 1]).read_text())
@@ -210,7 +222,7 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(
             workspace_root=kwargs["workspace_root"],
         )
 
-    monkeypatch.setattr(research_rounds, "build_bio_external_agent_runtime", build)
+    monkeypatch.setattr(research_rounds, "build_gene_discovery_pi_runtime", build)
 
     def run():
         return research_rounds.run_research_rounds(
@@ -231,6 +243,7 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(
             prompts=BioPromptConfig.from_mapping(),
             task_context={},
             proposal_top_k=1,
+            pi_audit_directory=tmp_path / "pi-audit",
         )
 
     if complete:

@@ -1,0 +1,5 @@
+control_cells: 64
+cells_per_candidate: 8
+candidates_per_batch: 64
+gpu_memory_limit_gib: 2
+min_free_gib: 6

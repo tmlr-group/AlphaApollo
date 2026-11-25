@@ -6,15 +6,18 @@ import fcntl
 import hashlib
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from alphadiana.data_preprocess.bio import PreparedGeneDiscovery
+from alphadiana.data_preprocess.bio import CONTROL, DATASET_ID, PreparedGeneDiscovery
+from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
 from alphadiana.scorer.bio import load_packaged_bio_grading_config
 
 from alphaapollo.domains.bio.runtime.evolution import RankingStrategy, RevisionEvaluation
 from alphaapollo.domains.bio.tools import PREDICTED_CELLS_ARTIFACT_TYPE, StatePrediction
 from alphaapollo.tool_execution import ExecutionContext, ToolRequest
+from alphaapollo.workflows.config import ConfigError
 from examples.bio import adaptive_vc, gene_discovery
 from examples.bio.adaptive_vc import (
     AdaptiveVCBudget,
@@ -106,24 +109,8 @@ def test_budget_requires_one_unique_seed_per_call() -> None:
         )
 
 
-@pytest.mark.parametrize("target_scoring", [False, True])
-def test_adaptive_executor_charges_the_real_state_predictor_boundary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_scoring: bool
-) -> None:
-    store_path = tmp_path / "artifacts"
-    basal = tmp_path / "basal.h5ad"
-    candidates = tmp_path / "candidates.tsv"
-    basal.write_bytes(b"basal")
-    candidates.write_text("perturbation\tnum_cells\nG1\t8\nG2\t8\n", encoding="utf-8")
-    budget = AdaptiveVCBudget(32, 2, 16, (42, 43))
-    ledger = AdaptiveVCBudgetLedger(
-        tmp_path / "budget.json",
-        budget=budget,
-        candidates=("G1", "G2"),
-        cells_per_candidate=8,
-    )
-    ledger.initialize()
-
+@pytest.fixture
+def patch_state_predictor(monkeypatch):
     class FakeSandboxedVCPredictor:
         def __init__(self, *, artifact_store, basal_path, seed, **_):
             self._store = artifact_store
@@ -166,6 +153,25 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
             )
 
     monkeypatch.setattr(adaptive_vc, "SandboxedVCPredictor", FakeSandboxedVCPredictor)
+
+@pytest.mark.parametrize("target_scoring", [False, True])
+def test_adaptive_executor_charges_the_real_state_predictor_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_scoring: bool, patch_state_predictor
+) -> None:
+    store_path = tmp_path / "artifacts"
+    basal = tmp_path / "basal.h5ad"
+    candidates = tmp_path / "candidates.tsv"
+    basal.write_bytes(b"basal")
+    candidates.write_text("perturbation\tnum_cells\nG1\t8\nG2\t8\n", encoding="utf-8")
+    budget = AdaptiveVCBudget(32, 2, 16, (42, 43))
+    ledger = AdaptiveVCBudgetLedger(
+        tmp_path / "budget.json",
+        budget=budget,
+        candidates=("G1", "G2"),
+        cells_per_candidate=8,
+    )
+    ledger.initialize()
+
     binding = (
         Path(__file__).resolve().parents[4]
         / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
@@ -259,11 +265,173 @@ def test_adaptive_rounds_withhold_metrics_until_the_final_ranking() -> None:
     }
 
 
+def test_inference_only_launcher_has_no_parquet_or_evaluator(
+    tmp_path, monkeypatch, patch_state_predictor
+):
+    from examples.bio import agent, run_gene_discovery
+
+    ad = pytest.importorskip("anndata")
+    np = pytest.importorskip("numpy")
+    pd = pytest.importorskip("pandas")
+    if hasattr(ad.settings, "allow_write_nullable_strings"):
+        monkeypatch.setattr(ad.settings, "allow_write_nullable_strings", True)
+    root = Path(__file__).resolve().parents[4]
+    release = tmp_path / "model"
+    checkpoint = release / "checkpoints" / "best.ckpt"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b"test checkpoint identity")
+    real = release / "eval_best.ckpt" / "adata_real.h5ad"
+    real.parent.mkdir()
+    ad.AnnData(X=np.zeros((8, 1)), obs={"gene": [CONTROL] * 8}).write_h5ad(real)
+    binding = adaptive_vc.load_state_model_binding(
+        root / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+    )
+    supported = sorted(
+        set(load_state_public_mapping(binding.model_spec).perturbation_axis) - {CONTROL}
+    )
+    candidates = tuple(supported[:2])
+    model_spec = binding.model_spec.model_copy(
+        update={"checkpoint_sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest()}
+    )
+    runtime_binding = binding.runtime_binding.model_copy(
+        update={"model_spec_digest": model_spec.digest}
+    )
+    binding_path = tmp_path / "binding.yaml"
+    binding = binding.model_copy(
+        update={"model_spec": model_spec, "runtime_binding": runtime_binding}
+    )
+    binding_path.write_text(binding.model_dump_json(), encoding="utf-8")
+    split = tmp_path / "split-3.json"
+    members = {
+        candidates[0]: "val",
+        candidates[1]: "val",
+        supported[2]: "train",
+        supported[3]: "test",
+        CONTROL: "val",
+        "UNSUPPORTED_TEST_FIXTURE": "val",
+    }
+    manifest = {
+        "dataset_id": DATASET_ID,
+        "unit_id": f"{DATASET_ID}-seed3",
+        "seed": 3,
+        "members": [
+            {"perturbation": gene, "split": partition}
+            for gene, partition in sorted(members.items())
+        ],
+        "generator_revision": "fixture",
+        "environment_digest": "sha256:" + "a" * 64,
+        "evidence_source": "artifact-derived",
+    }
+    split.write_text(json.dumps(manifest), encoding="utf-8")
+    destination = tmp_path / "run"
+    monkeypatch.setenv("BIO_STATE_MODEL_DIR", str(release))
+    monkeypatch.setenv("BIO_STATE_MODEL_BINDING", str(binding_path))
+    monkeypatch.setenv("BIO_SPLIT_MANIFEST", str(split))
+    monkeypatch.setenv("BIO_RUN_DIR", str(destination))
+    monkeypatch.setenv("BIO_PERTURBHD_DATASET_ID", DATASET_ID)
+    monkeypatch.setenv("BIO_PI_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("POOL_API_KEY", "unused-in-fixture")
+    monkeypatch.delenv("BIO_PERTURBHD_PARQUET", raising=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("inference-only called benchmark Parquet or evaluator")
+
+    monkeypatch.setattr(pd, "read_parquet", forbidden)
+    monkeypatch.setattr(gene_discovery, "build_evaluator_image", forbidden)
+    monkeypatch.setattr(gene_discovery, "run_aggregate", forbidden)
+    started = []
+    closed = []
+
+    class AgentRuntime:
+        def close(self):
+            closed.append(True)
+
+    def start_agent(**kwargs):
+        started.append(kwargs)
+        return AgentRuntime()
+
+    class Proposer:
+        def __init__(self, runtime, *, trace_sink, task_context, **_):
+            assert isinstance(runtime, AgentRuntime)
+            assert "metric" not in task_context
+            self.trace_sink = trace_sink
+
+        def __call__(self, context):
+            bridge = json.loads((destination / "adaptive-state-tool.json").read_text())
+            assert bridge["candidates"] == list(candidates)
+            executor = create_adaptive_state_executor(bridge)
+            evidence = []
+            for offset in range(1, len(bridge["budget"]["seed_schedule"])):
+                call_id = f"agent:{offset}"
+                arguments = {"candidate_ids": [candidates[1]]}
+                response = executor.execute(
+                    ToolRequest(call_id=call_id, tool_id="state_predict", arguments=arguments),
+                    ExecutionContext(session_id="agent-fixture"),
+                )
+                assert response.exit_code == 0, response.stderr
+                evidence.append(
+                    AgentToolEvidence(call_id, "state_predict", arguments, response.stdout)
+                )
+            strategy = RankingStrategy(
+                strategy_id="final",
+                ranking=candidates[::-1],
+                revision=1,
+                parent_id=context.accepted_head.strategy_id,
+                rationale="Fixture ranking.",
+            )
+            self.trace_sink(
+                AgentProposalTrace(
+                    task_id="agent-fixture",
+                    strategy_id=strategy.strategy_id,
+                    rationale=strategy.rationale,
+                    tool_evidence=tuple(evidence),
+                    termination_reason="final",
+                )
+            )
+            return strategy
+
+    monkeypatch.setattr(agent, "build_gene_discovery_pi_runtime", start_agent)
+    monkeypatch.setattr(gene_discovery, "ExternalAgentRankingProposer", Proposer)
+    args = ["--config", str(root / "examples/bio/configs/gene_discovery_inference.yaml")]
+    split.write_text(
+        json.dumps({**manifest, "seed": 2, "unit_id": f"{DATASET_ID}-seed2"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="split-3 manifest"):
+        run_gene_discovery.main([*args, "--validate-config"])
+    split.write_text(json.dumps(manifest), encoding="utf-8")
+    with monkeypatch.context() as missing_binding:
+        missing_binding.delenv("BIO_STATE_MODEL_BINDING")
+        with pytest.raises(ConfigError, match="BIO_STATE_MODEL_BINDING"):
+            run_gene_discovery.main([*args, "--validate-config"])
+    assert run_gene_discovery.main([*args, "--validate-config"]) == 0
+    assert run_gene_discovery.main(args) == 0
+
+    payload = json.loads((destination / "demo_run.json").read_text())
+    assert payload["final_prediction"]["candidate_ids"] == list(candidates[::-1])
+    assert payload["evaluation_status"] == "skipped"
+    assert payload["task"]["metrics"] == []
+    assert "comparison" not in payload
+    assert payload["provenance"]["final_evaluation_calls"] == 0
+    assert payload["provenance"]["candidate_split_manifest_digest"].startswith("sha256:")
+    assert payload["rounds"][-1]["status"] == "final"
+    assert [call["seed"] for call in payload["state_forward_calls"]] == [42, 43, 44, 45]
+    assert all(call["status"] == "completed" for call in payload["state_forward_calls"])
+    assert len(started) == len(closed) == 1
+    assert not list(tmp_path.rglob("*.pq"))
+    assert not list(tmp_path.rglob("adata_pred.h5ad"))
+
+
 @pytest.mark.parametrize(
     "state_rounds,completion", [(1, "complete"), (3, "complete"), (3, "early"), (3, "failed")]
 )
+@pytest.mark.parametrize("custom_protocol", [False, True])
 def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state_rounds: int, completion: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state_rounds: int,
+    completion: str,
+    custom_protocol: bool,
 ) -> None:
     state_output = tmp_path / "state.h5ad"
     state_output.write_bytes(b"state")
@@ -296,9 +464,20 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
         elapsed_ms=1,
     )
 
+    grading = load_packaged_bio_grading_config()
+    if custom_protocol:
+        grading = replace(
+            grading, metrics=replace(grading.metrics, budget_fraction=0.75, fdr_target=0.15)
+        )
+
     class FakeProposer:
-        def __init__(self, _runtime, *, trace_sink, proposal_top_k, **_):
-            assert proposal_top_k == 1  # ceil(2 * 0.05), not a hard-coded top ten.
+        def __init__(self, _runtime, *, trace_sink, proposal_top_k, task_context, **_):
+            assert proposal_top_k == (2 if custom_protocol else 1)
+            assert task_context["metric"] == (
+                "Recall@Budget=75%, with Recall@FDR=15% as guardrail"
+                if custom_protocol
+                else "Recall@Budget=5%, with Recall@FDR=20% as guardrail"
+            )
             self._trace_sink = trace_sink
 
         def __call__(self, context):
@@ -370,7 +549,7 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
             rounds=state_rounds,
             model="test-model",
             thinking="high",
-            grading=load_packaged_bio_grading_config(),
+            grading=grading,
             config_digest="config",
         )
 
@@ -381,6 +560,12 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
         return
     payload = execute()
     assert len(calls) == 1
+    assert payload["task"]["metrics"] == (
+        ["Recall@Budget=75%", "Recall@FDR=15%"]
+        if custom_protocol
+        else ["Recall@Budget=5%", "Recall@FDR=20%"]
+    )
+    assert payload["provenance"]["grading_config_digest"] == grading.digest
     assert payload["comparison"]["delta"]["recall_at_budget"] == 1.0
     assert payload["provenance"]["evaluation_calls_during_episode"] == 0
     assert payload["provenance"]["final_evaluation_calls"] == 1

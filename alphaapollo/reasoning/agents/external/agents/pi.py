@@ -89,6 +89,7 @@ __all__ = [
     "parse_mode_json",
     "probe_pi_cli_version",
     "probe_pi_configured_default",
+    "probe_pi_model_api",
 ]
 
 _TOOL_MODES = ("default", "none", "no_builtin", "allowlist")
@@ -340,9 +341,13 @@ def probe_pi_cli_version(cli: str = "pi") -> str:
     return version
 
 
-def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
-    """Resolve Pi's configured default with an RPC state query and no model request."""
-
+def _probe_pi_rpc_state(
+    cli: str,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Mapping[str, Any]:
     request_id = "alphaapollo-configured-default"
     request = json.dumps({"id": request_id, "type": "get_state"}) + "\n"
     argv = [
@@ -357,10 +362,10 @@ def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
         "--no-prompt-templates",
         "--no-context-files",
     ]
+    if provider is not None and model is not None:
+        argv.extend(("--provider", provider, "--model", model))
     try:
-        # Pi merges project settings with its global settings. Runtime tasks use
-        # fresh workspaces, so probe in one too instead of letting this checkout
-        # contribute a project-local default that the real Episode will not see.
+        # Runtime tasks use fresh workspaces. Do not read this checkout's Pi settings.
         with tempfile.TemporaryDirectory(prefix="alphaapollo-pi-default-") as workspace:
             completed = subprocess.run(
                 argv,
@@ -371,11 +376,12 @@ def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
                 encoding="utf-8",
                 text=True,
                 timeout=_PREFLIGHT_TIMEOUT_S,
+                env=_clean_session_environment(env) if env is not None else None,
             )
     except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
-        raise RuntimeError("could not query Pi's configured default") from exc
+        raise RuntimeError("could not query Pi's model state") from exc
     if completed.returncode != 0:
-        raise RuntimeError(f"Pi configured-default probe exited with code {completed.returncode}")
+        raise RuntimeError(f"Pi model state probe exited with code {completed.returncode}")
 
     response: Mapping[str, Any] | None = None
     for _, line in _numbered_json_lines(completed.stdout):
@@ -384,18 +390,24 @@ def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
         try:
             record = json.loads(line)
         except json.JSONDecodeError as exc:
-            raise RuntimeError("Pi configured-default probe returned invalid JSON") from exc
+            raise RuntimeError("Pi model state probe returned invalid JSON") from exc
         if not isinstance(record, Mapping):
-            raise RuntimeError("Pi configured-default probe returned a non-object record")
+            raise RuntimeError("Pi model state probe returned a non-object record")
         if record.get("id") == request_id and record.get("command") == "get_state":
             response = record
     if response is None or response.get("success") is not True:
-        raise RuntimeError("Pi configured-default probe returned no successful state response")
+        raise RuntimeError("Pi model state probe returned no successful state response")
     data = response.get("data")
     if not isinstance(data, Mapping):
-        raise RuntimeError("Pi configured-default probe omitted session state")
+        raise RuntimeError("Pi model state probe omitted session state")
     if data.get("messageCount") != 0 or data.get("pendingMessageCount") != 0:
-        raise RuntimeError("Pi configured-default probe unexpectedly created model messages")
+        raise RuntimeError("Pi model state probe unexpectedly created model messages")
+    return data
+
+
+def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
+    """Resolve Pi's configured default with an RPC state query and no model request."""
+    data = _probe_pi_rpc_state(cli)
     model = data.get("model")
     if not isinstance(model, Mapping):
         raise RuntimeError("Pi configured-default probe resolved no model")
@@ -414,6 +426,23 @@ def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
         model=model_id.strip(),
         thinking=thinking.strip(),
     )
+
+
+def probe_pi_model_api(
+    *, provider: str, model: str, env: Mapping[str, str], cli: str = "pi"
+) -> str:
+    """Read the API Pi selects for an explicit model without sending any prompt."""
+    selected = _probe_pi_rpc_state(cli, provider=provider, model=model, env=env).get("model")
+    if (
+        not isinstance(selected, Mapping)
+        or selected.get("provider") != provider
+        or selected.get("id") != model.removeprefix(f"{provider}/")
+    ):
+        raise ValueError(f"Pi did not resolve the configured model {model!r} for {provider!r}")
+    api = selected.get("api")
+    if not isinstance(api, str) or not api:
+        raise ValueError(f"Pi did not report the API for model {model!r}")
+    return api
 
 
 class PiSession:
