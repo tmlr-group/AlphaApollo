@@ -14,7 +14,9 @@ Stage large data and model files here in the operator's working copy. Only this 
 
 Freeze the artifact manifest and mapper preflight evidence before execution. Keep TEST effects, hit labels and replicate outcomes in the isolated grader; the model receives only permitted public inputs. Dataset preparation is not a completed runtime qualification.
 
-The official archive and gene sets have public URLs. Frozen database/STATE/Evo2 features, fitted calibration and mapper artifacts still require a downloadable release with hashes. Their release is required for execution on a new host.
+The official archive and gene sets have public URLs. The K562 archive below
+supplies the frozen inputs for the retained run. For a different run, obtain
+its matching frozen features and fitted artifacts from the run owner.
 
 ## Frozen K562 ranking
 

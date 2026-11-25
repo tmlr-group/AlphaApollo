@@ -18,9 +18,11 @@ separate private DEV/TEST tables without making model calls.
 ### Install the Linux Bio validation bundle
 
 Use the Linux x86-64 Bio bundle with CPython 3.11. It includes the tested Apollo,
-Core, Diana and Bio wheels, their Python dependencies, Node.js and Pi. Obtain
-the archive and its checksum from the same artifact location. From your Apollo
-source checkout, verify and extract the archive, then create a new environment.
+Core, Diana and Bio wheels, their Python dependencies, Node.js and Pi. Copy
+`bio-linux-x86_64.tar.gz` and `bio-linux-x86_64.tar.gz.sha256` from the Bio
+artifact distribution directory into your Apollo checkout. The person who
+provides the checkout can supply that directory. Verify and extract the
+archive, then create a new environment.
 
 ```bash
 sha256sum -c bio-linux-x86_64.tar.gz.sha256
@@ -39,7 +41,7 @@ AlphaDiana and AlphaApollo. The builder takes the full Apollo and Diana commit
 IDs, selects the pinned Core revision and records all three. A clean build
 shell needs Git, CPython 3.11, npm and access to the Python and npm indexes.
 The inference preset requires the Diana and Bio wheels built from
-[Diana revision `35aab422`](https://github.com/tmlr-group/AlphaDiana/commit/35aab42288afc2e09500443b813c2eec6a0e78c5).
+[Diana revision `0b19b65b`](https://github.com/tmlr-group/AlphaDiana/commit/0b19b65b12320e737237f1f51c11ac39b116fec4).
 
 ```bash
 bash install/bio/build_bundle.sh \
@@ -55,6 +57,7 @@ With the Bio environment active, generate the offline editor and validate the
 checked-in Agent-only example without a dataset, STATE checkpoint or model key.
 
 ```bash
+python -m examples.bio.workflow_settings --html bio-settings.html
 python -m examples.bio.run_agent_only --config examples/bio/configs/agent_only_qwen.yaml --validate-config
 ```
 
@@ -102,10 +105,10 @@ candidate index and TRAIN-only mapper for each split, and the shared evidence
 bank. The example database weights are 0, 0.10 and 0.025 for splits 1, 2 and 3.
 A zero weight skips the database readout and tool. Evo2 is disabled.
 
-Obtain `k562-frozen-ranking.tar.gz` and its checksum from the same artifact
-location as the Linux Bio bundle. This archive contains the retained experiment's
-three splits with their original fitted projections and candidate orders.
-From your Apollo checkout, verify and extract it.
+Copy `k562-frozen-ranking.tar.gz` and `k562-frozen-ranking.tar.gz.sha256` from
+the same directory as the Linux Bio bundle. This archive contains the retained
+experiment's three splits with their original fitted projections and candidate
+orders. From your Apollo checkout, verify and extract it.
 
 ```bash
 sha256sum -c k562-frozen-ranking.tar.gz.sha256
