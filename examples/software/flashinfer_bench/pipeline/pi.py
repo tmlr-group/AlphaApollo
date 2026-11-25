@@ -19,7 +19,10 @@ from flashinfer_bench.pipeline.prompts.profile import (
     render,
     validate_history_window,
 )
-from flashinfer_bench.tools.evaluation.failure_policy import failure_feedback  # noqa: E402
+from flashinfer_bench.tools.evaluation.failure_policy import (  # noqa: E402
+    compiler_locations,
+    failure_feedback,
+)
 from flashinfer_bench.tools.evaluation.queue_state import atomic, digest  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -233,6 +236,11 @@ def summarize(result, folder):
         }
     if failure:
         feedback.update(failure)
+        candidate = folder / "candidate.py"
+        if candidate.is_file():
+            locations = compiler_locations(traces, candidate.read_text(encoding="utf-8"))
+            if locations:
+                feedback["candidate_error_locations"] = locations
         feedback["next_action"] = "Fix the reported candidate error in the next revision."
     return {
         "official_valid": valid,

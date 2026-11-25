@@ -427,6 +427,44 @@ def test_candidate_type_error_remains_repair_feedback(tmp_path):
     assert result["feedback"]["error_summaries"] == ["TypeError: unsupported operand"]
 
 
+def test_compiler_expression_is_bound_to_frozen_source_without_private_stack(tmp_path):
+    from flashinfer_bench.pipeline.pi import summarize
+
+    expression = "a = tl.load(a_ptrs, mask=a_mask, other=0.0)"
+    source = "import triton\n\ndef kernel():\n    " + expression + "\n"
+    (tmp_path / "candidate.py").write_text(source)
+    log = (
+        'File "/private/evaluator.py", line 8\nprivate_inputs = hidden\n'
+        "triton.compiler.errors.CompilationError: at 39:16:\n"
+        "    " + expression + "\n        ^\n"
+        "Cannot make_shape_compatible: incompatible dimensions at index 1: 64 and 16\n"
+    )
+    traces = [
+        dict(evaluation=dict(status="RUNTIME_ERROR", log=text))
+        for text in (log, log, log.replace(expression, "private_inputs = hidden"))
+    ]
+    path = tmp_path / "traces.json"
+    path.write_text(json.dumps(traces))
+    original = path.read_bytes()
+    report = dict(
+        scorable=False,
+        category="incomplete_evaluation",
+        expected_workloads=3,
+        observed_traces=3,
+        trace_errors=[],
+        counts={"unclassified_execution_failure": 3},
+        workloads=[dict(status="RUNTIME_ERROR") for _ in traces],
+    )
+    result = summarize(dict(correct=None, score=None, metadata=dict(flashinfer=report)), tmp_path)
+    assert result["feedback"]["candidate_error_locations"] == [
+        {"source_lines": [4], "expression": expression}
+    ]
+    assert result["official_valid"] is False and result["official_score"] is None
+    assert "private_inputs" not in json.dumps(result) and "/private/" not in json.dumps(result)
+    assert path.read_bytes() == original
+    assert (tmp_path / "candidate.py").read_text() == source
+
+
 @pytest.mark.parametrize("empty_response", [True, False])
 def test_truncated_revision_does_not_rescore_unsubmitted_parent(
     config, task, tmp_path, monkeypatch, empty_response
