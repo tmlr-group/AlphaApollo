@@ -10,6 +10,7 @@ import yaml
 
 from alphaapollo.domains.software.flashinfer import load_tasks
 from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
+from alphaapollo.workflows.setup.verifier import resolve_benchmark_paths
 
 
 def prepare(config_path, output):
@@ -42,9 +43,7 @@ def prepare(config_path, output):
     config = parse_run_config(raw, base_dir=source.parent)
     if config.execution.samples != 1 or config.execution.resume:
         raise ValueError("FlashInfer iteration requires samples=1 and resume=false")
-    for name in ("dataset_root", "manifest_path"):
-        path = Path(options["data"][name]).expanduser()
-        options["data"][name] = str((source.parent / path).resolve())
+    resolve_benchmark_paths(verifier["options"]["name"], options, source.parent)
     tasks = load_tasks(options["data"])
     if not tasks:
         raise ValueError("FlashInfer preparation requires at least one task")
