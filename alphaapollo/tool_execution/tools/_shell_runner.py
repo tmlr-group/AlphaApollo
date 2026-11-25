@@ -57,8 +57,11 @@ _WATCH_SECONDS = 0.1
 # RLIMIT_NPROC stays as a backstop against a fork faster than the sampling. Its
 # count is not per container (tasks entering by `podman exec` count for the
 # rootless user namespace, shared by all containers of the user), so it is set
-# this many times above the container's own limit.
+# this many times above the container's own limit. It is left out where the
+# container's user is the engine user itself (see shares_host_user).
 NPROC_BACKSTOP_FACTOR = 4
+# Longest runner failure text sent to the host.
+_MAX_ERROR_CHARS = 300
 _PAGE = os.sysconf("SC_PAGE_SIZE")
 
 
@@ -78,12 +81,19 @@ def apply_limits(limits):
     """
 
     applied = {}
+    shared = shares_host_user()
     for key, name, factor in (
         ("file_size", "RLIMIT_FSIZE", 1),
         ("address_space", "RLIMIT_AS", 1),
         ("processes", "RLIMIT_NPROC", NPROC_BACKSTOP_FACTOR),
     ):
         value = limits.get(key)
+        if value is not None and key == "processes" and shared:
+            # The count would include every process and thread of the host user
+            # (a simulator alone has hundreds), so no fork could succeed.
+            applied["nproc_backstop"] = None
+            applied["nproc_backstop_skipped"] = "container user is the host user"
+            continue
         if value is not None:
             value = int(value) * factor
             resource.setrlimit(getattr(resource, name), (value, value))
@@ -99,6 +109,23 @@ def apply_limits(limits):
         os.sched_setaffinity(0, chosen)
         applied["cpu_affinity"] = sorted(chosen)
     return applied
+
+
+def shares_host_user(path="/proc/self/uid_map"):
+    """True when this user namespace maps exactly one ID.
+
+    Rootless Podman on a host without subordinate IDs for the user maps the
+    container's user onto the engine user itself. RLIMIT_NPROC counts per real
+    user, so it would then count every process and thread of that host user,
+    not only those of the episode containers.
+    """
+
+    try:
+        with open(path) as handle:
+            rows = [line.split() for line in handle if line.strip()]
+    except OSError:
+        return False
+    return len(rows) == 1 and len(rows[0]) == 3 and rows[0][2] == "1"
 
 
 def cgroup_limits():
@@ -279,10 +306,20 @@ def main():
     sys.stderr.write("\n" + STATUS_PREFIX + json.dumps(status) + "\n")
 
 
-if __name__ == "__main__":
+def entry():
     try:
         main()
-    except Exception as error:  # noqa: BLE001 - the host treats a missing status as a lost command
+    except Exception as error:  # noqa: BLE001 - reported to the host, which restarts the container
         kill_everything_else(0)
+        # A status without an exit code: the host does not trust it for the command
+        # (it restarts the container), but records and reports why the runner failed.
+        reason = f"{type(error).__name__}: {error}"[:_MAX_ERROR_CHARS]
         sys.stderr.write(f"shell runner failed: {type(error).__name__}\n")
+        sys.stderr.write(
+            "\n" + STATUS_PREFIX + json.dumps({"exit_code": None, "runner_error": reason}) + "\n"
+        )
         raise SystemExit(1) from None
+
+
+if __name__ == "__main__":
+    entry()

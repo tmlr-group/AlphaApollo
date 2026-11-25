@@ -68,7 +68,11 @@ if sys.argv[-1] == "/opt/shell-runner.py":
     from alphaapollo.tool_execution.tools import _shell_runner as runner
     popen = runner.subprocess.Popen
     runner.subprocess.Popen = lambda argv, **kw: popen(argv, **{{**kw, "cwd": root_path}})
-    runner.main()
+    if os.path.exists(os.path.join(root_path, ".runner-cannot-fork")):
+        def refuse(argv, **kw):  # As under an exhausted RLIMIT_NPROC.
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+        runner.subprocess.Popen = refuse
+    runner.entry()
     sys.exit(0)
 if os.path.exists(os.path.join(root_path, ".slow")):
     __import__("time").sleep(60)
@@ -466,6 +470,24 @@ def test_a_lost_runner_restarts_the_container_and_the_episode_goes_on(executor, 
     assert (area / ".restarts").read_text() == "stop\nstart\n"
     (area / ".lose-runner").unlink()
     assert run(executor, "bash", "l2", command="echo hi") == (0, "hi\n")
+    assert not executor._failed
+
+
+@needs_pi
+def test_a_runner_that_cannot_start_the_command_says_why(executor, area):
+    (area / ".runner-cannot-fork").write_text("")
+    code, text = run(executor, "bash", "f1", command="echo hi")
+    assert code == 1
+    assert text.startswith("(no output)\n\nCommand terminated without an exit code")
+    assert (
+        "[The workspace could not run the command (BlockingIOError: [Errno 11] Resource "
+        "temporarily unavailable). This is a fault of the workspace" in text
+    )
+    shell = last_row(executor)["shell"]
+    assert shell["container_restarted"] is True
+    assert shell["runner_error"].startswith("BlockingIOError")
+    (area / ".runner-cannot-fork").unlink()
+    assert run(executor, "bash", "f2", command="echo hi") == (0, "hi\n")
     assert not executor._failed
 
 
@@ -1222,3 +1244,29 @@ def test_commands_get_thread_caps_for_numerical_libraries():
     ):
         assert env[name] == "2", name
     assert env["PYTHONPATH"] == "/opt/robot"
+
+
+def test_the_process_backstop_is_left_out_where_the_container_user_is_the_host_user(
+    tmp_path, monkeypatch
+):
+    from alphaapollo.tool_execution.tools import _shell_runner
+
+    cases = {
+        "65532 2985 1\n": True,  # rootless Podman without subordinate IDs
+        "0 1000 1\n1 100000 65536\n": False,  # with subordinate IDs
+        "0 0 4294967295\n": False,  # the initial user namespace
+    }
+    for text, expected in cases.items():
+        path = tmp_path / "uid_map"
+        path.write_text(text)
+        assert _shell_runner.shares_host_user(str(path)) is expected, text
+    assert _shell_runner.shares_host_user(str(tmp_path / "missing")) is False
+    monkeypatch.setattr(_shell_runner, "shares_host_user", lambda: True)
+    before = __import__("resource").getrlimit(__import__("resource").RLIMIT_NPROC)
+    applied = _shell_runner.apply_limits({"processes": 128})
+    assert applied == {
+        "nproc_backstop": None,
+        "nproc_backstop_skipped": "container user is the host user",
+        "watched_processes": 128,
+    }
+    assert __import__("resource").getrlimit(__import__("resource").RLIMIT_NPROC) == before

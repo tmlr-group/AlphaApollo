@@ -1159,6 +1159,15 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             # Nothing confirmed that the command and its children ended.
             super()._recover()
         exceeded = runner.get("exceeded") or {}
+        failure = runner.get("runner_error")
+        if isinstance(failure, str) and failure:
+            failure = failure[:300]
+            text += (
+                f"\n\n[The workspace could not run the command ({failure}). This is a fault "
+                "of the workspace, not of the command; the container was restarted.]"
+            )
+        else:
+            failure = None
         if exceeded:
             what = (
                 f"more than {self._shell.options.pids_limit} processes and threads"
@@ -1205,6 +1214,8 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         )
         if exceeded:
             receipt["limit_exceeded"] = dict(exceeded)
+        if failure:
+            receipt["runner_error"] = failure
         if watch:
             receipt["agent_area_exceeded"] = dict(watch)
         self._calls[-1]["shell"] = receipt
