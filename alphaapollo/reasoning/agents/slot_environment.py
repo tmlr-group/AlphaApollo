@@ -9,6 +9,7 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 import uuid
+from contextvars import copy_context
 from dataclasses import dataclass
 
 from alphacore.execution.cancellation import OperationControl
@@ -75,12 +76,19 @@ class SlotEnvironmentDriver:
         self._sequence += 1
         operation_id = f"{self.namespace}:{position}:{self._sequence}"
         state = self.slots[position]
+        # Carry the invoking role's resource ownership onto this slot worker.
+        context = copy_context()
         handle = self.owner.submit(
             operation_id=operation_id,
             resource="environment",
             control=control,
             factory=lambda child: _EnvironmentWork(
-                operation_id, state.executor, function, child, state=state, closing=closing
+                operation_id,
+                state.executor,
+                lambda control: context.run(function, control),
+                child,
+                state=state,
+                closing=closing,
             ),
         )
         self.handles.append(handle)

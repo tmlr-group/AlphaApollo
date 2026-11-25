@@ -199,6 +199,10 @@ def run_workflow(
 
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    if config.workflow.parallel is not None and execution_control is None:
+        from alphaapollo.tool_execution.control import RunControl
+
+        execution_control = RunControl()
     binding_options = (
         {} if environment_binding is None else {"environment_binding": environment_binding}
     )
@@ -293,8 +297,17 @@ def run_workflow(
             resources.verifiers,
             memory=memory,
             step_observer=incremental.record,
+            **(
+                {"role_binding": generation_binding, "execution_control": execution_control}
+                if config.workflow.parallel is not None
+                else {}
+            ),
         )
-        results = executor.run_batch(materialized_inputs)
+        try:
+            results = executor.run_batch(materialized_inputs)
+        finally:
+            if config.workflow.parallel is not None:
+                executor.close()
         persist_results(config, results)
         return results
 

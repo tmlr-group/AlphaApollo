@@ -167,6 +167,8 @@ def _resolve_composition_config(
         raise TypeError("config must be a RunConfig")
     validate_environment_binding(config, environment_binding)
     validate_workspace_binding(config, workspace_binding)
+    if config.workflow.parallel is not None and generation_binding is None:
+        raise ConfigError("parallel workflow requires WorkflowGenerationBinding")
     if config.grading is not None:
         raise ConfigError(
             "Generic workflow execution does not support Bio grading. Use a Bio-specific "
@@ -418,6 +420,10 @@ def compose_resources(
             if environment_binding is None
             else environment_binding.owned_factory(execution_control)
         )
+        if config.workflow.parallel is not None:
+            from alphaapollo.workflows.parallel import isolated_environment_factory
+
+            environment_factory = isolated_environment_factory(environment_factory)
         needed_runtime_keys = runtime_resources._needed_runtime_keys(config, verifier_specs)
         runtimes: dict[str, object] = {}
         verifier_formats = verifier_resources._fake_verifier_formats(verifier_specs)
