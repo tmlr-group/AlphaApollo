@@ -33,6 +33,12 @@ Fresh-session history is complete unless `history_window` is explicitly set;
 that option includes recent attempts and the best correct candidate without
 reusing scores. Apollo's `tokenize_timeout_s: 120` bounds token counting only.
 
+For Apollo, install `configs/pi-runtime/models.example.json` as `models.json`
+in the sandbox's `PI_CODING_AGENT_DIR`. Its provider name must match
+`settings.provider` (`flashinfer` in the templates). Set the endpoint and key
+for the operator's relay; the solver sandbox must not receive upstream credentials.
+An empty Pi home does not inherit provider definitions from the host.
+
 Optional [Jev selection](workflow/README.md) calls the same Apollo adapter.
 The [Workflow integration](workflow/DEPLOYMENT.md) uses `configs/iterative.yaml`.
 See [evaluation workers](tools/evaluation/README.md) for queue deployment.
