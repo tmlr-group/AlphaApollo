@@ -1665,7 +1665,8 @@ def test_images_reach_the_model_as_jpeg_on_request():
     Image.fromarray(pixels).save(buffer, format="PNG")
     png = buffer.getvalue()
     (_, plain) = dt._blocks("HEAD", png)
-    assert plain["image_url"]["url"].startswith("data:image/png;base64,")
+    expected_png = f"data:image/png;base64,{base64.b64encode(png).decode('ascii')}"
+    assert plain["image_url"]["url"] == expected_png
     (label, jpeg) = dt._blocks("HEAD", png, "jpeg")
     assert label == {"type": "text", "text": "HEAD"}
     head, _, data = jpeg["image_url"]["url"].partition(",")
@@ -1673,5 +1674,16 @@ def test_images_reach_the_model_as_jpeg_on_request():
     raw = base64.b64decode(data)
     assert raw[:3] == b"\xff\xd8\xff" and len(raw) < len(png)
     assert Image.open(BytesIO(raw)).size == (640, 480)
+    # RGBA and palette PNGs convert cleanly to RGB before JPEG encoding.
+    for mode, color in [("RGBA", (10, 20, 30, 128)), ("P", 7)]:
+        buf = BytesIO()
+        Image.new(mode, (32, 24), color).save(buf, format="PNG")
+        (_, converted) = dt._blocks("HEAD", buf.getvalue(), "jpeg")
+        conv_head, _, conv_data = converted["image_url"]["url"].partition(",")
+        assert conv_head == "data:image/jpeg;base64"
+        conv_raw = base64.b64decode(conv_data)
+        assert conv_raw[:3] == b"\xff\xd8\xff"
+        with Image.open(BytesIO(conv_raw)) as decoded:
+            assert (decoded.mode, decoded.size) == ("RGB", (32, 24))
     with pytest.raises(ValueError, match="image_format must be one of"):
         dt.DefaultToolset(object(), image_format="webp")

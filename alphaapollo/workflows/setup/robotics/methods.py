@@ -198,6 +198,8 @@ def _resolve_agent_capabilities(
     assert config.driver is not None and config.evaluation_profile is not None
     if config.driver.options.get("toolset") is not None:
         return _resolve_toolset_capabilities(config, tools, where=where)
+    if config.driver.options.get("model_image_format") is not None:
+        raise ConfigError("driver.options.model_image_format requires driver.options.toolset")
     workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
     if workspace_tools and config.driver.options.get("workspace") is None:
         raise ConfigError(

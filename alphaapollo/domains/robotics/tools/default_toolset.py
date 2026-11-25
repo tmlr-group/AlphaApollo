@@ -2692,7 +2692,8 @@ def _jpeg(png: bytes) -> bytes:
     from PIL import Image
 
     out = io.BytesIO()
-    Image.open(io.BytesIO(png)).convert("RGB").save(out, format="JPEG", quality=MODEL_JPEG_QUALITY)
+    with Image.open(io.BytesIO(png)) as image:
+        image.convert("RGB").save(out, format="JPEG", quality=MODEL_JPEG_QUALITY)
     return out.getvalue()
 
 

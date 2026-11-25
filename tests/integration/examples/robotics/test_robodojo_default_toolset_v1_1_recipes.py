@@ -422,3 +422,10 @@ def test_model_image_format_is_a_validated_part_of_the_method(
     lean["driver"]["options"]["model_image_format"] = "webp"
     with pytest.raises(ConfigError, match="model_image_format must be one of"):
         _validate(lean)
+    no_toolset = deepcopy(raw)
+    no_toolset["driver"]["options"].pop("toolset")
+    no_toolset["driver"]["options"]["system_prompt"] = "test prompt"
+    no_toolset["driver"]["options"]["model_image_format"] = "jpeg"
+    no_toolset["runtimes"]["robot_agent"]["options"]["tools"] = ["view_env_state"]
+    with pytest.raises(ConfigError, match="model_image_format requires driver.options.toolset"):
+        _validate(no_toolset)
