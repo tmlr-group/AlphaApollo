@@ -466,13 +466,56 @@ def test_move_after_release_backs_out_before_going_sideways(tmp_path):
     receipt, track, axis, side = _depart_case(tmp_path, V1_2_3, release=True, side_m=0.10)
     left = receipt["arms"]["left"]
     assert receipt["stop_reason"] == "reached" and left["pose_reached"]
-    assert left["departed_m"] == pytest.approx(dt.DEPART_M, abs=0.01)
-    # The back-out (one 4 cm approach step and the last centimetre) stays on the gripper
-    # axis; only then does the arm go sideways.
+    # The back-out point only needs clearing: it ends within the approach tolerance.
+    tol = dt.PROFILES["approach"]["tol_m"]
+    assert dt.DEPART_M - tol <= left["departed_m"] <= dt.DEPART_M + 1e-3
+    # The back-out stays on the gripper axis; only then does the arm go sideways.
     on_axis = [abs(float(d @ side)) < 2e-3 for d in track]
     n = on_axis.index(False)
-    assert n >= 2 and not any(on_axis[n:])
-    assert float(-track[n - 1] @ axis) == pytest.approx(dt.DEPART_M, abs=5e-3)
+    assert n >= 1 and not any(on_axis[n:])
+    assert float(-track[n - 1] @ axis) >= dt.DEPART_M - tol
+
+
+def test_a_blocked_back_out_still_goes_on_to_the_target(tmp_path):
+    class CeilingRPC(TrackRPC):
+        """Something just above the hand: the left link cannot rise more than 1 cm."""
+
+        ceiling_z = None
+
+        def request(self, op, **kwargs):
+            reply = super().request(op, **kwargs)
+            if op == "chunk_step" and self.ceiling_z is not None:
+                self.positions[0][2] = min(self.positions[0][2], self.ceiling_z)
+            return reply
+
+    rpc = CeilingRPC()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "a"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    try:
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(V1_2_3))
+        _, first = call(tools, "observe")
+        here = first["arms"]["left"]["pose"]
+        # Fingers straight down, then let go.
+        call(tools, "move", targets=[{"arm": "left", "pose": [*here[:3], 0.0, 1.5708, 0.0]}])
+        call(tools, "release", arms=["left"])
+        _, start = call(tools, "observe")
+        pose = start["arms"]["left"]["pose"]
+        assert dt.site_rotation(pose).apply([1.0, 0.0, 0.0])[2] < -0.99
+        rpc.ceiling_z = rpc.positions[0][2] + 0.01
+        # A predicted residual that, leaked into the back-out, would call its stop reached.
+        rpc.reach_error = 0.019
+        goal = [pose[0] + 0.10, pose[1], pose[2] + 0.10, *pose[3:]]
+        origin = np.asarray(rpc.positions[0])
+        _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": goal}])
+        moved = np.asarray(rpc.positions[0]) - origin
+        # The back-out stopped at the ceiling, and the move still went to the side.
+        assert receipt["arms"]["left"]["departed_m"] < dt.DEPART_M - 0.02
+        assert moved[0] > 0.05
+    finally:
+        episode.close()
 
 
 @pytest.mark.parametrize(

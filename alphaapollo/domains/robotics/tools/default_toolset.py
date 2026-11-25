@@ -2402,11 +2402,37 @@ class DefaultToolset:
                 )
         start = self.episode.observe()
         goal_rotations = {arm: site_rotation(pose) for arm, pose in goals.items()}
+        # v1.2.3: a just-released arm may back out first (a detour the budget includes).
+        departure = self._departure(start, goals) if self.behavior.move_depart_after_release else {}
         if self.behavior.move_distance_budget:
             # M1: the budget follows the distance and the turn still to go.
-            needed = move_budget(
-                self._errors(start, goals, goal_rotations).values(), profile, slowdown=slowdown
-            )
+            errors = self._errors(start, goals, goal_rotations)
+            if departure:
+                back = [
+                    (
+                        float(
+                            np.linalg.norm(
+                                np.subtract(departure[arm][:3], self._arm_pose(start, arm)[:3])
+                            )
+                        ),
+                        0.0,
+                    )
+                    for arm in departure
+                ]
+                errors = {
+                    arm: (
+                        float(np.linalg.norm(np.subtract(goals[arm][:3], departure[arm][:3]))),
+                        angle,
+                    )
+                    if arm in departure
+                    else (distance, angle)
+                    for arm, (distance, angle) in errors.items()
+                }
+                needed = move_budget(back, PROFILES["approach"], slowdown=False)
+            else:
+                needed = 0
+            needed += move_budget(errors.values(), profile, slowdown=slowdown)
+            needed = min(needed, MOVE_DISTANCE_MAX_STEPS)
             max_steps = needed if max_steps is None else min(needed, max_steps)
         budget = self._budget(max_steps, remaining_steps)
         unreachable = self._unreachable(goals, goal_rotations)
@@ -2429,31 +2455,33 @@ class DefaultToolset:
                 cameras=self._action_cameras(goals),
             )
         used = 0
+        stop_reason = "max_steps"
         departed: dict[str, float] = {}
-        if self.behavior.move_depart_after_release:
-            departure = self._departure(start, goals)
-            if departure:
-                stop_reason, used = self._drive(
-                    departure,
-                    {arm: site_rotation(pose) for arm, pose in departure.items()},
-                    PROFILES["approach"],
-                    PROFILES["precision"],
-                    budget=budget,
-                    deadline=deadline,
+        if departure:
+            # The back-out point only needs clearing, not precise arrival; a stop on the
+            # way (something behind the hand) still goes on to the target.
+            stop_reason, used = self._drive(
+                departure,
+                {arm: site_rotation(pose) for arm, pose in departure.items()},
+                PROFILES["approach"],
+                PROFILES["approach"],
+                budget=budget,
+                deadline=deadline,
+                reach_limit=False,
+            )
+            after = self.episode.observe()
+            for arm in departure:
+                departed[arm] = round(
+                    float(
+                        np.linalg.norm(
+                            np.asarray(self._arm_pose(after, arm)[:3])
+                            - np.asarray(self._arm_pose(start, arm)[:3])
+                        )
+                    ),
+                    3,
                 )
-                after = self.episode.observe()
-                for arm in departure:
-                    departed[arm] = round(
-                        float(
-                            np.linalg.norm(
-                                np.asarray(self._arm_pose(after, arm)[:3])
-                                - np.asarray(self._arm_pose(start, arm)[:3])
-                            )
-                        ),
-                        3,
-                    )
         self._released -= set(goals)
-        if not departed or stop_reason == "reached":
+        if stop_reason not in ("episode_ended", "timeout"):
             stop_reason, more = self._drive(
                 goals,
                 goal_rotations,
@@ -2513,7 +2541,16 @@ class DefaultToolset:
         return poses
 
     def _drive(
-        self, goals, goal_rotations, profile, tolerance, *, budget, deadline, slowdown=False
+        self,
+        goals,
+        goal_rotations,
+        profile,
+        tolerance,
+        *,
+        budget,
+        deadline,
+        slowdown=False,
+        reach_limit=True,
     ) -> tuple[str, int]:
         """Step every arm in ``goals`` toward its pose; the others hold. (stop_reason, steps)."""
 
@@ -2540,9 +2577,13 @@ class DefaultToolset:
                 last_progress = used
             elif used - last_progress >= STALL_WINDOW:
                 stop_reason = "stalled"
-                if self.behavior.move_reach_limit and all(
-                    p <= self._reach_limit(arm) and r <= tolerance["tol_rad"]
-                    for arm, (p, r) in errors.items()
+                if (
+                    reach_limit
+                    and self.behavior.move_reach_limit
+                    and all(
+                        p <= self._reach_limit(arm) and r <= tolerance["tol_rad"]
+                        for arm, (p, r) in errors.items()
+                    )
                 ):
                     # v1.2.2: as close as the arm gets here, nothing in the way.
                     stop_reason = "reached"
