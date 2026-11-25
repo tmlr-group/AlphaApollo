@@ -2523,6 +2523,9 @@ class DefaultToolset:
         at most DEPART_M and no further than the target lies in that direction, and only
         when the target is at least DEPART_MIN_M behind the fingertips and DEPART_MIN_M to
         the side, the case where a straight line drags the open fingers sideways.
+        A back-out the robot-only reach prediction places beyond REACH_PLAN_TOL_M (the
+        edge of the arm's reach, where the elbow straightens) is halved, then dropped:
+        backing out must not push the arm into a pose it cannot leave.
         """
 
         poses = {}
@@ -2536,9 +2539,29 @@ class DefaultToolset:
             side = float(np.linalg.norm(offset + back * axis))
             if back < DEPART_MIN_M or side < DEPART_MIN_M:
                 continue
-            point = np.asarray(pose[:3]) - axis * min(back, DEPART_M)
-            poses[arm] = [*point.tolist(), *pose[3:6]]
+            distance = min(back, DEPART_M)
+            while distance >= DEPART_MIN_M:
+                point = [*(np.asarray(pose[:3]) - axis * distance).tolist(), *pose[3:6]]
+                if self._within_reach(arm, point):
+                    poses[arm] = point
+                    break
+                distance /= 2
         return poses
+
+    def _within_reach(self, arm: str, pose) -> bool:
+        """v1.2.3: the robot-only reach prediction gets this arm within REACH_PLAN_TOL_M of pose."""
+
+        check = getattr(self.episode, "reach_check", None)
+        if not callable(check):
+            return True
+        position, quat = link_target(pose[:3], site_rotation(pose))
+        try:
+            (result,) = check(arm=arm, waypoints=[{"position": position, "quaternion_xyzw": quat}])
+        except RuntimeError:
+            return True
+        except ValueError:
+            return False
+        return float(result.get("position_error_m", 0.0)) <= REACH_PLAN_TOL_M
 
     def _drive(
         self,

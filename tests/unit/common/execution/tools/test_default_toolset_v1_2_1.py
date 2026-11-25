@@ -481,8 +481,13 @@ def test_a_blocked_back_out_still_goes_on_to_the_target(tmp_path):
         """Something just above the hand: the left link cannot rise more than 1 cm."""
 
         ceiling_z = None
+        far_error = None
 
         def request(self, op, **kwargs):
+            if op == "ik_plan" and self.far_error is not None:
+                x0, error = self.far_error
+                far = abs(kwargs["waypoints"][0]["position"][0] - x0) > 0.05
+                self.reach_error = error if far else 0.0
             reply = super().request(op, **kwargs)
             if op == "chunk_step" and self.ceiling_z is not None:
                 self.positions[0][2] = min(self.positions[0][2], self.ceiling_z)
@@ -505,8 +510,9 @@ def test_a_blocked_back_out_still_goes_on_to_the_target(tmp_path):
         pose = start["arms"]["left"]["pose"]
         assert dt.site_rotation(pose).apply([1.0, 0.0, 0.0])[2] < -0.99
         rpc.ceiling_z = rpc.positions[0][2] + 0.01
-        # A predicted residual that, leaked into the back-out, would call its stop reached.
-        rpc.reach_error = 0.019
+        # A predicted residual for the target that, leaked into the back-out, would call its
+        # stop reached; the back-out point itself is predicted reachable.
+        rpc.far_error = (rpc.positions[0][0], 0.019)
         goal = [pose[0] + 0.10, pose[1], pose[2] + 0.10, *pose[3:]]
         origin = np.asarray(rpc.positions[0])
         _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": goal}])
@@ -514,6 +520,51 @@ def test_a_blocked_back_out_still_goes_on_to_the_target(tmp_path):
         # The back-out stopped at the ceiling, and the move still went to the side.
         assert receipt["arms"]["left"]["departed_m"] < dt.DEPART_M - 0.02
         assert moved[0] > 0.05
+    finally:
+        episode.close()
+
+
+class EdgeRPC(TrackRPC):
+    """The reach prediction puts back-out points further than ``edge_m`` off by 1.2 cm."""
+
+    edge_m = None
+
+    def request(self, op, **kwargs):
+        if op == "ik_plan" and self.edge_m is not None:
+            here = np.asarray(self.positions[0])
+            there = np.asarray(kwargs["waypoints"][0]["position"])
+            far = float(np.linalg.norm(there - here))
+            # The target (10 cm away and more) stays reachable; only back-outs are checked.
+            self.reach_error = 0.012 if self.edge_m < far < 0.08 else 0.0
+        return super().request(op, **kwargs)
+
+
+@pytest.mark.parametrize(("edge_m", "departed"), [(0.03, 0.025), (0.0, None)], ids=["half", "none"])
+def test_a_back_out_beyond_the_reach_edge_is_shortened_or_dropped(tmp_path, edge_m, departed):
+    rpc = EdgeRPC()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "a"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    try:
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(V1_2_3))
+        call(tools, "release", arms=["left"])
+        _, start = call(tools, "observe")
+        pose = start["arms"]["left"]["pose"]
+        axis = dt.site_rotation(pose).apply([1.0, 0.0, 0.0])
+        side = np.cross(axis, [0.0, 0.0, 1.0] if abs(axis[2]) < 0.9 else [1.0, 0.0, 0.0])
+        side /= np.linalg.norm(side)
+        goal = np.asarray(pose[:3]) - 0.10 * axis + 0.10 * side
+        rpc.edge_m = edge_m
+        _, receipt = call(tools, "move", targets=[{"arm": "left", "pose": [*goal, *pose[3:]]}])
+        left = receipt["arms"]["left"]
+        if departed is None:
+            assert "departed_m" not in left
+        else:
+            tol = dt.PROFILES["approach"]["tol_m"]
+            assert departed - tol <= left["departed_m"] <= departed + 1e-3
+        assert receipt["stop_reason"] == "reached"
     finally:
         episode.close()
 
