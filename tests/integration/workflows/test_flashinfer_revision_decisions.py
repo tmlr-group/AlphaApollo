@@ -13,7 +13,7 @@ pytest.importorskip("fcntl", reason="FlashInfer revision loop requires Linux fil
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/software"))
 
 from flashinfer_bench.pipeline import run_chain
-from flashinfer_bench.pipeline.jev import JevAdapter
+from flashinfer_bench.pipeline.jev import JevAdapter, run_adaptive
 from flashinfer_bench.workflow.round_decisions import best_index, choose, round_manifest
 
 from alphaapollo.workflows import decisions
@@ -267,3 +267,17 @@ def test_operator_stop_during_decision_prevents_generation(config, task, tmp_pat
     )
     with pytest.raises(RuntimeError, match="Operator requested stop"):
         run_chain(adapter, policy)
+
+
+def test_invalid_prompt_profile_fails_before_evidence_or_model_call(
+    config, task, tmp_path, monkeypatch
+):
+    config["prompt_profile"] = "misspelled-profile"
+    calls = server(monkeypatch)
+    output = tmp_path / "adaptive"
+    with pytest.raises(ValueError, match="prompt profile"):
+        run_adaptive(
+            config, vars(task), output, model=config["model"], endpoint="http://host/v1/systemone"
+        )
+    assert calls == []
+    assert not output.exists()

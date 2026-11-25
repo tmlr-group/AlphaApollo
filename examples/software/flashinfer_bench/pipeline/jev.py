@@ -31,6 +31,8 @@ class JevAdapter(ApolloAdapter):
         chooser=choose,
     ):
         super().__init__(config, task, runtime_factory, evaluate_fn)
+        if config.get("prompt_profile"):
+            render(config, task, 1, [])
         self.decision_directory = Path(decision_directory)
         self.decision_options = decision_options
         self.chooser = chooser
@@ -159,6 +161,8 @@ def run_adaptive(
     config, task = copy.deepcopy(config), copy.deepcopy(task)
     # Validate before creating evidence or sending any model request.
     round_manifest(config, model, directory / "public-task.jsonl", directory / "policy", [])
+    if config.get("prompt_profile"):
+        render(config, SimpleNamespace(**task), 1, [])
     directory.mkdir(parents=True, exist_ok=False, mode=0o700)
     immutable(directory / "task.json", task)
     config.update(
