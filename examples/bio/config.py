@@ -30,7 +30,8 @@ from alphaapollo.workflows.memory.profiles import NAMED_PROFILES
 
 from .adaptive_vc import AdaptiveVCBudget
 from .pi_audit import GeneDiscoveryPiAuditConfig
-from .pi_backend import pi_model_provider
+from .pi_backend import pi_model_provider, validate_pi_audit_route
+from .pi_profile import PiProfile, load_pi_profile
 from .prompts import BioPromptConfig
 from .tool_config import (
     AnalysisToolConfig,
@@ -201,6 +202,9 @@ class GeneDiscoveryRunConfig:
     retrieval: DatabaseRetrievalConfig | None = None
     research_protocol: ResearchProtocolConfig | None = None
     pi_audit: GeneDiscoveryPiAuditConfig = field(default_factory=GeneDiscoveryPiAuditConfig)
+    pi_settings: Path | None = None
+    pi_models: Path | None = None
+    pi_profile: PiProfile | None = None
 
     @classmethod
     def from_mapping(
@@ -209,6 +213,7 @@ class GeneDiscoveryRunConfig:
         *,
         source: str | Path,
         validate_inputs: bool = True,
+        pi_environment: Mapping[str, str] | None = None,
     ) -> GeneDiscoveryRunConfig:
         source_path = Path(source).resolve()
         raw = _mapping(value, "Gene Discovery run config")
@@ -334,7 +339,11 @@ class GeneDiscoveryRunConfig:
 
         runtime = _mapping(raw["runtime"], "Gene Discovery runtime")
         _exact_keys(
-            {key: value for key, value in runtime.items() if key != "audit"},
+            {
+                key: value
+                for key, value in runtime.items()
+                if key not in {"audit", "pi_settings", "pi_models"}
+            },
             {"agent", "session"},
             "Gene Discovery runtime",
         )
@@ -344,6 +353,16 @@ class GeneDiscoveryRunConfig:
         agent = runtime["agent"]
         timeout = session["timeout_s"]
         pi_model_provider(agent, experiment.model)
+        pi_settings = _optional_path(
+            runtime.get("pi_settings"), source=source_path, where="runtime.pi_settings"
+        )
+        pi_models = _optional_path(
+            runtime.get("pi_models"), source=source_path, where="runtime.pi_models"
+        )
+        if (pi_settings is None) != (pi_models is None):
+            raise ValueError("runtime.pi_settings and runtime.pi_models must be supplied together")
+        if pi_settings is not None and agent != "pi":
+            raise ValueError("runtime Pi profile requires runtime.agent='pi'")
         if (
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
@@ -385,6 +404,18 @@ class GeneDiscoveryRunConfig:
         if memory_mode is not MemoryMode.OFF:
             raise ValueError("adaptive Gene Discovery config requires memory.mode=off")
 
+        pi_profile = None
+        if validate_inputs and pi_settings is not None and pi_models is not None:
+            pi_profile = load_pi_profile(
+                pi_settings, pi_models, experiment.model, environment=pi_environment
+            )
+        if pi_audit.enabled:
+            validate_pi_audit_route(
+                agent,
+                experiment.model,
+                api=pi_profile.api if pi_profile else None,
+                environment=pi_environment if validate_inputs else None,
+            )
         config = cls(
             source=source_path,
             experiment=experiment,
@@ -401,6 +432,9 @@ class GeneDiscoveryRunConfig:
             retrieval=retrieval,
             research_protocol=research_protocol,
             pi_audit=pi_audit,
+            pi_settings=pi_settings,
+            pi_models=pi_models,
+            pi_profile=pi_profile,
             target_scoring=TargetScoringConfig.model_validate(raw["target_scoring"])
             if raw.get("target_scoring") is not None
             else None,
@@ -498,6 +532,11 @@ class GeneDiscoveryRunConfig:
                 "agent": self.agent,
                 "session": {"timeout_s": self.session_timeout_s},
                 **({"audit": self.pi_audit.to_mapping()} if self.pi_audit.enabled else {}),
+                **(
+                    {"pi_settings": str(self.pi_settings), "pi_models": str(self.pi_models)}
+                    if self.pi_settings is not None
+                    else {}
+                ),
             },
             "memory": {
                 "mode": self.memory_mode.value,
@@ -533,12 +572,14 @@ def load_gene_discovery_run_config(
     path: str | Path,
     *,
     validate_inputs: bool = True,
+    pi_environment: Mapping[str, str] | None = None,
 ) -> GeneDiscoveryRunConfig:
     source = Path(path).resolve()
     return GeneDiscoveryRunConfig.from_mapping(
         compose_config_mapping(source),
         source=source,
         validate_inputs=validate_inputs,
+        pi_environment=pi_environment,
     )
 
 

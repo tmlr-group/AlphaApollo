@@ -61,7 +61,7 @@ def test_export_keeps_compaction_and_exact_tool_context(tmp_path):
         tool_result(original[:7], raw=False),
         {"type": "provider_message", "sha256": sha, "value": tool_message},
         request(2, [{"sha256": sha}], payload_encoding="message-sha256-v1"),
-        reply(2, [text]),
+        reply(2, [{"type": "thinking", "thinking": "Recorded reasoning"}, text]),
         {"type": "session_before_compact", "reason": "threshold"},
         request(3, [{"role": "user", "content": "summarize"}], kind="compaction"),
         reply(3, [text], kind="compaction_response"),
@@ -77,7 +77,7 @@ def test_export_keeps_compaction_and_exact_tool_context(tmp_path):
     record = json.loads(exported.read_text())
     assert original not in exported.read_text()
     assert record["metadata"]["compact_count"] == 1
-    assert record["metadata"]["provider_call_count"] == 5
+    assert record["metadata"]["logical_provider_request_count"] == 5
     artifacts = exported.with_suffix("") / "artifacts"
     assert (artifacts / "attempt/pi-events.jsonl").read_text() == raw
     evidence = json.loads(
@@ -87,10 +87,38 @@ def test_export_keeps_compaction_and_exact_tool_context(tmp_path):
     assert trace["identity"]["execution_id"] == record["attempt_id"] == "attempt"
     assert [m["content"] for m in trace["messages"] if m["role"] == "tool"] == [original]
     assert trace["exchanges"][1]["request"]["messages"] == [tool_message]
+    assert trace["messages"][trace["exchanges"][1]["message_index"]]["reasoning"] == (
+        "Recorded reasoning"
+    )
     assert trace["exchanges"][2]["request_source"]["compaction_reason"] == "threshold"
     assert trace["exchanges"][2]["usage"]["prompt_tokens"] == 11
     assert trace["exchanges"][3]["usage"] is None
     assert trace["gaps"] == ["Pi requests without recorded responses: [5]"]
+
+
+@pytest.mark.parametrize(
+    ("repeated", "match"),
+    [(True, "recorded more than once"), (False, "unrecorded message")],
+)
+def test_export_rejects_invalid_message_catalog(tmp_path, repeated, match):
+    audit = GeneDiscoveryPiAuditConfig(enabled=True).start(tmp_path)
+    session = audit / "pi-test"
+    session.mkdir()
+    (session / "task.json").write_text(json.dumps({"task_id": "t", "pi_run_id": "attempt"}))
+    ref = {"sha256": "a" * 64}
+    message = {"type": "provider_message", "value": {"role": "user", "content": "text"}, **ref}
+    request = {
+        "type": "provider_request",
+        "kind": "generation",
+        "requestId": 1,
+        "payload_encoding": "message-sha256-v1",
+        "payload": {"messages": [ref]},
+    }
+    events = [message, message, request] if repeated else [request]
+    (session / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in events))
+    with pytest.raises(ValueError, match=match):
+        export_diana_run(audit, tmp_path / "results")
+    assert not (tmp_path / "results" / f"{audit.name}.jsonl").exists()
 
 
 def test_audit_off_and_invalid_private_destination(tmp_path):

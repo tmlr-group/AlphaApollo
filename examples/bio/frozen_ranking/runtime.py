@@ -6,22 +6,23 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import numpy as np
 
-from alphaapollo.reasoning.agents import AgentTask
-from alphaapollo.reasoning.agents.external.agents.pi import probe_pi_cli_version
-from examples.bio.agent import build_bio_external_agent_runtime
-from examples.bio.gene_discovery import _pi_network_environment
-from examples.bio.pi_audit import GeneDiscoveryPiAuditConfig
-
 from .config import FrozenRankingConfig, sha256
-from .evidence import SplitEvidence
 
-METHOD = "pi_qwen_apollo"
+if TYPE_CHECKING:
+    from examples.bio.pi_profile import PiProfile
+
+    from .evidence import SplitEvidence
+
+METHOD = "pi_apollo"
+LEGACY_METHOD = "pi_qwen_apollo"
 PROMPT = (
     "Complete the PerturbHD ranking for this task. Use the apollo_action tool. "
     "Call each listed query action once to obtain its evidence receipt. "
@@ -48,7 +49,12 @@ def run_episode(
     evidence: SplitEvidence,
     column: int,
     audit: Path | None,
+    profile: PiProfile,
+    environment: Mapping[str, str],
 ) -> np.ndarray:
+    from alphaapollo.reasoning.agents import AgentTask
+    from examples.bio.agent import build_bio_external_agent_runtime
+
     runtime_config = config.runtime
     hallmark = evidence.hallmarks[column]
     identity = task_id(evidence.split, hallmark)
@@ -80,10 +86,12 @@ def run_episode(
             "args": ["-m", "examples.bio.frozen_ranking.tool_server", str(bridge_config)],
         },
         session_options={
+            "provider": profile.provider,
             "thinking": runtime_config.reasoning_effort,
             "timeout_s": runtime_config.timeout_s,
             "audit_directory": audit,
-            "env": _pi_network_environment(),
+            "compaction": profile.settings["compaction"],
+            "env": environment,
         },
         workspace_root=episode / "agent-workspace",
     )
@@ -104,6 +112,16 @@ def run_episode(
         )
     finally:
         runtime.close()
+
+    observed = report.metadata["external"]
+    if (
+        observed.get("identity_consistent") is not True
+        or observed.get("provider") != profile.provider
+        or observed.get("model") != profile.model_id
+    ):
+        raise RuntimeError(
+            f"{identity} did not report a consistent Pi identity matching {runtime_config.model}"
+        )
 
     receipt_path = episode / "tool-receipts.jsonl"
     calls = (
@@ -126,22 +144,39 @@ def run_episode(
     return scores
 
 
-def run(config: FrozenRankingConfig, output: Path, evidence: dict[str, SplitEvidence]) -> Path:
+def run(
+    config: FrozenRankingConfig,
+    output: Path,
+    evidence: dict[str, SplitEvidence],
+    profile: PiProfile,
+    environment: Mapping[str, str],
+) -> Path:
+    from alphaapollo.reasoning.agents.external.agents.pi import probe_pi_cli_version
+    from examples.bio.pi_audit import GeneDiscoveryPiAuditConfig
+
     version = probe_pi_cli_version()
     if version != config.runtime.pi_version:
         raise RuntimeError(
             f"frozen ranking requires Pi {config.runtime.pi_version}, found {version}"
         )
     output.mkdir(parents=True, mode=0o700)
+    profile_directory = profile.stage(output / "pi")
+    environment = {**environment, "PI_CODING_AGENT_DIR": str(profile_directory)}
     run_id = f"bio-k562-{uuid4().hex}"
     audit = GeneDiscoveryPiAuditConfig(enabled=config.runtime.audit).start(output)
     (output / "episodes").mkdir(mode=0o700)
-    write_json(output / "resolved-config.json", config.model_dump(mode="json"))
+    write_json(
+        output / "resolved-config.json",
+        {
+            **config.model_dump(mode="json", exclude={"evaluation"}),
+            "scoring_protocol": config.scoring_protocol.model_dump(mode="json"),
+        },
+    )
     index = {}
     with ThreadPoolExecutor(max_workers=config.runtime.concurrency) as pool:
         futures = {
             split: [
-                pool.submit(run_episode, config, output, bank, i, audit)
+                pool.submit(run_episode, config, output, bank, i, audit, profile, environment)
                 for i in range(len(bank.hallmarks))
             ]
             for split, bank in evidence.items()
@@ -157,9 +192,10 @@ def run(config: FrozenRankingConfig, output: Path, evidence: dict[str, SplitEvid
     write_json(
         seal,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "run_id": run_id,
             "pi_version": version,
+            "pi_profile": profile.provenance,
             "config_sha256": sha256(output / "resolved-config.json"),
             "audit_directory": str(audit.relative_to(output)) if audit else None,
             "splits": index,

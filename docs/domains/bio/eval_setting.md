@@ -10,7 +10,7 @@
 | Multi-round Gene Discovery | [Qwen Gene Discovery YAML](../../../examples/bio/configs/gene_discovery_qwen.yaml) | Pi with Qwen/vLLM. The runtime can run STATE rounds and apply the configured Diana evaluation protocol. Pi audit and Diana evidence export are optional. |
 | Agent-only | [Qwen Agent-only YAML](../../../examples/bio/configs/agent_only_qwen.yaml) | Pi with Qwen/vLLM on public task inputs and permitted tools. Writes a validated `solution.json` for downstream scoring. |
 
-The [workflow settings editor](../../../examples/bio/README.md#workflow-settings-editor) reads the launcher configurations and exports YAML for the selected launcher. The runner reads the bound evidence bank and projects it through the frozen mappers. It seals the 150 TEST predictions before opening the effects for Diana grading. See the [artifact requirements and validation command](../../../examples/bio/README.md#run-the-frozen-k562-ranking).
+The [workflow settings editor](../../../examples/bio/README.md#workflow-settings-editor) reads the launcher configurations and exports YAML with its referenced Pi files. Frozen K562 projects the bound evidence through the frozen mappers and seals 150 TEST predictions using public inputs. A separate `--grade-only` command checks the sealed axes and reads the effects on the protected grader. See the [artifact requirements and commands](../../../examples/bio/README.md#run-the-frozen-k562-ranking).
 
 ## Evaluation sets for the six-method comparison
 
@@ -40,6 +40,11 @@ Dev10 selects cluster medoids from TRAIN effect profiles on 615 genes shared by 
 Retain unsupported candidates with missing STATE evidence. Use development feedback for iteration, then freeze the method before full-test prediction. Full test includes Dev10; mark those tasks as previously exposed.
 
 ## Shared settings
+
+These settings define the draft six-method comparison below. Each runnable
+launcher above takes its settings from its own YAML and the Pi files that YAML
+references. Applying a shared setting to a runnable profile requires an explicit
+edit to those files.
 
 Development and test use the same settings per method. Matching tasks retain identical ICL values, order, prompt versions, source assets and calibration hashes. Use all permitted TRAIN examples without subsampling or truncation. Compaction must preserve them exactly. Fit calibration on the current split's TRAIN only and reuse only label-independent raw assets across splits. Bio specifies Pi 1.5.0 and retains its own episode caps. See the [Robotics runtime settings](../robotics/eval_setting.md) for the shared policy. Record the served checkpoint revision from the deployment manifest. The gateway model ID selects the model exposed by the endpoint.
 

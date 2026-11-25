@@ -16,8 +16,8 @@ const productPaths = {
   'frozen-ranking.yaml': 'Run with examples.bio.frozen_ranking. Input and Diana paths resolve relative to the YAML file.',
   'gene-discovery.yaml': 'Run with examples.bio.run_gene_discovery. Paths resolve relative to the YAML file. Hydra resolves environment variables.',
   'agent-only.yaml': 'Run with examples.bio.run_agent_only. Paths resolve relative to the YAML file.',
-  'settings.json': 'Merge into settings.json in the active PI_CODING_AGENT_DIR.',
-  'models.json': 'Merge the provider into models.json in the active PI_CODING_AGENT_DIR. Credentials come from environment variables.',
+  'settings.json': 'Save as pi/settings.json beside the workflow YAML file.',
+  'models.json': 'Save as pi/models.json beside the workflow YAML file. Credentials come from environment variables.',
 };
 let profile = 'ranking';
 let selected = 'agent';
@@ -184,8 +184,9 @@ function renderField(field) {
       let next;
       if (type === 'object' || type === 'array') {
         pending[profile].set(path, input.value);
-        next = JSON.parse(input.value);
-        if (type === 'object' ? !objectValue(next) : !Array.isArray(next)) throw Error('Invalid format');
+        next = nullable && !input.value.trim() ? null : JSON.parse(input.value);
+        if (!(nullable && next === null) &&
+            (type === 'object' ? !objectValue(next) : !Array.isArray(next))) throw Error('Invalid format');
       } else if (type === 'boolean') next = input.checked;
       else if (nullable && !input.value.trim()) next = null;
       else if (type === 'number') {
@@ -332,8 +333,8 @@ function renderReview(draft, issues) {
   const changes = changedSettings(profile, draft, baselines[profile]);
   health.dataset.invalid = String(issues.length > 0);
   health.replaceChildren(
-    element('strong', issues.length ? `${issues.length} settings need attention` : 'Configuration validated'),
-    element('small', issues.length ? 'Select an issue to open its setting.' : 'The launcher verifies local paths, images, and credentials.'),
+    element('strong', issues.length ? `${issues.length} settings need attention` : 'Settings passed editor checks'),
+    element('small', issues.length ? 'Select an issue to open its setting.' : 'Run launcher validation on the target host.'),
   );
   const list = element('div', null, {class:'issue-list'});
   for (const {path, text} of issues) {
@@ -455,8 +456,9 @@ $('bundle').addEventListener('click', () => {
   const entry = {ranking:'frozen_ranking', gene:'run_gene_discovery', agent:'run_agent_only'}[profile];
   files['README.txt'] = `Apollo Bio configuration\n\nWorkflow: ${filename[profile]}\n`
     + `Validate on the target host: python -m examples.bio.${entry} --config ${filename[profile]} --validate-config\n`
-    + 'Merge the provider in pi/models.json and the values in pi/settings.json into the effective PI_CODING_AGENT_DIR.\n'
-    + 'Supply the referenced key environment variable and verify that the gateway serves the selected model.\n';
+    + 'Keep the Pi JSON files in the pi/ directory beside the workflow YAML.\n'
+    + 'Resolve relative dataset, binding, and output paths from the YAML file. Edit them for your deployment.\n'
+    + 'Set BIO_PI_BASE_URL if models.json leaves the URL blank. Supply the referenced API key environment variable and verify that the gateway serves the selected model.\n';
   saveBlob(`bio-${profile}-config.tar`, configTar(files));
 });
 $('copy').addEventListener('click', async () => {

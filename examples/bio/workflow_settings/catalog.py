@@ -1,6 +1,5 @@
-"""Build editor defaults from both Bio launchers and their configuration models."""
+"""Build editor defaults from the Bio launcher configurations."""
 
-import json
 from inspect import signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,6 +22,8 @@ from examples.bio.config import (
     load_gene_discovery_run_config,
 )
 from examples.bio.frozen_ranking.config import ReasoningEffort
+from examples.bio.pi_profile import load_pi_profile
+from examples.bio.prompts import BioPromptConfig
 from examples.bio.run_agent_only import AgentOnlyConfig
 from examples.bio.tool_config import (
     ADAPTIVE_TOOLS,
@@ -59,12 +60,10 @@ def _gene_starter() -> tuple[dict[str, Any], dict[str, Any]]:
         resolved = load_gene_discovery_run_config(qwen, validate_inputs=False)
 
     config = resolved.to_mapping()
-    for key in ("state_model_dir", "perturbhd_parquet", "gpu", "dataset_id"):
+    for key in ("state_model_dir", "state_model_binding", "perturbhd_parquet", "gpu", "dataset_id"):
         config["inputs"][key] = example["inputs"][key]
-    # These paths resolve relative to a possibly relocated download.
-    config["inputs"]["state_model_binding"] = "${oc.env:BIO_STATE_MODEL_BINDING}"
-    config["retrieval"]["cache_dir"] = "${oc.env:BIO_DATABASE_CACHE,./runs/bio/database-cache}"
-    config["output"]["directory"] = "${oc.env:BIO_RUN_DIR,./runs/bio/gene-discovery}"
+    config["retrieval"]["cache_dir"] = example["retrieval"]["cache_dir"]
+    config["output"]["directory"] = example["output"]["directory"]
     config.setdefault("research_protocol", None)
     config["runtime"]["audit"] = resolved.pi_audit.to_mapping()
     return config, bio_grading_mapping(resolved.experiment.grading)
@@ -91,31 +90,59 @@ def _analysis_starter() -> dict[str, Any]:
     return example
 
 
+def _workbench_pi(source: Path, runtime: dict[str, Any], model: str) -> dict[str, Any]:
+    profile = load_pi_profile(
+        source.parent / runtime["pi_settings"],
+        source.parent / runtime["pi_models"],
+        model,
+    )
+    runtime.update(pi_settings="./pi/settings.json", pi_models="./pi/models.json")
+    settings = profile.settings
+    for key in ("timeoutMs", "maxRetries"):
+        settings["retry"]["provider"].setdefault(key, None)
+    return {
+        "settings": settings,
+        "gateway": {
+            "id": profile.provider,
+            "config": profile.models["providers"][profile.provider],
+        },
+    }
+
+
 def build_catalog() -> dict[str, Any]:
     """Return the launcher settings and optional blocks used by the offline editor."""
     gene, grading = _gene_starter()
-    agent = AgentOnlyConfig.model_validate(
-        compose_config_mapping(EXAMPLES / "agent_only_qwen.yaml")
-    ).model_dump(mode="json")
-    agent["prompts"] = gene["experiment"]["prompts"].copy()
-    agent["output_directory"] = "./runs/bio/agent-only-qwen"
+    agent_source = EXAMPLES / "agent_only_qwen.yaml"
+    agent = AgentOnlyConfig.model_validate(compose_config_mapping(agent_source)).model_dump(
+        mode="json"
+    )
+    agent_prompts = BioPromptConfig.from_mapping(agent["prompts"])
+    agent["prompts"] = agent_prompts.to_mapping()
     sources = gene["retrieval"]["sources"]
     # Include supported sources even when an example elects to omit them.
     for name in get_args(DatabaseName):
         sources.setdefault(name, DatabaseSourceConfig(enabled=False).model_dump(mode="json"))
-    models = json.loads((EXAMPLES / "pi_qwen_models.json").read_text(encoding="utf-8"))
-    ((provider, definition),) = models["providers"].items()
-    model = f"{provider}/{definition['models'][0]['id']}"
-    if agent["model"] != model or gene["experiment"]["model"]["name"] != model:
-        raise ValueError("Pi model definition must match both Bio Qwen examples")
-    ranking = yaml.safe_load((EXAMPLES / "frozen_ranking_k562.yaml").read_text(encoding="utf-8"))
-    if ranking["runtime"]["model"] != model:
-        raise ValueError("Pi model definition must match the frozen ranking example")
+    gene_source = EXAMPLES / "gene_discovery_qwen.yaml"
+    gene_pi_paths = yaml.safe_load(gene_source.read_text(encoding="utf-8"))["runtime"]
+    gene["runtime"].update({key: gene_pi_paths[key] for key in ("pi_settings", "pi_models")})
+    ranking_source = EXAMPLES / "frozen_ranking_k562.yaml"
+    ranking = yaml.safe_load(ranking_source.read_text(encoding="utf-8"))
+    ranking["evaluation"].setdefault("effects", None)
+    ranking["runtime"].setdefault("served_checkpoint_revision", None)
     return {
         "ranking": ranking,
         "gene": gene,
         "agent": agent,
-        "gateway": {"id": provider, "config": definition},
+        "piProfiles": {
+            "ranking": _workbench_pi(
+                ranking_source, ranking["runtime"], ranking["runtime"]["model"]
+            ),
+            "gene": _workbench_pi(
+                gene_source, gene["runtime"], gene["experiment"]["model"]["name"]
+            ),
+            "agent": _workbench_pi(agent_source, agent, agent["model"]),
+        },
+        "promptVariables": sorted(agent_prompts.spec.variables["user_template"]),
         "reasoningEfforts": get_args(ReasoningEffort),
         "optional": {
             "analysis": _analysis_starter(),

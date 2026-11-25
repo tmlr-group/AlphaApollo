@@ -66,6 +66,7 @@ class GeneDiscoveryPiAuditConfig:
 
 
 _EVIDENCE_LIMIT = 64 * 1024**2
+_COMPLETION_FILE = "completed-run.json"
 
 
 def _json(value: Any) -> bytes:
@@ -113,6 +114,10 @@ def _assistant(message: dict) -> dict:
         "role": "assistant",
         "content": "\n".join(block["text"] for block in content if block["type"] == "text"),
     }
+    thinking = [block.get("thinking") for block in content if block["type"] == "thinking"]
+    reasoning = "\n".join(text for text in thinking if isinstance(text, str))
+    if reasoning:
+        row["reasoning"] = reasoning
     calls = [block for block in content if block["type"] == "toolCall"]
     if calls:
         row["tool_calls"] = [
@@ -152,26 +157,34 @@ def export_diana_attempt(session: Path, destination: Path) -> dict:
         kind, request_id = event.get("type"), event.get("requestId")
         event_source = {**audit_source, "pointer": f"{audit_path}#line={number}"}
         if kind == "provider_message":
-            payload_messages[event["sha256"]] = event["value"]
+            reference = event["sha256"]
+            if reference in payload_messages:
+                raise ValueError(f"Pi audit message is recorded more than once at line {number}")
+            payload_messages[reference] = event["value"]
         elif kind == "provider_request":
             if type(request_id) is not int or request_id in requests:
                 raise ValueError("Pi audit request identity is missing or duplicated")
             origin = {**event_source, "request_kind": event["kind"], "request_id": request_id}
             if event["kind"] == "compaction" and compaction_reason is not None:
                 origin["compaction_reason"] = compaction_reason
-            requests[request_id] = event, origin
+            payload = event["payload"]
+            if event.get("payload_encoding") == "message-sha256-v1":
+                try:
+                    decoded = [payload_messages[ref["sha256"]] for ref in payload["messages"]]
+                except KeyError as exc:
+                    raise ValueError(
+                        f"Pi audit request {request_id} references an unrecorded message"
+                    ) from exc
+                payload = {**payload, "messages": decoded}
+            requests[request_id] = event["kind"], origin, payload
         elif kind in {"message_end", "compaction_response"} and request_id is not None:
-            request, origin = requests[request_id]
-            expected = "compaction_response" if request["kind"] == "compaction" else "message_end"
+            if type(request_id) is not int or request_id not in requests:
+                raise ValueError("Pi audit response references an unrecorded request")
+            request_kind, origin, payload = requests[request_id]
+            expected = "compaction_response" if request_kind == "compaction" else "message_end"
             if request_id in replies or kind != expected or event["message"]["role"] != "assistant":
                 raise ValueError("Pi audit response has inconsistent request identity")
             replies.add(request_id)
-            payload = request["payload"]
-            if request.get("payload_encoding") == "message-sha256-v1":
-                payload = {
-                    **payload,
-                    "messages": [payload_messages[ref["sha256"]] for ref in payload["messages"]],
-                }
             reply = event["message"]
             exchanges.append(
                 {
@@ -181,7 +194,7 @@ def export_diana_attempt(session: Path, destination: Path) -> dict:
                     "request_source": origin,
                     "response_source": {
                         **event_source,
-                        "request_kind": request["kind"],
+                        "request_kind": request_kind,
                         "request_id": request_id,
                         "stop_reason": reply["stopReason"],
                     },
@@ -245,7 +258,7 @@ def export_diana_attempt(session: Path, destination: Path) -> dict:
         "score_status": "unavailable",
         "metadata": {
             "execution_id": attempt,
-            "provider_call_count": len(requests),
+            "logical_provider_request_count": len(requests),
             "compact_count": compaction_count,
         },
         "artifact_manifest": {"files": {"workflow_evidence": f"{attempt}/workflow.json"}},
@@ -262,6 +275,21 @@ def export_diana_run(audit: Path, results_dir: Path) -> Path | None:
         results_dir,
         lambda artifacts: [export_diana_attempt(session, artifacts) for session in sessions],
     )
+
+
+def record_audit_completion(audit: Path, result: Path) -> None:
+    """Mark the audit after Gene Discovery has returned its completed result."""
+    _private_write(audit / _COMPLETION_FILE, _json({"result": str(result.resolve())}))
+
+
+def export_completed_diana_run(audit: Path, results_dir: Path) -> Path:
+    """Export an existing completed run without starting an agent or STATE."""
+    if not (audit / _COMPLETION_FILE).is_file():
+        raise ValueError(f"Pi audit has no Gene Discovery completion record: {audit}")
+    exported = export_diana_run(audit, results_dir)
+    if exported is None:
+        raise ValueError(f"Pi audit has no recorded sessions to export: {audit}")
+    return exported
 
 
 def _same_artifact_tree(staged: Path, installed: Path) -> bool:

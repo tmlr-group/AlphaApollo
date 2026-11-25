@@ -31,11 +31,10 @@ The review panel shows changes against the selected workflow's example. Editing 
 STATE call count also updates the round count. The seed repair requires an explicit
 click. Retrieval presets change the database mode and synchronize the tool grant.
 The editor defaults to native Pi 1.5.0 with the Qwen/vLLM gateway. Enter the
-deployment URL in **Gateway**. The provider and model ID in this section update
-the launcher YAML and `models.json` together. The editor also exports Pi
-`settings.json`. Merge the provider and settings into the active Pi directory.
-The bundle includes a target-host validation command that checks the paths and
-bindings used by the launcher.
+deployment URL in **Gateway**, or set `BIO_PI_BASE_URL` on the target host. The
+bundle contains the launcher YAML and the Pi `settings.json` and `models.json`
+that it references. Keep the files together. The target-host validation command
+checks the bindings and loads the same profile the launcher will use.
 
 ### Run the frozen K562 ranking
 
@@ -44,41 +43,59 @@ candidate index and TRAIN-only mapper for each split, and the shared evidence
 bank. The example database weights are 0, 0.10 and 0.025 for splits 1, 2 and 3.
 A zero weight skips the database readout and tool. Evo2 is disabled.
 
-Start with [the configuration example](configs/frozen_ranking_k562.yaml).
-Relative paths resolve from the configuration file. Supply the paths below and
-the digests for the candidate indexes, TRAIN manifest, and evaluation effects.
-The launcher checks the evidence bank and mappers against the TRAIN manifest.
+Use a source checkout with the [approved provider environment](../../docs/guides/environments/package-combinations.md#explicit-source-development).
+With that environment active, install this checkout with
+`python -m pip install -e '.[evaluation,mcp,data-parquet]'`. Put Node.js on
+`PATH` and install the Pi version in the [launcher YAML](configs/frozen_ranking_k562.yaml).
 
-| Artifact | Contents |
-|---|---|
-| Evidence bank | NPZ with `genes`, `state_features`, `state_available` and, for splits using the database, `database_features` and `database_available`. Prepare the bank with STATE features and a frozen database snapshot before launching. |
-| TRAIN manifest | JSON with `test_outcomes_read: false`, `source_sha256` and each split's `split` and `heads_sha256` under `splits`. |
-| Candidate index | JSON with the official numbered `split`, 502 `candidate_ids` and 50 `hallmarks`. |
-| Mapper | NPZ with the sorted `hallmarks`, `state_coefficients` and `state_intercept`. A nonzero database weight also requires `database_coefficients` and `database_intercept` in the same artifact. |
-| Evaluation effects | The official effects Parquet or its ZIP archive and member path. This input is read after the complete 150-task prediction seal. |
+```bash
+npm install --prefix "$PI_INSTALL_ROOT" @earendil-works/pi-coding-agent@1.5.0
+export PATH="$PI_INSTALL_ROOT/node_modules/.bin:$PATH"
+```
 
-Merge the workbench's frozen-ranking Pi settings into the active Pi 1.5.0 agent
-directory. This profile starts with automatic compaction disabled and one
-retry. The launcher example uses the Qwen gateway model, medium reasoning, and
-32 workers. Use a new output directory for each run.
+Set `POOL_API_KEY` and bind `BIO_PI_BASE_URL` to your Qwen gateway URL, or fill
+in `baseUrl` in a copy of the Pi models file. Copy the launcher YAML and both
+referenced Pi files if you need to change the defaults. The packaged profile
+uses disabled automatic compaction, one retry, medium reasoning, and 32 workers.
+Record the deployment's checkpoint revision in `runtime.served_checkpoint_revision`
+if available. This value comes from the operator. Use a fresh output directory.
+
+Stage the public artifacts described in the [artifact guide](../../docs/domains/bio/artifacts/README.md#frozen-k562-ranking).
+Paths resolve from the launcher YAML, except the official split manifests, whose
+paths resolve from the TRAIN manifest. Supply the expected SHA-256 for each
+candidate index and the TRAIN manifest. The predictor checks official TEST
+membership, ordered feature IDs, and reported fit-row membership in TRAIN. The
+digests identify artifact bytes.
 
 ```bash
 python -m examples.bio.frozen_ranking --config frozen-ranking.yaml --validate-config
-python -m examples.bio.frozen_ranking --config frozen-ranking.yaml
+python -m examples.bio.frozen_ranking --config frozen-ranking.yaml --predict-only
 ```
 
-The launcher validates source identities, projects the evidence once per split
-and runs each Hallmark through Pi. Tool results carry coverage and artifact
-references. Apollo computes the final score vector and seals all three split files
-before Diana reads the effects. Use `--grade-only` to score a sealed run after an
-interruption. If the previous export wrote artifacts before publishing the Diana
-index, retrying verifies those artifacts and completes publication.
-`diana-results.json` includes per-Hallmark metrics for Apollo and the STATE
-mapper baseline, along with the installed Diana version and scorer digest.
+The default command also runs prediction only. It projects the bound evidence
+once per split and runs Pi for each Hallmark. Apollo applies the frozen mapper
+and the configured source weights to produce the scores. The run saves
+`resolved-config.json`, three split prediction NPZs and `prediction-seal.json`
+for the 150 tasks. Keep the candidate indexes with those files. Keep the Pi audit
+directory too if you plan to publish the call traces in Diana Research.
 
-To publish the results for Diana Research, set `evaluation.diana_results_dir`
-in **Outputs and Diana export**. Enable the Pi audit to include provider and
-tool traces in the Apollo records.
+On the protected grader, copy the YAML and point `output_directory` and the
+three candidate index paths to the copied files. Preserve the prediction
+settings and scoring policy. Set `evaluation.effects` to a mapping with `path`
+and `sha256` for the official effects Parquet. For a ZIP, use the archive's
+digest and set `evaluation.parquet_member` to the Parquet member's path. Run:
+
+```bash
+python -m examples.bio.frozen_ranking --config frozen-ranking-grader.yaml --grade-only
+```
+
+The grader checks candidate and Hallmark order before reading the effects. It
+writes `diana-results.json` with per-Hallmark metrics for Apollo and the STATE
+mapper baseline, the effects binding, and the Diana scoring entry points and
+source file identities. You can correct the effects path or binding before the
+first successful grade without rerunning prediction. Set `evaluation.diana_results_dir`
+to publish to Diana Research. If index publication fails, rerun `--grade-only`
+with the same scoring inputs to publish the saved report.
 
 ### Configure the Diana evaluation protocol
 
@@ -136,7 +153,17 @@ The report compares the produced tool output with the tool-role messages
 actually supplied to the model. A compact request can also contain a serialized
 excerpt in a user message. Inspect that request's messages to check the excerpt.
 The evidence files and their digests stay local. An interrupted launcher retains
-its Pi audit. The optional Diana export only runs after successful completion.
+its Pi audit. A completed run writes a completion marker before attempting
+export. If export fails, use the `gene-discovery-*` audit directory printed
+by the launcher to retry it:
+
+```bash
+python -m examples.bio.run_gene_discovery \
+  --export-audit "$AUDIT_RUN_DIR" --diana-results-dir "$DIANA_RESULTS_DIR"
+```
+
+Call counts represent logical Pi requests. Pi can retry a provider transport
+attempt within one logical request.
 
 To index an exported run, use the Diana server's configured Langfuse project.
 Select **Remote indexing**, create the index stream, collect a source batch,
@@ -152,12 +179,13 @@ the target host. Set those environment variables or enter the paths in the edito
 
 The [Gene Discovery Qwen](configs/gene_discovery_qwen.yaml) and
 [Agent-only Qwen](configs/agent_only_qwen.yaml) examples select `agent: pi` and
-`qwen-gateway/qwen3.8-27b-fp8`. Add the `qwen-gateway` entry from
-[`pi_qwen_models.json`](configs/pi_qwen_models.json) to the native Pi
-`models.json` in the active `PI_CODING_AGENT_DIR`. Fill in `baseUrl` with the
-deployment's gateway endpoint. AlphaCore gateway URLs end in `/v1`. Set
-`POOL_API_KEY` in the execution environment and check the model through
-`/v1/models` before requesting generation.
+`qwen-gateway/qwen3.8-27b-fp8`. Their launcher YAMLs reference
+[`pi_qwen_settings.json`](configs/pi_qwen_settings.json) and
+[`pi_qwen_models.json`](configs/pi_qwen_models.json). Set `BIO_PI_BASE_URL` or
+fill in `baseUrl` in a copy of the models file. AlphaCore gateway URLs end in
+`/v1`. Set `POOL_API_KEY` in the execution environment and check the model
+through `/v1/models` before requesting generation. Both launchers also support
+using an existing native Pi directory when both profile paths are absent.
 Pi sends a stable `X-Conversation-ID` for the lifetime of each invocation.
 
 ### Public database retrieval

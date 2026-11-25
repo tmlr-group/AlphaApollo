@@ -32,15 +32,15 @@ splits:
 runtime:
   pi_version: "1.5.0"
   model: qwen-gateway/qwen3.8-27b-fp8
+  pi_settings: ./pi_frozen_settings.json
+  pi_models: ./pi_frozen_models.json
   reasoning_effort: medium
   concurrency: 32
   timeout_s: 240
   max_tool_attempts: 8
   audit: true
 evaluation:
-  effects:
-    path: ./assets/perturbhd-effects.parquet
-    sha256: ""
+  effects: null
   parquet_member: null
   hit_fraction: 0.02
   budget_fraction: 0.05

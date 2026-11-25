@@ -52,7 +52,10 @@ class Split(Settings):
 
 
 class Runtime(Settings):
-    model: NonEmpty = "qwen-gateway/qwen3.8-27b-fp8"
+    model: NonEmpty
+    pi_settings: NonEmpty
+    pi_models: NonEmpty
+    served_checkpoint_revision: NonEmpty | None = None
     pi_version: Literal["1.5.0"] = "1.5.0"
     reasoning_effort: ReasoningEffort = "medium"
     concurrency: int = Field(default=32, ge=1, le=128, strict=True)
@@ -66,15 +69,18 @@ class Runtime(Settings):
         return self
 
 
-class Evaluation(Settings):
-    effects: PinnedArtifact
-    parquet_member: NonEmpty | None = None
-    scorer_sha256: Digest | None = None
+class ScoringProtocol(Settings):
     hit_fraction: float = Field(default=0.02, gt=0, le=1, strict=True)
     budget_fraction: float = Field(default=0.05, gt=0, le=1, strict=True)
     fdr_target: float = Field(default=0.20, ge=0, le=1, strict=True)
     tie_permutations: int = Field(default=100, ge=1, strict=True)
     tie_seed: int = Field(default=0, ge=0, strict=True)
+
+
+class Evaluation(ScoringProtocol):
+    effects: PinnedArtifact | None = None
+    parquet_member: NonEmpty | None = None
+    scorer_sha256: Digest | None = None
     diana_results_dir: NonEmpty | None = None
 
 
@@ -86,9 +92,15 @@ class FrozenRankingConfig(Settings):
     training_manifest: PinnedArtifact
     evo2_enabled: Literal[False] = False
     splits: dict[str, Split]
-    runtime: Runtime = Field(default_factory=Runtime)
-    evaluation: Evaluation
+    runtime: Runtime
+    evaluation: Evaluation = Field(default_factory=Evaluation)
     output_directory: NonEmpty
+
+    @property
+    def scoring_protocol(self) -> ScoringProtocol:
+        return ScoringProtocol.model_validate(
+            self.evaluation.model_dump(include=set(ScoringProtocol.model_fields))
+        )
 
     @model_validator(mode="after")
     def check_splits(self) -> FrozenRankingConfig:

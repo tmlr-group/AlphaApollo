@@ -2,7 +2,7 @@ const geneFlow = {
   lanes: [
     ['Task and model', [
       ['inputs', 'Dataset and STATE scout'], ['task', 'Candidates and AgentTask'],
-      ['agent', 'Headless Pi'], ['gateway', 'Qwen · Chat Completions'],
+      ['agent', 'Headless Pi'], ['gateway', 'Chat Completions gateway'],
     ]],
     ['Round execution', [
       ['budget', 'STATE calls and seeds'], ['retrieval', 'Database and SQLite'],
@@ -46,7 +46,7 @@ const geneFlow = {
 const agentFlow = {
   lanes: [
     ['Task and model', [
-      ['task', 'Public candidates and AgentTask'], ['agent', 'Headless Pi'], ['gateway', 'Qwen · Chat Completions'],
+      ['task', 'Public candidates and AgentTask'], ['agent', 'Headless Pi'], ['gateway', 'Chat Completions gateway'],
     ]],
     ['Execution and results', [
       ['tools', 'Optional Bio MCP'], ['pi', 'Messages · compact'], ['output', 'solution.json'],
@@ -73,7 +73,7 @@ const rankingFlow = {
   lanes: [
     ['Task and execution', [
       ['inputs', 'STATE and database snapshot'], ['task', '150 K562 tasks'],
-      ['agent', `Pi ${catalog.ranking.runtime.pi_version}`], ['gateway', 'Qwen through vLLM'],
+      ['agent', `Pi ${catalog.ranking.runtime.pi_version}`], ['gateway', 'Chat Completions gateway'],
     ]],
     ['Prediction seal and scoring', [
       ['splits', 'Split mappers and weights'], ['evidence', 'Diana recall'], ['output', 'Scores and Pi traces'],
@@ -96,7 +96,7 @@ const rankingFlow = {
     gateway: geneFlow.details.gateway,
     pi: 'Compaction starts disabled for this profile. Configure it in Pi settings.json.',
     splits: 'Use split-specific TRAIN mappers for STATE and optional database features. Apply the database adjustment to candidates with STATE evidence.',
-    evidence: 'After sealing the complete predictions, load the TEST labels and score both recall metrics with Diana.',
+    evidence: 'Run grading after sealing the complete predictions. Grading loads the TEST labels and computes both recall metrics with Diana.',
     output: 'Export per-task scores and optional Pi traces to the configured Diana Research results directory.',
   },
 };

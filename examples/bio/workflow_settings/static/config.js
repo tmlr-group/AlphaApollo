@@ -14,12 +14,6 @@ const own = (object, key) => Object.hasOwn(object, key);
 const objectValue = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const ordinal = (key) => /^[A-Za-z_][\w-]*$/.test(key) && !/^(?:y|yes|n|no|on|off|true|false|null)$/i.test(key)
   ? key : JSON.stringify(key);
-function merge(extra, main) {
-  const entries = Object.entries(main).map(([key, value]) => [key,
-    objectValue(extra[key]) && objectValue(value) ? merge(extra[key], value) : value]);
-  return Object.fromEntries([...Object.entries(extra), ...entries]);
-}
-
 function fresh(profile) {
   const workflow = clone(catalog[profile]);
   const enabled = {};
@@ -32,14 +26,8 @@ function fresh(profile) {
     }
     for (const name of Object.keys(workflow.retrieval.sources)) included[name] = true;
   }
-  const pi = clone(catalog.pi);
-  const gateway = clone(catalog.gateway);
-  if (profile === 'ranking') {
-    pi.compaction.enabled = false;
-    pi.retry.maxRetries = 1;
-    gateway.config.models[0].samplingParams = {temperature:1, top_p:0.95};
-  }
-  return {workflow, enabled, included, pi, piExtra: {}, gateway};
+  const {settings: pi, gateway} = clone(catalog.piProfiles[profile]);
+  return {workflow, enabled, included, pi, gateway};
 }
 
 function yamlMap(value, indent = '') {
@@ -75,11 +63,10 @@ function makeFiles(profile, draft) {
   for (const key of ['timeoutMs', 'maxRetries']) {
     if (pi.retry.provider[key] === null) delete pi.retry.provider[key];
   }
-  if (pi.websocketConnectTimeoutMs === null) delete pi.websocketConnectTimeoutMs;
   const json = (value) => JSON.stringify(value, null, 2) + '\n';
   return {
     [name]: yaml,
-    'settings.json': json(merge(draft.piExtra, pi)),
+    'settings.json': json(pi),
     'models.json': json({providers: {[draft.gateway.id]: draft.gateway.config}}),
   };
 }
@@ -90,10 +77,12 @@ const fieldMeta = {
   'workflow.evo2_enabled': {locked:true, hint:'Evo2 is disabled in this workflow.'},
   'workflow.runtime.pi_version': {locked:true},
   'workflow.runtime.reasoning_effort': {choices:catalog.reasoningEfforts, hint:'Pi thinking level. The provider determines how it applies each level.'},
+  'workflow.runtime.served_checkpoint_revision': {nullable:true, hint:'Record the checkpoint revision supplied by the gateway operator when available.'},
   'workflow.runtime.model': {locked:true, hint:'Synced with the Pi provider and model ID in Gateway.'},
   'workflow.runtime.concurrency': {min:1, max:128, integer:true},
   'workflow.runtime.timeout_s': {min:0, exclusive:true},
   'workflow.runtime.max_tool_attempts': {min:3, max:32, integer:true},
+  'workflow.evaluation.effects': {type:'object', nullable:true, hint:'Set this artifact for grading after prediction. Leave it blank for prediction only.'},
   'workflow.evaluation.parquet_member': {nullable:true, hint:'Enter the member path for a ZIP input. Leave it blank for a Parquet input.'},
   'workflow.evaluation.diana_results_dir': {nullable:true},
   'workflow.evaluation.hit_fraction': {min:0, exclusive:true, max:1},
@@ -115,8 +104,8 @@ const fieldMeta = {
   [`${GRADING_OPTIONS}.sandbox.pids_limit`]: {min:1, integer:true, hint:'Maximum process count inside the evaluator container.'},
   [PROPOSAL_BUDGET]: {locked:true, hint:'Synced with the Diana evaluation budget fraction.'},
   'workflow.experiment.task.proposal_top_k': {type: 'number', nullable: true, min: 1, integer: true, hint: 'Leave blank to derive top-k from the scoring budget.'},
-  'workflow.runtime.agent': { locked: true, hint: 'Native Pi reads its vLLM provider from models.json.' },
-  'workflow.agent': { locked: true, hint: 'Native Pi reads its vLLM provider from models.json.' },
+  'workflow.runtime.agent': { locked: true, hint: 'Native Pi reads its gateway provider from models.json.' },
+  'workflow.agent': { locked: true, hint: 'Native Pi reads its gateway provider from models.json.' },
   'workflow.experiment.model.name': { locked: true, hint: 'Edit the provider and model ID in Gateway.' },
   'workflow.model': { locked: true, hint: 'Edit the provider and model ID in Gateway.' },
   'workflow.runtime.audit.enabled': {hint: 'Save requests, tool responses, and compaction events for each Pi session.'},
@@ -146,14 +135,16 @@ const fieldMeta = {
   'workflow.analysis.pathway_profile.gene_sets': {type: 'object', hint: 'JSON object mapping gene-set names to arrays of gene IDs.'},
   'workflow.analysis.image': {hint: 'Specify a digest-pinned image when analysis is enabled.'},
   'pi.httpIdleTimeoutMs': { min: 0, integer: true, hint: 'HTTP stream idle timeout in milliseconds.' },
-  'pi.websocketConnectTimeoutMs': { type: 'number', nullable: true, min: 0, integer: true, hint: 'WebSocket connection timeout in milliseconds. Leave blank for the Pi default.' },
+  'pi.retry.maxRetries': { min: 0, integer: true },
+  'pi.retry.baseDelayMs': { min: 0, integer: true },
+  'pi.retry.maxAgentDelayMs': { min: 0, integer: true },
+  'pi.retry.provider.maxRetryDelayMs': { min: 0, integer: true },
   'pi.retry.provider.timeoutMs': { type: 'number', nullable: true, min: 0, integer: true, hint: 'Provider timeout in milliseconds. Leave blank for the provider default.' },
   'pi.retry.provider.maxRetries': { type: 'number', nullable: true, min: 0, integer: true, hint: 'Leave blank for the provider default.' },
-  'pi.compaction.reserveTokens': { min: 0, integer: true, hint: 'Pi starts compaction near contextWindow minus this reserve.' },
-  'pi.compaction.keepRecentTokens': { min: 0, integer: true, hint: 'Target token count for recent messages retained during compaction.' },
-  'piExtra': { type: 'object', hint: 'Additional Pi settings. Form values take precedence for matching fields.' },
+  'pi.compaction.reserveTokens': { min: 1, integer: true, hint: 'Pi starts compaction near contextWindow minus this reserve.' },
+  'pi.compaction.keepRecentTokens': { min: 1, integer: true, hint: 'Target token count for recent messages retained during compaction.' },
   'gateway.id': { hint: 'Provider name used in the workflow model reference.' },
-  'gateway.config.baseUrl': { hint: 'Enter the deployment endpoint. AlphaCore gateway URLs end in /v1.' },
+  'gateway.config.baseUrl': { hint: 'Enter the deployment endpoint or set BIO_PI_BASE_URL on the launch host.' },
   'gateway.config.api': { locked: true, hint: 'OpenAI-compatible Chat Completions API.' },
   'gateway.config.apiKey': { hint: 'Use an environment variable reference such as $POOL_API_KEY.' },
   'gateway.config.headers': { type: 'object', hint: 'X-Conversation-ID identifies the Pi invocation.' },
@@ -204,7 +195,7 @@ function validate(profile, draft, parseErrors) {
   const issues = [];
   const add = (path, text) => issues.push({path, text});
   const ready = (path) => fieldIsActive(draft, path);
-  const {workflow: w, pi, enabled, included} = draft;
+  const {workflow: w, enabled, included} = draft;
   const activeFields = allFields(profile, draft);
   for (const [path, text] of parseErrors) {
     if (ready(path) && activeFields.some((field) => field.path === path)) add(path, text);
@@ -228,6 +219,12 @@ function validate(profile, draft, parseErrors) {
         add(path, 'Enter the file digest as 64 hexadecimal characters.');
       }
     }
+    const effects = w.evaluation.effects;
+    if (effects !== null && (!objectValue(effects) || Object.keys(effects).length !== 2 ||
+        typeof effects.path !== 'string' || !effects.path.trim() ||
+        typeof effects.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(effects.sha256))) {
+      add('workflow.evaluation.effects', 'Supply a path and a 64-digit hexadecimal file digest.');
+    }
     validateGateway(draft, add);
     return issues;
   }
@@ -248,15 +245,13 @@ function validate(profile, draft, parseErrors) {
     }
   }
   const prompts = profile === 'gene' ? w.experiment.prompts : w.prompts;
-  const variables = new Set([...prompts.user_template.matchAll(/(?<!\{)\{(\w+)\}(?!\})/g)].map((match) => match[1]));
-  const required = ['instruction','memory_contract','scratchpad_contract','output_contract','payload'];
-  if (variables.size !== required.length || required.some((name) => !variables.has(name))) {
+  const braces = [...prompts.user_template.matchAll(/\{\{|\}\}|\{([A-Za-z_]\w*):?\}|[{}]/g)];
+  const variables = new Set(braces.map((match) => match[1]).filter(Boolean));
+  const required = catalog.promptVariables;
+  if (braces.some((match) => match[0].length === 1) ||
+      variables.size !== required.length || required.some((name) => !variables.has(name))) {
     add(profile === 'gene' ? 'workflow.experiment.prompts.user_template' : 'workflow.prompts.user_template',
-      `The template must include ${required.join(', ')}.`);
-  }
-  for (const path of ['retry.maxRetries','retry.baseDelayMs','retry.provider.maxRetryDelayMs']) {
-    const value = read(pi, path);
-    if (!Number.isSafeInteger(value) || value < 0) add(`pi.${path}`, 'Enter a non-negative integer.');
+      `Use ${required.join(', ')} as plain placeholders. Double any literal braces.`);
   }
   validateGateway(draft, add);
   return [...new Map(issues.map((issue) => [`${issue.path}:${issue.text}`, issue])).values()];
@@ -268,17 +263,23 @@ function validateGateway(draft, add) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) {
     add('gateway.id', 'Use letters, numbers, hyphens, dots, or underscores for the Pi provider name.');
   }
-  try {
-    const url = new URL(config.baseUrl);
-    if (!['http:','https:'].includes(url.protocol) || url.username || url.password ||
-        url.search || url.hash) throw Error('Invalid base URL');
-  } catch {
-    add('gateway.config.baseUrl', 'Enter an HTTP or HTTPS gateway URL without credentials, a query, or a fragment.');
+  if (config.baseUrl) {
+    try {
+      const url = new URL(config.baseUrl);
+      const authority = config.baseUrl.match(/^https?:\/\/([^/]+)/i)?.[1];
+      if (!authority || authority.includes('@') || /[\s?#\\]/.test(config.baseUrl) ||
+          !url.hostname) {
+        throw Error('Invalid base URL');
+      }
+    } catch {
+      add('gateway.config.baseUrl', 'Enter an HTTP or HTTPS gateway URL without credentials, a query, or a fragment.');
+    }
   }
   const envRef = /^\$[A-Za-z_][A-Za-z_0-9]*$/;
   if (!envRef.test(config.apiKey)) add('gateway.config.apiKey', 'Use a $NAME environment variable reference.');
   for (const [name, value] of Object.entries(config.headers)) {
-    if (typeof value !== 'string' || (/^(authorization|cookie|x-api-key)$/i.test(name) && !envRef.test(value))) {
+    if (typeof value !== 'string' ||
+        (/^(authorization|cookie|x-api-key)$/i.test(name) || /^[!$]/.test(value)) && !envRef.test(value)) {
       add('gateway.config.headers', 'Use string header values and $NAME references for credentials.');
       break;
     }
@@ -288,6 +289,17 @@ function validateGateway(draft, add) {
   }
   if (model.maxTokens > model.contextWindow) {
     add('gateway.config.models.0.maxTokens', 'The output limit must fit within the model context window.');
+  }
+  const limits = {
+    temperature: (value) => Number.isFinite(value) && value >= 0 && value <= 2,
+    top_p: (value) => Number.isFinite(value) && value > 0 && value <= 1,
+    top_k: (value) => Number.isSafeInteger(value) && value >= -1,
+    seed: Number.isSafeInteger,
+    skip_special_tokens: (value) => typeof value === 'boolean',
+  };
+  if (Object.entries(model.samplingParams).some(([key, value]) =>
+    !own(limits, key) || (value !== null && !limits[key](value)))) {
+    add('gateway.config.models.0.samplingParams', `Use supported sampling parameters with valid values: ${Object.keys(limits).join(', ')}.`);
   }
   if (draft.pi.compaction.enabled && draft.pi.compaction.reserveTokens >= model.contextWindow) {
     add('pi.compaction.reserveTokens', 'The compaction reserve must be smaller than the context window.');
@@ -381,18 +393,18 @@ function section(title, paths, input, output, source = '') {
 
 const gatewaySection = section('Gateway', ['gateway.id','gateway.config.baseUrl','gateway.config.api',
   'gateway.config.apiKey','gateway.config.authHeader','gateway.config.headers','gateway.config.models.0'],
-  'Pi Chat Completions request', 'Qwen responses and tool calls', 'examples/bio/configs/pi_qwen_models.json');
+  'Pi Chat Completions request', 'Model responses and tool calls', 'pi/models.json');
 
 const GENE = {
   task: section('Task and prompts', ['workflow.version','workflow.experiment.task','workflow.experiment.prompts'], 'Candidates, scout results, and accumulated evidence', 'AgentTask · system / prompt', 'examples/bio/config.py'),
   inputs: section('Inputs and STATE', ['workflow.inputs'], 'Dataset and model bindings', 'Frozen candidates, effects, and sandbox inputs', 'examples/bio/config.py'),
-  agent: section('Agent and model', ['workflow.experiment.model','workflow.runtime.agent','workflow.runtime.session'], 'AgentTask → headless Pi', 'Qwen generation and tool calls through vLLM', 'alphaapollo/reasoning/agents/external/agents/pi.py'),
+  agent: section('Agent and model', ['workflow.experiment.model','workflow.runtime.agent','workflow.runtime.session'], 'AgentTask → headless Pi', 'Model responses and tool calls', 'alphaapollo/reasoning/agents/external/agents/pi.py'),
   gateway: gatewaySection,
   tools: section('Tools and analysis', ['workflow.experiment.tools','enabled.analysis','workflow.analysis','enabled.research_protocol','workflow.research_protocol'], 'tool call → Bio MCP', 'Structured results, artifact references, and call records', 'examples/bio/tool_config.py'),
   retrieval: section('Database and cache', ['enabled.retrieval','workflow.retrieval'], 'Bio tools, HTTP, and SQLite', 'Source results, receipts, and JSON artifacts', 'alphaapollo/domains/bio/tools/database_retrieval.py'),
   evidence: section('Diana evaluation', [GRADING,'enabled.target_scoring','workflow.target_scoring'], 'Completed STATE calls and final ranking', 'Evidence and isolated evaluation results', 'examples/bio/gene_discovery.py'),
   budget: section('Inference budget', ['workflow.inference_budget'], 'Frozen candidates and STATE requests', 'Budget reservations, charges, and execution order', 'examples/bio/adaptive_vc.py'),
-  pi: section('Pi context and retries', ['pi','piExtra'], 'Conversation history, model usage, and network events', 'Summaries, retries, and request deadlines', `Pi ${catalog.ranking.runtime.pi_version} settings.json`),
+  pi: section('Pi context and retries', ['pi'], 'Conversation history, model usage, and network events', 'Summaries, retries, and request deadlines', 'pi/settings.json'),
   audit: section('Pi audit and Diana export', ['workflow.runtime.audit'], 'Pi requests, tool results, and compaction events', 'Local audit files and a Diana Research export', 'examples/bio/pi_audit.py'),
   workspace: section('Workspace and artifacts', ['workflow.output.directory'], 'MCP tool returns and artifact references', 'Session workspace, run artifacts, and traces', 'examples/bio/gene_discovery.py'),
   output: section('Run outputs', ['workflow.output','workflow.memory'], 'Validated responses, ledger, and logs', 'Run directory and persistence settings', 'examples/bio/config.py'),
@@ -400,7 +412,7 @@ const GENE = {
 
 const AGENT = {
   task: section('Task and prompts', ['workflow.version','workflow.candidates','workflow.public_evidence','workflow.prompts'], 'Public evidence and candidates', 'AgentTask · system / prompt', 'examples/bio/run_agent_only.py'),
-  agent: section('Agent and model', ['workflow.agent','workflow.model','workflow.reasoning_effort','workflow.timeout_s'], 'AgentTask → headless Pi', 'Qwen generation and tool calls through vLLM', 'examples/bio/run_agent_only.py'),
+  agent: section('Agent and model', ['workflow.agent','workflow.model','workflow.reasoning_effort','workflow.timeout_s'], 'AgentTask → headless Pi', 'Model responses and tool calls', 'examples/bio/run_agent_only.py'),
   gateway: gatewaySection,
   tools: section('Tool bindings', ['workflow.tools','workflow.tool_factory','workflow.tool_config'], 'Registered MCP schemas and call parameters', 'Tool results and artifact references', 'examples/bio/run_agent_only.py'),
   pi: GENE.pi,
@@ -414,8 +426,9 @@ const RANKING = {
     `workflow.splits.${key}.candidate_index`, `workflow.splits.${key}.mapper`, `workflow.splits.${key}.database_weight`]),
     'Split candidate indexes, STATE mappers, and database weights', 'Complete frozen rankings', 'examples/bio/frozen_ranking/evidence.py'),
   agent: section('Pi execution and budget', ['workflow.runtime.model', 'workflow.runtime.pi_version', 'workflow.runtime.reasoning_effort',
-    'workflow.runtime.concurrency', 'workflow.runtime.timeout_s', 'workflow.runtime.max_tool_attempts'],
-    'Task → Pi → Qwen', 'Evidence queries and finalization receipts', 'examples/bio/frozen_ranking/runtime.py'),
+    'workflow.runtime.served_checkpoint_revision', 'workflow.runtime.concurrency', 'workflow.runtime.timeout_s',
+    'workflow.runtime.max_tool_attempts'],
+    'Task → Pi → gateway', 'Evidence queries and finalization receipts', 'examples/bio/frozen_ranking/runtime.py'),
   gateway: gatewaySection,
   pi: GENE.pi,
   evidence: section('Diana per-task scores', Object.keys(catalog.ranking.evaluation).filter((key) => key !== 'diana_results_dir')

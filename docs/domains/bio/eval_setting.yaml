@@ -20,8 +20,10 @@ runnable_profiles:
   frozen_ranking_k562:
     entrypoint: examples.bio.frozen_ranking
     config: ../../../examples/bio/configs/frozen_ranking_k562.yaml
+    pi_profile: referenced_by_launcher_yaml
     evidence: frozen_source_bank_and_split_local_TRAIN_mappers
-    grading: Diana_after_complete_prediction_seal
+    prediction: default_or_predict_only_using_public_inputs
+    grading: grade_only_on_protected_host_after_complete_prediction_seal
   gene_discovery_qwen:
     entrypoint: examples.bio.run_gene_discovery
     config: ../../../examples/bio/configs/gene_discovery_qwen.yaml
@@ -367,7 +369,8 @@ consistency:
   matching_task_key: [dataset, official_split, hallmark, method, generation_seed]
   identical_fields: [metric_config, icl_examples, prompt_template, model_generation, per_episode_budget, tool_schemas, calibration_artifacts, source_artifacts]
   allowed_changes: [cell_scope, split_scope, hallmark_scope, input_binding_paths, output_paths, aggregate_task_count]
-  parity_evidence: resolved_configuration_and_artifact_hashes_before_execution
+  artifact_identity: record_resolved_configuration_and_artifact_hashes_before_execution
+  parity_evidence: review_executed_code_paths_and_compare_outputs_on_matching_ordered_inputs
   prediction_validation: exactly_one_finite_score_per_frozen_candidate
   ranking_direction: larger_signed_effect_first
   grading: isolated_after_declared_prediction_batch_is_locked

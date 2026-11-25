@@ -136,6 +136,8 @@ def build_gene_discovery_pi_runtime(
         "timeout_s": timeout_s,
         "env": dict(environment),
     }
+    if agent == "pi":
+        options["provider"] = pi_model_provider(agent, model)
     if audit_directory is not None:
         options["audit_directory"] = audit_directory
     return build_bio_external_agent_runtime(
@@ -407,8 +409,6 @@ def _external_session_options(
         options["tools"] = ()
         options.setdefault("permission_mode", "bypassPermissions")
     elif agent in {"pi", "codex_via_pi"}:
-        if agent == "pi" and options.get("provider") is None and "/" in model:
-            options["provider"] = pi_model_provider(agent, model)
         mode = options.get("tool_mode", "no_builtin")
         if mode != "no_builtin":
             raise ValueError(f"bridged {agent} requires tool_mode='no_builtin'")

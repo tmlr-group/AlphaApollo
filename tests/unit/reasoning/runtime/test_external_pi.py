@@ -49,6 +49,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import (
     PiSession,
     parse_mode_json,
     probe_pi_configured_default,
+    probe_pi_model_api,
 )
 from alphaapollo.reasoning.agents.external.cli import CliRun
 from alphaapollo.reasoning.agents.external_agent_runtime import (
@@ -358,6 +359,35 @@ class TestSessionContinuation:
 
 
 class TestConfiguredDefaultProbe:
+    def test_rpc_uses_explicit_model_and_child_environment_for_api_preflight(self, monkeypatch):
+        model = {"provider": "fixture-gateway", "id": "vendor/model", "api": "openai-completions"}
+
+        def run(argv, **kwargs):
+            assert argv[argv.index("--provider") + 1] == model["provider"]
+            assert argv[argv.index("--model") + 1] == "fixture-gateway/vendor/model"
+            assert kwargs["env"]["PI_CODING_AGENT_DIR"] == "/fixture/agent-dir"
+            assert AUDIT_ENV not in kwargs["env"]
+            request = json.loads(kwargs["input"])
+            assert request["type"] == "get_state"
+            response = {
+                "id": request["id"],
+                "command": "get_state",
+                "success": True,
+                "data": {"messageCount": 0, "pendingMessageCount": 0, "model": model},
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(response) + "\n", "")
+
+        monkeypatch.setattr(pi_module.subprocess, "run", run)
+        options = {
+            "provider": model["provider"],
+            "model": "fixture-gateway/vendor/model",
+            "env": {"PI_CODING_AGENT_DIR": "/fixture/agent-dir", AUDIT_ENV: "prior-audit"},
+        }
+        assert probe_pi_model_api(**options) == "openai-completions"
+        model["id"] = "another-model"
+        with pytest.raises(ValueError, match="did not resolve the configured model"):
+            probe_pi_model_api(**options)
+
     def test_rpc_state_query_resolves_identity_without_a_model_request(
         self,
         monkeypatch: pytest.MonkeyPatch,

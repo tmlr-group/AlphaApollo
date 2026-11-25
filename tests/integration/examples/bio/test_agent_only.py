@@ -1,6 +1,8 @@
 """Agent-only completion is a validated solution, not a fixed count of tool turns."""
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -37,13 +39,34 @@ def test_agent_only_rejects_round_count_and_state_or_evaluator(tmp_path, field, 
         config(tmp_path, **{field: value})
 
 
-def test_agent_only_routes_native_pi_to_the_qualified_provider(tmp_path, monkeypatch):
+@pytest.mark.parametrize("explicit_profile", [False, True])
+def test_agent_only_routes_native_pi_to_the_qualified_provider(
+    tmp_path, monkeypatch, explicit_profile
+):
     model = "qwen-gateway/qwen3.8-27b-fp8"
-    prepared = config(tmp_path, agent="pi", model=model, reasoning_effort="off")
+    defaults = Path(runner.__file__).with_name("configs")
+    original_agent_dir = str(tmp_path / "ambient-agent")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", original_agent_dir)
+    profile_fields = {}
+    if explicit_profile:
+        profile_fields = {
+            "pi_settings": str(defaults / "pi_qwen_settings.json"),
+            "pi_models": str(defaults / "pi_qwen_models.json"),
+        }
+        monkeypatch.setenv("BIO_PI_BASE_URL", "https://fixture.invalid/v1")
+        monkeypatch.setenv("POOL_API_KEY", "fixture-token")
+    prepared = config(tmp_path, agent="pi", model=model, reasoning_effort="off", **profile_fields)
     captured = {}
 
     def make_runtime(**kwargs):
         captured.update(kwargs)
+        if explicit_profile:
+            path = Path(kwargs["session_options"]["env"]["PI_CODING_AGENT_DIR"])
+            provider = json.loads((path / "models.json").read_text())["providers"]["qwen-gateway"]
+            assert provider["baseUrl"] == "https://fixture.invalid/v1"
+            assert provider["apiKey"] == "$POOL_API_KEY"
+            assert (path / "settings.json").is_file()
+            captured["agent_dir"] = path
         return ExternalAgentRuntime(
             lambda: FakeExternalSession(
                 answer='{"solution":{"ranking":["G1","G2"],"rationale":"fixture"}}'
@@ -65,6 +88,14 @@ def test_agent_only_routes_native_pi_to_the_qualified_provider(tmp_path, monkeyp
     assert options["model"] == model
     assert options["provider"] == "qwen-gateway"
     assert options["thinking"] == "off"
+    assert os.environ["PI_CODING_AGENT_DIR"] == original_agent_dir
+    if explicit_profile:
+        assert not captured["agent_dir"].exists()
+        provenance = (tmp_path / "output/pi-profile.json").read_text()
+        assert json.loads(provenance)["provider"] == "qwen-gateway"
+        assert "fixture-token" not in provenance and "$POOL_API_KEY" not in provenance
+    else:
+        assert "env" not in options
     with pytest.raises(ValueError, match="provider/model"):
         config(tmp_path, agent="pi", model="qwen3.8-27b-fp8")
 

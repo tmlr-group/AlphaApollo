@@ -6,15 +6,34 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
+from alphadiana.data_preprocess.bio.perturbhd.contracts import (
+    PerturbHDSplitManifest,
+    load_contract,
+)
+from pydantic import StrictBool
 
-from .config import SPLITS, FrozenRankingConfig
+from .config import SPLITS, Digest, FrozenRankingConfig, PinnedArtifact, Settings, Split
 
 SOURCE_FIELDS = {
     "state": ("state_features", "state_available"),
     "database": ("database_features", "database_available"),
 }
+
+
+class _SplitFit(Settings):
+    split: int
+    heads_sha256: Digest
+    split_manifest: PinnedArtifact
+
+
+class _TrainingManifest(Settings):
+    schema_version: Literal[2]
+    test_outcomes_read: StrictBool
+    source_sha256: Digest
+    splits: dict[str, _SplitFit]
 
 
 @dataclass(frozen=True)
@@ -35,32 +54,66 @@ class SplitEvidence:
         return scores
 
 
-def _ids(values, size: int | None = None) -> tuple[str, ...]:
-    ids = tuple(values)
+def _ids(values: object, field: str, size: int | None = None) -> tuple[str, ...]:
     if (
-        (size is not None and len(ids) != size)
-        or not all(isinstance(item, str) and item for item in ids)
-        or len(ids) != len(set(ids))
-        or not ids
+        not isinstance(values, list)
+        or not values
+        or (size is not None and len(values) != size)
+        or not all(isinstance(item, str) and item.strip() for item in values)
+        or len(values) != len(set(values))
     ):
-        raise ValueError("invalid or incomplete benchmark axis")
-    return ids
+        raise ValueError(f"{field} must contain the complete list of unique identifiers")
+    return tuple(values)
 
 
-def _readout(archive, mapper, source: str, positions: list[int], columns: int) -> np.ndarray:
+def load_candidate_axes(
+    settings: Split, root: Path, split: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Resolve the pinned index and apply the same axis order in prediction and grading."""
+    packet = json.loads(settings.candidate_index.resolve(root).read_text(encoding="utf-8"))
+    if packet["split"] != int(split[-1]):
+        raise ValueError(f"{split} candidate index belongs to a different split")
+    ids = _ids(packet["candidate_ids"], "candidate_ids", 502)
+    hallmarks = tuple(sorted(_ids(packet["hallmarks"], "hallmarks", 50)))
+    if not all(re.fullmatch(r"HALLMARK_[A-Z0-9_]+", item) for item in hallmarks):
+        raise ValueError(f"{split} contains an invalid Hallmark identifier")
+    return ids, hallmarks
+
+
+def _readout(
+    archive,
+    mapper,
+    source: str,
+    positions: list[int],
+    gene_count: int,
+    columns: int,
+    train_ids: set[str],
+) -> np.ndarray:
     feature_key, mask_key = SOURCE_FIELDS[source]
-    features = archive[feature_key][positions]
-    mask = archive[mask_key][positions]
+    feature_ids_key = f"{source}_feature_ids"
+    bank_ids = _ids(archive[feature_ids_key].tolist(), f"evidence bank {feature_ids_key}")
+    mapper_ids = _ids(mapper[feature_ids_key].tolist(), f"mapper {feature_ids_key}")
+    if bank_ids != mapper_ids:
+        raise ValueError(f"{source} feature IDs differ between the evidence bank and mapper")
+
+    fit_ids_key = f"{source}_train_candidate_ids"
+    fitted_ids = _ids(mapper[fit_ids_key].tolist(), f"mapper {fit_ids_key}")
+    if not train_ids.issuperset(fitted_ids):
+        raise ValueError(f"{source} mapper contains fitted candidates outside official TRAIN")
+
+    features, mask = archive[feature_key], archive[mask_key]
     coefficients, intercept = mapper[f"{source}_coefficients"], mapper[f"{source}_intercept"]
     if (
-        features.ndim != 2
-        or mask.shape != (len(positions),)
+        features.shape != (gene_count, len(bank_ids))
+        or mask.shape != (gene_count,)
         or mask.dtype.kind != "b"
-        or coefficients.shape != (columns, features.shape[1])
+        or coefficients.shape != (columns, len(bank_ids))
         or intercept.shape != (columns,)
-        or not mask.any()
     ):
         raise ValueError(f"invalid {source} feature, mask or mapper shape")
+    features, mask = features[positions], mask[positions]
+    if not mask.any():
+        raise ValueError(f"{source} evidence does not cover any benchmark candidates")
     values = features[mask].astype(float) @ coefficients.T + intercept
     if not np.isfinite(values).all():
         raise ValueError(f"{source} mapper produced nonfinite scores")
@@ -73,42 +126,60 @@ def _readout(archive, mapper, source: str, positions: list[int], columns: int) -
 
 
 def prepare(config: FrozenRankingConfig, root: Path) -> dict[str, SplitEvidence]:
-    """Load the same feature bank once. Evo2 feature arrays stay unopened."""
-    splits = {}
-    manifest = json.loads(config.training_manifest.resolve(root).read_text())
-    if manifest["test_outcomes_read"] is not False:
+    """Bind verified features and TRAIN-only fits to all three prediction tasks."""
+    manifest_path = config.training_manifest.resolve(root)
+    manifest = _TrainingManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    if manifest.test_outcomes_read:
         raise ValueError("training manifest must declare a TRAIN-only fit")
-    source_digest = manifest["source_sha256"]
-    if not isinstance(source_digest, str):
-        raise ValueError("TRAIN manifest must provide the evidence bank SHA-256")
-    source = config.evidence.resolve(root, manifest_digest=source_digest)
+    if set(manifest.splits) != {split[-1] for split in SPLITS}:
+        raise ValueError("training manifest must bind exactly splits 1, 2 and 3")
+    source = config.evidence.resolve(root, manifest_digest=manifest.source_sha256)
+    splits = {}
     with np.load(source, allow_pickle=False) as archive:
-        genes = {gene: i for i, gene in enumerate(_ids(archive["genes"].tolist()))}
+        genes = {
+            gene: i for i, gene in enumerate(_ids(archive["genes"].tolist(), "evidence bank genes"))
+        }
         for split in SPLITS:
             settings = config.splits[split]
-            binding = manifest["splits"][split[-1]]
-            mapper_digest = binding["heads_sha256"]
-            if (
-                binding["split"] != int(split[-1])
-                or not isinstance(mapper_digest, str)
-                or settings.mapper.sha256 not in (None, mapper_digest)
+            binding = manifest.splits[split[-1]]
+            if binding.split != int(split[-1]) or settings.mapper.sha256 not in (
+                None,
+                binding.heads_sha256,
             ):
                 raise ValueError(f"{split} STATE mapper does not match the TRAIN-only manifest")
-            packet = json.loads(settings.candidate_index.resolve(root).read_text())
-            if packet["split"] != int(split[-1]):
-                raise ValueError(f"{split} candidate index belongs to a different split")
-            ids = _ids(packet["candidate_ids"], 502)
-            hallmarks = tuple(sorted(_ids(packet["hallmarks"], 50)))
-            if not all(re.fullmatch(r"HALLMARK_[A-Z0-9_]+", item) for item in hallmarks):
-                raise ValueError(f"{split} contains an invalid Hallmark identifier")
+            membership = load_contract(
+                binding.split_manifest.resolve(manifest_path.parent), PerturbHDSplitManifest
+            )
+            if (
+                membership.dataset_id != config.dataset
+                or membership.seed != binding.split
+                or membership.evidence_source != "official"
+            ):
+                raise ValueError(f"{split} needs the official split manifest for {config.dataset}")
+            ids, hallmarks = load_candidate_axes(settings, root, split)
+            if set(ids) != set(membership.test_perturbations):
+                raise ValueError(f"{split} candidate index does not match official TEST membership")
+            train_ids = {
+                member.perturbation for member in membership.members if member.split == "train"
+            }
             positions = [genes[gene] for gene in ids]
-            path = settings.mapper.resolve(root, manifest_digest=mapper_digest)
+            path = settings.mapper.resolve(root, manifest_digest=binding.heads_sha256)
             with np.load(path, allow_pickle=False) as mapper:
-                if tuple(mapper["hallmarks"]) != hallmarks:
+                if _ids(mapper["hallmarks"].tolist(), "mapper hallmarks") != hallmarks:
                     raise ValueError(f"{split} mapper Hallmark axis differs from the task index")
-                state = _readout(archive, mapper, "state", positions, len(hallmarks))
+                state = _readout(
+                    archive, mapper, "state", positions, len(genes), len(hallmarks), train_ids
+                )
                 database = (
-                    _readout(archive, mapper, "database", positions, len(hallmarks))
+                    _readout(
+                        archive,
+                        mapper,
+                        "database",
+                        positions,
+                        len(genes),
+                        len(hallmarks),
+                        train_ids,
+                    )
                     if settings.database_weight
                     else None
                 )

@@ -80,7 +80,8 @@ from .adaptive_vc import (
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
 from .config import load_bio_experiment_config
 from .gene_loci import load_gene_locus_view
-from .pi_backend import pi_model_provider
+from .pi_backend import pi_model_provider, validate_pi_audit_route
+from .pi_backend import pi_network_environment as _pi_network_environment
 from .prompts import BioPromptConfig
 from .tool_config import (
     AnalysisToolConfig,
@@ -330,6 +331,7 @@ def run_gene_discovery(
     retrieval: DatabaseRetrievalConfig | None = None,
     research_protocol: ResearchProtocolConfig | None = None,
     pi_audit_directory: Path | None = None,
+    pi_environment: Mapping[str, str] | None = None,
 ) -> Path:
     """Prepare and execute a STATE-backed evolution run with Pi."""
 
@@ -352,6 +354,12 @@ def run_gene_discovery(
     if not thinking.strip():
         raise ValueError("thinking must be non-empty")
     pi_model_provider(agent, model)
+    if pi_environment is None:
+        pi_environment = _pi_network_environment()
+        if pi_audit_directory is not None:
+            validate_pi_audit_route(agent, model, environment=pi_environment)
+    elif pi_audit_directory is not None:
+        validate_pi_audit_route(agent, model)
     if session_timeout_s <= 0:
         raise ValueError("session_timeout_s must be positive")
     if inference_budget is not None:
@@ -407,6 +415,7 @@ def run_gene_discovery(
             proposal_top_k=proposal_top_k,
             research_protocol=research_protocol,
             pi_audit_directory=pi_audit_directory,
+            pi_environment=pi_environment,
         )
     if precomputed_state_evidence is not None:
         prepared = _load_precomputed_state_evidence(
@@ -470,7 +479,7 @@ def run_gene_discovery(
         bridge=bridge,
         thinking=thinking,
         timeout_s=session_timeout_s,
-        environment=_pi_network_environment(),
+        environment=pi_environment,
         workspace_root=paths.run_dir / "agent-workspaces",
         audit_directory=pi_audit_directory,
     )
@@ -514,6 +523,7 @@ def _run_adaptive_gene_discovery(
     session_timeout_s: float,
     tool_ids: tuple[str, ...],
     config_digest: str | None,
+    pi_environment: Mapping[str, str],
     prompts: BioPromptConfig | None = None,
     analysis: AnalysisToolConfig | None = None,
     target_scoring: TargetScoringConfig | None = None,
@@ -677,7 +687,7 @@ def _run_adaptive_gene_discovery(
             model=model,
             thinking=thinking,
             session_timeout_s=session_timeout_s,
-            network_environment=_pi_network_environment(),
+            network_environment=pi_environment,
             pi_audit_directory=pi_audit_directory,
             prompts=prompts or _GENE_EXPERIMENT.prompts,
             task_context={
@@ -728,7 +738,7 @@ def _run_adaptive_gene_discovery(
         bridge=bridge,
         thinking=thinking,
         timeout_s=session_timeout_s,
-        environment=_pi_network_environment(),
+        environment=pi_environment,
         workspace_root=paths.run_dir / "agent-workspaces",
         audit_directory=pi_audit_directory,
     )
@@ -1536,27 +1546,6 @@ def _write_payload(run_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
     temporary.write_bytes(_json_bytes(payload))
     os.replace(temporary, destination)
     return payload
-
-
-def _pi_network_environment() -> dict[str, str]:
-    """Preserve auth/network state and make the MCP child import this worktree."""
-
-    env = dict(os.environ)
-    env.setdefault("NODE_USE_ENV_PROXY", "1")
-    repository = str(Path(__file__).resolve().parents[2])
-    existing_pythonpath = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = (
-        f"{repository}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else repository
-    )
-    for uppercase, lowercase in (
-        ("HTTP_PROXY", "http_proxy"),
-        ("HTTPS_PROXY", "https_proxy"),
-        ("ALL_PROXY", "all_proxy"),
-        ("NO_PROXY", "no_proxy"),
-    ):
-        if uppercase not in env and lowercase in env:
-            env[uppercase] = env[lowercase]
-    return env
 
 
 def _top_effects(observation: str) -> list[dict[str, Any]]:

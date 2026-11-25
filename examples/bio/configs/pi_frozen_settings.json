@@ -1,0 +1,17 @@
+{
+  "compaction": {
+    "enabled": false,
+    "reserveTokens": 16384,
+    "keepRecentTokens": 20000
+  },
+  "retry": {
+    "enabled": true,
+    "maxRetries": 1,
+    "baseDelayMs": 2000,
+    "maxAgentDelayMs": 60000,
+    "provider": {
+      "maxRetryDelayMs": 60000
+    }
+  },
+  "httpIdleTimeoutMs": 300000
+}

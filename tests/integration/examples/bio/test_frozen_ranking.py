@@ -1,16 +1,18 @@
 import json
+import subprocess
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
-from alphadiana.scorer.bio import metrics
+from alphadiana.scorer.bio import metrics, models
 
+from examples.bio.frozen_ranking import grading
 from examples.bio.frozen_ranking.config import SPLITS, FrozenRankingConfig, sha256
 from examples.bio.frozen_ranking.evidence import prepare
-from examples.bio.frozen_ranking.grading import grade
-from examples.bio.frozen_ranking.runtime import METHOD, write_json
+from examples.bio.frozen_ranking.runtime import LEGACY_METHOD, METHOD, write_json
 
 
 def _artifact(path):
@@ -27,8 +29,10 @@ def settings(tmp_path):
     np.savez(
         source,
         genes=ids,
+        state_feature_ids=["state-fixture"],
         state_features=np.where(state_mask, row, np.nan)[:, None],
         state_available=state_mask,
+        database_feature_ids=["database-fixture"],
         database_features=-row[:, None],
         database_available=np.ones(len(ids), dtype=bool),
     )
@@ -40,12 +44,16 @@ def settings(tmp_path):
         heads = {}
         if number == 2:
             heads = {
+                "database_feature_ids": ["database-fixture"],
+                "database_train_candidate_ids": ["train-fixture"],
                 "database_coefficients": np.ones((len(hallmarks), 1)),
                 "database_intercept": np.zeros(len(hallmarks)),
             }
         np.savez(
             mapper,
             hallmarks=hallmarks,
+            state_feature_ids=["state-fixture"],
+            state_train_candidate_ids=["train-fixture"],
             state_coefficients=np.ones((len(hallmarks), 1)),
             state_intercept=np.zeros(len(hallmarks)),
             **heads,
@@ -55,12 +63,34 @@ def settings(tmp_path):
             "mapper": _artifact(mapper),
             "database_weight": 0.1 if number == 2 else 0,
         }
-        bindings[str(number)] = {"split": number, "heads_sha256": sha256(mapper)}
+        split_manifest = tmp_path / f"split-{number}.json"
+        write_json(
+            split_manifest,
+            {
+                "unit_id": f"replogle_k562_essential_full-seed{number}",
+                "dataset_id": "replogle_k562_essential_full",
+                "seed": number,
+                "evidence_source": "official",
+                "generator_revision": "fixture",
+                "environment_digest": f"sha256:{'a' * 64}",
+                "members": [
+                    *({"perturbation": gene, "split": "test"} for gene in ids),
+                    {"perturbation": "train-fixture", "split": "train"},
+                    {"perturbation": "val-fixture", "split": "val"},
+                ],
+            },
+        )
+        bindings[str(number)] = {
+            "split": number,
+            "heads_sha256": sha256(mapper),
+            "split_manifest": _artifact(split_manifest),
+        }
 
     manifest = tmp_path / "train.json"
     write_json(
         manifest,
         {
+            "schema_version": 2,
             "test_outcomes_read": False,
             "source_sha256": sha256(source),
             "splits": bindings,
@@ -71,6 +101,11 @@ def settings(tmp_path):
         "training_manifest": _artifact(manifest),
         "splits": splits,
         "output_directory": "./out",
+        "runtime": {
+            "model": "test-provider/test-model",
+            "pi_settings": "settings.json",
+            "pi_models": "models.json",
+        },
         "evaluation": {"effects": {"path": "unopened.parquet", "sha256": "a" * 64}},
     }
 
@@ -125,14 +160,74 @@ def test_grade_checks_seal_before_reading_labels(tmp_path, settings):
         },
     )
     with pytest.raises(ValueError, match="complete seal"):
-        grade(config, tmp_path, out)
+        grading.grade(config, tmp_path, out)
     assert not (out / "diana-results.json").exists()
 
 
-def test_grade_reports_installed_scorer_without_config_pin(tmp_path, settings):
+def _seal(tmp_path, config, ids, hallmarks, scores, *, schema=2, permute_first=False):
+    out = tmp_path / "out"
+    out.mkdir()
+    resolved = out / "resolved-config.json"
+    if schema == 1:
+        method = LEGACY_METHOD
+        sealed = config.model_dump(mode="json")
+    else:
+        method = METHOD
+        sealed = {
+            **config.model_dump(mode="json", exclude={"evaluation"}),
+            "scoring_protocol": config.scoring_protocol.model_dump(mode="json"),
+        }
+    write_json(resolved, sealed)
+    splits = {}
+    for split in SPLITS:
+        result = out / f"{split}-predictions.npz"
+        np.savez(
+            result,
+            ids=ids[::-1] if split == SPLITS[0] and permute_first else ids,
+            hallmarks=hallmarks,
+            state_refit=scores,
+            **{method: -scores},
+        )
+        splits[split] = {"sha256": sha256(result), "methods": [method, "state_refit"]}
+    write_json(
+        out / "prediction-seal.json",
+        {
+            "schema_version": schema,
+            "run_id": "test-run",
+            "pi_version": config.runtime.pi_version,
+            "config_sha256": sha256(resolved),
+            "pi_profile": {"provider": "test-provider", "model_id": "test-model"},
+            "audit_directory": None,
+            "splits": splits,
+        },
+    )
+    return out, method
+
+
+def _score_fixture(tmp_path):
     index = json.loads((tmp_path / "index-1.json").read_text())
     ids, hallmarks = index["candidate_ids"], index["hallmarks"]
-    scores = np.repeat(np.arange(len(ids))[:, None], len(hallmarks), axis=1)
+    return ids, hallmarks, np.repeat(np.arange(len(ids))[:, None], len(hallmarks), axis=1)
+
+
+def test_grade_rejects_permuted_candidate_axis_before_reading_labels(
+    tmp_path, settings, monkeypatch
+):
+    config = FrozenRankingConfig.model_validate(settings)
+    out, _ = _seal(tmp_path, config, *_score_fixture(tmp_path), permute_first=True)
+    monkeypatch.setattr(grading, "_load_effects", lambda *_: pytest.fail("opened TEST effects"))
+    with pytest.raises(ValueError, match="ordered candidate or Hallmark axis"):
+        grading.grade(config, tmp_path, out)
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+def test_grade_recovers_effects_binding_and_reports_applied_scorer(
+    tmp_path, settings, monkeypatch, schema
+):
+    ids, hallmarks, scores = _score_fixture(tmp_path)
+    prediction_config = FrozenRankingConfig.model_validate(settings)
+    out, method = _seal(tmp_path, prediction_config, ids, hallmarks, scores, schema=schema)
+
     effects = tmp_path / "effects.parquet"
     pd.DataFrame(
         {
@@ -143,35 +238,72 @@ def test_grade_reports_installed_scorer_without_config_pin(tmp_path, settings):
         }
     ).to_parquet(effects)
     settings["evaluation"]["effects"] = _artifact(effects)
+    settings["evaluation"]["diana_results_dir"] = "./published"
     config = FrozenRankingConfig.model_validate(settings)
-    out = tmp_path / "out"
-    out.mkdir()
-    resolved = out / "resolved-config.json"
-    write_json(resolved, config.model_dump(mode="json"))
-    splits = {}
-    for split in SPLITS:
-        result = out / f"{split}-predictions.npz"
-        np.savez(result, ids=ids, hallmarks=hallmarks, state_refit=scores, **{METHOD: -scores})
-        splits[split] = {"sha256": sha256(result), "methods": [METHOD, "state_refit"]}
-    write_json(
-        out / "prediction-seal.json",
-        {
-            "schema_version": 1,
-            "pi_version": "1.5.0",
-            "config_sha256": sha256(resolved),
-            "splits": splits,
-        },
-    )
-
-    report, _ = grade(config, tmp_path, out)
+    report, export = grading.grade(config, tmp_path, out)
     data = json.loads(report.read_text())
     assert data["scorer"] == {
         "package": "alphadiana",
         "version": version("alphadiana"),
-        "sha256": sha256(Path(metrics.__file__)),
+        "metrics_file": "metrics.py",
+        "metrics_sha256": sha256(Path(metrics.__file__)),
+        "submission_module_sha256": sha256(Path(models.__file__)),
+        "hit_module_sha256": sha256(Path(grading.__file__)),
+        "submission_validator": "alphadiana.scorer.bio.models.RankingSubmission.validate",
+        "metric_entrypoint": "alphadiana.scorer.bio.metrics.evaluate_perturb_hd_details",
+        "hit_construction": "examples.bio.frozen_ranking.grading._truth",
     }
+    assert data["effects"]["sha256"] == settings["evaluation"]["effects"]["sha256"]
+    assert data["pi"]["provider"] == "test-provider"
+    assert data["pi"]["model_id"] == "test-model"
+    assert data["pi"]["identity_observed"] is (schema == 2)
     assert len(data["tasks"]) == 300
     assert data["summary"]["all"]["state_refit"]["recall_at_budget"] == 1
-    assert data["summary"]["all"][METHOD]["recall_at_budget"] == 0
+    assert data["summary"]["all"][method]["recall_at_budget"] == 0
     assert data["summary"]["all"]["state_refit"]["recall_at_fdr"] == 1
-    assert data["summary"]["all"][METHOD]["recall_at_fdr"] == 0
+    assert data["summary"]["all"][method]["recall_at_fdr"] == 0
+    rows = [json.loads(line) for line in export.read_text().splitlines()]
+    assert next(row for row in rows if row["agent_name"] == method)["metadata"]["pi"] == data["pi"]
+
+    settings["evaluation"]["effects"]["sha256"] = "b" * 64
+    monkeypatch.setattr(grading, "_load_effects", lambda *_: pytest.fail("opened TEST effects"))
+    with pytest.raises(ValueError, match="differs from the existing Diana results"):
+        grading.grade(FrozenRankingConfig.model_validate(settings), tmp_path, out)
+
+
+@pytest.mark.parametrize("mode", ["--validate-config", "--predict-only"])
+def test_public_cli_never_imports_grading_dependencies(tmp_path, settings, mode):
+    launcher = tmp_path / "launcher.json"
+    write_json(launcher, settings)
+    script = """
+import sys
+from importlib.abc import MetaPathFinder
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+class BlockScorer(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in {
+            'examples.bio.frozen_ranking.grading',
+            'alphadiana.scorer.bio.metrics',
+            'pandas',
+        }:
+            raise AssertionError(f'public launch imported {fullname}')
+
+sys.meta_path.insert(0, BlockScorer())
+from examples.bio.frozen_ranking.__main__ import main
+
+with patch('examples.bio.pi_profile.load_pi_profile', return_value=SimpleNamespace()), patch(
+    'examples.bio.frozen_ranking.runtime.run', return_value=Path('prediction-seal.json')
+) as run:
+    main(sys.argv[1:])
+    assert run.called == ('--predict-only' in sys.argv)
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script, "--config", str(launcher), mode],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr

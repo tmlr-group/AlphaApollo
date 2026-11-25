@@ -209,6 +209,20 @@ def test_runtime_builder_uses_registered_external_agent_session(
     assert captured["options"]["mcp_servers"]["apollo_bio"]["command"] == "python"
 
 
+def test_generic_pi_runtime_preserves_slashes_in_model_id() -> None:
+    model = "vendor/model-name"
+    options = agent_runtime._external_session_options(
+        agent="pi", model=model, bridge=None, supplied={"provider": "custom-gateway"}
+    )
+    assert options["model"] == model
+    assert options["provider"] == "custom-gateway"
+    options = agent_runtime._external_session_options(
+        agent="pi", model=model, bridge=None, supplied=None
+    )
+    assert options["model"] == model
+    assert "provider" not in options
+
+
 def test_runtime_builder_rejects_external_agent_with_unremovable_builtins() -> None:
     with pytest.raises(ValueError, match="cannot disable native tools"):
         build_bio_external_agent_runtime(

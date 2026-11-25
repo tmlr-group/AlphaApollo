@@ -8,3 +8,5 @@ experiment:
     reasoning_effort: "off"
 runtime:
   agent: pi
+  pi_settings: ./pi_qwen_settings.json
+  pi_models: ./pi_qwen_models.json

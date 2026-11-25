@@ -17,7 +17,13 @@ from alphaapollo.domains.bio.tools.mcp import bio_external_bridge, load_bio_exec
 from alphaapollo.workflows.config import compose_config_mapping
 
 from .agent import ExternalAgentRankingProposer, build_bio_external_agent_runtime
-from .pi_backend import BioPiAgent, pi_model_provider
+from .pi_backend import (
+    BioPiAgent,
+    pi_model_provider,
+    pi_network_environment,
+    pi_profile_environment,
+)
+from .pi_profile import load_pi_profile
 from .prompts import BioPromptConfig
 
 
@@ -38,10 +44,16 @@ class AgentOnlyConfig(BaseModel):
     tool_factory: str | None = None
     tool_config: str | None = None
     output_directory: str = Field(min_length=1)
+    pi_settings: str | None = Field(default=None, min_length=1)
+    pi_models: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def validate_episode(self):
         pi_model_provider(self.agent, self.model)
+        if (self.pi_settings is None) != (self.pi_models is None):
+            raise ValueError("pi_settings and pi_models must be supplied together")
+        if self.pi_settings is not None and self.agent != "pi":
+            raise ValueError("Pi profile requires agent='pi'")
         if len(set(self.candidates)) != len(self.candidates) or any(
             not x.strip() for x in self.candidates
         ):
@@ -67,9 +79,23 @@ def run(config: AgentOnlyConfig, *, source: Path, validate_only: bool = False) -
     directory = (source.parent / config.output_directory).resolve()
     prompts = BioPromptConfig.from_mapping(config.prompts)
     # Preserve the implicit legacy provider in old resolved configs and digests.
-    resolved = config.model_dump(
-        mode="json", exclude={"agent"} if config.agent == "codex_via_pi" else None
-    )
+    excluded = {"pi_settings", "pi_models"}
+    if config.agent == "codex_via_pi":
+        excluded.add("agent")
+    resolved = config.model_dump(mode="json", exclude=excluded)
+    profile = None
+    environment = {}
+    if config.pi_settings is not None and config.pi_models is not None:
+        settings_path = (source.parent / Path(config.pi_settings).expanduser()).resolve()
+        models_path = (source.parent / Path(config.pi_models).expanduser()).resolve()
+        environment = pi_network_environment()
+        profile = load_pi_profile(
+            settings_path,
+            models_path,
+            config.model,
+            environment=None if validate_only else environment,
+        )
+        resolved.update(pi_settings=str(settings_path), pi_models=str(models_path))
     resolved["prompts"] = prompts.to_mapping()
     resolved["output_directory"] = str(directory)
     bridge = None
@@ -96,35 +122,44 @@ def run(config: AgentOnlyConfig, *, source: Path, validate_only: bool = False) -
         )
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "resolved-config.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False))
-    runtime = build_bio_external_agent_runtime(
-        agent=config.agent,
-        model=config.model,
-        bridge=bridge,
-        session_options={"thinking": config.reasoning_effort, "timeout_s": config.timeout_s},
-        workspace_root=directory / "agent-workspaces",
-        keep_workspaces=True,
-    )
-    try:
-        proposer = ExternalAgentRankingProposer(
-            runtime,
-            candidates=config.candidates,
-            tool_ids=config.tools,
-            prompts=prompts,
-            require_tool_use=False,
-            solution_only=True,
-            task_context={"public_evidence": config.public_evidence},
+    session_options: dict[str, Any] = {
+        "thinking": config.reasoning_effort,
+        "timeout_s": config.timeout_s,
+    }
+    if config.agent == "pi":
+        session_options["provider"] = pi_model_provider(config.agent, config.model)
+    with pi_profile_environment(profile, environment, directory) as child_environment:
+        if profile is not None:
+            session_options["env"] = child_environment
+        runtime = build_bio_external_agent_runtime(
+            agent=config.agent,
+            model=config.model,
+            bridge=bridge,
+            session_options=session_options,
+            workspace_root=directory / "agent-workspaces",
+            keep_workspaces=True,
         )
-        result = proposer(
-            ProposalContext(
-                accepted_head=RankingStrategy(
-                    strategy_id="public-seed",
-                    ranking=tuple(config.candidates),
-                    revision=0,
+        try:
+            proposer = ExternalAgentRankingProposer(
+                runtime,
+                candidates=config.candidates,
+                tool_ids=config.tools,
+                prompts=prompts,
+                require_tool_use=False,
+                solution_only=True,
+                task_context={"public_evidence": config.public_evidence},
+            )
+            result = proposer(
+                ProposalContext(
+                    accepted_head=RankingStrategy(
+                        strategy_id="public-seed",
+                        ranking=tuple(config.candidates),
+                        revision=0,
+                    )
                 )
             )
-        )
-    finally:
-        runtime.close()
+        finally:
+            runtime.close()
     output.write_text(
         json.dumps(
             {

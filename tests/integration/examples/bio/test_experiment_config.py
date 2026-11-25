@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -382,13 +383,90 @@ def test_configured_launcher_passes_resolved_prompts(tmp_path, monkeypatch, agen
         received.update(kwargs)
         return inputs.run_dir / "demo_run.json"
 
-    monkeypatch.setattr(launcher, "load_gene_discovery_run_config", lambda _: config)
+    monkeypatch.setattr(launcher, "load_gene_discovery_run_config", lambda _, **kwargs: config)
     monkeypatch.setattr(launcher, "run_gene_discovery", run)
     assert launcher.main(["--config", str(tmp_path / "gene.yaml")]) == 0
     assert received["prompts"] == config.experiment.prompts
     assert received["config_digest"] == config.digest
     assert received["agent"] == agent
     assert received["model"] == config.experiment.model
+
+
+def test_gene_audit_rejects_codex_via_pi_during_config_validation(tmp_path):
+    raw = _run_mapping(tmp_path)
+    raw["runtime"]["audit"] = {"enabled": True}
+    with pytest.raises(ValueError, match="requires runtime.agent='pi'"):
+        GeneDiscoveryRunConfig.from_mapping(
+            raw, source=tmp_path / "gene.yaml", validate_inputs=False
+        )
+    assert not (tmp_path / "run").exists()
+
+
+def test_gene_audit_preflights_ambient_native_model_before_accessing_inputs(tmp_path, monkeypatch):
+    from alphaapollo.reasoning.agents.external.agents import pi as pi_session
+
+    raw = _run_mapping(tmp_path)
+    raw["experiment"]["model"]["name"] = "fixture/model"
+    raw["runtime"].update(agent="pi", audit={"enabled": True})
+    observed = []
+
+    def probe(**kwargs):
+        observed.append(kwargs)
+        return "openai-responses"
+
+    monkeypatch.setattr(pi_session, "probe_pi_model_api", probe)
+    environment = {"PI_CODING_AGENT_DIR": str(tmp_path / "agent-config")}
+    with pytest.raises(ValueError, match="requires the openai-completions API"):
+        GeneDiscoveryRunConfig.from_mapping(
+            raw, source=tmp_path / "gene.yaml", pi_environment=environment
+        )
+    assert observed == [{"provider": "fixture", "model": "fixture/model", "env": environment}]
+    assert not (tmp_path / "run").exists()
+
+
+def test_completed_audit_export_retries_without_rerunning_work(tmp_path, monkeypatch, capsys):
+    from examples.bio import pi_audit
+    from examples.bio import run_gene_discovery as launcher
+
+    raw = _run_mapping(tmp_path)
+    raw["experiment"]["model"]["name"] = "fixture/model"
+    raw["runtime"].update(agent="pi", audit={"enabled": True, "diana_results_dir": "results"})
+    config_path = tmp_path / "gene.yaml"
+    config = GeneDiscoveryRunConfig.from_mapping(raw, source=config_path, validate_inputs=False)
+    launched = []
+
+    def run(inputs, *, pi_audit_directory, **kwargs):
+        launched.append(pi_audit_directory)
+        session = pi_audit_directory / "pi-test"
+        session.mkdir()
+        (session / "task.json").write_text(json.dumps({"task_id": "t", "pi_run_id": "attempt"}))
+        (session / "events.jsonl").write_text("")
+        result = inputs.run_dir / "demo_run.json"
+        result.write_text("{}")
+        return result
+
+    def fail_index_publication(*args):
+        raise OSError("fixture index publication failure")
+
+    monkeypatch.setattr(launcher, "load_gene_discovery_run_config", lambda _, **kwargs: config)
+    monkeypatch.setattr(launcher, "run_gene_discovery", run)
+    with monkeypatch.context() as patch:
+        patch.setattr(pi_audit.os, "link", fail_index_publication)
+        with pytest.raises(OSError, match="fixture index publication failure"):
+            launcher.main(["--config", str(config_path)])
+    first = capsys.readouterr()
+    (audit,) = launched
+    assert first.out.strip() == str(config.inputs.run_dir / "demo_run.json")
+    assert str(audit) in first.err and "--export-audit" in first.err
+
+    results = tmp_path / "results"
+    with pytest.raises(ValueError, match="no Gene Discovery completion record"):
+        launcher.main(["--export-audit", str(audit.parent), "--diana-results-dir", str(results)])
+    assert launcher.main(["--export-audit", str(audit), "--diana-results-dir", str(results)]) == 0
+    published = results / f"{audit.name}.jsonl"
+    assert capsys.readouterr().out.strip() == str(published)
+    assert json.loads(published.read_text())["attempt_id"] == "attempt"
+    assert launched == [audit]
 
 
 def test_gene_run_config_rejects_unknown_and_legacy_precomputed_fields(
