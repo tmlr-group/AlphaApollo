@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-TEMPLATES = Path(__file__).resolve().parent.parent / "prompts"
+TEMPLATES = Path(__file__).resolve().parent / "prompts"
 
 
 def history_entry(number, source, record):

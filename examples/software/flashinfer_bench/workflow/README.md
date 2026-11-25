@@ -22,7 +22,7 @@ It does not fork the graph compiler or alter the decision protocol.
 From the repository root:
 
 ```sh
-python examples/software/flashinfer_bench/apollo_kda/jev.py /private/kda.json \
+python examples/software/flashinfer_bench/workflow/jev.py /private/kda.json \
   --model YOUR_DEPLOYED_JEV_MODEL \
   --endpoint http://YOUR_HOST:8000/v1/systemone \
   --output /private/runs/jev-selection-001
@@ -34,7 +34,7 @@ not launch Pi, NCU or GPU scoring. The endpoint receives the public statement,
 menu descriptions and constraints; task IDs and evaluation metadata remain local.
 
 Relative KDA file/directory paths resolve against the caller's working directory,
-as in `run_one.py`, and are saved as absolute paths. A bare `pi_cli` command keeps
+as in `pipeline/apollo.py`, and are saved as absolute paths. A bare `pi_cli` command keeps
 its PATH lookup; a path-valued command is made absolute. The adapter freezes the
 task file and writes policy output below the new evidence directory. Other KDA
 settings retain their meaning, including workspace and audit roots. Those roots
@@ -44,7 +44,7 @@ and the run ID must belong to the operator's new experiment.
 
 Add `--execute` to the same command, with a new output directory, after the normal
 KDA model, isolation, skills, profiling and evaluation-worker preflight. This
-calls `run_one.run()` with the admitted selection. It uses `session.make_runtime()`
+calls `pipeline.apollo.run()` with the admitted selection. It uses `pipeline.apollo_session.make_runtime()`
 and the original evaluation queue; it does not replace either implementation.
 
 The exported `selection/run.yaml` describes the single-solver control selection.
@@ -82,6 +82,3 @@ Invalid fixed configurations fail before a model request. Invalid, stale or
 model-mismatched responses and uncertain timeouts preserve available evidence and
 stop before KDA execution. Failed policy/evaluator work is retained and propagated;
 it does not trigger another decision or a successful-looking fallback.
-
-## CPU checks
-

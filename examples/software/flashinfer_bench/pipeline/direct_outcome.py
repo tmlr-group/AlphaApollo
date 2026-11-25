@@ -1,11 +1,8 @@
 """Direct consumes the existing FlashInfer failure policy without rewriting it."""
 
 import json
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "evaluation_queue"))
-from flashinfer_bench.evaluation_queue.failure_policy import failure_feedback  # noqa: E402
+from flashinfer_bench.tools.evaluation.failure_policy import failure_feedback  # noqa: E402
 
 
 def classify(result):

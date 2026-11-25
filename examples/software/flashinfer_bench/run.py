@@ -27,15 +27,15 @@ def execute(config, task, output):
     if type(native.get("rounds")) is not int or native["rounds"] < 1:
         raise ValueError("rounds must be a positive integer")
     if config["agent"] == "direct":
-        from flashinfer_bench.agents.direct import DirectAdapter
+        from flashinfer_bench.pipeline.direct import DirectAdapter
 
         adapter = DirectAdapter(native, task)
     elif config["agent"] == "pi":
-        from flashinfer_bench.agents.pi import PiAdapter
+        from flashinfer_bench.pipeline.pi import PiAdapter
 
         adapter = PiAdapter(native, SimpleNamespace(**task))
     else:
-        from flashinfer_bench.agents.apollo import ApolloAdapter
+        from flashinfer_bench.pipeline.apollo import ApolloAdapter
 
         adapter = ApolloAdapter(native, SimpleNamespace(**task))
     return run_chain(adapter, output)

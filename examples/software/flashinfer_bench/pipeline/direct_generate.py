@@ -7,7 +7,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from flashinfer_bench.agents.direct_config import SYSTEM, native_config
+from flashinfer_bench.pipeline.direct_config import SYSTEM, native_config
 
 
 def extract_code(text):

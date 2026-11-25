@@ -13,10 +13,14 @@ import sys
 import time
 from pathlib import Path
 
-from flashinfer_bench.evaluation_queue.failure_policy import failure_feedback  # noqa: E402
-from flashinfer_bench.evaluation_queue.queue_state import atomic, digest  # noqa: E402
 from flashinfer_bench.pipeline import AgentAdapter, immutable, run_chain
-from flashinfer_bench.prompts.profile import history_indices, render, validate_history_window
+from flashinfer_bench.pipeline.prompts.profile import (
+    history_indices,
+    render,
+    validate_history_window,
+)
+from flashinfer_bench.tools.evaluation.failure_policy import failure_feedback  # noqa: E402
+from flashinfer_bench.tools.evaluation.queue_state import atomic, digest  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 

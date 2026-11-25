@@ -7,9 +7,11 @@ import copy
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
-import run_one
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from flashinfer_bench.pipeline import apollo as run_one  # noqa: E402
 
 from alphaapollo.workflows import decisions
 from alphaapollo.workflows.config import ConfigError, parse_run_config

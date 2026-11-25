@@ -70,18 +70,6 @@ candidate deadline. Reference preparation is outside this cap. The allocator
 adapter releases workload-owned cache outside official timed regions; it does
 not alter the reference, candidate, tolerances or workload denominator.
 
-## Validation and limits
-
-```sh
-python test_qpool_policy.py
-```
-
-The policy checks use constructed scheduler observations. They cover empty queues,
-reuse, pending/ambiguous requests and foreign/reserved holds; they do not certify
-qpool service availability or successful GPU scoring. Actual runs must retain
-`events.jsonl`, `pool-observation.json`, per-attempt assignments/logs/witnesses,
-provider trajectories and official reports. Report partial coverage explicitly.
-
 ## Reference timing cache
 
 Scoring is restricted to full NVIDIA A100-PCIE-40GB devices (including a physical
@@ -104,57 +92,3 @@ Only reference **timing** is skipped on a cache hit. Neither correctness verdict
 nor candidate timings are cached. Results disclose `reference_timing_policy` and
 per-workload cache events. The first preparation still incurs the full reference
 profiling cost. Historical scores retain their original timing policy.
-
-Run CPU contracts with:
-
-```sh
-python -m unittest discover -s . -p 'test_*.py'
-```
-
-These test cache misses/corruption, input invalidation, fresh reference outputs,
-read-only candidate mounts, equivalent-card reuse, and scheduler ownership. They
-are not a GPU speedup measurement. Validate the pinned official environment and
-retain real preparation/candidate logs before claiming a measured improvement.
-
-## Two independent scoring workers
-
-Use one ingress directory, separate worker roots (each with its own `inbox/`,
-`attempts/`, state, log and lock), a shared `outbox/`, and a shared
-`reference-cache/`. Each worker obtains its own qpool hold/reason and runs only one
-candidate on one eligible GPU. The router does not obtain or release resources.
-
-```sh
-python -u route_queue.py --ingress /owned/ingress --outbox /owned/outbox \
-  --workers /owned/worker-1 /owned/worker-2
-```
-
-Keep a single persistent router. It gives at most one outstanding candidate to
-each worker; atomic worker-inbox files are durable claims across restarts.
-Duplicate/corrupt claims fail closed. Candidates of the same definition wait
-while that definition is active elsewhere, avoiding simultaneous cold reference
-preparation. Other definitions continue independently. Completed and blocked
-results retain their original identities; the router does not retry them.
-Producers must write to ingress, never directly to a worker inbox. A live
-migration must preserve existing producer bind mounts and seed the active job's
-claim before starting the router; do not stop an in-flight scorer to repartition.
-
-## Optional queue coordination
-
-Set `FLASHINFER_QUEUE_GROUP` to an operator-owned JSON file, identical for each
-worker on the same host. Example (replace paths):
-
-```json
-{"directory":"/path/to/owned/locks","members":[
-  {"queue":"/path/to/direct/eval","reason":"Direct evaluation","priority":10},
-  {"queue":"/path/to/audit/eval","reason":"Correctness audit","priority":0}
-]}
-```
-
-The worker's existing `FLASHINFER_QPOOL_REASON` must match its member entry.
-Only this user's explicitly listed holds are shared. Allocation requests and
-per-GPU execution are locked. A higher-priority queue with pending work and no
-confirmed live scorer gets the first available card; an already running score
-is never preempted. Equal priorities do not establish a fairness guarantee.
-Use a separate queue directory/worker per card, and roll all group members over
-at idle boundaries before enabling coordination. No worker proactively releases
-an idle hold. Without this option, the original single-worker policy remains.

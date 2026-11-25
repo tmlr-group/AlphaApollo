@@ -7,12 +7,12 @@ import subprocess
 import time
 from pathlib import Path
 
-from flashinfer_bench.agents.direct_config import validate
-from flashinfer_bench.agents.direct_generate import extract_code
-from flashinfer_bench.agents.direct_outcome import classify
-from flashinfer_bench.agents.direct_prompts import history_entry, render
-from flashinfer_bench.evaluation_queue.queue_state import atomic, digest  # noqa: E402
 from flashinfer_bench.pipeline import AgentAdapter, run_chain
+from flashinfer_bench.pipeline.direct_config import validate
+from flashinfer_bench.pipeline.direct_generate import extract_code
+from flashinfer_bench.pipeline.direct_outcome import classify
+from flashinfer_bench.pipeline.direct_prompts import history_entry, render
+from flashinfer_bench.tools.evaluation.queue_state import atomic, digest  # noqa: E402
 
 
 def read(path):

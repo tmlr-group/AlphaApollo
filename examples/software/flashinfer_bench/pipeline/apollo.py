@@ -4,20 +4,20 @@ import argparse
 import dataclasses
 import hashlib
 import json
-import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
-from flashinfer_bench.agents.apollo_session import make_runtime
-from flashinfer_bench.agents.pi import evaluate, summarize  # noqa: E402
-from flashinfer_bench.evaluation_queue.queue_state import atomic
 from flashinfer_bench.pipeline import AgentAdapter, immutable, run_chain
-from flashinfer_bench.prompts.profile import history_indices, render, validate_history_window
-
-EXAMPLE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(EXAMPLE / "diana_pipeline"))
+from flashinfer_bench.pipeline.apollo_session import make_runtime
+from flashinfer_bench.pipeline.pi import evaluate, summarize  # noqa: E402
+from flashinfer_bench.pipeline.prompts.profile import (
+    history_indices,
+    render,
+    validate_history_window,
+)
+from flashinfer_bench.tools.evaluation.queue_state import atomic
 
 
 def plain(value):
