@@ -93,8 +93,9 @@ def decide(
     api_key: str | None = None,
     timeout: float = 120,
     execute: bool = False,
+    protocol: str = "systemone",
 ):
-    """Use /v1/systemone to choose a graph. A new directory owns one task.
+    """Choose a graph through an explicit transport. A new directory owns one task.
 
     Every request and raw response is preserved before it is interpreted.
     Incomplete calls and rejected responses stop the run without automatic retry.
@@ -110,6 +111,8 @@ def decide(
         raise ValueError("endpoint must be an HTTP(S) URL without embedded credentials")
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be positive and finite")
+    if protocol not in {"systemone", "openai"}:
+        raise ValueError("protocol must be systemone or openai")
     manifest_path = Path(manifest_path).resolve()
     manifest = json.loads(manifest_path.read_text())
     pending = _advance(manifest, task, None)
@@ -125,12 +128,18 @@ def decide(
             index = len(calls)
             request = pending["request"]
             _save(directory / f"request-{index:03d}.json", request)
+            wire_request = request
+            if protocol == "openai":
+                from alphaapollo.workflows.decision_transport import openai_request
+
+                wire_request = openai_request(request)
+                _save(directory / f"wire-request-{index:03d}.json", wire_request)
             _save(
                 directory / "status.json", dict(stage=stage, state="request_pending", index=index)
             )
             http_request = Request(
                 endpoint,
-                data=json.dumps(request).encode(),
+                data=json.dumps(wire_request).encode(),
                 headers={"Content-Type": "application/json"},
             )
             if api_key:
@@ -141,8 +150,19 @@ def decide(
             elapsed = time.monotonic() - started
             (directory / f"response-{index:03d}.json").write_bytes(raw)
             response = json.loads(raw)
-            calls.append(dict(index=index, seconds=elapsed, usage=response.get("usage")))
+            calls.append(
+                dict(
+                    index=index,
+                    seconds=elapsed,
+                    usage=response.get("usage") if isinstance(response, dict) else None,
+                )
+            )
             _save(directory / "calls.json", calls)
+            if protocol == "openai":
+                from alphaapollo.workflows.decision_transport import openai_response
+
+                response = openai_response(request, response)
+                _save(directory / f"normalized-response-{index:03d}.json", response)
             log = _advance(manifest, task, log, response=response)["log"]
             _save(directory / "decisions.json", log)
             pending = _advance(manifest, task, log)
@@ -159,7 +179,11 @@ def decide(
         validate_composition_config(config)
         validate_local_workflow(config, input_count=1)
         policy_input = _policy_input(config, task) if execute else None
-        receipt = {"calls": len(calls), "run_yaml_sha256": hashlib.sha256(run_yaml).hexdigest()}
+        receipt = {
+            "calls": len(calls),
+            "run_yaml_sha256": hashlib.sha256(run_yaml).hexdigest(),
+            "protocol": protocol,
+        }
         if "id" in task:
             receipt["task_id"] = task["id"]
         _save(directory / "status.json", dict(stage=stage, state="validated", **receipt))
@@ -188,10 +212,11 @@ def main(argv=None):
         help="JSON containing problem and an optional dataset id",
     )
     parser.add_argument("--output", type=Path, required=True, help="New evidence directory")
-    parser.add_argument("--endpoint", required=True, help="Full /v1/systemone URL")
+    parser.add_argument("--endpoint", required=True, help="Full URL for the selected protocol")
     parser.add_argument("--api-key-env", default="JEV_API_KEY")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--protocol", choices=("systemone", "openai"), default="systemone")
     args = parser.parse_args(argv)
     decide(
         args.manifest,
@@ -201,6 +226,7 @@ def main(argv=None):
         api_key=os.environ.get(args.api_key_env),
         timeout=args.timeout,
         execute=args.execute,
+        protocol=args.protocol,
     )
     return 0
 

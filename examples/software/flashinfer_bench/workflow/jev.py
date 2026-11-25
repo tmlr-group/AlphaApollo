@@ -125,7 +125,18 @@ def build_manifest(config, model, public_tasks, output):
     }
 
 
-def select_and_run(config, directory, *, model, endpoint, api_key=None, timeout=120, execute=False):
+def select_and_run(
+    config,
+    directory,
+    *,
+    model,
+    endpoint,
+    api_key=None,
+    timeout=120,
+    execute=False,
+    adaptive=False,
+    protocol="systemone",
+):
     """Freeze inputs, select and admit one control slice, then use the unchanged KDA loop."""
     config = copy.deepcopy(config)
     directory = Path(directory).resolve()
@@ -150,6 +161,20 @@ def select_and_run(config, directory, *, model, endpoint, api_key=None, timeout=
     public = {"id": task["task_id"], "problem": task["problem"]}
     if not isinstance(task.get("metadata", {}).get("flashinfer"), dict):
         raise ValueError("task requires FlashInfer metadata for the existing evaluator")
+    if adaptive:
+        from flashinfer_bench.pipeline.jev import run_adaptive
+
+        return run_adaptive(
+            config,
+            task,
+            directory,
+            model=model,
+            endpoint=endpoint,
+            api_key=api_key,
+            timeout=timeout,
+            execute=execute,
+            protocol=protocol,
+        )
     public_tasks = directory / "public-task.jsonl"
     manifest = build_manifest(config, model, public_tasks, directory / "selection" / "policy")
     # Native admission is also performed by decide. Validate both menu leaves now,
@@ -183,6 +208,7 @@ def select_and_run(config, directory, *, model, endpoint, api_key=None, timeout=
             endpoint=endpoint,
             api_key=api_key,
             timeout=timeout,
+            protocol=protocol,
         )
         reuse = selected.runtimes["solver"].options["reuse_session"]
         expected = parse_run_config(
@@ -233,8 +259,14 @@ def main(argv=None):
     parser.add_argument("--model", required=True, help="Exact Jev decision model identifier")
     parser.add_argument("--endpoint", required=True, help="Full System One URL")
     parser.add_argument("--api-key-env", default="JEV_API_KEY")
+    parser.add_argument("--protocol", choices=("systemone", "openai"), default="systemone")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--execute", action="store_true", help="Run the selected KDA configuration")
+    parser.add_argument(
+        "--adaptive",
+        action="store_true",
+        help="Let Jev choose each revision's action, parent, focus, session and context",
+    )
     args = parser.parse_args(argv)
     select_and_run(
         json.loads(args.config.read_text()),
@@ -244,6 +276,8 @@ def main(argv=None):
         api_key=os.environ.get(args.api_key_env),
         timeout=args.timeout,
         execute=args.execute,
+        adaptive=args.adaptive,
+        protocol=args.protocol,
     )
 
 
