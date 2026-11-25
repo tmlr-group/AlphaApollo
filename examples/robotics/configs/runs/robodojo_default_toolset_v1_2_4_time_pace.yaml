@@ -1,0 +1,14 @@
+# Ablation on the default recipe (Qwen via Pi, v1.2.4 with the lean image context):
+# robodojo_default_toolset.yaml with toolset robodojo_default_v1_2_4_time_pace. Its tools and
+# prompt are v1.2.4's; the state block adds time_pace when, at the episode's own pace (steps
+# used against seconds used since the first state), the seconds left hold fewer steps than
+# are left. Meant for slow models, whose turns use the wall time before the steps.
+defaults:
+  - robodojo_default_toolset
+  - _self_
+
+driver:
+  options:
+    toolset: robodojo_default_v1_2_4_time_pace
+execution:
+  run_id: robodojo-default-toolset-v1-2-4-time-pace

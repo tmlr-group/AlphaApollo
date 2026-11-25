@@ -146,6 +146,10 @@ The rest of this section describes v1.1, which v1.2.x builds on.
   - Skills (`pick_and_place`): `robodojo_default_toolset_v1_1_skills.yaml`
   - Single-view `locate` (MoGe-2): `robodojo_default_toolset_v1_1_single_view.yaml`
   - VLA (`vla_act`): `robodojo_default_toolset_v1_1_vla.yaml`
+  - Pace note for slow models (`time_pace`), on the default (v1.2.4, lean context):
+    `robodojo_default_toolset_v1_2_4_time_pace.yaml` (toolset
+    `robodojo_default_v1_2_4_time_pace`: tools and prompt as in v1.2.4; the state block
+    says when, at the episode's own pace, the time left ends before the steps left)
 
 ### v1.2 (recorded, not the default)
 

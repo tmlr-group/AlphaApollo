@@ -111,3 +111,16 @@ def test_v1_2_2_changes_only_the_toolset(
     spec = _validate(raw)
     assert spec.toolset == toolset
     assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()
+
+
+def test_v1_2_4_time_pace_is_the_default_with_only_the_toolset_changed(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset.yaml")
+    raw = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_time_pace.yaml")
+    assert _changed(base, raw) == {"execution.run_id", "driver.options.toolset"}
+    assert base["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
+    spec = _validate(raw)
+    assert spec.toolset == default_toolset.TOOLSET_V1_2_4_TIME_PACE_ID
+    assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()
+    assert default_toolset.toolset_identity(spec.toolset)["version"] == "v1.2.4"
