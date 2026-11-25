@@ -772,6 +772,19 @@ def _external_session_options(
                     "Environment owns Pi's tools"
                 )
             session["isolate_discovery"] = True
+        elif agent == "agy":
+            # agy runs behind a deny-all hook and a filesystem sandbox; its only
+            # built-in tool is view_file restricted to agy's saved images, and
+            # the Environment bridge is its only MCP server, so no other server
+            # or raw argument may be added.
+            for key in ("extra_args", "mcp_servers", "mcp_tools"):
+                if session.get(key):
+                    raise ConfigError(
+                        f"{where}.options.session.{key} must be empty when an "
+                        "Environment owns agy's tools; use options.tools for grants"
+                    )
+            if not tool_ids:
+                raise ConfigError(f"{where} agent 'agy' requires Environment-owned tools")
         elif agent == "codex":
             pass  # Native tool activity is recorded separately from Environment steps.
         elif agent == "served":

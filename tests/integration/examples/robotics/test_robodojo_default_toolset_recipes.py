@@ -14,6 +14,7 @@ from tests.integration.workflows.test_robodojo_evaluation import prepared as pre
 
 RUNS = Path("examples/robotics/configs/runs")
 NAMES = ("robodojo_default_toolset_v0.yaml", "robodojo_default_toolset_v0_gpt.yaml")
+AGY = "robodojo_default_toolset_v0_agy.yaml"
 
 
 def _compose(monkeypatch, tmp_path, name):
@@ -26,7 +27,7 @@ def _compose(monkeypatch, tmp_path, name):
     return raw, config
 
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", (*NAMES, AGY))
 def test_recipe_grants_the_seven_tools_and_owned_prompt(prepared, monkeypatch, tmp_path, name):
     raw, config = _compose(monkeypatch, tmp_path, name)
     assert raw["runtimes"]["robot_agent"]["options"]["tools"] == list(default_toolset.TOOL_IDS)
@@ -47,6 +48,19 @@ def test_gpt_and_qwen_recipes_differ_only_in_runtime(prepared, monkeypatch, tmp_
         raw["execution"].pop("run_id")
         raw["runtimes"].pop("robot_agent")
     assert qwen == gpt
+
+
+def test_agy_recipe_differs_from_qwen_only_in_runtime(prepared, monkeypatch, tmp_path):
+    qwen, agy = (deepcopy(_compose(monkeypatch, tmp_path, name)[0]) for name in (NAMES[0], AGY))
+    options = agy["runtimes"]["robot_agent"]["options"]
+    assert options["agent"] == "agy"
+    assert options["tools"] == list(default_toolset.TOOL_IDS)
+    assert options["session"]["proxy"] is None
+    assert options["session"]["memory_max"] == "3G"
+    for raw in (qwen, agy):
+        raw["execution"].pop("run_id")
+        raw["runtimes"].pop("robot_agent")
+    assert qwen == agy
 
 
 def test_toolset_refuses_a_second_prompt_and_simulator_depth(prepared, monkeypatch, tmp_path):

@@ -21,6 +21,7 @@ and uses ``runtime.observation_history`` for public feedback files. Trajectory
 projection, episode state creation and workspace cleanup belong to ExternalAgentRuntime.
 """
 
+from alphaapollo.reasoning.agents.external.agents.agy import AgySession
 from alphaapollo.reasoning.agents.external.agents.claude_code import ClaudeCodeSession
 from alphaapollo.reasoning.agents.external.agents.codex import CodexSession
 from alphaapollo.reasoning.agents.external.agents.codex_app_server import CodexAppServerSession
@@ -29,6 +30,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import CodexViaPiSession, P
 from alphaapollo.reasoning.agents.external.agents.served import ServedExternalSession
 
 __all__ = [
+    "AgySession",
     "ClaudeCodeSession",
     "CodexSession",
     "CodexAppServerSession",
