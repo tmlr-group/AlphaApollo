@@ -35,6 +35,9 @@ MOVE_CALLS = 3  # move calls per stage while a call stops at max_steps
 MIN_HELD_OPENING_M = 0.004  # a closed gripper at or below this gap holds nothing
 DESCEND_TOLERANCE_M = 0.015  # a descent that stalls this close to the grasp height is used
 DOWN_PITCH = math.pi / 2  # fingers straight down
+# A gripper call that ran to its end: "completed" when it used all its steps, "settled"
+# when the fingers stopped moving first (toolsets from v1.2.1 end a grasp or release there).
+GRIPPER_DONE = ("completed", "settled")
 
 
 class BadArgument(ValueError):
@@ -178,7 +181,7 @@ def pick_place(
 
     def sequence():
         opened = call("open", release, arms=[arm])
-        if opened["stop_reason"] != "completed":
+        if opened["stop_reason"] not in GRIPPER_DONE:
             raise _Stop("open", why(opened))
 
         approach = go("approach_pick", px, py, pz + clearance, yaw)
@@ -199,7 +202,7 @@ def pick_place(
 
         closed = call("grasp", grasp, arms=[arm])
         check_ended("grasp")
-        if closed["stop_reason"] != "completed":
+        if closed["stop_reason"] not in GRIPPER_DONE:
             # The fingers did not finish closing, so their gap says nothing of contact.
             reason = f"the gripper did not finish closing ({why(closed)}), contact not measured"
             back_off()
@@ -231,7 +234,7 @@ def pick_place(
             raise _Stop("descend_place", "the object slipped out before the release")
 
         opened = call("release", release, arms=[arm])
-        if opened["stop_reason"] != "completed":
+        if opened["stop_reason"] not in GRIPPER_DONE:
             raise _Stop("release", why(opened))
 
         away = go("retreat", qx, qy, set_z + clearance, place_yaw)

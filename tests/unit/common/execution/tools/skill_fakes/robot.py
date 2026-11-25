@@ -15,6 +15,8 @@ per tool, e.g. ``{"move": {"3": "stalled"}, "grasp": {"1": "no_contact"}}``:
                own stop_reason and report the end only as "flag" (episode_ended: true)
                or only as "steps" (steps_remaining: 0)
     stall_error_m:   how far short a stalled move stops (default 0.05)
+    gripper_settles: true: grasp and release end after 3 steps with stop_reason "settled",
+                     as the toolsets from v1.2.1 report a gripper whose fingers stopped moving
 
 ``FAKE_ROBOT_LOG`` names a file that receives one JSON line per call.
 """
@@ -136,8 +138,13 @@ def _gripper(tool, arms, steps, close):
     scripted = _scripted(tool)
     if _state["ended"]:
         return _over(tool, arguments)
+    settles = bool(_SCENARIO.get("gripper_settles")) and scripted != "timeout"
+    if settles:
+        steps = min(steps, 3)
     used = _spend(steps)
     stop_reason = "completed" if used == steps and scripted != "timeout" else "timeout"
+    if settles and used == steps:
+        stop_reason = "settled"
     if _state["ended"] and not (_QUIET and used == steps):
         stop_reason = "episode_ended"
     if scripted == "done":

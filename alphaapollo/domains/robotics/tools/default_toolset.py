@@ -2728,7 +2728,7 @@ class DefaultToolset:
             grasp = run("grasp", "grasp", {"arms": [arm]})
             if ended(grasp):
                 return "grasp", "episode_ended"
-            if grasp.get("stop_reason") != "completed":
+            if grasp.get("stop_reason") not in ("completed", "settled"):
                 # The fingers did not finish closing, so their gap says nothing of contact.
                 back_off()
                 return "grasp", (
@@ -2754,7 +2754,7 @@ class DefaultToolset:
             if ended(down) or down.get("stop_reason") not in {"reached", "stalled"}:
                 return "descend_place", why(down)
             opened = run("release", "release", {"arms": [arm]})
-            if opened.get("stop_reason") != "completed":
+            if opened.get("stop_reason") not in ("completed", "settled"):
                 return "release", why(opened)
             away = move("retreat", qx, qy, set_z + PICK_CLEARANCE_M, place_yaw)
             if away.get("stop_reason") != "reached":

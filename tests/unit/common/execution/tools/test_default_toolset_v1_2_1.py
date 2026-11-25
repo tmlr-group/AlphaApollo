@@ -187,6 +187,25 @@ def test_gripper_stops_once_settled(rig):
     assert (receipt["stop_reason"], receipt["steps_used"]) == ("completed", 2)
 
 
+def test_the_pick_and_place_skill_reads_a_settled_gripper_as_finished(rig):
+    import ast
+
+    from alphaapollo.domains.robotics.skills import SKILLS_ROOT
+
+    script = SKILLS_ROOT / "pick_and_place/scripts/pick_place.py"
+    done = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse(script.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.Assign) and node.targets[0].id == "GRIPPER_DONE"
+    )
+    rpc, _, tools, _ = rig
+    rpc.object_width_m["left"] = 0.03
+    # Whatever the toolset, a grasp and a release that ran normally count as finished.
+    for tool in ("grasp", "release"):
+        _, receipt = call(tools, tool, arms=["left"])
+        assert receipt["stop_reason"] in done
+
+
 def test_gripper_settle_waits_for_moving_fingers(tmp_path):
     class SlowGripper(GripperRPC):
         """Fingers close 14 mm per step down to the object (as in r001/r002)."""
