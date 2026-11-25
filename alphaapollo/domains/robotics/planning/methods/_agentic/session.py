@@ -817,6 +817,7 @@ class AgentEpisode:
                 V1_FAMILY_TOOLSET_IDS,
                 DefaultToolset,
                 SingleViewClient,
+                toolset_behavior,
             )
 
             service = self._session._locate_service
@@ -849,6 +850,7 @@ class AgentEpisode:
                 ),
                 vla=vla,
                 vla_task_instruction=None if vla is None else interaction.task.instruction,
+                behavior=toolset_behavior(self._session._toolset),
                 image_format=self._session._model_image_format or "png",
             )
             toolset_executors = {

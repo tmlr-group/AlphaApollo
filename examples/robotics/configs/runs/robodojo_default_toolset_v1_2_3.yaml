@@ -1,0 +1,14 @@
+# RoboDojo default toolset v1.2.3, Qwen (the pool model) via Pi: robodojo_default_toolset_v1_2_1.yaml
+# with toolset robodojo_default_v1_2_3 = v1.2.2 plus a straight departure after a release:
+# the next move of a just-released arm whose target lies behind the fingertips and to the side
+# first backs out along the gripper axis (at most 5 cm), so the open fingers do not sweep
+# what they let go.
+defaults:
+  - robodojo_default_toolset_v1_2_1
+  - _self_
+
+driver:
+  options:
+    toolset: robodojo_default_v1_2_3
+execution:
+  run_id: robodojo-default-toolset-v1-2-3

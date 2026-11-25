@@ -1,0 +1,11 @@
+# RoboDojo default toolset v1.2.3 with GPT through Pi: robodojo_default_toolset_v1_2_1_gpt.yaml
+# with toolset robodojo_default_v1_2_3 (see robodojo_default_toolset_v1_2_3.yaml).
+defaults:
+  - robodojo_default_toolset_v1_2_1_gpt
+  - _self_
+
+driver:
+  options:
+    toolset: robodojo_default_v1_2_3
+execution:
+  run_id: robodojo-default-toolset-v1-2-3-gpt
