@@ -89,8 +89,12 @@ TOOLSET_V1_2_ID = "robodojo_default_v1_2"
 # corrections applied L1) and v1.2's thin-object contact text (B). v1.2's profile
 # advice (A) is not kept.
 TOOLSET_V1_2_1_ID = "robodojo_default_v1_2_1"
+# v1.2.2: v1.2.1 with three fixes of its measured regressions (r003): a move that stops
+# within the arm's predicted reach limit is reached, not stalled; release waits for a
+# released object to land; a grasp settles only after two steady steps.
+TOOLSET_V1_2_2_ID = "robodojo_default_v1_2_2"
 V1_2_TOOLSET_IDS = (TOOLSET_V1_2_ID,)
-V1_2_1_TOOLSET_IDS = (TOOLSET_V1_2_1_ID,)
+V1_2_1_TOOLSET_IDS = (TOOLSET_V1_2_1_ID, TOOLSET_V1_2_2_ID)
 # Toolsets whose prompt states the relay's stop after a failed grasp or move.
 PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS, *V1_2_1_TOOLSET_IDS)
 # Toolsets whose prompt is built from the grant (general tools, skills).
@@ -132,6 +136,7 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_1_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
     TOOLSET_V1_2_ID: TOOL_IDS,
     TOOLSET_V1_2_1_ID: TOOL_IDS,
+    TOOLSET_V1_2_2_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -147,12 +152,14 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_1_VLA_ID: (VLA_TOOL_ID,),
     TOOLSET_V1_2_ID: (),
     TOOLSET_V1_2_1_ID: (),
+    TOOLSET_V1_2_2_ID: (),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
 TOOLSET_V1_1_VERSION = "v1.1"
 TOOLSET_V1_2_VERSION = "v1.2"
 TOOLSET_V1_2_1_VERSION = "v1.2.1"
+V1_2_1_VERSION_BY_TOOLSET = {TOOLSET_V1_2_1_ID: "v1.2.1", TOOLSET_V1_2_2_ID: "v1.2.2"}
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -226,6 +233,20 @@ GRIPPER_SETTLED_M = 0.0002
 # the precision arrival tolerance. In pixels that is about 13 px for a wrist camera at
 # 0.3 m and 4 px for the head camera at 0.8 m, whatever the image resolution.
 LOCATE_AUTO_CORRECT_M = 2 * PROFILES["precision"]["tol_m"]
+# v1.2.2 reach limit: the robot-only reach prediction (kinematics.ArmFK.plan) stops
+# iterating within REACH_PLAN_TOL_M, its own tolerance. An arm that stops making progress
+# closer than the larger of that and its predicted residual (plus the stall resolution
+# STALL_PROGRESS_M) has arrived as close as the arm can: r003's free-space stalls stopped
+# 5-18 mm from targets whose prediction from the move start gave the same residual.
+REACH_PLAN_TOL_M = 0.008
+# v1.2.2 release: an object let go at the carry clearance lands within sqrt(2 h / g)
+# (PICK_CLEARANCE_M, 9.81 m/s^2) at the 25 Hz control rate of RoboDojo
+# (env_cfg/arx_x5.yml collect_freq), so release returns no earlier than that after the
+# minimum gripper steps.
+CONTROL_HZ = 25
+RELEASE_MIN_STEPS = GRIPPER_MIN_STEPS + math.ceil(
+    math.sqrt(2 * PICK_CLEARANCE_M / 9.81) * CONTROL_HZ
+)
 VLA_DEFAULT_ACTIONS = 50  # policy actions (one control step each) per vla_act call
 VLA_MAX_ACTIONS = 100
 VLA_INSTRUCTION_MAX_CHARS = 300
@@ -943,6 +964,38 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_1_ID] = {
     "release": _v1_spec(SPECS_BY_ID["release"], RELEASE_V1_2_1_DESCRIPTION),
 }
 
+# v1.2.2: the three contracts its fixes change.
+_REACHED_V1 = """- "reached": every listed arm arrived."""
+_REACHED_V1_2_2 = """- "reached": every listed arm arrived. An arm that stopped within its predicted reach
+  limit for that pose (as close as the arm gets there) also counts as arrived: it has
+  at_reach_limit true and position_error_m says how far off it is."""
+_GRASP_SETTLED_V1_2_1 = """(stop_reason
+"settled", at least"""
+_GRASP_SETTLED_V1_2_2 = """(stop_reason
+"settled" after two steady steps, at least"""
+_RELEASE_SETTLED_V1_2_1 = (
+    f"""moving (stop_reason "settled", at least {GRIPPER_MIN_STEPS} control steps)."""
+)
+_RELEASE_SETTLED_V1_2_2 = f"""moving (stop_reason "settled", at least {RELEASE_MIN_STEPS} control steps, the time a
+released object needs to land)."""
+SPECS_BY_TOOLSET[TOOLSET_V1_2_2_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_1_ID],
+    "move": _v1_spec(
+        SPECS_BY_ID["move"],
+        _v1_2_1_text(MOVE_V1_2_1_DESCRIPTION, (_REACHED_V1, _REACHED_V1_2_2)),
+    ),
+    "grasp": _v1_spec(
+        SPECS_BY_ID["grasp"],
+        _v1_2_1_text(GRASP_V1_2_1_DESCRIPTION, (_GRASP_SETTLED_V1_2_1, _GRASP_SETTLED_V1_2_2)),
+    ),
+    "release": _v1_spec(
+        SPECS_BY_ID["release"],
+        _v1_2_1_text(
+            RELEASE_V1_2_1_DESCRIPTION, (_RELEASE_SETTLED_V1_2_1, _RELEASE_SETTLED_V1_2_2)
+        ),
+    ),
+}
+
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
 # ---------------------------------------------------------------------------
@@ -1498,7 +1551,7 @@ def toolset_identity(
     elif toolset in V1_2_TOOLSET_IDS:
         version = TOOLSET_V1_2_VERSION
     elif toolset in V1_2_1_TOOLSET_IDS:
-        version = TOOLSET_V1_2_1_VERSION
+        version = V1_2_1_VERSION_BY_TOOLSET[toolset]
     else:
         version = TOOLSET_V1_1_VERSION
     content = {"tools": texts, "system_prompt": prompt, "general_tools": granted, "skills": listed}
@@ -1684,6 +1737,13 @@ class ToolBehavior:
     # L1: a failed two-view mark within LOCATE_AUTO_CORRECT_M of its suggestion is
     # measured with the suggestion and reported as corrected.
     locate_auto_correct: bool = False
+    # v1.2.2: a move whose arms stop within their reach limit (REACH_PLAN_TOL_M or the
+    # predicted residual) is "reached" with at_reach_limit, not "stalled".
+    move_reach_limit: bool = False
+    # v1.2.2: release returns no earlier than RELEASE_MIN_STEPS.
+    release_fall_wait: bool = False
+    # v1.2.2: grasp settles only after two consecutive steady steps.
+    grasp_two_steady: bool = False
 
 
 V1_2_1_BEHAVIOR = ToolBehavior(
@@ -1692,7 +1752,10 @@ V1_2_1_BEHAVIOR = ToolBehavior(
     gripper_settle=True,
     locate_auto_correct=True,
 )
-BEHAVIOR_BY_TOOLSET = {TOOLSET_V1_2_1_ID: V1_2_1_BEHAVIOR}
+V1_2_2_BEHAVIOR = replace(
+    V1_2_1_BEHAVIOR, move_reach_limit=True, release_fall_wait=True, grasp_two_steady=True
+)
+BEHAVIOR_BY_TOOLSET = {TOOLSET_V1_2_1_ID: V1_2_1_BEHAVIOR, TOOLSET_V1_2_2_ID: V1_2_2_BEHAVIOR}
 
 
 def toolset_behavior(toolset: str) -> ToolBehavior:
@@ -1761,6 +1824,8 @@ class DefaultToolset:
             "faults": [],
         }
         self._closed_flag = False
+        # v1.2.2: predicted residual (m) of each arm at the current move target.
+        self._reach_residual: dict[str, float] = {}
 
     def _start(self) -> None:
         """Record home poses and gripper intent at the first post-reset use."""
@@ -2344,6 +2409,12 @@ class DefaultToolset:
                 last_progress = used
             elif used - last_progress >= STALL_WINDOW:
                 stop_reason = "stalled"
+                if self.behavior.move_reach_limit and all(
+                    p <= self._reach_limit(arm) and r <= tolerance["tol_rad"]
+                    for arm, (p, r) in errors.items()
+                ):
+                    # v1.2.2: as close as the arm gets here, nothing in the way.
+                    stop_reason = "reached"
                 break
             if used >= budget:
                 stop_reason = "max_steps"
@@ -2376,6 +2447,10 @@ class DefaultToolset:
             }
             for arm in goals
         }
+        if stop_reason == "reached" and self.behavior.move_reach_limit:
+            for values in per_arm.values():
+                if not values["pose_reached"]:
+                    values.update(pose_reached=True, at_reach_limit=True)
         receipt = self._action_receipt(
             final, executed=used > 0, stop_reason=stop_reason, steps_used=used
         )
@@ -2434,6 +2509,7 @@ class DefaultToolset:
     def _unreachable(self, goals, goal_rotations) -> list[str]:
         """Arms whose target the robot-only reach prediction cannot get to."""
 
+        self._reach_residual = {}
         check = getattr(self.episode, "reach_check", None)
         if not callable(check):
             return []
@@ -2449,12 +2525,18 @@ class DefaultToolset:
             except ValueError:
                 failed.append(arm)
                 continue
+            self._reach_residual[arm] = float(result.get("position_error_m", 0.0))
             if (
                 float(result.get("position_error_m", 0.0)) > UNREACHABLE_M
                 or float(result.get("orientation_error_rad", 0.0)) > UNREACHABLE_RAD
             ):
                 failed.append(arm)
         return failed
+
+    def _reach_limit(self, arm: str) -> float:
+        """v1.2.2: how close this arm is predicted to get to the current move target."""
+
+        return max(REACH_PLAN_TOL_M, self._reach_residual.get(arm, 0.0) + STALL_PROGRESS_M)
 
     def _arms_argument(self, request) -> list[str]:
         arms = request.arguments.get("arms")
@@ -2476,7 +2558,9 @@ class DefaultToolset:
             )
         return steps
 
-    def _hold_steps(self, requested, remaining_steps, *, deadline, settle=None):
+    def _hold_steps(
+        self, requested, remaining_steps, *, deadline, settle=None, min_steps=None, steady=1
+    ):
         """Hold both arms still for ``requested`` steps, or fewer if the episode ends.
 
         ``settle`` (G1) maps arms to a target opening in metres (or None): the hold then
@@ -2489,6 +2573,8 @@ class DefaultToolset:
         start = self.episode.observe()
         hold = self._hold_targets(start)
         last = None if settle is None else {arm: self._opening(start, arm) for arm in settle}
+        least = GRIPPER_MIN_STEPS if min_steps is None else min_steps
+        calm = 0  # consecutive steps that met the settle condition
         used, stop_reason = 0, "completed"
         while used < steps:
             try:
@@ -2506,11 +2592,16 @@ class DefaultToolset:
             if settle is not None:
                 now = self.episode.observe()
                 openings = {arm: self._opening(now, arm) for arm in settle}
-                if used >= GRIPPER_MIN_STEPS and all(
-                    abs(openings[arm] - last[arm]) <= GRIPPER_SETTLED_M
-                    or (target is not None and abs(openings[arm] - target) <= GRIPPER_SETTLED_M)
-                    for arm, target in settle.items()
-                ):
+                calm = (
+                    calm + 1
+                    if all(
+                        abs(openings[arm] - last[arm]) <= GRIPPER_SETTLED_M
+                        or (target is not None and abs(openings[arm] - target) <= GRIPPER_SETTLED_M)
+                        for arm, target in settle.items()
+                    )
+                    else 0
+                )
+                if used >= least and calm >= steady:
                     stop_reason = "settled"
                     break
                 last = openings
@@ -2538,7 +2629,11 @@ class DefaultToolset:
             self._partial.pop(arm, None)
         settle = dict.fromkeys(arms) if self.behavior.gripper_settle else None
         used, stop_reason = self._hold_steps(
-            steps, remaining_steps, deadline=deadline, settle=settle
+            steps,
+            remaining_steps,
+            deadline=deadline,
+            settle=settle,
+            steady=2 if self.behavior.grasp_two_steady else 1,
         )
         observation = self.episode.observe()
         receipt = self._action_receipt(
@@ -2582,7 +2677,11 @@ class DefaultToolset:
             target = GRIPPER_MAX_OPENING_M if opening is None else float(opening)
             settle = dict.fromkeys(arms, target)
         used, stop_reason = self._hold_steps(
-            steps, remaining_steps, deadline=deadline, settle=settle
+            steps,
+            remaining_steps,
+            deadline=deadline,
+            settle=settle,
+            min_steps=RELEASE_MIN_STEPS if self.behavior.release_fall_wait else None,
         )
         observation = self.episode.observe()
         receipt = self._action_receipt(
