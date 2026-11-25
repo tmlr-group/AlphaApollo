@@ -189,7 +189,7 @@ What bounds a command:
 | Bound | Default | How |
 |---|---|---|
 | Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one; a smaller one also bounds a call that drove the robot. With `robot_cli` enabled, a call whose program keeps acting on the robot (the relay calls `note_robot_activity()` before and after each action) runs until no action happened in the last `timeout_s`, and at most up to `robot_cli.bash_timeout_s`; there is no separate shell key for that limit. Pi's text `Command timed out after N seconds` is returned. |
-| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise the runner samples the container's tasks (threads included) every 0.1 s and stops the command past the limit (`runner_watch`). `RLIMIT_NPROC` is only a backstop at 4x: tasks entering by `podman exec` are counted for the rootless user namespace, shared by all of the user's containers, so at 1x one episode could block forks in the others. `--userns=auto` would separate them but needs a subuid range per container (each account has 65536) and breaks the `keep-id` ownership of `notes/`. |
+| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise the runner samples the container's tasks (threads included) every 0.1 s and stops the command past the limit (`runner_watch`). `RLIMIT_NPROC` is only a backstop at 4x: tasks entering by `podman exec` are counted for the rootless user namespace, shared by all of the user's containers, so at 1x one episode could block forks in the others. `--userns=auto` would separate them but needs a subuid range per container (each account has 65536) and breaks the `keep-id` ownership of `notes/`. Where the account has no subordinate IDs (COMP), the container's user is the host user itself and `RLIMIT_NPROC` would count all of that user's processes, simulators included; the runner then leaves the backstop out (`nproc_backstop_skipped` in the observed limits) and only its watch applies. |
 | Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise the runner samples the summed resident memory of the container's processes every 0.1 s and stops the command past the limit (`runner_watch`), with `RLIMIT_AS` bounding each process. |
 | CPU | `cpus: 2` | `--cpus` with cgroup limits; otherwise CPU affinity to that many cores, which a process can widen again: recorded as `none`, not contained. |
 | File size | 16 MiB | `RLIMIT_FSIZE`, always. |
@@ -217,7 +217,11 @@ robot relay when the program can act no more) or a lost runner (for example
 killed by the kernel for memory, or by the command), and whenever
 `podman top` shows any process besides init after the call, the container is
 stopped and started again. A lost runner gives Pi's `Command terminated
-without an exit code`.
+without an exit code`. A runner that fails before or while starting the
+command (for example when no fork is possible) reports why in a status line
+without an exit code: the container is restarted all the same, the call's
+shell receipt records `runner_error`, and the result tells the model that the
+workspace, not the command, failed.
 
 After each `bash` call the executor reads `notes/` and `scripts/` again, so
 files a command wrote are visible to `read`, `edit`, the key-frame rule and
