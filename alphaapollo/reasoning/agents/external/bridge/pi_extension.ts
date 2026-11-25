@@ -1497,9 +1497,10 @@ export default async function (pi: ExtensionAPI) {
       : episodeState.remaining === undefined ? undefined : -episodeState.remaining;
   const countIdle = (before: number | undefined, context: { abort(): void }): void => {
     if (idleLimit === 0 || idleLimitReached) return;
-    // After the episode has ended nothing can change the scene: such results are not idle,
-    // and the nudge ("the environment has not terminated") would be false.
-    if (episodeState.terminated === true) {
+    // After the episode has ended (or its steps are used up) nothing can change the scene:
+    // such results are not idle, and the nudge ("the environment has not terminated") would
+    // be false.
+    if (episodeState.terminated === true || stepsExhausted()) {
       idleResults = 0;
       return;
     }

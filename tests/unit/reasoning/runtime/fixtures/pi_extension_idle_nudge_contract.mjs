@@ -125,6 +125,30 @@ try {
   }
   assert.equal(endSent.length, 0);
   assert.equal(endAborts, 0);
+
+  // A zero-step finish after read-only checks: the finish result is not idle either.
+  const finishHandlers = new Map();
+  const finishSent = [];
+  let finishAborts = 0;
+  const finishContext = { abort() { finishAborts += 1; } };
+  await loadExtension({
+    on(name, handler) { finishHandlers.get(name) ?? finishHandlers.set(name, handler); },
+    setActiveTools() {},
+    sendUserMessage(content, options) { finishSent.push({ content, options }); },
+  });
+  const beforeFinish = finishHandlers.get("tool_result");
+  beforeFinish({ toolCallId: "a", content: remaining(400), details: {} }, finishContext);
+  beforeFinish({ toolCallId: "b", content: remaining(400), details: {} }, finishContext);
+  const finished = [{
+    type: "text",
+    text: JSON.stringify({ content: JSON.stringify({
+      finish: "recorded", steps_remaining: 400, seconds_remaining: 3000,
+    }), ok: true }),
+  }];
+  beforeFinish({ toolCallId: "c", content: finished, details: {} }, finishContext);
+  beforeFinish({ toolCallId: "d", content: finished, details: {} }, finishContext);
+  assert.equal(finishSent.length, 0);
+  assert.equal(finishAborts, 0);
 } finally {
   process.stderr.write = originalWrite;
 }
