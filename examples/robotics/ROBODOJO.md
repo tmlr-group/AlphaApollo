@@ -108,12 +108,14 @@ model inputs.
 The default RoboDojo Agent configurations:
 
 - **Default (Qwen via Pi)**: `configs/runs/robodojo_default_toolset.yaml`
-  (points to `robodojo_default_toolset_v1_1.yaml`, `toolset: robodojo_default_v1_1`).
-  Qwen stays on v1.1 until v1.2.4 has been checked on Qwen.
 - **Default for GPT (GPT via Pi)**: `configs/runs/robodojo_default_toolset_gpt.yaml`
-  is **v1.2.4 with a lean image context** (see [GPT default](#gpt-default-v124-with-a-lean-image-context)).
 
-The rest of this section describes v1.1.
+Both are **v1.2.4 with a lean image context** (see [Default](#default-v124-with-a-lean-image-context)).
+The Qwen default follows the GPT default until it is tuned on Qwen; the two differ only in
+the model settings of their v1.2.4 base recipes. `DEFAULT_TOOLSET_ID` is
+`robodojo_default_v1_2_4`.
+
+The rest of this section describes v1.1, which v1.2.x builds on.
 
 ### What v1.1 configures by default
 
@@ -181,10 +183,11 @@ fast10 it did worse than v1.1 (2/10 vs 4/10), so it stays a recorded variant; it
   The pick steps name no profile.
 - `session.continue_limit: 2`.
 
-### GPT default: v1.2.4 with a lean image context
+### Default: v1.2.4 with a lean image context
 
 `configs/runs/robodojo_default_toolset_gpt.yaml` points to
-`robodojo_default_toolset_v1_2_4_gpt.yaml` (toolset `robodojo_default_v1_2_4`: v1.2.1's
+`robodojo_default_toolset_v1_2_4_gpt.yaml` and `configs/runs/robodojo_default_toolset.yaml`
+to `robodojo_default_toolset_v1_2_4.yaml` (toolset `robodojo_default_v1_2_4`: v1.2.1's
 distance-based move budget, approach slowdown, settled gripper stop, corrected locate
 marks and follow-up after a text-only reply; v1.2.2's reach-limit arrival, 7-step release
 and two-step grasp settle; v1.2.3's straight back-out after a release; up to four locate
@@ -195,7 +198,7 @@ mark pairs per call with an outline on request) and adds:
 - `session.image_history_messages: 2` and `session.image_history_slack: 6`: the newest 2
   image-bearing messages keep their images; the window may grow to 8 and then drops
   back to the newest 2 at once, so between drops each request only appends to the last
-  one and the OpenAI prompt cache keeps hitting.
+  one and the OpenAI prompt cache (or vLLM prefix caching) keeps hitting.
 
 On fast10 with GPT-6.1 Terra low (iterated on the evaluation layouts, one sample per
 scene) v1.2.4 against v1.1 (both full context): locate valid marks 66% -> 85% (78% with
@@ -205,7 +208,8 @@ noise. The lean context costs the same per episode as the full PNG context (abou
 uploads about 70 MB instead of about 2.7 GB and takes 18 instead of 30 minutes. Use
 `robodojo_default_toolset_v1_2_4_gpt.yaml` (or remove `model_image_format` and both
 `image_history_*` keys, since `image_history_slack` requires `image_history_messages`) to
-get the full PNG context back.
+get the full PNG context back (`robodojo_default_toolset_v1_2_4.yaml` for Qwen). The Qwen
+default has not been run on Qwen yet.
 
 ### Debug with GPT first (Pi Coding Agent login)
 
