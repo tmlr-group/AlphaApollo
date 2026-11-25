@@ -1,7 +1,8 @@
 # Jev selection for the KDA loop
 
-`jev.py` is an opt-in adapter from Apollo's Jev decision bridge to this example's
-existing single-solver KDA loop. It exposes exactly two choices: keep the Pi
+`jev.py` connects Apollo's Jev decision bridge to this example's single-solver
+KDA loop. `--adaptive` enables the per-round decisions described below. The
+default mode exposes two choices: keep the Pi
 conversation across rounds, or start fresh conversations while retaining the
 workspace and supplying the previous frozen source and public feedback.
 
@@ -133,6 +134,21 @@ stop before KDA execution. Failed policy/evaluator work is retained and propagat
 it does not trigger another decision or a successful-looking fallback.
 
 ## Controller regression checks
+
+Before model work, verify CUDA **and Triton compilation/execution inside the
+actual evaluation sandbox**. A successful `torch.ones(..., device="cuda")`
+does not check Triton's host-tool dependencies. For example, omitting
+`/sbin/ldconfig` or the read-only loader cache can break driver discovery after
+ordinary CUDA allocation succeeds. Missing runtime tools are infrastructure
+failures; preserve the failed evaluation and repair the environment before a
+new run instead of asking the solver to repair its kernel.
+
+Run NCU preflight separately. `ERR_NVGPUCTRPERM` means performance-counter access
+is unavailable; successful CUDA scoring does not establish profiling support.
+Record that capability in the run's environment description and communicate it
+to the solver. Do not claim an NCU-guided optimization result without successful
+profiling evidence. Keep environment-repair diagnostic replays separate from
+the original run and from the next frozen experiment.
 
 In the documented Linux development environment with Node.js installed:
 
