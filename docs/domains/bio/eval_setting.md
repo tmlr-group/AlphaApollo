@@ -1,8 +1,18 @@
 # Bio Evaluation Settings
 
-Compare six Qwen methods with five PerturbHD baselines and two replicate references. [eval_setting.yaml](eval_setting.yaml) is the full specification; this document summarizes its settings and procedure.
+[eval_setting.yaml](eval_setting.yaml) indexes the Bio launchers and specifies the draft six-method comparison with five PerturbHD baselines and two replicate references. The runnable profiles each have their own configuration.
 
-## Evaluation sets
+## Runnable profiles
+
+| Workflow | Launcher configuration | Behavior |
+|---|---|---|
+| K562 frozen ranking | [Frozen ranking YAML](../../../examples/bio/configs/frozen_ranking_k562.yaml) | Pi 1.5.0 with Qwen/vLLM at `medium`. Bind three official TEST splits to frozen evidence and TRAIN mappers. The example enables audit and disables Evo2. |
+| Multi-round Gene Discovery | [Qwen Gene Discovery YAML](../../../examples/bio/configs/gene_discovery_qwen.yaml) | Pi with Qwen/vLLM. The runtime can run STATE rounds and apply the configured Diana evaluation protocol. Pi audit and Diana evidence export are optional. |
+| Agent-only | [Qwen Agent-only YAML](../../../examples/bio/configs/agent_only_qwen.yaml) | Pi with Qwen/vLLM on public task inputs and permitted tools. Writes a validated `solution.json` for downstream scoring. |
+
+The [workflow settings editor](../../../examples/bio/README.md#workflow-settings-editor) reads the launcher configurations and exports YAML with its referenced Pi files. Frozen K562 projects the bound evidence through the frozen mappers and seals 150 TEST predictions using public inputs. A separate `--grade-only` command checks the sealed axes and reads the effects on the protected grader. See the [artifact requirements and commands](../../../examples/bio/README.md#run-the-frozen-k562-ranking).
+
+## Evaluation sets for the six-method comparison
 
 One **episode** ranks every candidate for one `(cell, official split, Hallmark, method, generation seed)`.
 
@@ -31,7 +41,12 @@ Retain unsupported candidates with missing STATE evidence. Use development feedb
 
 ## Shared settings
 
-Development and test use the same settings per method. Matching tasks retain identical ICL values, order, prompt versions, source assets and calibration hashes. Use all permitted TRAIN examples without subsampling or truncation; any context compression must preserve them exactly. Fit calibration on the current split's TRAIN only; reuse only label-independent raw assets across splits. Context, compaction, output allocation, request deadlines, retry policy and Pi version follow the [Robotics runtime settings](https://github.com/tmlr-group/AlphaApollo/blob/e51c19e0d186c3431ebb91528d3e442855de4df1/docs/domains/robotics/eval_setting.md). Bio retains its episode caps. Full revisions, schemas and artifact bindings are in the YAML.
+These settings define the draft six-method comparison below. Each runnable
+launcher above takes its settings from its own YAML and the Pi files that YAML
+references. Applying a shared setting to a runnable profile requires an explicit
+edit to those files.
+
+Development and test use the same settings per method. Matching tasks retain identical ICL values, order, prompt versions, source assets and calibration hashes. Use all permitted TRAIN examples without subsampling or truncation. Compaction must preserve them exactly. Fit calibration on the current split's TRAIN only and reuse only label-independent raw assets across splits. Bio specifies Pi 1.5.0 and retains its own episode caps. See the [Robotics runtime settings](../robotics/eval_setting.md) for the shared policy. Record the served checkpoint revision from the deployment manifest. The gateway model ID selects the model exposed by the endpoint.
 
 ```yaml
 workflow: train_calibrated_tool_routed_fusion
@@ -50,7 +65,7 @@ icl:
   truncate: false
 model:
   id: qwen3.8-27b-fp8
-  reasoning_effort: xhigh
+  reasoning_effort: medium
   enable_thinking: true
   temperature: 1.0
   top_p: 0.95
@@ -71,7 +86,7 @@ model:
   request_timeout: remaining_episode_time
   transient_error_retries: 3
   sdk_retries: 0
-  pi_version_when_used: 0.85.1
+  pi_version_when_used: "1.5.0"
 per_episode_budget:
   max_model_requests: 16
   max_tool_calls: 15
@@ -143,18 +158,18 @@ Run up to **8 episodes**, with at most **4 requests per endpoint**. Each episode
 
 ### Qwen methods
 
-All six methods share Qwen, sampling, candidate order, TRAIN examples and episode caps. VC means **STATE**.
+All six methods share Qwen, sampling, candidate order, TRAIN examples and episode caps. Score each candidate by the same standard. Preserve the input order when serializing outputs. VC means **STATE**.
 
 | ID | Method | Evidence and execution | Scores |
 |---|---|---|---|
 | A | `qwen_only` | Direct Qwen; TRAIN and native knowledge; no tools | Direct model scores |
-| B | `qwen_pi` | Same inputs through Pi **0.85.1**; no tools | Direct model scores |
+| B | `qwen_pi` | Same inputs through Pi **1.5.0** with tools disabled | Direct model scores |
 | C | `qwen_apollo_no_vc` | Native Apollo; database, Evo2 and native-LM evidence | TRAIN-calibrated weighted fusion |
 | D | `qwen_apollo_vc` | C plus STATE | Same fusion |
 | E | `qwen_pi_apollo_no_vc` | C through Pi and `apollo_action` | Same fusion |
 | F | `qwen_pi_apollo_vc` | D through Pi and `apollo_action` | Same fusion |
 
-Apollo actions are `query_database`, `query_evo2`, `preview_fusion` and `finalize`, plus `query_state` when enabled. New source evidence requires a new preview. The executor combines calibrated native estimates and acquired source predictions using `normalize(mask × (base + 0.001) × exp(delta))`, with `delta` in **[−4, 4]**. Pi OS, web and file tools are disabled.
+Before the first model turn, bind the frozen database scores calibrated on the current split's TRAIN on the complete candidate axis. Mask missing scores. Use `query_database` to retrieve selected excerpts on demand. Apollo actions also include `query_evo2`, `preview_fusion` and `finalize`, plus `query_state` when enabled. New source evidence requires a new preview. The executor combines calibrated native estimates and source predictions using `normalize(mask × (base + 0.001) × exp(delta))`, with `delta` in **[−4, 4]**. Pi OS, web and file tools are disabled.
 
 Without STATE, disable its queries and observations, mask its predictions, and assign it zero fusion weight. Refit the remaining-source mixture on the same TRAIN data; retain native-LM calibration and all ICL examples.
 
@@ -208,13 +223,19 @@ flowchart TD
 
 Queries are optional; STATE is available only to D and F. `preview_fusion` calibrates the Agent's full native-estimate vector and returns base weights. New evidence requires a new preview. `finalize` adjusts source weights; the executor masks missing sources and computes scores. Grade only after predictions are sealed; baseline predictions and replicate outcomes stay outside Agent inputs.
 
-| Step | Action | Completion evidence |
+### Operator checklist
+
+The YAML `procedure` is a checklist for the draft six-method comparison. Each
+stage describes an operator action and the evidence it should produce. The
+runnable profiles read their own launcher configurations.
+
+| Stage | Action | Completion evidence |
 |---|---|---|
 | **1. Freeze** | Fix scope, methods, versions, metrics, budgets and common index | Task index; resolved configuration hashes |
 | **2. Prepare** | Bind inputs and grader assets; fit the STATE mapper on TRAIN, validate held-out predictions and freeze the mapper | Prediction diagnostics; fitted mapper; saved precheck decision and hashes |
 | **3. Preflight** | Verify STATE prediction sanity and a matching **Ready** mapper decision; check ICL, tools, tokenizer, resources and development/test bindings | Preflight receipt with prediction, mapper and decision hashes |
 | **4. Run** | Execute each declared Qwen task in an isolated session; retain requests, responses, tool observations and usage | Scores and terminal receipts |
-| **5. Seal** | Require one finite score per candidate for completed tasks; verify baseline/reference hashes and retain every failure | `prediction-seal.json`; status/cost records |
+| **5. Seal** | Require one finite score per candidate for completed tasks; verify baseline/reference hashes and retain every failure | `prediction-seal.json`; actual valid candidate count and effective weight per source; status/cost records |
 | **6. Grade** | Verify the frozen mapper decision; score sealed predictions with PerturbHD on the common index; retain full-axis Qwen scores | Per-task results and grading receipts |
 | **7. Report** | Report paired contrasts, reference rows, completion, tokens, calls, tool attempts, time and cache/source costs | Method table; paired differences; resource summary |
 
@@ -234,15 +255,15 @@ Freeze the selected mapper before the independent precheck and use those exact w
 
 ## Execution coverage
 
-Verified coverage is **K562 split 1 / Dev10 / 60 Qwen episodes**. Other contexts still need exact database-query coverage. Before full test, qualify all **12 units × 50 Hallmarks**, baseline/reference artifacts and the **3,600-Qwen-episode** dispatcher. Qualify the aligned runtime and its compaction/retry accounting before execution; historical runs used the earlier limits. Pi also requires the corrected tokenizer and response-admission path.
+Before the full comparison, qualify the Pi 1.5.0 runtime, including tokenizer behavior, response admission, compaction, and retry accounting. Qualify all 12 cell–split units across 50 Hallmarks, the baseline and reference inputs, and the 3,600-episode dispatcher.
 
 ## Portable deployment
 
 Resolve every relative path from the file containing it, regardless of the working directory. Keep the [reference files](references/README.md) beside this specification; stage external inputs under [artifacts](artifacts/README.md). Pin file identities with the [SHA-256 manifest](references/manifest.yaml).
 
-Supply model endpoints and credentials through the deployment environment. Resolve Node.js from `PATH`; install Pi **0.85.1** in the declared package location. Select GPUs and scheduling locally. A800, A100 and other hosts use the same scientific settings; each endpoint must support the pinned model, **262,144-token** context and exact tokenizer accounting. Record hardware and numerical precision with results.
+Supply model endpoints and credentials through the deployment environment. Resolve Node.js from `PATH` and install Pi **1.5.0** in the declared package location. Select GPUs and scheduling locally. Apply the same scientific settings across hosts. Each endpoint must support the pinned model, **262,144-token** context and exact tokenizer accounting. Record hardware and numerical precision with results.
 
-**Execution status: draft specification.** Direct execution still requires a published six-method runner, downloadable frozen source/calibration assets and qualification of the aligned runtime. The reference recipes record K562 Dev10 calibration and prompts; they retain historical limits. New execution must consume the shared settings above. Resolving paths and verifying hashes do not qualify a run.
+**Execution status: draft specification.** Direct execution requires a six-method runner, frozen source and calibration assets, and runtime qualification.
 
 ## Source records
 

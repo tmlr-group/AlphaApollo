@@ -19,23 +19,23 @@ from .adaptive_vc import AdaptiveVCBudgetLedger
 from .agent import (
     AgentProposalTrace,
     ExternalAgentRankingProposer,
-    build_bio_external_agent_runtime,
+    build_gene_discovery_pi_runtime,
 )
 from .prompts import BioPromptConfig
 
-_INSTRUCTION = (
-    "This is one hypothesis_loop_v1 research round. Use any granted analysis or retrieval "
-    "tools to examine evidence before planning and after STATE. Call record_experiment_plan with "
-    "your hypothesis, ordered candidate_ids, predicted_observation and falsification_condition. "
-    "Then call state_predict exactly once with the same ordered candidates. Finally call "
-    "record_experiment_interpretation with an interpretation and 1-20 distinct candidate "
-    "claims. Each claim uses candidate_id, the returned response_manifest_artifact_id as "
-    "response_artifact_id, and the exact numeric effects value (do not round). Correct rejected "
-    "claims without repeating STATE. After the interpretation is accepted, return your ranking. "
-    "Extra tools do not permit extra STATE calls. All tool attempts, including analysis, "
-    "retrieval, rejected calls and the two record tools, share this round's "
-    "tool budget. Hidden evaluation is released only after every research round is complete."
-)
+_INSTRUCTION = """Complete this hypothesis_loop_v1 round in order:
+1. Call record_experiment_plan with a hypothesis, ordered candidate_ids,
+   predicted_observation, and falsification_condition. Wait for acceptance.
+2. Call state_predict once with the accepted candidate_ids in that order.
+3. Call record_experiment_interpretation with your conclusion and 1–20 distinct
+   candidate claims. Use the returned response_manifest_artifact_id for each
+   response_artifact_id and the exact numeric effects value. Correct rejected
+   interpretations using the same STATE result.
+4. After interpretation is accepted, submit the ranking.
+
+Every attempt counts toward max_tool_calls_per_inference. Reserve slots for the
+three required calls and use optional tools only within the remaining allowance.
+Hidden evaluation is released after all research rounds are complete."""
 
 
 def run_research_rounds(
@@ -57,6 +57,7 @@ def run_research_rounds(
     prompts: BioPromptConfig,
     task_context: Mapping[str, Any],
     proposal_top_k: int,
+    pi_audit_directory: Path | None = None,
 ) -> tuple[RankingStrategy, tuple[AgentProposalTrace, ...], list[dict[str, Any]]]:
     journal = ResearchJournal(run_dir / "research-rounds.json")
     journal.initialize(run_id)
@@ -87,16 +88,15 @@ def run_research_rounds(
                 tool_ids=tool_ids,
                 max_tool_calls=protocol.max_tool_calls_per_inference,
             )
-            runtime = build_bio_external_agent_runtime(
+            runtime = build_gene_discovery_pi_runtime(
                 agent=agent,
                 model=model,
                 bridge=bridge,
-                session_options={
-                    "thinking": thinking,
-                    "timeout_s": session_timeout_s,
-                    "env": dict(network_environment),
-                },
+                thinking=thinking,
+                timeout_s=session_timeout_s,
+                environment=network_environment,
                 workspace_root=run_dir / "agent-workspaces" / f"round-{round_index}",
+                audit_directory=pi_audit_directory,
             )
             proposer = ExternalAgentRankingProposer(
                 runtime,

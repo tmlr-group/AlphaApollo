@@ -5,7 +5,7 @@ defaults:
 version: 3
 inputs:
   state_model_dir: ${oc.env:BIO_STATE_MODEL_DIR}
-  state_model_binding: ${oc.env:BIO_STATE_MODEL_BINDING,../../../alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml}
+  state_model_binding: ${oc.env:BIO_STATE_MODEL_BINDING}
   dataset_id: ${oc.env:BIO_PERTURBHD_DATASET_ID,replogle_k562_essential_full}
   perturbhd_parquet: ${oc.env:BIO_PERTURBHD_PARQUET}
   gpu: ${oc.env:BIO_GPU,0}

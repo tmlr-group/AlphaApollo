@@ -1,0 +1,6 @@
+alphaapollo[evaluation,mcp,data-parquet]==4.0.0.dev0
+alphacore==0.1.4
+alphacore-cli[evaluation]==0.2.3
+alphacore-gui==0.2.4
+alphadiana[bio]==0.2.4
+pytest==9.1.1

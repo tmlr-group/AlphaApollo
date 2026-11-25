@@ -5,7 +5,7 @@ benchmark: PerturbHD
 
 portability:
   path_base: directory_containing_each_file
-  reference_manifest: references/manifest.yaml
+  reference_manifest: references/manifest.yaml # Canonical digests for checked-in reference files.
   artifact_layout: artifacts/README.md
   model_endpoints: operator_supplied_no_host_or_port_default
   model_access: compatible_API_with_exact_checkpoint_tokenizer_and_chat_template
@@ -14,6 +14,26 @@ portability:
   scheduling: operator_owned_no_fixed_host_scheduler_or_GPU_count
   results: runs
   scientific_settings: identical_across_hardware
+
+# Launchers consume these referenced YAML files with their own schemas.
+runnable_profiles:
+  frozen_ranking_k562:
+    entrypoint: examples.bio.frozen_ranking
+    config: ../../../examples/bio/configs/frozen_ranking_k562.yaml
+    pi_profile: referenced_by_launcher_yaml
+    evidence: frozen_source_bank_and_split_local_TRAIN_mappers
+    prediction: default_or_predict_only_using_public_inputs
+    grading: grade_only_on_protected_host_after_complete_prediction_seal
+  gene_discovery_qwen:
+    entrypoint: examples.bio.run_gene_discovery
+    config: ../../../examples/bio/configs/gene_discovery_qwen.yaml
+    evidence: configured_tools_and_STATE_rounds
+    grading: configured_Diana_protocol
+  agent_only_qwen:
+    entrypoint: examples.bio.run_agent_only
+    config: ../../../examples/bio/configs/agent_only_qwen.yaml
+    evidence: agent_only_task_inputs_and_granted_tools
+    output: validated_solution_json_for_downstream_scoring
 
 data:
   development_bundle: artifacts/perturbhd-dev10-20261112
@@ -38,7 +58,6 @@ sets:
     cells: [K562, RPE1, HepG2, Jurkat]
     official_splits: [1]
     hallmark_manifest: references/dev10/hallmarks.json
-    hallmark_manifest_sha256: 38d9b82780116d349befa552866a7949c3a84909a63074872bfe625ff747feee
     hallmarks:
       - HALLMARK_PEROXISOME
       - HALLMARK_ALLOGRAFT_REJECTION
@@ -52,7 +71,6 @@ sets:
       - HALLMARK_PANCREAS_BETA_CELLS
     selection:
       source: references/dev10/selection.json
-      source_sha256: f423cd7c9dd5caae51d421660e60b24315aa0a7ef6b39cf954d8874c7f49e0b6
       fit_data: K562_615_genes_in_common_TRAIN_across_official_splits
       rule: average_linkage_of_1_minus_Pearson_TRAIN_effect_profiles_then_cluster_medoids
       tie_break: hallmark_id
@@ -77,11 +95,9 @@ shared:
   workflow: train_calibrated_tool_routed_fusion
   config:
     path: references/weighted-workflow.yaml
-    sha256: 5305ca372cba4d57eea45d64faede5f8010aea5622127486770661d31b5e54f8
     comparison_path: references/six-methods.yaml
-    comparison_sha256: e4b01e2d3e3077f73d21718e8d1f241fd4fe49512f7826fd8acdbd927f32c746
     inheritance: specification_reference_only
-    runtime_settings_source: https://github.com/tmlr-group/AlphaApollo/blob/e51c19e0d186c3431ebb91528d3e442855de4df1/docs/domains/robotics/eval_setting.md
+    runtime_settings_source: ../robotics/eval_setting.md
     precedence: shared_model_runtime_settings_override_the_frozen_workflow_source
     dataset_scope_owner: sets
     episode_settings: identical_between_development_and_test_for_each_method
@@ -102,7 +118,7 @@ shared:
     follow: PerturbHD
     reference: https://github.com/snap-stanford/perturb-hd/tree/36620ca45f18fb088dd894cea5336744524dff0a
     implementation: alphadiana.scorer.bio.metrics.evaluate_perturb_hd_details
-    implementation_sha256: b67cb9374b291811ab9434b5a48d8b3e7233761ffd8c4b819935bdcfc1053a92
+    provenance: record_installed_Diana_version_and_scorer_digest_with_results
     primary:
       recall_at_budget: 0.05
       recall_at_fdr: 0.20
@@ -114,8 +130,9 @@ shared:
 
   model:
     id: qwen3.8-27b-fp8
-    revision: 017b9c7af6b5689d5dd426a76e0bc077eb5ca20a
-    reasoning_effort: xhigh
+    checkpoint_repository: Qwen/Qwen3.8-27B-FP8
+    revision_source: serving_deployment_manifest
+    reasoning_effort: medium
     enable_thinking: true
     temperature: 1.0
     top_p: 0.95
@@ -135,7 +152,7 @@ shared:
     request_timeout: remaining_episode_time
     transient_error_retries: 3
     sdk_retries: 0
-    pi_version_when_used: 0.85.1
+    pi_version_when_used: "1.5.0"
 
   per_episode_budget:
     max_model_requests: 16
@@ -150,6 +167,7 @@ shared:
     sources: [database, state, evo2, native_lm]
     database_providers: [pubmed, opentargets, string, uniprot, reactome, go, hpa]
     source_assets: frozen_versioned_bundle_lookup
+    database_numeric_binding: prebind_finite_split_TRAIN_calibrated_scores_on_candidate_axis
     database_candidates_per_query: 64
     source_excerpts_per_gene_per_query: 1
     source_excerpt_max_chars: 256
@@ -323,26 +341,27 @@ comparison:
   baseline_contrasts: each_Qwen_method_minus_each_prediction_baseline_on_matching_common_index_tasks
   reference_reporting: experimental_reference_rows_in_the_same_metric_table
 
+# Operator checklist for the draft six-method comparison.
 procedure:
-  - step: 1
+  - stage: freeze_scope
     action: select_scope_and_freeze_Qwen_methods_baseline_identities_and_official_comparison_index
     output: resolved_configuration_task_index_and_config_hashes
-  - step: 2
+  - stage: prepare
     action: bind_public_tasks_fit_and_validate_TRAIN_only_STATE_mapper_and_bind_grader_artifacts
     output: public_payloads_frozen_mapper_prediction_diagnostics_saved_precheck_decision_and_asset_hashes
-  - step: 3
+  - stage: preflight
     action: verify_STATE_prediction_evidence_matching_Ready_mapper_decision_and_runtime_bindings
     output: preflight_receipt_with_STATE_mapper_decision_and_artifact_hashes
-  - step: 4
+  - stage: run
     action: run_six_isolated_methods_on_every_declared_task_with_shared_episode_caps
     output: model_requests_responses_tool_observations_usage_and_terminal_receipts
-  - step: 5
+  - stage: seal
     action: validate_Qwen_predictions_verify_baseline_reference_artifacts_and_seal_scoring_inputs
-    output: prediction_seal_baseline_reference_hashes_and_retained_failure_records
-  - step: 6
+    output: prediction_seal_baseline_reference_hashes_per_source_coverage_and_retained_failure_records
+  - stage: grade
     action: grade_Qwen_baselines_and_references_offline_following_PerturbHD_on_the_frozen_common_index
     output: per_task_metrics_and_grading_receipts_bound_to_the_saved_mapper_decision
-  - step: 7
+  - stage: report
     action: report_Qwen_and_baseline_contrasts_reference_rows_completion_cost_and_Dev10_full_agreement
     output: method_scores_paired_comparisons_and_resource_summary
 
@@ -350,7 +369,8 @@ consistency:
   matching_task_key: [dataset, official_split, hallmark, method, generation_seed]
   identical_fields: [metric_config, icl_examples, prompt_template, model_generation, per_episode_budget, tool_schemas, calibration_artifacts, source_artifacts]
   allowed_changes: [cell_scope, split_scope, hallmark_scope, input_binding_paths, output_paths, aggregate_task_count]
-  parity_evidence: resolved_configuration_and_artifact_hashes_before_execution
+  artifact_identity: record_resolved_configuration_and_artifact_hashes_before_execution
+  parity_evidence: review_executed_code_paths_and_compare_outputs_on_matching_ordered_inputs
   prediction_validation: exactly_one_finite_score_per_frozen_candidate
   ranking_direction: larger_signed_effect_first
   grading: isolated_after_declared_prediction_batch_is_locked
@@ -363,9 +383,7 @@ readiness:
     - published_six_method_runner_consuming_this_specification
     - downloadable_frozen_source_and_calibration_asset_manifest
     - qualified_aligned_runtime_compaction_retry_and_budget_implementation
-  development_K562: bundle_preflight_verified
   development_RPE1_HepG2_Jurkat: exact_database_queries_pending
-  six_arm_runner_scope: K562_split1_Dev10_only
   state_mapper_admission: require_prediction_sanity_evidence_and_matching_saved_Ready_for_each_STATE_binding
   robotics_runtime_alignment: qualify_context_compaction_output_allocation_deadline_and_retry_accounting_before_execution
   full_test: qualify_all_12_units_and_all_50_Hallmarks_with_the_same_shared_profile
