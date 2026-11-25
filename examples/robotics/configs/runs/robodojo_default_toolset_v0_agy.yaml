@@ -1,10 +1,11 @@
 # RoboDojo default toolset v0 with Gemini through the Antigravity CLI (agy).
 # Tools, system prompt, task text, observations and budgets are identical to
 # robodojo_default_toolset_v0.yaml; only the runtime differs. agy runs in a
-# bwrap sandbox with no built-in tools; the Environment bridge is its only MCP
-# server. Its stream input is text-only, so the initial observation's images are
-# replaced by a note to call observe. Report both runtime confounds with every
-# comparison. The operator must have signed in to agy on this host.
+# bwrap sandbox with only view_file (restricted by a hook to agy's saved camera
+# images); the Environment bridge is its only MCP server. Its stream input is
+# text-only, so the initial observation's images are replaced by a note to call
+# observe. Report both runtime confounds with every comparison. The operator
+# must have signed in to agy on this host.
 defaults:
   - robotics/evaluation
   - robotics/environment@environment: robodojo

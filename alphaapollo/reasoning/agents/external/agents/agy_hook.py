@@ -44,16 +44,47 @@ def is_media_read(name: object, arguments: dict, event: dict, policy: dict) -> b
 
     root = policy.get("media_root")
     conversation = event.get("conversationId")
-    if name not in MEDIA_READ_TOOLS or not root or not isinstance(conversation, str):
+    if (
+        name not in MEDIA_READ_TOOLS
+        or not isinstance(root, str)
+        or not root
+        or "\x00" in root
+        or not isinstance(conversation, str)
+    ):
         return False
-    if not conversation or "/" in conversation or conversation in {".", ".."}:
+    if (
+        not conversation
+        or "/" in conversation
+        or os.sep in conversation
+        or "\x00" in conversation
+        or conversation in {".", ".."}
+    ):
         return False
-    raw = arguments.get("AbsolutePath") or arguments.get("Path")
-    if not isinstance(raw, str) or not raw:
+    paths = [
+        arguments[key]
+        for key in ("AbsolutePath", "Path")
+        if key in arguments and arguments[key] is not None
+    ]
+    if not paths or any(not isinstance(raw, str) or not raw or "\x00" in raw for raw in paths):
         return False
-    path = os.path.realpath(raw)
     base = os.path.join(os.path.realpath(root), conversation, ".system_generated", "steps") + os.sep
-    return path.startswith(base) and os.path.basename(path).startswith("media_")
+    for raw in paths:
+        path = os.path.realpath(raw)
+        if not (path.startswith(base) and os.path.basename(path).startswith("media_")):
+            return False
+    return True
+
+
+def _is_allowed_mcp_dispatch(arguments: dict, policy: dict) -> bool:
+    """Whether a ``call_mcp_tool`` invocation targets an allowed server and tool."""
+
+    server = arguments.get("ServerName")
+    if server not in set(policy.get("servers", ())):
+        return False
+    tool = arguments.get("ToolName")
+    if tool is None:
+        return True
+    return isinstance(tool, str) and f"mcp_{server}_{tool}" in set(policy.get("allowed", ()))
 
 
 def decide(event: object, policy: dict) -> dict:
@@ -66,10 +97,7 @@ def decide(event: object, policy: dict) -> dict:
     event = event if isinstance(event, dict) else {}
     allowed = (
         name in set(policy.get("allowed", ()))
-        or (
-            name == "call_mcp_tool"
-            and arguments.get("ServerName") in set(policy.get("servers", ()))
-        )
+        or (name == "call_mcp_tool" and _is_allowed_mcp_dispatch(arguments, policy))
         or is_media_read(name, arguments, event, policy)
     )
     if allowed:

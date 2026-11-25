@@ -125,7 +125,7 @@ class TestRecordedStream:
 
 
 class TestRunFilesAndArgv:
-    def test_agent_has_no_builtin_tools_and_eager_bridge_tools(self, tmp_path: Path) -> None:
+    def test_agent_has_only_media_read_and_eager_bridge_tools(self, tmp_path: Path) -> None:
         recorder = _Recorder(FIXTURE.read_text())
         session = _session(tmp_path, runner=recorder, model="gemini-4-neon", effort="low")
         workspace = tmp_path / "ws"
@@ -205,6 +205,37 @@ class TestRunFilesAndArgv:
         argv = _session(tmp_path).argv(_task(), tmp_path)
         assert argv[argv.index("--tmpfs", argv.index("/tmp")) + 1] == str(Path.home())
 
+    def test_home_tmp_and_state_ancestors_in_sys_path_are_not_mounted(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import sys
+
+        home = Path.home()
+        state = tmp_path / "gemini"
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        monkeypatch.setattr(
+            sys, "path", [str(home), str(home.parent), "/tmp", str(tmp_path), *sys.path]
+        )
+        argv = _session(tmp_path).argv(_task(), workspace)
+        ro_mounts = {argv[i + 1] for i, arg in enumerate(argv) if arg == "--ro-bind"}
+        assert str(home) not in ro_mounts
+        assert str(home.parent) not in ro_mounts
+        assert "/tmp" not in ro_mounts
+        assert str(tmp_path) not in ro_mounts
+        # State and per-run mcp_config.json are mounted after all import ro-binds.
+        mcp_target = str(state / "config" / "mcp_config.json")
+        state_idx = argv.index(str(state))
+        mcp_idx = argv.index(mcp_target)
+        assert state_idx < mcp_idx
+        for i, arg in enumerate(argv):
+            if (
+                arg == "--ro-bind"
+                and argv[i + 2] != mcp_target
+                and argv[i + 1] != str((tmp_path / "bin" / "agy").resolve())
+            ):
+                assert i < state_idx
+
     def test_initial_images_are_replaced_by_a_note(self, tmp_path: Path) -> None:
         recorder = _Recorder(FIXTURE.read_text())
         session = _session(tmp_path, runner=recorder)
@@ -276,6 +307,20 @@ class TestHook:
         [
             ({"name": "mcp_alphaapollo_move", "args": {}}, "allow"),
             ({"name": "call_mcp_tool", "args": {"ServerName": "alphaapollo"}}, "allow"),
+            (
+                {
+                    "name": "call_mcp_tool",
+                    "args": {"ServerName": "alphaapollo", "ToolName": "move"},
+                },
+                "allow",
+            ),
+            (
+                {
+                    "name": "call_mcp_tool",
+                    "args": {"ServerName": "alphaapollo", "ToolName": "other"},
+                },
+                "deny",
+            ),
             ({"name": "call_mcp_tool", "args": {"ServerName": "other"}}, "deny"),
             ({"name": "run_command", "args": {"CommandLine": "ls"}}, "deny"),
             ({"name": "view_file", "args": {}}, "deny"),
@@ -285,6 +330,21 @@ class TestHook:
     )
     def test_only_granted_mcp_tools_pass(self, call: dict, decision: str) -> None:
         assert agy_hook.decide({"toolCall": call}, self.POLICY)["decision"] == decision
+
+    @pytest.mark.parametrize(
+        ("args", "conversation"),
+        [
+            ({"AbsolutePath": MEDIA, "Path": "/etc/hostname"}, "conv-1"),
+            ({"AbsolutePath": "/etc/hostname", "Path": MEDIA}, "conv-1"),
+            ({"Path": MEDIA + "\x00.png"}, "conv-1"),
+            ({"Path": MEDIA}, "conv-1\x00"),
+        ],
+    )
+    def test_hook_rejects_dual_key_smuggling_and_null_bytes(
+        self, args: dict[str, str], conversation: str
+    ) -> None:
+        event = {"toolCall": {"name": "read_file", "args": args}, "conversationId": conversation}
+        assert agy_hook.decide(event, self.POLICY)["decision"] == "deny"
 
     def test_main_logs_each_decision(self, tmp_path: Path, monkeypatch, capsys) -> None:
         import io

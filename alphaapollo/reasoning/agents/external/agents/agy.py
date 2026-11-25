@@ -20,23 +20,23 @@ three independent ways, because agy's own tools (file reads and writes, a
 terminal, web access, subagents) must never reach the host:
 
 1. **Custom agent.** Each run writes ``.agents/agents/<name>.md`` into its
-   workspace with ``tools: []`` and the MCP servers under ``mcpServers``. With
-   an empty list the model receives no built-in tool at all; MCP tools marked
-   ``eager`` reach it as ``mcp_<server>_<tool>``. MCP tool names cannot go in
-   ``tools`` (agy 1.5.14 rejects them as unknown components).
+   workspace with ``tools: ["view_file"]`` and the MCP servers under
+   ``mcpServers``. No other built-in tool is exposed to the model; MCP tools
+   marked ``eager`` reach it as ``mcp_<server>_<tool>``. MCP tool names cannot
+   go in ``tools`` (agy 1.5.14 rejects them as unknown components).
+
+   agy 1.5.14 attaches only very small MCP images (about 10 KB) to the model; a
+   larger one is saved under ``~/.gemini/antigravity-cli/brain/<conversation>/``
+   and the model sees only a file reference. The agent therefore keeps
+   ``view_file``, restricted by the hook to those saved images, and its prompt
+   says so. These reads are not Environment steps: they are left out of the
+   reported tool calls and counted in ``media_reads``.
 2. **Policy.** ``--settings`` denies ``write_file``, ``command``, ``read_url`` and
    ``execute_url``, allows the declared MCP servers and allows reads only under
    agy's conversation directory; a ``PreToolUse`` hook (``agy_hook.py``) denies
    every tool that is not a granted MCP tool, except reading an image agy saved
    for this conversation, and logs each decision. ``useG1Credits`` is forced off
    so a run never spends purchased AI credits.
-
-agy 1.5.14 attaches only very small MCP images (about 10 KB) to the model; a
-larger one is saved under ``~/.gemini/antigravity-cli/brain/<conversation>/`` and
-the model sees only a file reference. The agent therefore keeps one built-in
-tool, ``view_file``, restricted by the hook to those saved images, and its
-prompt says so. These reads are not Environment steps: they are left out of the
-reported tool calls and counted in ``media_reads``.
 3. **Filesystem sandbox.** agy runs under ``bwrap`` and sees only system
    directories, its own state directory, its binary, the Python paths the MCP
    bridge needs (read-only) and the run workspace. Optionally ``systemd-run``
@@ -196,7 +196,7 @@ class AgySession:
     def argv(self, task: AgentTask, workspace: Path) -> list[str]:
         """Build the full command line, exposed so tests can assert the isolation."""
 
-        workspace = Path(workspace)
+        workspace = Path(os.path.abspath(workspace))
         private = workspace / _PRIVATE_DIR
         agy = [
             self._resolved_cli(),
@@ -266,9 +266,12 @@ class AgySession:
         resolv = Path("/etc/resolv.conf")
         if resolv.is_symlink():
             target = resolv.resolve()
-            if not str(target).startswith("/etc/"):
+            if not str(target).startswith("/etc/") and target.parent.exists():
                 argv.extend(("--ro-bind", str(target.parent), str(target.parent)))
         argv.extend(("--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", home))
+        for path in self._read_only_paths():
+            argv.extend(("--ro-bind", path, path))
+        argv.extend(("--bind", str(workspace), str(workspace)))
         argv.extend(("--bind", state, state))
         argv.extend(
             (
@@ -279,9 +282,6 @@ class AgySession:
         )
         cli = self._resolved_cli()
         argv.extend(("--ro-bind", cli, cli))
-        for path in self._read_only_paths():
-            argv.extend(("--ro-bind", path, path))
-        argv.extend(("--bind", str(workspace), str(workspace)))
         argv.extend(("--clearenv", "--setenv", "HOME", home, "--setenv", "PATH", "/usr/bin:/bin"))
         for name in _PASSED_ENV:
             value = os.environ.get(name)
@@ -297,13 +297,23 @@ class AgySession:
     def _read_only_paths(self) -> tuple[str, ...]:
         """Interpreter and import paths the stdio MCP servers and the hook need."""
 
-        candidates = [sys.prefix, sys.base_prefix, str(Path(sys.executable).parent)]
-        candidates.extend(entry for entry in sys.path if entry)
-        candidates.append(str(_HOOK.parent))
+        home = os.path.realpath(str(Path.home()))
+        state = os.path.realpath(str(self._state_dir))
+        raw_candidates = [sys.prefix, sys.base_prefix, str(Path(sys.executable).parent)]
+        raw_candidates.extend(entry for entry in sys.path if entry)
+        raw_candidates.append(str(_HOOK.parent))
         for server in self._mcp_servers.values():
             pythonpath = (server.get("env") or {}).get("PYTHONPATH", "")
-            candidates.extend(entry for entry in pythonpath.split(os.pathsep) if entry)
-        candidates.extend(self._read_only)
+            raw_candidates.extend(entry for entry in pythonpath.split(os.pathsep) if entry)
+        raw_candidates.extend(self._read_only)
+        candidates: list[str] = []
+        for candidate in raw_candidates:
+            resolved = os.path.realpath(candidate)
+            if not os.path.exists(resolved) or _is_excluded_ro_path(
+                resolved, home=home, state=state
+            ):
+                continue
+            candidates.append(resolved)
         # Import directories often hold symlinks to packages kept elsewhere (a
         # site directory linking to source checkouts); mount their targets too.
         for candidate in list(candidates):
@@ -316,7 +326,7 @@ class AgySession:
         selected: list[str] = []
         for candidate in candidates:
             path = os.path.realpath(candidate)
-            if not os.path.exists(path) or path == "/" or path.startswith(("/usr/", "/etc/")):
+            if not os.path.exists(path) or _is_excluded_ro_path(path, home=home, state=state):
                 continue
             if any(path == kept or path.startswith(kept + os.sep) for kept in selected):
                 continue
@@ -433,7 +443,7 @@ class AgySession:
             raise RuntimeError("AgySession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        workspace = Path(workspace)
+        workspace = Path(os.path.abspath(workspace))
         omitted = self._initial_images_omitted
         self._initial_images_omitted = 0
         hook_log = self._write_run_files(task, workspace)
@@ -497,6 +507,18 @@ def _resolve_tools(
     if unknown:
         raise ValueError(f"mcp_tools names undeclared servers: {sorted(unknown)}")
     return resolved
+
+
+def _is_excluded_ro_path(path: str, *, home: str, state: str) -> bool:
+    """Paths that must never be mounted read-only (system roots, HOME, state ancestors)."""
+
+    if path in {"/", "/usr", "/etc", "/tmp", "/dev", "/proc"} or path.startswith(
+        ("/usr/", "/etc/", "/dev/", "/proc/")
+    ):
+        return True
+    if path == home or home.startswith(path + os.sep):
+        return True
+    return path == state or state.startswith(path + os.sep)
 
 
 def _without_name(entry: Mapping[str, Any]) -> dict[str, Any]:

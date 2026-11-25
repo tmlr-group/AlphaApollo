@@ -773,9 +773,10 @@ def _external_session_options(
                 )
             session["isolate_discovery"] = True
         elif agent == "agy":
-            # agy runs with an empty built-in tool list behind a deny-all hook
-            # and a filesystem sandbox; the Environment bridge is its only tool
-            # surface, so no other server or raw argument may be added.
+            # agy runs behind a deny-all hook and a filesystem sandbox; its only
+            # built-in tool is view_file restricted to agy's saved images, and
+            # the Environment bridge is its only MCP server, so no other server
+            # or raw argument may be added.
             for key in ("extra_args", "mcp_servers", "mcp_tools"):
                 if session.get(key):
                     raise ConfigError(
