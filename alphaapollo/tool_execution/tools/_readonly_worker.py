@@ -161,7 +161,12 @@ def kernel_facts(*, writable=False, process_limit=True, root_mode=None):
         mounts.get("/workspace", ())
     ):
         raise ValueError("workspace mount boundary unavailable")
-    if set(os.listdir("/sys/class/net")) - {"lo"}:
+    # Interfaces only: /sys/class/net may also hold regular files such as the
+    # bonding driver's bonding_masters on hosts that load that module.
+    interfaces = {
+        name for name in os.listdir("/sys/class/net") if os.path.isdir("/sys/class/net/" + name)
+    }
+    if interfaces - {"lo"}:
         raise ValueError("workspace network boundary unavailable")
     return {
         "uid": os.getuid(),

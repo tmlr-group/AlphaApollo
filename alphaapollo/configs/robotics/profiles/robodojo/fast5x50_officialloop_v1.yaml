@@ -1,0 +1,30 @@
+# DIAGNOSTIC ONLY, never the Fast result or its VLA-only control. The five Fast
+# tasks' complete official group-1 streams (rollouts 0..49, including random
+# variants; AlphaDiana's robodojo_fast5x50_officialloop_v1 catalog) with the
+# official Pi0.5 client loop (XPolicyLab Pi_05 deploy.py executes each whole
+# 50-action chunk), for the Direct VLA gate's per-task paired check against
+# `rd-sim eval <task> native 1`. The Fast protocol is robodojo_fast10_v1.
+profile_id: robodojo_fast5x50_officialloop_v1
+authority_revision: 5cf77e86884d3efa2a398c55343338dd6701c748
+benchmark: robodojo
+benchmark_revision: ee67a1468510da7624a089164402359f2afc72c8
+task_order_index: 0
+rollouts_per_task: 50
+numpy_seed: 0
+simulator_seed: 1
+simulator_seed_scope: episode
+camera_height: 480
+camera_width: 640
+settling_action: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+settling_steps: 0
+prediction_horizon: 50
+replan_steps: 50
+invalid_episode_retries: 0
+initial_state_selection: rollout_index
+suites:
+  - name: robodojo
+    task_count: 42
+    # Ceiling only. Each prepared case carries its pinned native task horizon.
+    policy_horizon: 1100
+    formal_score: false
+success_metric: backend_task_success

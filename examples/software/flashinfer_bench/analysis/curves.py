@@ -94,15 +94,20 @@ def plot(rows, prefix):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    tasks = sorted({r["task"] for r in rows})
+    groups = {}
+    for point in rows:
+        groups.setdefault(point["task"], {}).setdefault(point["seed"], []).append(point)
+    tasks = sorted(groups)
+    seeds = sorted({seed for group in groups.values() for seed in group})
+    seed_indices = {seed: index for index, seed in enumerate(seeds)}
     fig, axes = plt.subplots(2, len(tasks), figsize=(4.8 * len(tasks), 8), squeeze=False)
     colors, markers, styles = ["#0072B2", "#D55E00", "#009E73"], ["o", "s", "^"], ["-", "--", "-."]
+    handles = {}
     for col, task in enumerate(tasks):
-        seeds = sorted({r["seed"] for r in rows if r["task"] == task})
-        for index, seed in enumerate(seeds):
-            points = [r for r in rows if r["task"] == task and r["seed"] == seed]
+        for seed, points in sorted(groups[task].items()):
+            index = seed_indices[seed]
             for row, field in enumerate(("vs_pytorch", "vs_baseline")):
-                axes[row, col].plot(
+                (line,) = axes[row, col].plot(
                     [r["round"] for r in points],
                     [r[field] for r in points],
                     color=colors[index % 3],
@@ -112,6 +117,7 @@ def plot(rows, prefix):
                     label=f"Seed {seed}",
                     markerfacecolor="white",
                 )
+                handles.setdefault(seed, line)
         for row in range(2):
             ax = axes[row, col]
             ax.set_xlabel("Evolution round\n" + task)
@@ -120,7 +126,13 @@ def plot(rows, prefix):
             ax.spines[["top", "right"]].set_visible(False)
     axes[0, 0].set_ylabel("Best-so-far speedup (× PyTorch reference)")
     axes[1, 0].set_ylabel("Best-so-far speedup (× supplied baseline)")
-    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=3, frameon=False)
+    fig.legend(
+        [handles[seed] for seed in seeds],
+        [f"Seed {seed}" for seed in seeds],
+        loc="upper center",
+        ncol=3,
+        frameon=False,
+    )
     fig.tight_layout(rect=(0, 0, 1, 0.94))
     for extension in ("png", "pdf", "svg"):
         fig.savefig(str(prefix) + "." + extension, dpi=200)

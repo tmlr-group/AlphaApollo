@@ -42,15 +42,28 @@ try {
   fitted = await fitContext(alternative, context, 262144, "compaction");
   assert.equal(fitted.payload.max_completion_tokens, 262045);
   assert.equal("max_tokens" in fitted.payload, false);
-  for (const bad of [{count: 0, max_model_len: 262144}, {count: true, max_model_len: 262144},
-    {count: 1.2, max_model_len: 262144}, {count: 100, max_model_len: 8192},
-    {count: 262144, max_model_len: 262144}, null]) {
+  // A smaller server context, or a measured prompt that fills the context, still fails.
+  for (const bad of [{count: 100, max_model_len: 8192}, {count: 262144, max_model_len: 262144}]) {
     counted = bad;
     await assert.rejects(fitContext(payload, context, 262144, "generation"));
   }
+  // A count the gateway could not give is estimated instead; the request goes on.
+  for (const bad of [{count: 0, max_model_len: 262144}, {count: true, max_model_len: 262144},
+    {count: 1.2, max_model_len: 262144}, null]) {
+    counted = bad;
+    fitted = await fitContext(payload, context, 262144, "generation");
+    assert.equal(fitted.budget.tokenize_fallback, true);
+    assert.equal(fitted.budget.tokenize_failure, "invalid count");
+    assert.equal(fitted.payload.max_tokens, 262144 - fitted.budget.prompt_tokens);
+  }
   counted = {count: 99, max_model_len: 262144};
   status = 503;
-  await assert.rejects(fitContext(payload, context, 262144, "generation"), /HTTP 503/);
+  fitted = await fitContext(payload, context, 262144, "generation");
+  assert.equal(fitted.budget.tokenize_fallback, true);
+  assert.equal(fitted.budget.tokenize_failure, "HTTP 503");
+  assert.equal(fitted.budget.tokenize_attempts, 4);
+  // The estimate starts from the last counted request (99) and errs high.
+  assert.ok(fitted.budget.prompt_tokens >= 99);
   status = 200;
   for (const extra of [{truncate_prompt_tokens: 1}, {extra_body: {}}, {tool_choice: "required"}, {max_completion_tokens: 3}]) {
     const before = requests.length;

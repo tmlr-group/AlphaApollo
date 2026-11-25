@@ -1,0 +1,28 @@
+# Default RoboDojo Agent recipe with GPT via Pi Coding Agent: v1.2.4 with a lean image context.
+# Points to robodojo_default_toolset_v1_2_4_gpt.yaml (gpt-6.1-terra, thinking: low,
+# provider: openai) and adds:
+# - images sent to the model as JPEG (driver.options.model_image_format);
+# - an image window that keeps the 2 newest image-bearing messages and may grow to
+#   8 before it drops back to 2 (session.image_history_messages / image_history_slack),
+#   so requests only append between drops and the OpenAI prompt cache keeps hitting.
+# On fast10 (GPT-6.1 Terra low, evaluation layouts) this costs the same per episode as the
+# full PNG context (about $0.37), uploads about 70 MB instead of about 2.7 GB, and takes
+# 18 instead of 30 minutes; success and tool metrics stayed within noise.
+# Sign in directly inside Pi Coding Agent on the run host (`pi` -> `/login openai`,
+# verify with `pi auth check --provider openai --json`). No credentials enter the
+# episode container, and sampling/thinking_token_budget are null for OpenAI.
+defaults:
+  - robodojo_default_toolset_v1_2_4_gpt
+  - _self_
+
+driver:
+  options:
+    model_image_format: jpeg
+runtimes:
+  robot_agent:
+    options:
+      session:
+        image_history_messages: 2
+        image_history_slack: 6
+execution:
+  run_id: robodojo-default-toolset-gpt

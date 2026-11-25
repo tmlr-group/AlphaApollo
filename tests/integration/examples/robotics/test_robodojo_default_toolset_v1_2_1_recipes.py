@@ -1,0 +1,113 @@
+"""The v1.2.1 recipes: v1.1 plus two named changes (toolset, continuation), and GPT."""
+
+from copy import deepcopy
+
+import pytest
+
+from alphaapollo.domains.robotics.tools import default_toolset
+from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.setup.robotics.config import parse_robotics_run_config
+from alphaapollo.workflows.setup.robotics.resources import validate_composition_config
+from tests.integration.examples.robotics.test_robodojo_default_toolset_recipes import (
+    _SESSION,
+    V1_GRANT,
+    V1_IMAGE,
+    V1_VARIANTS,
+    _changed,
+    _compose_v1,
+    _validate,
+)
+from tests.integration.examples.robotics.test_robodojo_default_toolset_recipes import (
+    integrated as integrated,
+)
+from tests.integration.workflows.test_robodojo_evaluation import prepared as prepared
+
+V1_1 = "robodojo_default_toolset_v1_1.yaml"
+V1_1_GPT = "robodojo_default_toolset_v1_1_gpt.yaml"
+V1_2_1 = "robodojo_default_toolset_v1_2_1.yaml"
+V1_2_1_GPT = "robodojo_default_toolset_v1_2_1_gpt.yaml"
+# Every key v1.2.1 changes relative to robodojo_default_toolset_v1_1.yaml.
+V1_2_1_CHANGES = {"driver.options.toolset", f"{_SESSION}.continue_limit"}
+
+
+@pytest.mark.parametrize(("base", "name"), [(V1_1, V1_2_1), (V1_1_GPT, V1_2_1_GPT)])
+def test_v1_2_1_recipe_is_v1_1_with_two_changes(prepared, monkeypatch, tmp_path, base, name):
+    before = _compose_v1(monkeypatch, tmp_path, base)
+    raw = _compose_v1(monkeypatch, tmp_path, name)
+    assert _changed(before, raw) == {"execution.run_id", *V1_2_1_CHANGES}
+    assert raw["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_1_ID
+    session = raw["runtimes"]["robot_agent"]["options"]["session"]
+    assert session["continue_limit"] == 2
+    assert "continue_limit" not in before["runtimes"]["robot_agent"]["options"]["session"]
+
+
+def test_v1_2_1_gpt_changes_only_the_model_side(prepared, monkeypatch, tmp_path):
+    base = _compose_v1(monkeypatch, tmp_path, V1_2_1)
+    raw = _compose_v1(monkeypatch, tmp_path, V1_2_1_GPT)
+    assert _changed(base, raw) == {
+        "execution.run_id",
+        *V1_VARIANTS["robodojo_default_toolset_v1_gpt.yaml"],
+    }
+    session = raw["runtimes"]["robot_agent"]["options"]["session"]
+    assert session["provider"] == "openai" and session["model"] == "gpt-6.1-terra"
+    assert session["thinking"] == "low"
+    for key in ("sampling", "context_limit", "audit_directory"):
+        assert key in session and session[key] is None, key
+
+
+@pytest.mark.parametrize("name", [V1_2_1, V1_2_1_GPT])
+def test_v1_2_1_recipe_method(prepared, monkeypatch, tmp_path, integrated, name):
+    from alphaapollo.workflows.setup.robotics import methods
+
+    raw = _compose_v1(monkeypatch, tmp_path, name)
+    config = parse_robotics_run_config(raw)
+    validate_composition_config(config)
+    spec = _validate(raw)
+    assert spec.toolset == default_toolset.TOOLSET_V1_2_1_ID
+    assert spec.capabilities.runtime_tool_ids == tuple(V1_GRANT)
+    assert spec.capabilities.workspace_tool_ids == default_toolset.GENERAL_TOOL_IDS
+    assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()
+    assert default_toolset.is_system_prompt(spec.toolset, spec.system_prompt)
+    assert spec.workspace["image"] == V1_IMAGE
+    assert spec.workspace["robot_cli"] == {
+        "bash_timeout_s": 600,
+        "max_actions_per_call": 16,
+        "stop_after_failure": True,
+    }
+    assert spec.runtime_spec.session_options["continue_limit"] == 2
+    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    identity = methods._agent_method_identity(
+        config, spec=spec, pi_configured_default=False, pi_runner_version=None
+    )
+    assert identity["toolset"] == default_toolset.toolset_identity(spec.toolset)
+    assert identity["toolset"]["version"] == "v1.2.1"
+
+
+def test_v1_2_1_prompt_needs_the_relay_rule(prepared, monkeypatch, tmp_path, integrated):
+    raw = _compose_v1(monkeypatch, tmp_path, V1_2_1)
+    changed = deepcopy(raw)
+    changed["driver"]["options"]["workspace"]["robot_cli"]["stop_after_failure"] = False
+    with pytest.raises(ConfigError, match="requires driver.options.workspace.robot_cli.stop"):
+        _validate(changed)
+
+
+@pytest.mark.parametrize(
+    ("base", "name", "toolset"),
+    [
+        (V1_2_1, "robodojo_default_toolset_v1_2_2.yaml", default_toolset.TOOLSET_V1_2_2_ID),
+        (V1_2_1_GPT, "robodojo_default_toolset_v1_2_2_gpt.yaml", default_toolset.TOOLSET_V1_2_2_ID),
+        (V1_2_1, "robodojo_default_toolset_v1_2_3.yaml", default_toolset.TOOLSET_V1_2_3_ID),
+        (V1_2_1_GPT, "robodojo_default_toolset_v1_2_3_gpt.yaml", default_toolset.TOOLSET_V1_2_3_ID),
+        (V1_2_1, "robodojo_default_toolset_v1_2_4.yaml", default_toolset.TOOLSET_V1_2_4_ID),
+        (V1_2_1_GPT, "robodojo_default_toolset_v1_2_4_gpt.yaml", default_toolset.TOOLSET_V1_2_4_ID),
+    ],
+)
+def test_v1_2_2_changes_only_the_toolset(
+    prepared, monkeypatch, tmp_path, integrated, base, name, toolset
+):
+    before = _compose_v1(monkeypatch, tmp_path, base)
+    raw = _compose_v1(monkeypatch, tmp_path, name)
+    assert _changed(before, raw) == {"execution.run_id", "driver.options.toolset"}
+    spec = _validate(raw)
+    assert spec.toolset == toolset
+    assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()

@@ -34,6 +34,7 @@ from alphaapollo.workflows.environment_binding import (
     WorkflowEnvironmentBinding,
     validate_environment_binding,
 )
+from alphaapollo.workflows.generation_binding import WorkflowGenerationBinding
 from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 from alphaapollo.workflows.setup import environment as environment_resources
 from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
@@ -49,6 +50,7 @@ from alphaapollo.workflows.workspace_binding import (
 __all__ = [
     "ExecutionResources",
     "WorkflowEnvironmentBinding",
+    "WorkflowGenerationBinding",
     "WorkflowWorkspaceBinding",
     "compose_external_runtime",
     "compose_resources",
@@ -142,11 +144,15 @@ def _validate_composition_config(
     *,
     environment_binding: WorkflowEnvironmentBinding | None = None,
     workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
 ) -> dict[str, verifier_resources._AgentVerifierSpec | None]:
     """Keep the shared validator's Verifier mapping interface."""
 
     return _resolve_composition_config(
-        config, environment_binding=environment_binding, workspace_binding=workspace_binding
+        config,
+        environment_binding=environment_binding,
+        workspace_binding=workspace_binding,
+        generation_binding=generation_binding,
     ).verifier_specs
 
 
@@ -155,11 +161,14 @@ def _resolve_composition_config(
     *,
     environment_binding: WorkflowEnvironmentBinding | None = None,
     workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
 ) -> _ResolvedComposition:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
     validate_environment_binding(config, environment_binding)
     validate_workspace_binding(config, workspace_binding)
+    if config.workflow.parallel is not None and generation_binding is None:
+        raise ConfigError("parallel workflow requires WorkflowGenerationBinding")
     if config.grading is not None:
         raise ConfigError(
             "Generic workflow execution does not support Bio grading. Use a Bio-specific "
@@ -186,6 +195,10 @@ def _resolve_composition_config(
     runtimes = _validate_tool_composition(
         config, resolved, runtimes, environment_binding=environment_binding
     )
+    if generation_binding is not None:
+        if not isinstance(generation_binding, WorkflowGenerationBinding):
+            raise ConfigError("generation_binding must be a WorkflowGenerationBinding")
+        generation_binding.validate(config, runtimes)
     return _ResolvedComposition(verifier_specs=resolved, runtimes=runtimes)
 
 
@@ -360,11 +373,15 @@ def validate_composition_config(
     *,
     environment_binding: WorkflowEnvironmentBinding | None = None,
     workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
 ) -> None:
     """Validate all cross-resource contracts without retaining private specs."""
 
     _validate_composition_config(
-        config, environment_binding=environment_binding, workspace_binding=workspace_binding
+        config,
+        environment_binding=environment_binding,
+        workspace_binding=workspace_binding,
+        generation_binding=generation_binding,
     )
 
 
@@ -375,13 +392,17 @@ def compose_resources(
     execution_control=None,
     environment_binding: WorkflowEnvironmentBinding | None = None,
     workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
 ) -> ExecutionResources:
     """Resolve one validated config into owned Runtime and Verifier registries."""
 
     if config.execution.mode != "workflow":
         raise ConfigError("compose_resources is defined only for Workflow execution")
     resolved = _resolve_composition_config(
-        config, environment_binding=environment_binding, workspace_binding=workspace_binding
+        config,
+        environment_binding=environment_binding,
+        workspace_binding=workspace_binding,
+        generation_binding=generation_binding,
     )
     verifier_specs = resolved.verifier_specs
     workflow = Workflow.from_config(
@@ -389,11 +410,20 @@ def compose_resources(
     )
     owned: list[object] = []
     try:
+        generation_session = (
+            None if generation_binding is None else generation_binding.session(execution_control)
+        )
+        if generation_session is not None:
+            owned.append(generation_session)
         environment_factory = (
             _environment_factory(config.environment, execution_control)
             if environment_binding is None
             else environment_binding.owned_factory(execution_control)
         )
+        if config.workflow.parallel is not None:
+            from alphaapollo.workflows.parallel import isolated_environment_factory
+
+            environment_factory = isolated_environment_factory(environment_factory)
         needed_runtime_keys = runtime_resources._needed_runtime_keys(config, verifier_specs)
         runtimes: dict[str, object] = {}
         verifier_formats = verifier_resources._fake_verifier_formats(verifier_specs)
@@ -409,6 +439,21 @@ def compose_resources(
                 ),
                 **({"event_observer": event_observer} if event_observer else {}),
                 **({"execution_control": execution_control} if execution_control else {}),
+                **(
+                    {"scheduling": generation_binding.scheduling[name]}
+                    if generation_binding is not None and name in generation_binding.scheduling
+                    else {}
+                ),
+                **(
+                    {
+                        "generation_factory": lambda backend, name=name: generation_session.wrap(
+                            name, backend, fake=resolved.runtimes[name].backend.type == "fake"
+                        )
+                    }
+                    if generation_session is not None
+                    and resolved.runtimes[name].resource.type == "alphaapollo"
+                    else {}
+                ),
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime

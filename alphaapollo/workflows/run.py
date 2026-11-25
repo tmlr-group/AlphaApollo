@@ -63,6 +63,7 @@ from alphaapollo.workflows.report import (
 )
 from alphaapollo.workflows.setup.composition import (
     WorkflowEnvironmentBinding,
+    WorkflowGenerationBinding,
     WorkflowWorkspaceBinding,
     compose_resources,
     validate_composition_config,
@@ -192,16 +193,23 @@ def run_workflow(
     execution_control=None,
     environment_binding: WorkflowEnvironmentBinding | None = None,
     workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
 ) -> list[WorkflowResult]:
     """Compose, execute, persist, and clean up one validated Workflow run."""
 
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    if config.workflow.parallel is not None and execution_control is None:
+        from alphaapollo.tool_execution.control import RunControl
+
+        execution_control = RunControl()
     binding_options = (
         {} if environment_binding is None else {"environment_binding": environment_binding}
     )
     if workspace_binding is not None:
         binding_options["workspace_binding"] = workspace_binding
+    if generation_binding is not None:
+        binding_options["generation_binding"] = generation_binding
     materialized_inputs = None
     if environment_binding is not None or workspace_binding is not None:
         if inputs is None:
@@ -289,8 +297,17 @@ def run_workflow(
             resources.verifiers,
             memory=memory,
             step_observer=incremental.record,
+            **(
+                {"role_binding": generation_binding, "execution_control": execution_control}
+                if config.workflow.parallel is not None
+                else {}
+            ),
         )
-        results = executor.run_batch(materialized_inputs)
+        try:
+            results = executor.run_batch(materialized_inputs)
+        finally:
+            if config.workflow.parallel is not None:
+                executor.close()
         persist_results(config, results)
         return results
 

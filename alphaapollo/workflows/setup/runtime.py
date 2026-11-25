@@ -20,7 +20,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import signal
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
@@ -163,12 +165,56 @@ class _FakeBackend:
         self._closed = True
 
 
-class _OwnedGenerationBackend:
-    """Own a canonical GenerationBackend and its transport client lifecycle."""
+# Provider failures worth another attempt: gateway/replica errors, rate limits,
+# connection resets and read timeouts (no response, so nothing partial is lost).
+_TRANSIENT_STATUS_CODES = frozenset({429, 502, 503, 504})
+_RETRY_BASE_S = 5.0
+_RETRY_CAP_S = 30.0
 
-    def __init__(self, backend: object) -> None:
+
+def _is_transient_generation_error(error: BaseException) -> bool:
+    try:
+        import openai
+    except ImportError:  # pragma: no cover - only the OpenAI transport raises these
+        return False
+    if isinstance(error, openai.APIStatusError):
+        return error.status_code in _TRANSIENT_STATUS_CODES
+    return isinstance(error, openai.APIConnectionError)
+
+
+def _remaining_clock_s(execution_control: object | None) -> float | None:
+    """Seconds left on the run control or the episode's real-time alarm, if any."""
+    remaining = []
+    if execution_control is not None:
+        value = execution_control.remaining_seconds()  # type: ignore[attr-defined]
+        if value is not None:
+            remaining.append(value)
+    # Robotics episodes enforce their wall clock with ITIMER_REAL.
+    alarm = signal.getitimer(signal.ITIMER_REAL)[0]
+    if alarm > 0:
+        remaining.append(alarm)
+    return min(remaining) if remaining else None
+
+
+class _OwnedGenerationBackend:
+    """Own a canonical GenerationBackend and its transport client lifecycle.
+
+    With ``transient_retries`` it retries a batch that failed transiently, with
+    exponential backoff that never outlasts the remaining run or episode clock,
+    and records every retry in each response's ``backend_metadata``.
+    """
+
+    def __init__(
+        self,
+        backend: object,
+        *,
+        transient_retries: int = 0,
+        execution_control: object | None = None,
+    ) -> None:
         self._backend = backend
         self._closed = False
+        self._transient_retries = transient_retries
+        self._execution_control = execution_control
 
     @property
     def capabilities(self) -> object:
@@ -177,7 +223,39 @@ class _OwnedGenerationBackend:
     def generate_batch(self, requests: Sequence[object]) -> object:
         if self._closed:
             raise RuntimeError("OpenAI-compatible backend is closed")
-        return self._backend.generate_batch(requests)  # type: ignore[attr-defined]
+        retries: list[dict[str, Any]] = []
+        while True:
+            try:
+                responses = self._backend.generate_batch(requests)  # type: ignore[attr-defined]
+                break
+            except Exception as error:
+                delay = min(_RETRY_CAP_S, _RETRY_BASE_S * 2 ** len(retries))
+                remaining = _remaining_clock_s(self._execution_control)
+                if (
+                    len(retries) >= self._transient_retries
+                    or not _is_transient_generation_error(error)
+                    or (remaining is not None and delay >= remaining)
+                ):
+                    if retries:
+                        error.add_note(f"after transient generation retries: {retries}")
+                    raise
+                retries.append(
+                    {
+                        "retry": len(retries) + 1,
+                        "error": type(error).__name__,
+                        "status_code": getattr(error, "status_code", None),
+                        "backoff_s": delay,
+                    }
+                )
+                time.sleep(delay)
+        if not retries:
+            return responses
+        from alphacore.generation.base import with_backend_metadata
+
+        return [
+            with_backend_metadata(response, {"transient_retries": list(retries)})
+            for response in responses
+        ]
 
     def terminate(self, reason: str = "workflow_shutdown") -> None:
         terminate = getattr(self._backend, "terminate", None)
@@ -532,6 +610,8 @@ def _external_session_options(
             raise ConfigError(
                 f"{where}.options.max_observation_stream_bytes requires AlphaApollo tool grants"
             )
+    if options["agent"] == "served" and not (environment_backed and mode == "tool_loop"):
+        raise ConfigError(f"{where} agent 'served' requires an Environment-owned tool loop")
     if options.get("reuse_session", False):
         if options["agent"] not in {"codex", "pi"}:
             raise ConfigError(
@@ -692,8 +772,30 @@ def _external_session_options(
                     "Environment owns Pi's tools"
                 )
             session["isolate_discovery"] = True
+        elif agent == "agy":
+            # agy runs behind a deny-all hook and a filesystem sandbox; its only
+            # built-in tool is view_file restricted to agy's saved images, and
+            # the Environment bridge is its only MCP server, so no other server
+            # or raw argument may be added.
+            for key in ("extra_args", "mcp_servers", "mcp_tools"):
+                if session.get(key):
+                    raise ConfigError(
+                        f"{where}.options.session.{key} must be empty when an "
+                        "Environment owns agy's tools; use options.tools for grants"
+                    )
+            if not tool_ids:
+                raise ConfigError(f"{where} agent 'agy' requires Environment-owned tools")
         elif agent == "codex":
             pass  # Native tool activity is recorded separately from Environment steps.
+        elif agent == "served":
+            # The outside agent reaches this Environment only through
+            # bridge.served_relay; no Apollo-declared server or native tool exists.
+            for key in ("tools", "extra_args", "mcp_servers"):
+                if session.get(key):
+                    raise ConfigError(
+                        f"{where}.options.session.{key} must be empty for a served agent"
+                    )
+            return session
         elif agent == "fake":
             if tool_ids:
                 raise ConfigError(
@@ -885,6 +987,7 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
             "max_concurrency",
             "local_profile",
             "stream",
+            "transient_retries",
         },
         required={"base_url"},
         where=f"{where}.options",
@@ -913,6 +1016,20 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
         raise ConfigError(
             "stream must be boolean and requires return_token_ids=false, max_retries=0"
         )
+    # Recorded, clock-bounded retries replace the SDK's hidden ones when those are
+    # off; a stream is never retried because a partial generation may exist.
+    transient_retries = options.get(
+        "transient_retries", 3 if max_retries == 0 and not stream else 0
+    )
+    if (
+        isinstance(transient_retries, bool)
+        or not isinstance(transient_retries, int)
+        or transient_retries < 0
+        or (stream and transient_retries)
+    ):
+        raise ConfigError(
+            f"{where}.options.transient_retries must be a non-negative int, 0 for a stream"
+        )
     max_concurrency = options.get("max_concurrency", 1)
     if (
         isinstance(max_concurrency, bool)
@@ -933,6 +1050,7 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
         timeout=timeout,
         return_token_ids=return_token_ids,
         max_concurrency=max_concurrency,
+        transient_retries=transient_retries,
     )
     if "local_profile" in options:
         from alphaapollo.reasoning.agents.model.local import validate_transport
@@ -1046,6 +1164,8 @@ def _build_runtime(
     tools: Sequence[Mapping[str, Any]],
     event_observer=None,
     execution_control=None,
+    generation_factory=None,
+    scheduling=None,
 ) -> tuple[object, object | None]:
     options = _thaw_json(resolved.options)
     if resolved.resource.type == "external":
@@ -1062,9 +1182,12 @@ def _build_runtime(
         verifier_formats=verifier_formats,
         **({"event_observer": event_observer} if event_observer else {}),
         **({"execution_control": execution_control} if execution_control else {}),
+        **({"managed": True} if generation_factory is not None else {}),
     )
     sampling = options["sampling"]
     try:
+        if generation_factory is not None:
+            backend = generation_factory(backend)
         runtime = AlphaApolloAgentRuntime(
             backend,
             model=options["model"],
@@ -1080,6 +1203,16 @@ def _build_runtime(
             image_history_messages=options["image_history_messages"],
             **({"event_observer": event_observer} if event_observer else {}),
             **({"execution_control": execution_control} if execution_control else {}),
+            **(
+                {
+                    "scheduling": scheduling,
+                    "generation_dispatcher": (
+                        backend.dispatcher if scheduling.mode == "independent" else None
+                    ),
+                }
+                if scheduling is not None
+                else {}
+            ),
         )
     except BaseException:
         lifecycle_resources._shutdown_resources((backend,))
@@ -1125,6 +1258,7 @@ def _build_backend(
     verifier_formats: Mapping[str, str],
     event_observer=None,
     execution_control=None,
+    managed=False,
 ) -> object:
     spec = (
         value
@@ -1152,24 +1286,29 @@ def _build_backend(
             )
         )
     canonical_backend_type = _canonical_openai_backend_type()
+    backend = canonical_backend_type(
+        base_url=options["base_url"],
+        api_key=options["api_key"],
+        max_retries=options["max_retries"],
+        timeout=float(options["timeout"]),
+        return_token_ids=options["return_token_ids"],
+        **(
+            {"context_limit": options["context_limit"]}
+            if options.get("context_limit") is not None
+            else {}
+        ),
+        max_concurrency=options["max_concurrency"],
+        **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
+        **({"stream": options["stream"]} if "stream" in options else {}),
+        **({"event_observer": event_observer} if event_observer else {}),
+        **({"execution_control": execution_control} if execution_control else {}),
+    )
+    if managed:
+        return backend
     return _OwnedGenerationBackend(
-        canonical_backend_type(
-            base_url=options["base_url"],
-            api_key=options["api_key"],
-            max_retries=options["max_retries"],
-            timeout=float(options["timeout"]),
-            return_token_ids=options["return_token_ids"],
-            **(
-                {"context_limit": options["context_limit"]}
-                if options.get("context_limit") is not None
-                else {}
-            ),
-            max_concurrency=options["max_concurrency"],
-            **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
-            **({"stream": options["stream"]} if "stream" in options else {}),
-            **({"event_observer": event_observer} if event_observer else {}),
-            **({"execution_control": execution_control} if execution_control else {}),
-        )
+        backend,
+        transient_retries=options.get("transient_retries", 0),
+        execution_control=execution_control,
     )
 
 

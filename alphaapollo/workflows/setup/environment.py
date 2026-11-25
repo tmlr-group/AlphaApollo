@@ -31,6 +31,7 @@ from alphaapollo.reasoning.agents.evidence import (
 from alphaapollo.reasoning.agents.evidence import (
     wire_generation_tool_call as _wire_generation_tool_call,
 )
+from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
 from alphaapollo.tool_execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -115,6 +116,8 @@ class _OwnedEnvironment:
         self._environment = environment
         self._closed = False
         self._execution_control = execution_control
+        self._strict_cleanup = False
+        self._close_error = None
 
     def tool_specs(self) -> tuple[ToolSpec, ...] | None:
         """Preserve the wrapped Environment's optional, possibly dynamic catalog."""
@@ -125,6 +128,11 @@ class _OwnedEnvironment:
         if self._execution_control is not None:
             self._execution_control.check()
         return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
+
+    def bind_execution_control(self, control):
+        bind = getattr(self._environment, "bind_execution_control", None)
+        if callable(bind):
+            bind(control)
 
     def step(self, action: object) -> object:
         if self._execution_control is not None:
@@ -155,13 +163,19 @@ class _OwnedEnvironment:
 
     def close(self) -> None:
         if self._closed:
+            if self._strict_cleanup and self._close_error is not None:
+                raise self._close_error
             return
         self._closed = True
         close = getattr(self._environment, "close", None)
         try:
             if callable(close):
                 close()
-        except Exception:
+        except EnvironmentCleanupPending:
+            self._closed = False
+            raise
+        except Exception as error:
+            self._close_error = error
             if self._execution_control is not None:
                 self._execution_control.cleanup_errors.append("Environment close failed.")
             raise
@@ -171,6 +185,13 @@ class _OwnedEnvironment:
                 self._execution_control.cleanup_errors.extend(
                     getattr(session, "cleanup_errors", ())
                 )
+        if self._strict_cleanup:
+            session = getattr(self._environment, "_session", None)
+            if getattr(session, "cleanup_errors", ()):
+                self._close_error = RuntimeError(
+                    "Environment reported unacknowledged cleanup errors"
+                )
+                raise self._close_error
 
 
 def _provider_response_action(response: object) -> dict[str, Any]:
@@ -227,6 +248,10 @@ def _default_continuation_messages(
     assistant = _generation_response_message(response)
     calls = assistant.get("tool_calls", [])
     metadata = getattr(transition, "metadata", {}) or {}
+    if metadata.get("tool_invocations_schema_version") == 2:
+        from alphaapollo.tool_execution.environments.default.turn import turn_continuation
+
+        return turn_continuation(assistant, transition)
     request = metadata.get("tool_request") if isinstance(metadata, Mapping) else None
     call_id = request.get("call_id") if isinstance(request, Mapping) else None
     matching = [call for call in calls if call.get("id") == call_id]

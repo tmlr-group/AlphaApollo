@@ -101,6 +101,10 @@ class RuntimeEnvironmentSocket:
             if getattr(environment, "records_compaction_summary", False) is True:
                 # Tells the Pi extension to send compaction summaries; others never do.
                 endpoint["compaction_summary"] = True
+            guide = getattr(environment, "compaction_guide", None)
+            if isinstance(guide, str) and guide.strip():
+                # The Pi extension adds this focus to its compaction requests.
+                endpoint["compaction_guide"] = guide
             descriptor = json.dumps(endpoint)
             file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(file_descriptor, "w", encoding="utf-8") as endpoint_file:
@@ -400,7 +404,13 @@ class EnvironmentSocketToolBridge:
 
     supports_tool_rejections = False
 
-    def __init__(self, path: Path | str, *, timeout_s: float | None = None) -> None:
+    def __init__(
+        self,
+        path: Path | str,
+        *,
+        timeout_s: float | None = None,
+        record_events: Path | str | None = None,
+    ) -> None:
         if timeout_s is not None and (
             isinstance(timeout_s, bool)
             or not isinstance(timeout_s, (int, float))
@@ -413,6 +423,10 @@ class EnvironmentSocketToolBridge:
         self._connection_lock = threading.Lock()
         self._connections: set[socket.socket] = set()
         self._closed = False
+        # An agent the Runtime does not launch cannot report its own tool events.
+        # Each call that stepped the Environment is appended here in step order.
+        self._record_events = None if record_events is None else Path(record_events)
+        self._record_lock = threading.Lock()
 
     def _request(self, request: Mapping[str, Any]) -> dict[str, Any]:
         endpoint = json.loads(self._path.read_text(encoding="utf-8"))
@@ -467,10 +481,34 @@ class EnvironmentSocketToolBridge:
         )
 
     def dispatch(self, action: Any, _context: Any) -> _RemoteToolResult:
-        return self._tool_result(self._request({"action": action}))
+        return self._tool_result(self._recorded(action, self._request({"action": action})))
 
     def reject_tool_call(self, action: Any) -> _RemoteToolResult:
-        return self._tool_result(self._request({"method": "reject_tool_call", "action": action}))
+        return self._tool_result(
+            self._recorded(action, self._request({"method": "reject_tool_call", "action": action}))
+        )
+
+    def _recorded(self, action: Any, response: dict[str, Any]) -> dict[str, Any]:
+        # Error responses never append an Environment transition, so only a
+        # payload response corresponds to one recorded step.
+        if self._record_events is None or "error" in response:
+            return response
+        function = action.get("function", {}) if isinstance(action, Mapping) else {}
+        arguments = function.get("arguments", {})
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        line = json.dumps(
+            {
+                "id": action.get("id"),
+                "name": function.get("name"),
+                "arguments": arguments,
+                "payload": response.get("payload"),
+            },
+            allow_nan=False,
+        )
+        with self._record_lock, self._record_events.open("a", encoding="utf-8") as stream:
+            stream.write(line + "\n")
+        return response
 
     @staticmethod
     def _tool_result(response: Mapping[str, Any]) -> _RemoteToolResult:

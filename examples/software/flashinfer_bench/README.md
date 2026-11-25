@@ -60,3 +60,15 @@ unchanged. See [Jev configuration](apollo_kda/JEV.md).
 The Apollo example sets `tokenize_timeout_s: 120`, matching the existing FlashInfer
 deployment. This bounds token counting, not model generation or evaluation. Native
 callers that omit it retain Pi's default; no shared runtime default is changed.
+
+## Optional history windows and retained sessions
+
+The fresh-session Pi and Apollo adapters also retain main's opt-in
+`history_window`: recent attempts and the best correct candidate are included in
+the prompt, while every attempt is still generated, evaluated, and recorded.
+Omitting the option retains full history. See [multi-round behavior](MULTIROUND.md).
+
+Retained Pi conversations live outside the editable workspace and require the
+operator sandbox to expose their explicit session directory. Invocation audit
+files do not replace the retained conversation. See the
+[legacy runtime deployment notes](LEGACY_WORKFLOW.md) for the storage contract.

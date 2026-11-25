@@ -82,6 +82,7 @@ __all__ = [
     "EnsembleConfig",
     "MemoryConfig",
     "OutputConfig",
+    "ParallelWorkflowConfig",
     "ResourceConfig",
     "RoleConfig",
     "RunConfig",
@@ -122,6 +123,7 @@ _TEMPLATE_FIELDS = frozenset(
         "candidate",
         "feedback",
         "input_id",
+        "inputs",
         "iteration",
         "metadata",
         "model",
@@ -291,6 +293,35 @@ class EnsembleConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ParallelWorkflowConfig:
+    """Explicit acyclic named dependencies; every declared input is required."""
+
+    inputs: Mapping[str, Mapping[str, str]]
+    max_parallel_roles: int = 1
+
+    def __post_init__(self):
+        _require_positive_int(self.max_parallel_roles, "parallel.max_parallel_roles")
+        if not isinstance(self.inputs, Mapping) or not self.inputs:
+            raise ConfigError("parallel.inputs must map every step to its named input sources")
+        copied = {}
+        for step, values in self.inputs.items():
+            _require_identifier(step, "parallel step")
+            if not isinstance(values, Mapping):
+                raise ConfigError("parallel named inputs must be a mapping")
+            row = {}
+            for name, source in values.items():
+                _require_identifier(name, "parallel input name")
+                if name == "_omitted_producers":
+                    raise ConfigError(
+                        "parallel input name '_omitted_producers' is reserved for truncated joins"
+                    )
+                _require_identifier(source, "parallel input source")
+                row[name] = source
+            copied[step] = MappingProxyType(dict(sorted(row.items())))
+        object.__setattr__(self, "inputs", MappingProxyType(copied))
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowConfig:
     """A complete immutable Workflow topology."""
 
@@ -298,9 +329,10 @@ class WorkflowConfig:
     name: str
     roles: tuple[RoleConfig, ...]
     steps: tuple[StepConfig, ...]
-    entry_step: str
+    entry_step: str | None
     transitions: tuple[TransitionConfig, ...] = ()
     ensemble: EnsembleConfig | None = None
+    parallel: ParallelWorkflowConfig | None = None
 
     def __post_init__(self) -> None:
         if self.version != CONFIG_VERSION:
@@ -337,9 +369,20 @@ class WorkflowConfig:
 
         roles = _unique_by_id(self.roles, "role")
         steps = _unique_by_id(self.steps, "step")
-        _require_identifier(self.entry_step, "workflow.entry_step")
-        if self.entry_step not in steps:
-            raise ConfigError(f"entry_step references unknown step {self.entry_step!r}")
+        if self.parallel is None:
+            _require_identifier(self.entry_step, "workflow.entry_step")
+            if self.entry_step not in steps:
+                raise ConfigError(f"entry_step references unknown step {self.entry_step!r}")
+            for owner in (*self.roles, *self.steps):
+                template = owner.input_template
+                if template is not None and _template_uses_inputs(template):
+                    raise ConfigError(
+                        f"{type(owner).__name__.removesuffix('Config').lower()} {owner.id!r}"
+                        ".input_template uses {inputs}, which only parallel workflows"
+                        " render; add workflow.parallel or remove the placeholder"
+                    )
+        elif not isinstance(self.parallel, ParallelWorkflowConfig):
+            raise ConfigError("parallel must be ParallelWorkflowConfig")
 
         for step in self.steps:
             if step.role not in roles:
@@ -396,6 +439,13 @@ class WorkflowConfig:
                 f"workflow must declare exactly one output step, found {len(outputs)}"
             )
         output_step = outputs[0]
+        if self.parallel is not None:
+            from alphaapollo.workflows.graph import validate_parallel_graph
+
+            if self.entry_step is not None or self.transitions or self.ensemble is not None:
+                raise ConfigError("parallel DAG cannot declare entry_step, transitions or ensemble")
+            validate_parallel_graph(steps, roles, self.parallel.inputs, output_step.id, ConfigError)
+            return
         validate_workflow_graph(
             entry_step=self.entry_step,
             steps=steps,
@@ -675,6 +725,14 @@ class RunConfig:
 
         if self.workflow is None:
             raise ConfigError("workflow execution requires run.workflow")
+        if self.workflow.parallel is not None and self.memory is not None:
+            raise ConfigError(
+                "parallel workflow currently requires isolated fresh state without memory"
+            )
+        if self.workflow.parallel is not None and self.dataset.task_payload_path is not None:
+            raise ConfigError(
+                "parallel workflow currently requires public inputs without task_payload"
+            )
         if self.environment.type == "robotics":
             raise ConfigError(
                 "Robotics moved to alphaapollo.workflows.robotics and RoboticsRunConfig"
@@ -787,10 +845,13 @@ def parse_workflow_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     top = _mapping(raw, "workflow config")
     _reject_unknown(
         top,
-        {"version", "name", "roles", "steps", "entry_step", "transitions", "ensemble"},
+        {"version", "name", "roles", "steps", "entry_step", "transitions", "ensemble", "parallel"},
         "workflow config",
     )
-    _require_keys(top, {"version", "name", "roles", "steps", "entry_step"}, "workflow config")
+    required = {"version", "name", "roles", "steps"}
+    if top.get("parallel") is None:
+        required.add("entry_step")
+    _require_keys(top, required, "workflow config")
     roles_raw = _sequence(top["roles"], "workflow.roles")
     steps_raw = _sequence(top["steps"], "workflow.steps")
     transitions_raw = _sequence(top.get("transitions", ()), "workflow.transitions")
@@ -799,12 +860,24 @@ def parse_workflow_config(raw: Mapping[str, Any]) -> WorkflowConfig:
         name=_raw_string(top["name"], "workflow.name"),
         roles=tuple(_parse_role(value, index) for index, value in enumerate(roles_raw)),
         steps=tuple(_parse_step(value, index) for index, value in enumerate(steps_raw)),
-        entry_step=_raw_string(top["entry_step"], "workflow.entry_step"),
+        entry_step=(
+            None
+            if top.get("entry_step") is None
+            else _raw_string(top["entry_step"], "workflow.entry_step")
+        ),
         transitions=tuple(
             _parse_transition(value, index) for index, value in enumerate(transitions_raw)
         ),
         ensemble=_parse_ensemble(top["ensemble"]) if "ensemble" in top else None,
+        parallel=_parse_parallel(top["parallel"]) if top.get("parallel") is not None else None,
     )
+
+
+def _parse_parallel(value):
+    raw = _mapping(value, "workflow.parallel")
+    _reject_unknown(raw, {"inputs", "max_parallel_roles"}, "parallel")
+    _require_keys(raw, {"inputs"}, "parallel")
+    return ParallelWorkflowConfig(**raw)
 
 
 def load_workflow_config(path: str | Path) -> WorkflowConfig:
@@ -1191,6 +1264,10 @@ def _reject_in_loop_grading(environment: Any) -> None:
         )
 
 
+def _template_uses_inputs(template: str) -> bool:
+    return any(field_name == "inputs" for _, field_name, _, _ in Formatter().parse(template))
+
+
 def _validate_template(template: str, *, where: str) -> None:
     _require_string(template, where)
     try:
@@ -1449,6 +1526,8 @@ def config_digest(config: RunConfig | object) -> str:
     """Return a stable run identity without credentials or machine-local paths."""
 
     payload = _jsonable(coerce_config(config))
+    if payload["workflow"].get("parallel") is None:
+        payload["workflow"].pop("parallel", None)
     payload.pop("output", None)
     # Preserve ordinary v1 identities written while the shared execution record
     # carried these unused optional scheduling fields.
@@ -1576,7 +1655,13 @@ def execution_label(run: RunConfig) -> str:
 def _jsonable(value: object) -> Any:
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {
-            field.name: _jsonable(getattr(value, field.name)) for field in dataclasses.fields(value)
+            field.name: _jsonable(getattr(value, field.name))
+            for field in dataclasses.fields(value)
+            if not (
+                isinstance(value, WorkflowConfig)
+                and field.name == "parallel"
+                and value.parallel is None
+            )
         }
     if isinstance(value, Mapping):
         return {str(key): _jsonable(item) for key, item in value.items()}

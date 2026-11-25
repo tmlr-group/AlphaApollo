@@ -11,6 +11,9 @@ reasoning/
 ├── agents/                       # AgentTask, AgentResult, runtimes and external agents
 │   ├── agent_runtime.py
 │   ├── alphaapollo_agent_runtime.py
+│   ├── native_scheduling.py       # Explicit batch_rounds/independent policy
+│   ├── independent_rollout.py     # Bounded per-trajectory progression and drain
+│   ├── slot_environment.py        # Core-owned operations on per-slot workers
 │   ├── external_agent_runtime.py
 │   ├── environment_episode.py
 │   ├── observation_history.py
@@ -32,6 +35,16 @@ execution and generation mechanisms are owned by Core. Neither the old
 `reasoning.runtime` nor `reasoning.robotics` forwarding package is shipped.
 Use [canonical ownership](../../docs/architecture/layout.md) and the
 [breaking migration guide](../../docs/migrations/canonical-only-4.0.md).
+
+Native environments can opt into [parallel tool turns](../../docs/architecture/native-parallel-tools.md)
+through explicit trusted execution bindings. This composes with independent
+trajectory scheduling and retains per-call audit and physical-settlement checks.
+
+Native defaults remain batch rounds. Explicit `NativeSchedulingOptions` and a
+Core GenerationDispatcher enable independent trajectory advancement, including
+an asynchronous `arun_batch` entry point. See
+[independent Native scheduling](../../docs/architecture/native-independent-scheduling.md)
+for affinity, lifecycle, evidence and recovery limits.
 
 `agents/external/` is the registry the composition root selects a vendor
 through: `cli.py` owns spawning, timeouts, and process groups for print-mode
@@ -116,6 +129,18 @@ blocks inside one message count once, while multiple image-bearing messages
 returned by one continuation count separately. Chat-style `image_url` blocks,
 Responses-style `input_image` blocks, and generic `image` blocks are recognized;
 the replacement text block preserves the Chat or Responses content dialect.
+
+The external Pi session takes the same window as
+`session.image_history_messages`, plus an optional `session.image_history_slack`
+(a non-negative integer, default 0). With slack S the window may hold up to N+S
+image-bearing messages; once a newer one would make it N+S+1 it drops back to the
+newest N at once, and a dropped message never regains its images. Between those
+drops each request only appends to the previous one. OpenAI's prompt cache reused
+a request only as a whole earlier request: with S = 0 every call strips one older
+message, and from the third call on only the system prompt and tool definitions
+were cached (about 21-29% of the input tokens of a RoboDojo episode, against 98%
+without a window). A slack trades a few more images per request for cache hits on
+all but one call in S+1.
 
 ## The invariant that matters
 

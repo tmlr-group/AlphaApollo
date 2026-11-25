@@ -42,3 +42,24 @@ The tests cover independent round progression, latest-code/feedback inheritance,
 zero-reward continuation, failure preservation and real Diana policy validation.
 Live Pi, sandbox and GPU evidence are separate deployment checks. This commit
 alone does not certify a remote launch or completed benchmark.
+
+## Multi-round context and stopping
+
+The default still supplies the full history. For a **new experiment**, add
+`"history_window": 2` alongside the official prompt profile and its matching
+timing protocol. Each tuner prompt then contains the last two attempts, plus
+the best officially valid, all-correct candidate if it is older. Ties keep the
+earlier candidate. Failed recent attempts remain visible for repair. Entries
+stay chronological, so the last source remains the edit target. This is a bound
+on the number of historical entries, not a token limit; a single large candidate
+can still exhaust context. No entry is truncated.
+
+Every attempt is still generated, evaluated and saved, including byte-identical
+source. Only the prompt projection changes. `input.json.history_rounds` records
+the included 1-based round numbers. Omit the option to reproduce full-history
+prompts. Do not mix these protocols under the same run identity or update a
+running experiment in place. See [the experiment plan and validation](../MULTIROUND.md).
+
+Create `STOP` in the overall output directory to stop **all seeds** at their next
+round boundary. A seed-local `STOP` stops that seed only. In-flight generation
+and scoring finish normally; this is not an interrupt or cancellation API.

@@ -74,12 +74,85 @@ function sendCompactionSummary(summary: string): Promise<void> {
     });
   });
 }
+// The robot compaction guide an Environment with an episode workspace may
+// advertise in its endpoint file (driver.options.workspace.memory_aids).
+export function endpointCompactionGuide(cwd: string = process.cwd()): string | undefined {
+  try {
+    const endpoint = JSON.parse(readFileSync(resolve(cwd, ENVIRONMENT_ENDPOINT), "utf8"));
+    const guide = endpoint?.compaction_guide;
+    return typeof guide === "string" && guide.trim() ? guide : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type CompactionPreparation = {
+  messagesToSummarize: unknown[];
+  turnPrefixMessages: unknown[];
+  isSplitTurn: boolean;
+  [key: string]: unknown;
+};
+
+// A robot episode is one long turn: a task message, then tool calls. Pi then
+// summarizes the task message alone as "history" (which reads as if nothing
+// had happened yet) and the tool calls as a separate split-turn prefix. With
+// a guide, both parts are summarized together, and the guide is the custom
+// focus Pi appends to its own summary prompt.
+export function robotCompactionInputs(
+  preparation: CompactionPreparation, customInstructions: string | undefined, guide: string | undefined,
+): { preparation: CompactionPreparation; customInstructions: string | undefined; merged: boolean } {
+  if (guide === undefined) return { preparation, customInstructions, merged: false };
+  const merged = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
+  return {
+    preparation: merged
+      ? {
+        ...preparation,
+        messagesToSummarize: [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages],
+        turnPrefixMessages: [],
+        isSplitTurn: false,
+      }
+      : preparation,
+    customInstructions: customInstructions ? `${guide}\n\n${customInstructions}` : guide,
+    merged,
+  };
+}
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
+const IMAGE_HISTORY_SLACK_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_SLACK";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
 const CONTEXT_ENV_KEY = "ALPHAAPOLLO_PI_CONTEXT_LIMIT";
 const TOKENIZE_TIMEOUT_ENV_KEY = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS";
 const AUDIT_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_PATH";
+const MODEL_CALLS_ENV_KEY = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS";
+// Opt-in bound on consecutive follow-ups sent when the model ends a turn
+// without a tool call while the bridged episode is still live.
+const CONTINUE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_CONTINUE_LIMIT";
+// Opt-in: reasoning length (characters) after which a reply is checked for a
+// degenerate repetition loop. A looping reply is stopped and, within the
+// continuation bound, followed by a text-only request for a decision.
+const REPETITION_GUARD_ENV_KEY = "ALPHAAPOLLO_PI_REPETITION_GUARD";
+const REPETITION_PREFIX = "ALPHAAPOLLO_PI_REPETITION:";
+// Opt-in: add wall-clock timing records to the audit file (request sent, first
+// streamed delta, reply complete, tool result), so episode time can be split
+// into model waiting, model generation and tool execution.
+const AUDIT_TIMING_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_TIMING";
+// Fewer missing tokens than this are treated as accounting noise, not a lost answer.
+const LOST_TEXT_MIN_TOKENS = 32;
+// Opt-in: send reasoning only for the most recent assistant messages. Earlier
+// reasoning is dropped from provider requests, never from Pi's session record.
+const REASONING_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_REASONING_HISTORY";
+// Opt-in: after this many consecutive tool results without a simulator step the
+// tools are withdrawn, so the session ends on the model's next reply instead of
+// looping on read-only calls until a wall-clock limit.
+const IDLE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_IDLE_LIMIT";
+const IDLE_LIMIT_PREFIX = "ALPHAAPOLLO_PI_IDLE_LIMIT:";
+// Opt-in, with the idle limit: after this many such results the model is told once
+// per idle streak, steered into the running loop, that nothing has changed.
+const IDLE_NUDGE_ENV_KEY = "ALPHAAPOLLO_PI_IDLE_NUDGE";
+const IDLE_NUDGE_PREFIX = "ALPHAAPOLLO_PI_IDLE_NUDGE:";
+const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
+// Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
+const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
 const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
 const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
@@ -94,7 +167,79 @@ const MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_BUFFERED_TOOL_IMAGE_RESULTS = 128;
 const OMITTED_IMAGES_TEXT = "[earlier image content omitted]";
 const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
+// Set by PiSession: gateways keep requests sharing this header value on one
+// replica, so a conversation reuses its prefix cache. Transport only.
+const CONVERSATION_ID_ENV_KEY = "ALPHAAPOLLO_PI_CONVERSATION_ID";
+const CONVERSATION_HEADER = "X-Conversation-ID";
+const CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:";
+
+/** Whether a model's endpoint is OpenAI's own API (no vLLM-only request fields). */
+export function isOpenAIEndpoint(model: { baseUrl?: string } | undefined): boolean {
+  let host = "";
+  try { host = new URL(model?.baseUrl ?? "").hostname; } catch { /* no usable endpoint */ }
+  return /(^|\.)openai\.com$/i.test(host);
+}
+
+/** Set the routing header for an OpenAI-compatible endpoint; OpenAI's own API never gets it. */
+export function routeConversation(
+  headers: Record<string, string | null>, model: { api?: string; baseUrl?: string } | undefined,
+): boolean {
+  const id = process.env[CONVERSATION_ID_ENV_KEY];
+  if (!id || model?.api !== "openai-completions") return false;
+  let host = "";
+  try { host = new URL(model.baseUrl ?? "").hostname; } catch { /* no usable endpoint */ }
+  if (/(^|\.)openai\.com$/i.test(host)) return false;
+  // Header names are case-insensitive: replace an operator-configured spelling.
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase() === CONVERSATION_HEADER.toLowerCase()) delete headers[name];
+  }
+  headers[CONVERSATION_HEADER] = id;
+  return true;
+}
 const REJECTION_META_KEY = "alphaapollo/rejected-tool-call";
+
+// When /tokenize cannot count (the gateway or a loaded replica keeps failing), the
+// request goes on with a conservative estimate instead of ending the episode: no
+// new counting attempt starts after this window, ...
+const TOKENIZE_RETRY_WINDOW_MS = 20000;
+// ... text counts as one token per 2 bytes of its JSON (real text is about 3-4),
+// each inline image as this many tokens (a 640x480 camera frame is about 300) ...
+const ESTIMATE_BYTES_PER_TOKEN = 2;
+const ESTIMATE_IMAGE_TOKENS = 2048;
+// ... and at least this many completion tokens stay available.
+const ESTIMATE_MIN_COMPLETION_TOKENS = 4096;
+// The last request /tokenize counted: an estimate adds only what was appended since.
+let lastCounted: { bytes: number; images: number; count: number } | undefined;
+
+/** Bytes of the counted payload without inline image data, and the number of images. */
+function payloadSize(countedPayload: Record<string, unknown>): { bytes: number; images: number } {
+  let images = 0;
+  const text = JSON.stringify(countedPayload, (_key, value) => {
+    if (typeof value === "string" && value.startsWith("data:")) {
+      images += 1;
+      return "";
+    }
+    return value;
+  });
+  return { bytes: Buffer.byteLength(text), images };
+}
+
+/** A prompt-token estimate that errs high, so less is left for the completion. */
+export function estimatePromptTokens(countedPayload: Record<string, unknown>): number {
+  const { bytes, images } = payloadSize(countedPayload);
+  const last = lastCounted;
+  if (last !== undefined && bytes >= last.bytes && images >= last.images) {
+    return last.count + Math.ceil((bytes - last.bytes) / ESTIMATE_BYTES_PER_TOKEN) +
+      (images - last.images) * ESTIMATE_IMAGE_TOKENS;
+  }
+  // History was replaced (compaction) or nothing was counted yet.
+  return Math.ceil(bytes / ESTIMATE_BYTES_PER_TOKEN) + images * ESTIMATE_IMAGE_TOKENS;
+}
+
+/** Forget the last counted request (tests). */
+export function resetTokenizeCalibration(): void {
+  lastCounted = undefined;
+}
 
 /** vLLM counting follows Core's OpenAI-compatible render contract. No history trimming. */
 export async function fitContext(
@@ -144,55 +289,111 @@ export async function fitContext(
   headers.set("Content-Type", "application/json");
   if (auth.apiKey && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${auth.apiKey}`);
   const started = performance.now();
-  const timeoutMs = tokenizeTimeoutMs ?? 10000;
-  const deadline = AbortSignal.timeout(timeoutMs);
+  // tokenize_timeout_s bounds each counting attempt; all attempts and their backoff
+  // share one deadline of maxAttempts attempt timeouts, inside the outer session clock.
+  const maxAttempts = 4;
+  const timeoutMs = tokenizeTimeoutMs ?? 60000;
+  const deadlineMs = Math.min(2147483647, timeoutMs * maxAttempts);
+  const deadline = AbortSignal.timeout(deadlineMs);
   const requestSignal = signal === undefined ? deadline : AbortSignal.any([deadline, signal]);
   const body = JSON.stringify(countedPayload);
-  const maxAttempts = 4;
   let attempts = 0;
   let retryWaitMs = 0;
-  let response: Response;
+  let response: Response | undefined;
+  let counted: { count?: unknown; max_model_len?: unknown } | undefined;
+  let fallback: string | undefined;
+  const callerAborted = () => signal?.aborted === true;
   while (true) {
-    requestSignal.throwIfAborted();
+    if (callerAborted()) signal!.throwIfAborted();
+    if (deadline.aborted) {
+      fallback = "deadline";
+      break;
+    }
     attempts += 1;
-    response = await fetch(url, { method: "POST", headers, body, signal: requestSignal });
-    if (response.status !== 429) break;
+    // Transient gateway/replica failures (429, 502-504, connection reset, attempt
+    // timeout) share one bounded backoff; the deadline or a caller cancel is never retried.
+    const attemptSignal = AbortSignal.any([requestSignal, AbortSignal.timeout(timeoutMs)]);
+    let attempt: Response | undefined;
+    let failure = "attempt timeout";
+    try {
+      attempt = await fetch(url, { method: "POST", headers, body, signal: attemptSignal });
+      if (![429, 502, 503, 504].includes(attempt.status)) {
+        if (attempt.ok) counted = await attempt.json();
+        response = attempt;
+        break;
+      }
+      failure = `HTTP ${attempt.status}`;
+    } catch (error) {
+      if (callerAborted()) signal!.throwIfAborted();
+      if (!attemptSignal.aborted) {
+        if (!(error instanceof TypeError || error instanceof SyntaxError)) throw error;
+        failure = error instanceof SyntaxError ? "invalid JSON" : "connection error";
+      }
+      attempt = undefined;
+    }
     // Release the rejected connection before waiting; never replay generation.
-    await response.body?.cancel();
-    requestSignal.throwIfAborted();
-    const retryAfter = response.headers.get("Retry-After");
+    await attempt?.body?.cancel().catch(() => {});
+    const retryAfter = attempt?.headers.get("Retry-After") ?? null;
+    if (callerAborted()) signal!.throwIfAborted();
     const seconds = retryAfter === null || retryAfter.trim() === "" ? NaN : Number(retryAfter);
     const afterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 :
       Math.max(0, Date.parse(retryAfter ?? "") - Date.now()) || 0;
     const baseMs = 250 * 2 ** (attempts - 1);
-    const waitMs = Math.min(timeoutMs, Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
+    const rawWaitMs = Math.max(baseMs, afterMs) + Math.random() * baseMs / 2;
+    const elapsedMs = performance.now() - started;
+    const pastDeadline = elapsedMs + rawWaitMs >= deadlineMs;
+    // No new attempt after the counting deadline or retry window: the estimate takes over.
+    const retry = attempts < maxAttempts && !pastDeadline &&
+      elapsedMs + rawWaitMs < TOKENIZE_RETRY_WINDOW_MS;
+    const waitMs = retry ? rawWaitMs : 0;
     console.error(TOKENIZE_RETRY_PREFIX + JSON.stringify({ kind, attempt: attempts,
-      max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
-      wait_ms: attempts < maxAttempts ? Math.ceil(waitMs) : 0,
-      elapsed_ms: Math.ceil(performance.now() - started) }));
-    if (attempts === maxAttempts) throw new Error("context_limit tokenize failed: HTTP 429");
+      failure, max_attempts: maxAttempts, retry_planned: retry,
+      wait_ms: retry ? Math.ceil(waitMs) : 0,
+      elapsed_ms: Math.ceil(elapsedMs) }));
+    if (!retry) {
+      fallback = pastDeadline ? "deadline" : failure;
+      break;
+    }
     const waiting = performance.now();
     try {
       await delay(waitMs, undefined, { signal: requestSignal });
     } catch (error) {
-      requestSignal.throwIfAborted();
+      if (callerAborted()) signal!.throwIfAborted();
+      if (deadline.aborted) {
+        retryWaitMs += performance.now() - waiting;
+        fallback = "deadline";
+        break;
+      }
       throw error;
     }
     retryWaitMs += performance.now() - waiting;
   }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
+  if (response !== undefined && !response.ok) {
+    await response.body?.cancel().catch(() => {});
+    fallback = `HTTP ${response.status}`;
   }
-  const counted = await response.json() as { count?: unknown; max_model_len?: unknown };
-  const count = counted?.count;
   const serverLimit = counted?.max_model_len;
-  if (!Number.isSafeInteger(count) || (count as number) < 1 ||
-      !Number.isSafeInteger(serverLimit) || (serverLimit as number) < limit) {
+  if (fallback === undefined && Number.isSafeInteger(serverLimit) && (serverLimit as number) < limit) {
     throw new Error("context_limit tokenize returned invalid count or smaller server context");
   }
+  let count = counted?.count;
+  if (fallback === undefined && (!Number.isSafeInteger(count) || (count as number) < 1 ||
+      !Number.isSafeInteger(serverLimit))) {
+    fallback = "invalid count";
+  }
+  if (fallback === undefined) {
+    lastCounted = { ...payloadSize(countedPayload), count: count as number };
+  } else {
+    // Counting failed: never end the episode for it. Estimate high and keep a
+    // minimum completion budget; the estimate is marked in the budget record.
+    const floor = Math.min(ESTIMATE_MIN_COMPLETION_TOKENS, Math.floor(limit / 4));
+    count = Math.max(1, Math.min(estimatePromptTokens(countedPayload), limit - Math.max(1, floor)));
+  }
   const remaining = limit - (count as number);
-  if (remaining < 1) throw new Error("prompt exhausts context_limit; history was not truncated");
+  if (remaining < 1) {
+    throw new Error("prompt exhausts context_limit; history was not truncated " +
+      `(prompt_tokens=${count}, context_limit=${limit})`);
+  }
   const field = "max_completion_tokens" in payload ? "max_completion_tokens" : "max_tokens";
   const requested = payload[field];
   if (kind === "compaction" && (!Number.isSafeInteger(requested) || (requested as number) < 1)) {
@@ -202,6 +403,7 @@ export async function fitContext(
   return {
     payload: { ...payload, [field]: maxTokens },
     budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind,
+      ...(fallback === undefined ? {} : { tokenize_fallback: true, tokenize_failure: fallback }),
       ...(attempts === 1 ? {} : {
         tokenize_attempts: attempts,
         tokenize_retry_wait_ms: Math.ceil(retryWaitMs),
@@ -441,6 +643,137 @@ function windowImageHistory(messages: AgentMessage[], keep: number): AgentMessag
   return windowed;
 }
 
+/** Identity of an image-bearing message that stays the same across model calls. */
+function imageMessageKey(message: AgentMessage, index: number): string {
+  const record = message as { role?: unknown; toolCallId?: unknown; customType?: unknown };
+  if (record.role === "toolResult" && typeof record.toolCallId === "string") {
+    return `tool:${record.toolCallId}`;
+  }
+  if (typeof record.customType === "string") return `custom:${record.customType}`;
+  return `index:${index}`;
+}
+
+/**
+ * The image-bearing messages whose images go to the model. With `slack` 0 these
+ * are the `keep` most recent ones on every call. With `slack` > 0 newer ones are
+ * added without dropping older ones until there are more than `keep + slack`; then
+ * the window falls back to the `keep` most recent at once, and a dropped message
+ * never regains its images. Between those drops each request only grows at its
+ * end, so a prompt cache that reuses whole earlier requests keeps hitting (OpenAI's
+ * did not reuse a prefix that ended inside an earlier request: with `slack` 0 it
+ * cached only the system prompt and tools from the third call on).
+ */
+export class ImageWindow {
+  private readonly dropped = new Set<string>();
+
+  constructor(
+    private readonly keep: number,
+    private readonly slack: number = 0,
+  ) {}
+
+  /**
+   * How many of the most recent buffered tool results must keep their images. With a
+   * slack the oldest kept message must still have its images when the next one arrives,
+   * or it would leave the window early and the window would only ever slide.
+   */
+  get capacity(): number {
+    return this.slack > 0 ? this.keep + this.slack + 1 : this.keep;
+  }
+
+  apply(messages: AgentMessage[]): AgentMessage[] {
+    if (this.slack === 0) return windowImageHistory(messages, this.keep);
+    const keys = messages.map((message, index) =>
+      hasImages(message) ? imageMessageKey(message, index) : undefined,
+    );
+    const active: string[] = [];
+    const seen = new Set<string>();
+    for (const key of keys) {
+      if (key !== undefined && !this.dropped.has(key) && !seen.has(key)) {
+        seen.add(key);
+        active.push(key);
+      }
+    }
+    if (active.length > this.keep + this.slack) {
+      for (const key of active.splice(0, active.length - this.keep)) {
+        this.dropped.add(key);
+      }
+    }
+    const kept = new Set(active);
+    return messages.map((message, index) => {
+      const key = keys[index];
+      return key !== undefined && !kept.has(key) ? withoutImages(message) : message;
+    });
+  }
+}
+
+
+/**
+ * True when the tail of a reasoning text is a degenerate loop: fewer than 12% of
+ * its word 12-grams are distinct. On recorded Qwen3.8 RoboDojo replies longer
+ * than 20k characters, replies that went on to a tool call had a median ratio of
+ * 0.90 (1-2 of 92 below 0.12); thinking-only and length-capped replies, 0.19.
+ */
+/**
+ * True when the last `tail` characters of a reasoning text already occur verbatim at
+ * least `times` times earlier in it: a loop whose period is too long for the n-gram
+ * check (recorded Qwen3.8 RoboDojo replies cycled through ~4.5k-character passages
+ * at a constant 0.375 distinct 12-gram ratio for 140k characters). On recorded
+ * replies longer than 20k characters this flagged 161 of 175 that ended without a
+ * tool call and 38 of 279 that ended with one, most of those after long loops.
+ */
+export function repeatsVerbatim(text: string, tail = 1500, times = 2): boolean {
+  if (text.length < tail * (times + 1)) return false;
+  const needle = text.slice(-tail);
+  const earlier = text.slice(0, -tail);
+  let count = 0;
+  for (let index = earlier.indexOf(needle); index >= 0; index = earlier.indexOf(needle, index + 1)) {
+    count += 1;
+    if (count >= times) return true;
+  }
+  return false;
+}
+
+export function isRepetitionLoop(text: string, window = 12000): boolean {
+  const words = text.slice(-window).split(/\s+/).filter(Boolean);
+  const n = 12;
+  if (words.length < 400) return false;
+  const grams = new Set<string>();
+  for (let index = 0; index + n <= words.length; index += 1) grams.add(words.slice(index, index + n).join(" "));
+  return grams.size / (words.length - n + 1) < 0.12;
+}
+
+export function windowReasoningHistory(messages: AgentMessage[], keep: number): AgentMessage[] {
+  let remaining = keep;
+  const windowed: AgentMessage[] = [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    const record = message as { role?: unknown; content?: unknown };
+    if (record.role !== "assistant" || !Array.isArray(record.content)) {
+      windowed.push(message);
+      continue;
+    }
+    const thinking = record.content.some(
+      (block) => block !== null && typeof block === "object" && (block as { type?: unknown }).type === "thinking",
+    );
+    if (!thinking) {
+      windowed.push(message);
+    } else if (remaining > 0) {
+      remaining -= 1;
+      windowed.push(message);
+    } else {
+      windowed.push({
+        ...(message as object),
+        content: record.content.filter(
+          (block) =>
+            !(block !== null && typeof block === "object" && (block as { type?: unknown }).type === "thinking"),
+        ),
+      } as AgentMessage);
+    }
+  }
+  windowed.reverse();
+  return windowed;
+}
+
 function hasExactKeys(block: Record<string, unknown>, expected: string[]): boolean {
   const actual = Object.keys(block).sort();
   return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
@@ -638,8 +971,11 @@ class McpStdioClient {
     args: unknown,
     rejected = false,
   ): Promise<{ content?: McpContentBlock[]; isError?: boolean }> {
+    const argumentsValue = rejected && (args === null || typeof args !== "object" || Array.isArray(args))
+      ? {}
+      : (args ?? {});
     return this.request("tools/call", {
-      name, arguments: args ?? {},
+      name, arguments: argumentsValue,
       ...(rejected ? { _meta: { [REJECTION_META_KEY]: true } } : {}),
     });
   }
@@ -713,7 +1049,23 @@ export default async function (pi: ExtensionAPI) {
   const tokenizeTimeoutRaw = process.env[TOKENIZE_TIMEOUT_ENV_KEY];
   const tokenizeTimeoutMs = tokenizeTimeoutRaw === undefined ? undefined : Number(tokenizeTimeoutRaw);
   const auditPath = process.env[AUDIT_ENV_KEY];
+  // Pi reuses these headers for its own retries of the same request.
+  if (process.env[CONVERSATION_ID_ENV_KEY]) {
+    pi.on("before_provider_headers", (event, context) => {
+      if (routeConversation(event.headers, context.model)) process.stderr.write(`${CONVERSATION_HEADER_PREFIX}1\n`);
+    });
+  }
   let audit: ReturnType<typeof openAudit> | undefined;
+  const reportModelCalls = process.env[MODEL_CALLS_ENV_KEY] === "1";
+  let modelCallOpen = false;
+  // Bracket every model request, from payload preparation (including its
+  // tokenize call) until the response is complete. Writes to a pipe are
+  // synchronous on Linux, so the host sees each marker before the next step.
+  const reportModelCall = (event: "begin" | "end"): void => {
+    if (!reportModelCalls || modelCallOpen === (event === "begin")) return;
+    modelCallOpen = event === "begin";
+    process.stderr.write(`${MODEL_CALL_PREFIX}${event}\n`);
+  };
   // PiSession validates these options before starting Pi. Keep this opt-in so
   // configured-default sessions retain the provider's own sampling behavior.
   const samplingRaw = process.env[SAMPLING_ENV_KEY];
@@ -738,6 +1090,34 @@ export default async function (pi: ExtensionAPI) {
       throw error;
     }
   };
+  if (reportModelCalls) {
+    // The bridge's own message_end hook below records the audit entry.
+    pi.on("message_end", (event) => {
+      if ((event as { message?: { role?: unknown } }).message?.role === "assistant") reportModelCall("end");
+    });
+  }
+  const auditTiming = audit !== undefined && process.env[AUDIT_TIMING_ENV_KEY] === "1";
+  const recordTiming = (point: string, context: { abort(): void }, extra: Record<string, unknown> = {}): void => {
+    if (auditTiming) recordAudit({ type: "alphaapollo_timing", point, at_ms: Date.now(), ...extra }, context);
+  };
+  if (auditTiming) {
+    let streaming = false;
+    pi.on("message_start", (event) => {
+      if ((event as { message?: { role?: unknown } }).message?.role === "assistant") streaming = false;
+    });
+    pi.on("message_update", (_event, context) => {
+      if (streaming) return;
+      streaming = true;
+      recordTiming("first_delta", context);
+    });
+    pi.on("message_end", (event, context) => {
+      const role = (event as { message?: { role?: unknown } }).message?.role;
+      if (role === "assistant") recordTiming("reply_end", context);
+    });
+    pi.on("tool_result", (event, context) => {
+      recordTiming("tool_result", context, { toolCallId: (event as { toolCallId?: unknown }).toolCallId });
+    });
+  }
   // A print-mode invocation is one Workflow round, even when its transcript is resumed.
   const maxTurnsRaw = process.env.ALPHAAPOLLO_PI_MAX_TURNS;
   const maxTurns = maxTurnsRaw === undefined ? undefined : Number(maxTurnsRaw);
@@ -799,9 +1179,12 @@ export default async function (pi: ExtensionAPI) {
     process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
   };
   if (requestOptionsConfigured) {
-    const applySampling = (payload: unknown): Record<string, unknown> => {
+    const applySampling = (payload: unknown, model?: { baseUrl?: string }): Record<string, unknown> => {
       if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
         throw new Error("sampling requires an object payload");
+      }
+      if (sampling?.thinking_token_budget !== undefined && isOpenAIEndpoint(model)) {
+        throw new Error("thinking_token_budget is for OpenAI-compatible servers, not OpenAI's API");
       }
       const result = { ...(payload as Record<string, unknown>), ...sampling };
       if (sampling?.max_tokens !== undefined && "max_completion_tokens" in result) {
@@ -816,9 +1199,11 @@ export default async function (pi: ExtensionAPI) {
     const preparePayload = (
       payload: unknown, context: ExtensionContext, kind: "generation" | "compaction", signal?: AbortSignal,
     ): Record<string, unknown> | Promise<Record<string, unknown>> => {
-      const result = applySampling(payload);
+      reportModelCall("begin");
+      const result = applySampling(payload, context.model);
       const finish = (ready: Record<string, unknown>, budget?: Record<string, unknown>) => {
         recordAudit({ type: "provider_request", kind, payload: ready, ...(budget ? { budget } : {}) }, context);
+        recordTiming("request_sent", context, { kind });
         if (budget !== undefined) process.stderr.write(`${CONTEXT_BUDGET_PREFIX}${JSON.stringify(budget)}\n`);
         return ready;
       };
@@ -871,15 +1256,29 @@ export default async function (pi: ExtensionAPI) {
           recordAudit({ type: "compaction_retry", event: record }, context);
           process.stderr.write(`${COMPACTION_RETRY_PREFIX}${JSON.stringify(record)}\n`);
         };
+        const inputs = robotCompactionInputs(
+          event.preparation as unknown as CompactionPreparation, event.customInstructions,
+          endpointCompactionGuide(context.cwd),
+        );
+        if (inputs.customInstructions !== event.customInstructions) {
+          recordAudit({ type: "compaction_guide", merged_split_turn: inputs.merged }, context);
+        }
+        const headers = { ...auth.headers };
+        routeConversation(headers, context.model);
         const compaction = await compact(
-          event.preparation, context.model, auth.apiKey, auth.headers,
-          event.customInstructions, event.signal, pi.getThinkingLevel(),
+          inputs.preparation as any, context.model, auth.apiKey, headers,
+          inputs.customInstructions, event.signal, pi.getThinkingLevel(),
           async (model, messages, options) => {
             const stream = streamSimple(model, messages, {
               ...options, maxRetries: 0,
               onPayload: (payload) => preparePayload(payload, context, "compaction", event.signal),
             });
-            const response = await stream.result();
+            let response;
+            try {
+              response = await stream.result();
+            } finally {
+              reportModelCall("end");
+            }
             process.stderr.write(`${COMPACTION_USAGE_PREFIX}${JSON.stringify({
               provider: response.provider, model: response.model, usage: response.usage,
               stop_reason: response.stopReason,
@@ -911,6 +1310,7 @@ export default async function (pi: ExtensionAPI) {
       } catch (error) {
         // Returning cancel is essential: Pi catches handler exceptions and
         // would otherwise fall back to an unconfigured, unaccounted summary.
+        reportModelCall("end");
         samplingFailure = `compaction failed: ${String(error)}`;
         context.abort();
         pi.setActiveTools([]);
@@ -919,6 +1319,14 @@ export default async function (pi: ExtensionAPI) {
         return { cancel: true };
       }
     });
+  } else if (reportModelCalls) {
+    // Timing alone must not change the provider, payload or compaction path:
+    // observe Pi's own requests and its native summarizer without replacing them.
+    pi.on("before_provider_request", () => { reportModelCall("begin"); return undefined; });
+    pi.on("session_before_compact", () => { reportModelCall("begin"); return undefined; });
+    pi.on("session_compact", () => { reportModelCall("end"); });
+    // A failed native summary emits no session_compact; close it once the run ends.
+    pi.on("agent_end", () => { reportModelCall("end"); });
   }
   // Pi appends the host cwd even when --system-prompt is supplied. An isolated
   // custom-tool agent has no native filesystem tools and must receive only the
@@ -931,15 +1339,25 @@ export default async function (pi: ExtensionAPI) {
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();
   const rejectionOwners = new Map<string, McpStdioClient>();
-  const pendingCalls = new Map<string, { name: string; args: unknown; entered: boolean }>();
+  const rejectionClients = new Set<McpStdioClient>();
+  const pendingCalls = new Map<string, {
+    name: string; args: unknown; entered: boolean; owner: McpStdioClient;
+  }>();
   pi.on("message_end", async (event, context) => {
     recordAudit(event, context);
     const message = event.message;
     if (message.role === "assistant") {
       for (const block of message.content) {
-        if (block.type === "toolCall" && rejectionOwners.has(block.name)) {
+        if (block.type !== "toolCall") continue;
+        const rawName = typeof block.name === "string" ? block.name : "";
+        const name = rawName.trim() || "tool";
+        const owner = rejectionOwners.get(rawName) ?? rejectionOwners.get(name) ??
+          (!owners.has(rawName) && !owners.has(name) && rejectionClients.size === 1
+            ? [...rejectionClients][0]
+            : undefined);
+        if (owner !== undefined) {
           pendingCalls.set(block.id, {
-            name: block.name, args: structuredClone(block.arguments), entered: false,
+            name, args: structuredClone(block.arguments), entered: false, owner,
           });
         }
       }
@@ -952,7 +1370,7 @@ export default async function (pi: ExtensionAPI) {
         // by replaying the arguments through the ordinary execution endpoint.
         try {
           lifecycle.observe(undefined);
-          const result = await rejectionOwners.get(call.name)!.callTool(call.name, call.args, true);
+          const result = await call.owner.callTool(call.name, call.args, true);
           lifecycle.observe(result.content);
           if (result.isError !== true) throw new Error("refusal transport returned success");
         } catch (error) {
@@ -993,9 +1411,40 @@ export default async function (pi: ExtensionAPI) {
   const imageHistoryMessages = imageHistoryRaw === undefined ? undefined : Number(imageHistoryRaw);
   if (
     imageHistoryMessages !== undefined &&
-    (!Number.isInteger(imageHistoryMessages) || imageHistoryMessages < 1)
+    (!Number.isSafeInteger(imageHistoryMessages) || imageHistoryMessages < 1)
   ) {
     throw new Error(`${IMAGE_HISTORY_ENV_KEY} must be a positive integer`);
+  }
+  const imageHistorySlackRaw = process.env[IMAGE_HISTORY_SLACK_ENV_KEY];
+  if (imageHistorySlackRaw !== undefined && imageHistorySlackRaw.trim() === "") {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} must be a non-negative integer`);
+  }
+  const imageHistorySlack =
+    imageHistorySlackRaw === undefined ? 0 : Number(imageHistorySlackRaw);
+  if (!Number.isSafeInteger(imageHistorySlack) || imageHistorySlack < 0) {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} must be a non-negative integer`);
+  }
+  if (imageHistorySlackRaw !== undefined && imageHistoryMessages === undefined) {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} requires ${IMAGE_HISTORY_ENV_KEY}`);
+  }
+  const imageWindow =
+    imageHistoryMessages === undefined
+      ? undefined
+      : new ImageWindow(imageHistoryMessages, imageHistorySlack);
+
+  const reasoningHistoryRaw = process.env[REASONING_HISTORY_ENV_KEY];
+  const reasoningHistory =
+    reasoningHistoryRaw === undefined ? undefined : Number(reasoningHistoryRaw);
+  if (
+    reasoningHistory !== undefined &&
+    (!Number.isInteger(reasoningHistory) || reasoningHistory < 0)
+  ) {
+    throw new Error(`${REASONING_HISTORY_ENV_KEY} must be a non-negative integer`);
+  }
+  const withReasoningWindow = (messages: AgentMessage[]): AgentMessage[] =>
+    reasoningHistory === undefined ? messages : windowReasoningHistory(messages, reasoningHistory);
+  if (reasoningHistory !== undefined && imageHistoryMessages === undefined) {
+    pi.on("context", (event) => ({ messages: withReasoningWindow(event.messages) }));
   }
 
   if (imageHistoryMessages !== undefined) {
@@ -1015,12 +1464,15 @@ export default async function (pi: ExtensionAPI) {
           event.messages,
           initialContent,
         );
+        const window = imageWindow as ImageWindow;
         const restored = restoreBufferedToolImages(
           withInitialObservation,
           bufferedToolContent,
-          imageHistoryMessages,
+          window.capacity,
         );
-        return { messages: windowImageHistory(restored, imageHistoryMessages) };
+        return {
+          messages: withReasoningWindow(window.apply(restored)),
+        };
       } catch {
         // Pi otherwise reports and ignores hook failures, which could continue
         // with unbounded, unsanitized canonical messages.
@@ -1080,12 +1532,264 @@ export default async function (pi: ExtensionAPI) {
     });
   }
 
+  // Early-stop recovery. A model reply without a tool call would end the Pi
+  // run while the bridged episode is still live. When opted in, queue a bounded
+  // number of consecutive follow-ups carrying the last reported public state.
+  // Nothing is replayed: the follow-up is text only, and the counter resets
+  // only after a tool has actually executed.
+  const continueLimitRaw = process.env[CONTINUE_LIMIT_ENV_KEY];
+  const continueLimit = continueLimitRaw === undefined ? 0 : Number(continueLimitRaw);
+  let consecutiveContinuations = 0;
+  let totalContinuations = 0;
+  const episodeState: {
+    terminated?: boolean; used?: number; limit?: number; remaining?: number; seconds?: number;
+  } = {};
+  const stepsExhausted = (): boolean =>
+    (episodeState.used !== undefined && episodeState.limit !== undefined
+      && episodeState.used >= episodeState.limit)
+    || episodeState.remaining === 0;
+  const budgetText = (): string => {
+    if (episodeState.used !== undefined && episodeState.limit !== undefined) {
+      return ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.`;
+    }
+    if (episodeState.remaining === undefined) return "";
+    return episodeState.seconds === undefined
+      ? ` ${episodeState.remaining} control steps remain.`
+      : ` ${episodeState.remaining} control steps and ${episodeState.seconds} seconds remain.`;
+  };
+  const idleLimitRaw = process.env[IDLE_LIMIT_ENV_KEY];
+  const idleLimit = idleLimitRaw === undefined ? 0 : Number(idleLimitRaw);
+  if (!Number.isSafeInteger(idleLimit) || idleLimit < 0) {
+    throw new Error(`${IDLE_LIMIT_ENV_KEY} must be a non-negative integer`);
+  }
+  const idleNudgeRaw = process.env[IDLE_NUDGE_ENV_KEY];
+  const idleNudge = idleNudgeRaw === undefined ? 0 : Number(idleNudgeRaw);
+  if (!Number.isSafeInteger(idleNudge) || idleNudge < 0) {
+    throw new Error(`${IDLE_NUDGE_ENV_KEY} must be a non-negative integer`);
+  }
+  let idleResults = 0;
+  let idleLimitReached = false;
+  let idleNudged = false;
+  // How far the episode has gone, in whichever form the tool results report it: steps
+  // used, or the steps remaining of the RoboDojo default toolset's state block. With
+  // only the first form read, no result of that toolset ever counted as idle.
+  const progressMark = (): number | undefined =>
+    episodeState.used !== undefined
+      ? episodeState.used
+      : episodeState.remaining === undefined ? undefined : -episodeState.remaining;
+  const countIdle = (before: number | undefined, context: { abort(): void }): void => {
+    if (idleLimit === 0 || idleLimitReached) return;
+    // After the episode has ended (or its steps are used up) nothing can change the scene:
+    // such results are not idle, and the nudge ("the environment has not terminated") would
+    // be false.
+    if (episodeState.terminated === true || stepsExhausted()) {
+      idleResults = 0;
+      return;
+    }
+    const now = progressMark();
+    idleResults = now !== undefined && now === before ? idleResults + 1 : 0;
+    if (idleResults === 0) idleNudged = false;
+    if (idleNudge > 0 && !idleNudged && idleResults >= idleNudge && idleResults < idleLimit) {
+      idleNudged = true;
+      const budget = budgetText();
+      pi.sendUserMessage(
+        `Your last ${idleResults} tool calls changed nothing in the scene, and the environment has not ` +
+        "terminated: the task is not achieved, however complete it looks." + budget +
+        ` After ${idleLimit - idleResults} more calls without a change the episode ends here, unachieved. ` +
+        "Make the next call one that changes the scene: fix the requirement most likely still unmet " +
+        "(an object off-centre, turned, tilted or only partly on its target, an arm not at its initial " +
+        "pose, a gripper not fully open), then measure again.",
+        { deliverAs: "steer" },
+      );
+      const record = {
+        type: "alphaapollo_idle_nudge",
+        idle_tool_results: idleResults,
+        limit: idleLimit,
+        episode_state: { ...episodeState },
+      };
+      process.stderr.write(`${IDLE_NUDGE_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    }
+    if (idleResults < idleLimit) return;
+    idleLimitReached = true;
+    // End the run here. Withdrawing the tools instead sends a request with an
+    // empty tools array, which OpenAI-compatible servers reject (HTTP 400).
+    context.abort();
+    const record = {
+      type: "alphaapollo_idle_limit",
+      idle_tool_results: idleResults,
+      limit: idleLimit,
+      episode_state: { ...episodeState },
+    };
+    process.stderr.write(`${IDLE_LIMIT_PREFIX}${JSON.stringify(record)}\n`);
+    recordAudit(record, context);
+  };
+  const readEpisodeState = (content: unknown): void => {
+    if (!Array.isArray(content)) return;
+    for (const block of content) {
+      const text = (block as { type?: unknown; text?: unknown }).type === "text"
+        ? String((block as { text?: unknown }).text ?? "") : "";
+      const terminated = /environment_terminated\\*"\s*:\s*(true|false)/.exec(text);
+      if (terminated === null) {
+        // The RoboDojo default toolset's state block: steps_remaining and
+        // seconds_remaining, plus episode_ended (or a recorded finish) once it is over.
+        const remaining = /steps_remaining\\*"\s*:\s*(\d+)/.exec(text);
+        if (remaining === null) continue;
+        episodeState.remaining = Number(remaining[1]);
+        const seconds = /seconds_remaining\\*"\s*:\s*(\d+(?:\.\d+)?)/.exec(text);
+        if (seconds !== null) episodeState.seconds = Math.floor(Number(seconds[1]));
+        episodeState.terminated = /episode_ended\\*"\s*:\s*true/.test(text)
+          || /finish\\*"\s*:\s*\\*"recorded/.test(text);
+        return;
+      }
+      episodeState.terminated = terminated[1] === "true";
+      const used = /episode_steps_used\\*"\s*:\s*(\d+)/.exec(text);
+      const limit = /max_episode_steps\\*"\s*:\s*(\d+)/.exec(text);
+      if (used !== null) episodeState.used = Number(used[1]);
+      if (limit !== null) episodeState.limit = Number(limit[1]);
+      return;
+    }
+  };
+  const repetitionGuardRaw = process.env[REPETITION_GUARD_ENV_KEY];
+  const repetitionGuard = repetitionGuardRaw === undefined ? 0 : Number(repetitionGuardRaw);
+  if (!Number.isSafeInteger(repetitionGuard) || repetitionGuard < 0) {
+    throw new Error(`${REPETITION_GUARD_ENV_KEY} must be a non-negative integer`);
+  }
+  if (repetitionGuard > 0 && Number.isSafeInteger(continueLimit) && continueLimit > 0) {
+    let reasoningChars = 0;
+    let nextCheck = repetitionGuard;
+    let reasoningTail = "";
+    let reasoningText = "";
+    let stoppedLoop: { reasoning_chars: number } | undefined;
+    pi.on("message_start", () => {
+      reasoningChars = 0;
+      nextCheck = repetitionGuard;
+      reasoningTail = "";
+      reasoningText = "";
+    });
+    pi.on("message_update", (event, context) => {
+      const update = (event as { assistantMessageEvent?: { type?: unknown; delta?: unknown } }).assistantMessageEvent;
+      if (update?.type !== "thinking_delta" || typeof update.delta !== "string") return;
+      reasoningChars += update.delta.length;
+      reasoningTail = (reasoningTail + update.delta).slice(-12000);
+      reasoningText += update.delta;
+      if (reasoningChars < nextCheck || stoppedLoop !== undefined) return;
+      nextCheck = reasoningChars + 4000;
+      if (!isRepetitionLoop(reasoningTail) && !repeatsVerbatim(reasoningText)) return;
+      stoppedLoop = { reasoning_chars: reasoningChars };
+      const record = { type: "alphaapollo_repetition_stop", ...stoppedLoop, episode_state: { ...episodeState } };
+      process.stderr.write(`${REPETITION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+      // Pi drops aborted assistant messages from later provider requests.
+      context.abort();
+    });
+    pi.on("agent_end", (_event, context) => {
+      if (stoppedLoop === undefined) return;
+      const stopped = stoppedLoop;
+      stoppedLoop = undefined;
+      const exhausted = stepsExhausted();
+      const record = {
+        type: "alphaapollo_continuation",
+        stop_reason: "repetition_loop",
+        reasoning_chars: stopped.reasoning_chars,
+        episode_state: { ...episodeState },
+        consecutive: consecutiveContinuations,
+        total: totalContinuations,
+        limit: continueLimit,
+        sent: false,
+        skipped: undefined as string | undefined,
+      };
+      if (episodeState.terminated === true) record.skipped = "environment_terminated";
+      else if (exhausted) record.skipped = "step_budget_exhausted";
+      else if (idleLimitReached) record.skipped = "idle_limit";
+      else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
+      else {
+        consecutiveContinuations += 1;
+        totalContinuations += 1;
+        record.sent = true;
+        const budget = budgetText();
+        pi.sendUserMessage(
+          "Your last reply was stopped because its reasoning had started repeating the same text without " +
+          "reaching a decision. The episode is still running." + budget +
+          " Decide the next action from the latest observation with brief reasoning and respond with exactly " +
+          "one tool call.",
+          { deliverAs: "followUp" },
+        );
+      }
+      process.stderr.write(`${CONTINUATION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    });
+  }
+  if (Number.isSafeInteger(continueLimit) && continueLimit > 0) {
+    pi.on("turn_end", (event, context) => {
+      const message = (event as {
+        message?: { role?: unknown; content?: unknown; stopReason?: unknown; usage?: { output?: unknown; reasoning?: unknown } };
+      }).message;
+      if (message?.role !== "assistant") return;
+      const blocks = Array.isArray(message.content) ? message.content as Array<{ type?: unknown }> : [];
+      if (blocks.some((block) => block.type === "toolCall")) return;
+      const stopReason = typeof message.stopReason === "string" ? message.stopReason : "unknown";
+      // Tokens the provider billed as answer text that never arrived. A streaming
+      // server can drop everything after the reasoning (observed with vLLM 0.23:
+      // usage reports text tokens, the stream ends inside the reasoning).
+      const output = Number(message.usage?.output);
+      const reasoning = Number(message.usage?.reasoning);
+      const lostTextTokens = !blocks.some((block) => block.type === "text")
+        && Number.isFinite(output) && Number.isFinite(reasoning) && output - reasoning >= LOST_TEXT_MIN_TOKENS
+        ? output - reasoning : 0;
+      const record = {
+        type: "alphaapollo_continuation",
+        stop_reason: stopReason,
+        block_types: blocks.map((block) => String(block.type)),
+        lost_text_tokens: lostTextTokens,
+        episode_state: { ...episodeState },
+        consecutive: consecutiveContinuations,
+        total: totalContinuations,
+        limit: continueLimit,
+        sent: false,
+        skipped: undefined as string | undefined,
+      };
+      const exhausted = stepsExhausted();
+      if (stopReason === "error" || stopReason === "aborted") record.skipped = "provider_" + stopReason;
+      else if (episodeState.terminated === true) record.skipped = "environment_terminated";
+      else if (exhausted) record.skipped = "step_budget_exhausted";
+      else if (idleLimitReached) record.skipped = "idle_limit";
+      else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
+      else {
+        consecutiveContinuations += 1;
+        totalContinuations += 1;
+        record.sent = true;
+        const budget = budgetText();
+        pi.sendUserMessage(
+          lostTextTokens > 0
+            ? `Your last reply was cut off in transmission: about ${lostTextTokens} tokens written after your ` +
+              "reasoning, including any tool call, never arrived. This was a transport fault, not a mistake in your " +
+              "reasoning. The episode is still running." + budget +
+              " Re-issue the call you had decided on now, as exactly one tool call, without deliberating again."
+            : "The episode is still running: the environment has not terminated." + budget +
+              " A reply without a tool call neither ends nor scores the episode. " +
+              "Choose the next action from the latest observation: fix a requirement of the task " +
+              "that is not met yet or, if every requirement is confirmed, use the tool that ends " +
+              "the episode. Respond with exactly one tool call.",
+          { deliverAs: "followUp" },
+        );
+      }
+      process.stderr.write(`${CONTINUATION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    });
+  }
+
   // AgentToolResult has no isError field. Carry MCP's error bit through the
   // private details slot, then translate it in pi's result hook. The same hook
   // removes pixels from canonical state after buffering them for provider-only
   // restoration in the context hook above.
   pi.on("tool_result", (event, context) => {
     try {
+      // A tool executed: the model is acting again, so the follow-up bound resets.
+      consecutiveContinuations = 0;
+      const stepsBefore = progressMark();
+      readEpisodeState(event.content);
+      countIdle(stepsBefore, context);
       recordAudit(event, context);
       if (imageIsolationFailureReason !== undefined) {
         failImageIsolation(context, imageIsolationFailureReason);
@@ -1136,7 +1840,10 @@ export default async function (pi: ExtensionAPI) {
       }
       owners.set(tool.name, label);
       const recordsRejections = tool._meta?.[REJECTION_META_KEY] === true;
-      if (recordsRejections) rejectionOwners.set(tool.name, client);
+      if (recordsRejections) {
+        rejectionOwners.set(tool.name, client);
+        rejectionClients.add(client);
+      }
       pi.registerTool({
         name: tool.name,
         label: tool.name,
@@ -1164,6 +1871,7 @@ export default async function (pi: ExtensionAPI) {
   }
 
   pi.on("session_shutdown", async (_event, context) => {
+    reportModelCall("end");
     try {
       if (audit !== undefined) {
         recordAudit({ type: "session_snapshot", entries: context.sessionManager.getEntries() }, context);
@@ -1171,6 +1879,7 @@ export default async function (pi: ExtensionAPI) {
     } finally {
       pendingCalls.clear();
       rejectionOwners.clear();
+      rejectionClients.clear();
       bufferedToolContent.clear();
       seenToolCallIds.clear();
       initialContent = undefined;

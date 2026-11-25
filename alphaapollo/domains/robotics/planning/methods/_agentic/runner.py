@@ -11,7 +11,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
-from alphaapollo.domains.robotics.planning.methods._agentic.outcome import AgenticRunOutcome
+from alphaapollo.domains.robotics.planning.methods._agentic.outcome import (
+    AgenticRunOutcome,
+    context_exhaustion_stop,
+)
 from alphaapollo.domains.robotics.planning.methods._agentic.session import (
     AgentEpisodeSession,
 )
@@ -49,6 +52,9 @@ class AgenticEvaluationMethod:
             interaction.raise_if_fatal()
             return outcome
         except Exception as exc:
+            stop = context_exhaustion_stop(exc)
+            if stop is not None and interaction.fatal_error is None:
+                return stop
             interaction.latch_fatal(exc)
             raise
 

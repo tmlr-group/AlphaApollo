@@ -118,6 +118,32 @@ def test_optional_episode_deadline_binds_profile_plan_and_configuration() -> Non
     assert all(episode.profile_digest == evaluation_profile_digest(timed) for episode in plan)
 
 
+def test_model_call_exclusion_binds_profile_plan_and_configuration() -> None:
+    from alphaapollo.workflows.config import ConfigError
+    from alphaapollo.workflows.setup.robotics.config import (
+        _parse_robot_evaluation_profile_record,
+    )
+
+    timed = replace(_profile(), episode_timeout_s=6000)
+    assert "episode_timeout_excludes_model_calls" not in timed.to_dict()
+    excluding = replace(timed, episode_timeout_excludes_model_calls=True)
+    assert excluding.to_dict()["episode_timeout_excludes_model_calls"] is True
+    assert evaluation_profile_digest(excluding) != evaluation_profile_digest(timed)
+    parsed = _parse_robot_evaluation_profile_record(excluding.to_dict())
+    assert parsed.to_dict() == excluding.to_dict()
+    plan = build_episode_plan(_request((_row(0),), profile=excluding))
+    assert plan and all(episode.episode_timeout_excludes_model_calls for episode in plan)
+    assert all(e.to_dict()["episode_timeout_excludes_model_calls"] is True for e in plan)
+    with pytest.raises(ProfileError, match="requires episode_timeout_s"):
+        _profile(episode_timeout_excludes_model_calls=True)
+    with pytest.raises(ProfileError, match="must be a bool"):
+        _profile(episode_timeout_s=6000, episode_timeout_excludes_model_calls="yes")
+    with pytest.raises(ConfigError, match="must be a bool"):
+        _parse_robot_evaluation_profile_record(
+            {**timed.to_dict(), "episode_timeout_excludes_model_calls": 1}
+        )
+
+
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "10800", float("nan"), float("inf")])
 def test_episode_deadline_requires_positive_integer_seconds(value) -> None:
     with pytest.raises(ProfileError, match="episode_timeout_s"):

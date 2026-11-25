@@ -20,12 +20,14 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from alphaapollo.reasoning.agents.external.agents import (
+    AgySession,
     ClaudeCodeSession,
     CodexAppServerSession,
     CodexSession,
     CodexViaPiSession,
     FakeExternalSession,
     PiSession,
+    ServedExternalSession,
 )
 from alphaapollo.reasoning.agents.external.bridge import (
     alphaapollo_bridge,
@@ -34,12 +36,14 @@ from alphaapollo.reasoning.agents.external.bridge import (
 from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentSession
 
 __all__ = [
+    "AgySession",
     "ClaudeCodeSession",
     "CodexSession",
     "CodexAppServerSession",
     "CodexViaPiSession",
     "FakeExternalSession",
     "PiSession",
+    "ServedExternalSession",
     "alphaapollo_bridge",
     "available_agents",
     "normalize_mcp_servers",
@@ -48,12 +52,14 @@ __all__ = [
 ]
 
 _AGENTS: dict[str, type[Any]] = {
+    "agy": AgySession,
     "claude_code": ClaudeCodeSession,
     "codex": CodexSession,
     "codex_app_server": CodexAppServerSession,
     "codex_via_pi": CodexViaPiSession,
     "pi": PiSession,
     "fake": FakeExternalSession,
+    "served": ServedExternalSession,
 }
 
 

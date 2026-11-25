@@ -125,21 +125,38 @@ def check_launch_root(worker_command, native_root, environ=None):
         )
 
 
+def _teardown_bound(environ):
+    grace = _launch_config(environ).get("teardown_grace_s", 10)
+    if type(grace) is not int or grace < 1:
+        raise ValueError(f"teardown_grace_s must be a positive integer, got {grace!r}")
+    return grace + LAUNCHER_TEARDOWN_S
+
+
 def check_shutdown_timeout(worker_command, shutdown_timeout_s, environ=None):
     """In rd-sim launch mode, ``shutdown_timeout_s`` must exceed the launcher's own teardown bound
     (``teardown_grace_s + 10``; teardown_grace_s from ``RDSIM_LAUNCH_CONFIG``, default 10), or the
     harness kills the launcher before it has emptied rd-sim's session."""
     if not uses_launcher(worker_command):
         return
-    grace = _launch_config(os.environ if environ is None else environ).get("teardown_grace_s", 10)
-    if type(grace) is not int or grace < 1:
-        raise ValueError(f"teardown_grace_s must be a positive integer, got {grace!r}")
-    bound = grace + LAUNCHER_TEARDOWN_S
+    bound = _teardown_bound(os.environ if environ is None else environ)
     if not shutdown_timeout_s > bound:
         raise ValueError(
             f"shutdown_timeout_s ({shutdown_timeout_s}) must exceed teardown_grace_s + "
             f"{LAUNCHER_TEARDOWN_S} ({bound}) in rd-sim launch mode"
         )
+
+
+def worker_shutdown_timeout(worker_command, declared, environ=None):
+    """The worker's shutdown budget: the policy's ``shutdown_timeout_s`` when it declares one
+    (checked against the rd-sim teardown bound), else a default. An external shared policy
+    declares none; then a native worker keeps 20 s and an rd-sim launched worker gets its
+    teardown bound plus 10 s, so the harness never kills the launcher mid-teardown."""
+    if declared is not None:
+        check_shutdown_timeout(worker_command, declared, environ)
+        return declared
+    if not uses_launcher(worker_command):
+        return 20.0
+    return float(_teardown_bound(os.environ if environ is None else environ) + 10)
 
 
 def check_gpu(worker_command, environ=None):
@@ -155,6 +172,80 @@ def check_gpu(worker_command, environ=None):
         raise ValueError(
             "rd-sim launch mode needs an explicit GPU: set ROBODOJO_GPU or the gpu field of "
             "RDSIM_LAUNCH_CONFIG (there is no default GPU 0)"
+        )
+
+
+# Directories (and suffixes) alphadiana's ``native_panel`` digests in the RoboDojo checkout.
+PANEL_SOURCE_DIRS = ("env", "env_cfg", "task/RoboDojo", "utils", "src/eval_client")
+PANEL_SOURCE_SUFFIXES = (".py", ".yml", ".yaml")
+GIT_TIMEOUT_S = 60
+
+
+def _panel_files(panel):
+    """Every checkout-relative path the frozen panel digests: sources, layouts, trajectories."""
+    paths = {r["path"] for r in panel.get("native_source_files") or ()}
+    for rows in (panel.get("layout_candidates") or {}).values():
+        for row in rows:
+            paths.add(row["layout"]["path"])
+            paths.update(t["path"] for t in row.get("native_support_trajectories") or ())
+    return paths
+
+
+def _dirty_paths(checkout):
+    """Paths ``git status`` reports (tracked changes and untracked files), renames both ways."""
+    out = subprocess.run(
+        ["git", "-C", str(checkout), "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        capture_output=True,
+        timeout=GIT_TIMEOUT_S,
+        check=True,
+    ).stdout.decode()
+    tokens, paths = out.split("\0"), []
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC" and i < len(tokens):  # the rename/copy source follows
+            paths.append(tokens[i])
+            i += 1
+    return paths
+
+
+def check_native_checkout(worker_command, checkout, panel):
+    """In rd-sim launch mode the host RoboDojo checkout must be clean where the panel looks.
+
+    The container verifies the frozen panel against the image's unpatched RoboDojo. A panel
+    built from a locally modified checkout passes the host check (it digests the same patched
+    files) and fails only inside the container, after the simulator has started. Refuse it at
+    config load: no modified, deleted or untracked file under the panel's source directories or
+    among the layouts and trajectories it digests.
+    """
+    if not uses_launcher(worker_command):
+        return
+    try:
+        dirty = _dirty_paths(checkout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(
+            f"cannot check RoboDojo checkout {checkout} for local changes: {exc}"
+        ) from exc
+    digested = _panel_files(panel)
+    hits = sorted(
+        path
+        for path in set(dirty)
+        if path in digested
+        or (
+            path.endswith(PANEL_SOURCE_SUFFIXES)
+            and any(path.startswith(d + "/") for d in PANEL_SOURCE_DIRS)
+        )
+    )
+    if hits:
+        shown = ", ".join(hits[:10]) + (f" (+{len(hits) - 10} more)" if len(hits) > 10 else "")
+        raise ValueError(
+            f"RoboDojo checkout {checkout} has local changes in files the evaluation panel "
+            f"digests: {shown}. rd-sim runs the image's unmodified RoboDojo, so this panel would "
+            "fail inside the container; restore the checkout and regenerate the panel from it"
         )
 
 

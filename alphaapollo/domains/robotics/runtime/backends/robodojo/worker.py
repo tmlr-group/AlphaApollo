@@ -20,21 +20,97 @@ from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import PRO
 from alphadiana.data_preprocess.robotics.protocols.robodojo_memory import (
     TASK_HORIZONS as MEMORY_HORIZONS,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    PROTOCOL as OFFICIAL_PROTOCOL,
+)
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    TASK_HORIZONS as OFFICIAL_HORIZONS,
+)
 from alphadiana.data_preprocess.robotics.protocols.robodojo_panel import case_identity, native_panel
 
 from alphaapollo.domains.robotics.runtime.backends import harness
 from alphaapollo.domains.robotics.runtime.backends.robodojo import protocol
 from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Control
 
+# Diana's robodojo_fast5x50 PROTOCOL (named so older Diana installs still import):
+# the official streams of the Fast tasks, scored with the official exclusion rule.
+FAST_OFFICIAL_LOOP_PROTOCOL = "robodojo_fast5x50_officialloop_v1"
+OFFICIAL_EXCLUSION_PANELS = {OFFICIAL_PROTOCOL, FAST_OFFICIAL_LOOP_PROTOCOL}
+
 
 def _write(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
 
 
+# Measured robot and object state after reset and after each step, so two replays
+# of one trace can be compared step by step. The reply to the evaluator keeps its
+# original fields.
+_TRACE_STATE = ("states", "eef_positions", "eef_quaternions_wxyz", "finger_joint_positions_m")
+_ENV_ROOT = "/World/envs/env_0"
+
+
+def _rigid_body_paths():
+    """Rigid-body prims of env 0, listed once per reset as rdsim_agent_check lists them."""
+    import omni.usd
+    from pxr import Usd, UsdPhysics
+
+    prim = omni.usd.get_context().get_stage().GetPrimAtPath(_ENV_ROOT)
+    if not prim or not prim.IsValid():
+        raise RuntimeError(f"RoboDojo stage has no {_ENV_ROOT}")
+    return [str(p.GetPath()) for p in Usd.PrimRange(prim) if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+
+
+def _body_poses(env, paths):
+    """Rigid-body poses in the environment frame (world minus the env origin)."""
+    from omni.physx import get_physx_interface
+
+    physx = get_physx_interface()
+    origin = env.env_origins[0]
+    origin = np.asarray(origin.detach().cpu().numpy() if hasattr(origin, "detach") else origin)
+    poses = {}
+    for path in paths:
+        pose = physx.get_rigidbody_transformation(path)
+        if pose and pose.get("ret_val", True):
+            poses[path[len(_ENV_ROOT) :]] = {
+                "pos": (np.asarray(pose["position"], dtype=np.float64) - origin).tolist(),
+                "quat_xyzw": np.asarray(pose["rotation"], dtype=np.float64).tolist(),
+            }
+    return poses
+
+
+def _observed_state(observation, bodies):
+    state = {
+        name: np.asarray(observation[name], dtype=np.float64).tolist()
+        for name in _TRACE_STATE
+        if observation.get(name) is not None
+    }
+    numbers = list(state.values())
+    numbers += [[*b["pos"], *b["quat_xyzw"]] for b in (bodies or {}).values()]
+    if not all(np.isfinite(np.asarray(value, dtype=np.float64)).all() for value in numbers):
+        return None
+    return {**state, "bodies": bodies}
+
+
+def _trace_row(row, observation, bodies=None):
+    return {**row, "observed_state": _observed_state(observation, bodies)}
+
+
 class NativeWorker:
     """Preserve one benchmark's layout cursor across independently recorded episodes."""
 
-    def __init__(self, benchmark, panel, case_file, output, resume_layout_cursor=None):
+    def __init__(
+        self,
+        benchmark,
+        panel,
+        case_file,
+        output,
+        resume_layout_cursor=None,
+        depth_audit=False,
+        monocular=None,
+    ):
+        self.depth_audit = depth_audit
+        # RGB + calibration setting: depth comes from a monocular estimator, not the renderer.
+        self.monocular = monocular
         self.benchmark, self.panel = benchmark, panel
         self.resume_layout_cursor = resume_layout_cursor
         self.case = None
@@ -79,7 +155,9 @@ class NativeWorker:
         self.observation = None
         self.depth_frames = {}
         self.kinematics = None
-        self.native_horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS}[case["task"]]
+        self.native_horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS, **OFFICIAL_HORIZONS}[
+            case["task"]
+        ]
         self.horizon = self.native_horizon + extra_steps
         self.metadata = dict(
             simulator="RoboDojo",
@@ -144,6 +222,43 @@ class NativeWorker:
                 )
         self.observation = observation
 
+    def _depth_frame(self, camera):
+        """(depth, calibration) for a public camera: rendered depth, or estimated from RGB."""
+        frame = self.depth_frames.get(camera)
+        if frame is None or self.monocular is None:
+            return frame
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import CAMERAS
+
+        native = {public: name for name, public in CAMERAS.items()}[camera]
+        _, calibration = frame
+        depth = self.monocular.depth(
+            (camera, self.steps),
+            self.observation[native],
+            calibration,
+            self.observation["eef_positions"],
+        )
+        return depth, calibration
+
+    def _save_depth_audit(self, camera, frame):
+        """Development label only: the frame a surface map was measured on, kept on the
+        evaluator side for offline checks of RGB-only estimators; never sent to the agent."""
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import CAMERAS
+
+        native = {public: name for name, public in CAMERAS.items()}[camera]
+        depth, calibration = frame
+        folder = self.output / "depth-audit"
+        folder.mkdir(exist_ok=True)
+        np.savez_compressed(
+            folder / f"{self.episode_id}-s{self.steps:04d}-{camera}.npz",
+            rgb=np.asarray(self.observation[native]),
+            depth=np.asarray(depth, dtype=np.float32),
+            intrinsics=np.asarray(calibration["intrinsics"]),
+            extrinsics=np.asarray(calibration["extrinsics"]),
+            eef_positions=np.asarray(self.observation["eef_positions"]),
+            eef_quaternions_wxyz=np.asarray(self.observation["eef_quaternions_wxyz"]),
+            states=np.asarray(self.observation["states"]),
+        )
+
     def _reset(self, args):
         if self.episode_id is not None or args["seed"] != self.case["layout_id"]:
             raise ValueError("Reset must match the next declared rollout slot")
@@ -195,6 +310,14 @@ class NativeWorker:
             ),
         )
         _write(self.output / "reset.json", result)
+        try:
+            self._body_paths = _rigid_body_paths()
+        except Exception:  # Outside Isaac, or a stage without env_0: record no bodies.
+            self._body_paths = None
+        _write(
+            self.output / "initial_state.json",
+            {"observed_state": _observed_state(self.observation, self._bodies())},
+        )
         _write(
             self.output / "initial_observation_fingerprint.json",
             {
@@ -204,6 +327,15 @@ class NativeWorker:
             },
         )
         return result
+
+    def _bodies(self):
+        """Object poses for the trace; a probe failure records none, never fails a step."""
+        if getattr(self, "_body_paths", None) is None:
+            return None
+        try:
+            return _body_poses(self.benchmark._env, self._body_paths)
+        except Exception:
+            return None
 
     def _step(self, args):
         if self.done or len(args["actions"]) != 1:
@@ -227,15 +359,78 @@ class NativeWorker:
             score=self.score,
         )
         with (self.output / "actions.jsonl").open("a") as stream:
-            stream.write(json.dumps(row, allow_nan=False) + "\n")
+            stream.write(
+                json.dumps(_trace_row(row, self.observation, self._bodies()), allow_nan=False)
+                + "\n"
+            )
         return dict(episode_id=self.episode_id, step_id=self.steps, steps=[row])
+
+    def _graded_score(self):
+        """Official tiered score, read once after the episode's last action.
+
+        Evaluation side only: this goes to ``evaluation_outcome.json`` and never
+        into a step reply. The pinned harness reads the score only on the step
+        that ends the episode natively, so stops before that read it here.
+        """
+        fields = dict(
+            native_score=None,
+            native_score_raw=None,
+            score_tiers_completed=None,
+            score_tiers=None,
+            native_score_error=None,
+        )
+        if self.poisoned:
+            return {**fields, "native_score_error": "worker_state_uncertain"}
+        if self.success:
+            fields["native_score"] = 1.0
+        try:
+            env = self.benchmark._env
+            if not hasattr(env, "get_score"):
+                return {**fields, "native_score": float(self.success)}
+            manager = env.reward_manager
+            raw = float(manager.get_score()[0])
+            if not 0 <= raw <= 100:
+                raise ValueError("native score outside [0, 100]")
+            fields["native_score_raw"] = raw
+            if not self.success:
+                fields["native_score"] = raw / 100.0
+            meta = manager.score_meta[0]
+            tiers = [float(tier) for tier in meta["gradient"]]
+            if not all(np.isfinite(tier) for tier in tiers):
+                raise ValueError("nonfinite score tier")
+            fields["score_tiers_completed"] = (
+                len(manager.score_achieved[0])
+                if meta["mode"] == "paired"
+                else int(manager.score_completed_count[0])
+            )
+            fields["score_tiers"] = tiers
+        except Exception as error:  # noqa: BLE001 - scoring must never fail the episode
+            fields["native_score_error"] = f"{type(error).__name__}: {error}"
+        return fields
 
     def _finish(self, reason):
         self.finished = True
+        # The native official evaluator excludes support-arm instability from
+        # the score denominator. Other runtime errors remain errors, not exclusions.
+        unstable = (
+            self.done
+            and not self.poisoned
+            and self.panel["panel_id"] in OFFICIAL_EXCLUSION_PANELS
+            and 0 in getattr(self.benchmark._env, "unstable_envs", set())
+        )
+        # A clean stop before native termination keeps the native success and
+        # score read at that step; Apollo decides whether that stop is a
+        # protocol stop (scored) or a censored budget (excluded).
         outcome = dict(
-            status="native_completed" if self.done else "incomplete",
+            status="native_unstable_excluded"
+            if unstable
+            else "native_completed"
+            if self.done
+            else "native_stopped"
+            if not self.poisoned
+            else "incomplete",
             complete=self.done,
-            valid_for_success_rate=self.done and not self.poisoned,
+            valid_for_success_rate=self.done and not self.poisoned and not unstable,
             native_control_steps=self.steps,
             native_step_limit=self.horizon,
             native_success=self.success,
@@ -244,7 +439,10 @@ class NativeWorker:
             reason=reason,
             metric_authority="vla-evaluation-harness",
             harness_revision=harness.REVISION,
+            **self._graded_score(),
         )
+        if self.panel["panel_id"] in OFFICIAL_EXCLUSION_PANELS:
+            outcome["native_unstable"] = unstable
         _write(self.output / "evaluation_outcome.json", outcome)
         return outcome
 
@@ -279,7 +477,7 @@ class NativeWorker:
             if op == "teacher_observation":
                 return self.observation
             if op == "depth_sample":
-                frame = self.depth_frames.get(args["camera"])
+                frame = self._depth_frame(args["camera"])
                 if frame is None or frame[0] is None:
                     return {"error": "calibrated depth unavailable in this view"}
                 depth, calibration = frame
@@ -295,6 +493,17 @@ class NativeWorker:
                 if not np.isfinite(z) or z <= 0:
                     return {"error": "no finite foreground depth at this pixel"}
                 return {"step_id": self.steps, "depth_m": z, **calibration}
+            if op == "surface_objects":
+                from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import (
+                    tabletop_objects,
+                )
+
+                frame = self._depth_frame(args["camera"])
+                if frame is None or frame[0] is None:
+                    return {"error": "calibrated depth unavailable in this view"}
+                if self.depth_audit:
+                    self._save_depth_audit(args["camera"], frame)
+                return {"step_id": self.steps, **tabletop_objects(*frame)}
             if op == "chunk_step":
                 return self._step(args)
             if op in {"eef_joint_target", "eef_joint_target_numeric"}:
@@ -310,6 +519,23 @@ class NativeWorker:
                     else self.kinematics.target
                 )
                 return target(args["targets"])
+            if op == "ik_plan":
+                from alphaapollo.domains.robotics.runtime.backends.robodojo.kinematics import (
+                    DualKinematics,
+                )
+
+                # Advisory and read-only: a failure is reported, never allowed to
+                # poison the worker the way a failed motion must.
+                try:
+                    if self.kinematics is None:
+                        self.kinematics = DualKinematics(self.benchmark._env)
+                    planned = self.kinematics.plan(args["arm"], args["waypoints"])
+                except Exception as error:  # noqa: BLE001
+                    return {
+                        "step_id": self.steps,
+                        "error": f"reach check failed: {type(error).__name__}",
+                    }
+                return {"step_id": self.steps, **planned}
             if op == "finish_pilot":
                 return self._finish(args["reason"])
             raise ValueError(f"Unknown worker operation: {op}")
@@ -339,6 +565,30 @@ def _prepare_native_imports(native_checkout):
     importlib.import_module("utils.load_file")
 
 
+def serve_connection(connection, worker):
+    """Negotiate transport over metadata; never replay a simulator operation."""
+    allow_msgpack = False
+    while True:
+        try:
+            request, codec = protocol.receive_frame(connection, allow_msgpack=allow_msgpack)
+        except EOFError:
+            return
+        reply = dict(version=protocol.VERSION, id=request.get("id"))
+        try:
+            if request.get("version") != protocol.VERSION:
+                raise ValueError("Worker RPC version mismatch")
+            result = worker.dispatch(request["op"], request["args"])
+            if request["op"] == "metadata":
+                result = {**result, "rpc_codecs": protocol.available_codecs()}
+                allow_msgpack = protocol.MSGPACK in result["rpc_codecs"]
+            reply.update(ok=True, result=result)
+        except Exception as error:
+            reply.update(ok=False, error=f"{type(error).__name__}: {error}")
+            protocol.send(connection, reply, codec=codec)
+            raise
+        protocol.send(connection, reply, codec=codec)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("task", "output", "eval-manifest", "case-file", "native-checkout"):
@@ -348,7 +598,26 @@ def main():
     parser.add_argument("--resume-layout-cursor", type=int)
     parser.add_argument("--enable-depth", action="store_true")
     parser.add_argument("--enable-calibration", action="store_true")
+    parser.add_argument("--depth-audit", action="store_true")
+    parser.add_argument("--monocular-depth-code")
+    parser.add_argument("--monocular-depth-weights")
+    parser.add_argument("--monocular-depth-encoder", default="vits")
     args = parser.parse_args()
+    monocular = None
+    if args.monocular_depth_weights:
+        if args.enable_depth or not args.enable_calibration or not args.monocular_depth_code:
+            raise ValueError(
+                "monocular depth needs calibration, its code path and no rendered depth"
+            )
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.monocular import (
+            MonocularDepth,
+        )
+
+        monocular = MonocularDepth(
+            code=args.monocular_depth_code,
+            weights=args.monocular_depth_weights,
+            encoder=args.monocular_depth_encoder,
+        )
     panel = native_panel(
         native_checkout=args.native_checkout,
         eval_seed=args.eval_seed,
@@ -359,7 +628,13 @@ def main():
     benchmark = benchmark_type(root=args.native_checkout, tasks=[args.task], seed=args.eval_seed)
     try:
         worker = NativeWorker(
-            benchmark, panel, args.case_file, args.output, args.resume_layout_cursor
+            benchmark,
+            panel,
+            args.case_file,
+            args.output,
+            args.resume_layout_cursor,
+            depth_audit=args.depth_audit,
+            monocular=monocular,
         )
         if worker.case["runtime_task"] != args.task:
             raise ValueError("Worker task differs from frozen case")
@@ -388,23 +663,7 @@ def main():
             listener.listen(1)
             connection, _ = listener.accept()
             with connection:
-                while True:
-                    try:
-                        request = protocol.receive(connection)
-                    except EOFError:
-                        break
-                    reply = dict(version=protocol.VERSION, id=request.get("id"))
-                    try:
-                        if request.get("version") != protocol.VERSION:
-                            raise ValueError("Worker RPC version mismatch")
-                        reply.update(
-                            ok=True, result=worker.dispatch(request["op"], request["args"])
-                        )
-                    except Exception as error:
-                        reply.update(ok=False, error=f"{type(error).__name__}: {error}")
-                        protocol.send(connection, reply)
-                        raise
-                    protocol.send(connection, reply)
+                serve_connection(connection, worker)
     finally:
         benchmark.cleanup()
 

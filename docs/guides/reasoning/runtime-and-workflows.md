@@ -121,6 +121,7 @@ scripted `fake` for offline runs:
 | `codex` | `codex exec - --json` | none; inlined into the prompt | no — `apply_patch` remains independently registered when `shell_tool=false` |
 | `codex_via_pi` | `pi -p --mode json --provider openai-codex` | `--system-prompt` | yes — `--no-builtin-tools` |
 | `pi` | `pi -p --mode json` | `--system-prompt` | yes — `--no-builtin-tools` |
+| `agy` | `agy --input-format stream-json --output-format stream-json`, in `bwrap` | body of a per-run custom agent | yes — custom agent whose only built-in tool reads agy's saved images, see [agy](external-agy.md) |
 
 The differences are contract-visible, not cosmetic. Native Codex records
 `system_prompt_inlined` so no reader assumes it received a separate system

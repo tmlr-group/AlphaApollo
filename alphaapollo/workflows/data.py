@@ -961,14 +961,14 @@ def _tool_event_payloads(
 ) -> tuple[tuple[TrajectoryEventType, dict[str, Any]], ...]:
     """Project Environment-owned or external-Agent tool evidence without mixing them."""
 
-    environment_event = _environment_tool_event_payload(
+    environment_events = _environment_tool_event_payloads(
         transition.get("metadata", {}),
         role=role,
         round_index=round_index,
         turn_index=turn_index,
     )
-    if environment_event is not None:
-        return (environment_event,)
+    if environment_events:
+        return environment_events
     return _external_tool_event_payloads(
         response.get("tool_calls", ()),
         transition.get("metadata", {}),
@@ -978,15 +978,48 @@ def _tool_event_payloads(
     )
 
 
-def _environment_tool_event_payload(
+def _environment_tool_event_payloads(
     metadata: object,
     *,
     role: str,
     round_index: int,
     turn_index: int,
-) -> tuple[TrajectoryEventType, dict[str, Any]] | None:
+) -> tuple[tuple[TrajectoryEventType, dict[str, Any]], ...]:
+    """One event per Environment-owned call, in declaration order.
+
+    A v2 plural turn contributes one event per invocation row; each row carries
+    the same singular fields, so per-call success is read from its own matched
+    response instead of the absent top-level singular fields.
+    """
+
     if not isinstance(metadata, Mapping):
-        return None
+        return ()
+    if metadata.get("tool_invocations_schema_version") == 2:
+        rows = metadata.get("tool_invocations")
+        if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence):
+            raise TrajectoryEvidenceError("tool_invocations must be a sequence of objects")
+        if any(
+            not isinstance(row, Mapping) or not isinstance(row.get("tool_request"), Mapping)
+            for row in rows
+        ):
+            raise TrajectoryEvidenceError("tool_invocations rows must contain tool_request objects")
+        return tuple(
+            _singular_tool_event(row, role=role, round_index=round_index, turn_index=turn_index)
+            for row in rows
+        )
+    event = _singular_tool_event(
+        metadata, role=role, round_index=round_index, turn_index=turn_index
+    )
+    return () if event is None else (event,)
+
+
+def _singular_tool_event(
+    metadata: Mapping[str, Any],
+    *,
+    role: str,
+    round_index: int,
+    turn_index: int,
+) -> tuple[TrajectoryEventType, dict[str, Any]] | None:
     request = metadata.get("tool_request")
     if not isinstance(request, Mapping):
         return None

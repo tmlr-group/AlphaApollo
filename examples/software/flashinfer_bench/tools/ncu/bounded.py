@@ -1,6 +1,8 @@
 """Linux process-tree RSS guard; reactive, not a kernel-enforced memory ceiling."""
+
 import sys
 from pathlib import Path as _Path
+
 sys.path.insert(0, str(_Path(__file__).resolve().parents[3]))
 
 import os

@@ -658,6 +658,14 @@ def validate_episode_evidence(
         episode["episode_timeout_s"]
     ):
         return EpisodeEvidenceRejection("invalid_field", "$.episode.episode_timeout_s")
+    if "episode_timeout_excludes_model_calls" in episode and (
+        episode["episode_timeout_excludes_model_calls"] is not True
+        or episode.get("episode_timeout_s") is None
+    ):
+        # Only the enabled form is serialized; absence means the default.
+        return EpisodeEvidenceRejection(
+            "invalid_field", "$.episode.episode_timeout_excludes_model_calls"
+        )
     if not _is_sha256(episode.get("run_manifest_digest")):
         return EpisodeEvidenceRejection("invalid_field", "$.episode.run_manifest_digest")
     if type(episode.get("formal_scope")) is not bool or (
@@ -1142,6 +1150,35 @@ def _project_public_observation(value: Mapping[str, Any]) -> dict[str, Any] | No
     return _public_observation_payload(public)
 
 
+# Pausing and re-arming the episode alarm around each model call is exact only
+# to scheduling jitter, so charged and excluded time reconcile within this slack.
+_WALL_TIME_TOLERANCE_S = 0.1
+_MODEL_CALL_BUDGET_KEYS = ("excluded_model_call_s", "charged_s", "model_calls")
+
+
+def _charged_wall_time_reaches_limit(
+    budget: Mapping[str, Any], episode: Mapping[str, Any], limit: int, elapsed: float
+) -> bool:
+    """Ground an exhausted budget in charged time when model calls are excluded."""
+
+    excludes = episode.get("episode_timeout_excludes_model_calls") is True
+    if not excludes:
+        # Records without exclusion keep the original elapsed-time contract.
+        return not any(key in budget for key in _MODEL_CALL_BUDGET_KEYS)
+    excluded = budget.get("excluded_model_call_s")
+    charged = budget.get("charged_s")
+    calls = budget.get("model_calls")
+    return (
+        all(type(value) in (int, float) for value in (excluded, charged))
+        and all(math.isfinite(value) and value >= 0 for value in (excluded, charged))
+        and type(calls) is int
+        and calls >= 0
+        and (calls > 0 or excluded == 0)
+        and abs(charged + excluded - elapsed) <= _WALL_TIME_TOLERANCE_S
+        and charged >= limit - _WALL_TIME_TOLERANCE_S
+    )
+
+
 def _driver_stop_semantics_match(
     attempts: list[object],
     result: Mapping[str, Any],
@@ -1188,6 +1225,7 @@ def _driver_stop_semantics_match(
             and type(elapsed) in (int, float)
             and math.isfinite(elapsed)
             and elapsed >= limit
+            and _charged_wall_time_reaches_limit(wall_time_budget, episode, limit, elapsed)
             and result.get("validity") == "VALID"
             and result.get("outcome") == "FAILURE"
             and result.get("failure_stage") in {"reset", "settling", "driver", "policy", "horizon"}

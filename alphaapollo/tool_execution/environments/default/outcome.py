@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from alphaapollo.tool_execution.environments.base import EnvironmentContext
@@ -79,6 +79,11 @@ def _execution_failure(exit_code: int) -> tuple[str, str] | None:
 def _tool_validity(result: ToolBridgeResult | None) -> tuple[bool, bool]:
     """Classify model-action validity separately from tool execution success."""
 
+    from alphaapollo.tool_execution.environments.default.turn import ToolTurnResult
+
+    if isinstance(result, ToolTurnResult):
+        validity = [_tool_validity(item) for item in result.invocations]
+        return all(v[0] for v in validity), all(v[1] for v in validity)
     if result is None:
         return True, True
     if result.refused:
@@ -95,8 +100,50 @@ def _tool_validity(result: ToolBridgeResult | None) -> tuple[bool, bool]:
     return True, True
 
 
+def tool_call_metadata_rows(metadata: Any) -> tuple[Mapping[str, Any], ...]:
+    """Per-call metadata views for either singular (v1) or plural (v2) turns.
+
+    A v2 turn stores one row per invocation, each carrying the same singular
+    ``tool_request``/``tool_response``/``tool_error`` fields plus its call id
+    and observation. A v1 turn is its own single row. Empty when the metadata
+    describes no Environment-owned tool call at all.
+    """
+
+    if not isinstance(metadata, Mapping):
+        return ()
+    if metadata.get("tool_invocations_schema_version") == 2:
+        rows = metadata.get("tool_invocations")
+        if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence):
+            raise TypeError("tool_invocations must be a sequence of objects")
+        if any(not isinstance(row, Mapping) for row in rows):
+            raise TypeError("tool_invocations must be a sequence of objects")
+        return tuple(rows)
+    return (metadata,) if isinstance(metadata.get("tool_request"), Mapping) else ()
+
+
 def _runtime_tool_metadata(result: ToolBridgeResult) -> dict[str, Any]:
     """Project a bridge result onto the stable AgentRuntime-facing metadata."""
+    from alphaapollo.tool_execution.environments.default.turn import ToolTurnResult
+
+    if isinstance(result, ToolTurnResult):
+        observations = result.observation_payload()["tool_invocations"]
+        return {
+            "tool_invocations_schema_version": 2,
+            "requested_calls": result.requested_calls,
+            "charged_calls": result.charged_calls,
+            "attempted_calls": sum(item.attempted for item in result.invocations),
+            "tool_invocations": [
+                {
+                    "index": i,
+                    "call_id": item.request.call_id if item.request else item.error.call_id,
+                    "observation": observation,
+                    **_runtime_tool_metadata(item),
+                }
+                for i, (item, observation) in enumerate(
+                    zip(result.invocations, observations, strict=True)
+                )
+            ],
+        }
     if result.refused:
         return {"tool_refused": result.refusal_code}
     metadata: dict[str, Any] = {}

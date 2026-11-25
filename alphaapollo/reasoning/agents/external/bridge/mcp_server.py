@@ -240,7 +240,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="forward calls using this Runtime-owned tool endpoint file",
     )
+    parser.add_argument(
+        "--record-events",
+        default=None,
+        help="append each Environment-stepping call to this JSONL file (environment socket only)",
+    )
     args = parser.parse_args(argv)
+    if args.record_events is not None and args.environment_socket is None:
+        parser.error("--record-events requires --environment-socket")
     if args.max_observation_stream_bytes is not None and args.max_observation_stream_bytes <= 0:
         parser.error("--max-observation-stream-bytes must be a positive integer")
     endpoint = args.environment_socket or args.tool_socket
@@ -277,7 +284,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             EnvironmentSocketToolBridge,
         )
 
-        bridge = EnvironmentSocketToolBridge(endpoint)
+        bridge = EnvironmentSocketToolBridge(endpoint, record_events=args.record_events)
         resolved = _resolve_tools(
             tool_ids, bridge=bridge, environment_owned=args.environment_socket is not None
         )

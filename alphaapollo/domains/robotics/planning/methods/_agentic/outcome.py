@@ -63,6 +63,58 @@ def agent_usage(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     return usage
 
 
+CONTEXT_EXHAUSTED_AFTER_COMPACTION = "context_exhausted_after_compaction"
+
+
+def context_exhaustion_stop(exc: BaseException) -> AgenticRunOutcome | None:
+    """Score a context exhausted despite enabled compaction as a method budget stop.
+
+    The runtime's declared context management is part of the method under test
+    (AlphaDiana-dev#332): a prompt it can no longer fit is the method's failure,
+    not infrastructure. Any other failure, or an incomplete record, returns None.
+    """
+
+    failure: AgenticRunFailure | None = None
+    detail: object = None
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if failure is None and isinstance(current, AgenticRunFailure):
+            failure = current
+        detail = getattr(current, "context_exhaustion", None)
+        if detail is not None:
+            break
+        current = current.__cause__ or current.__context__
+    if not isinstance(detail, Mapping):
+        return None
+    limit = detail.get("context_limit")
+    used = detail.get("prompt_tokens")
+    compaction = detail.get("compaction")
+    if (
+        type(limit) is not int
+        or type(used) is not int
+        or limit < 1
+        or used < limit
+        or not isinstance(compaction, Mapping)
+        or compaction.get("enabled") is not True
+    ):
+        return None
+    evidence = dict(failure.evidence) if failure is not None else {}
+    evidence["context_exhaustion"] = dict(detail)
+    evidence["method_budget"] = {
+        "kind": "context_tokens",
+        "limit": limit,
+        "used": used,
+        "exhausted": True,
+    }
+    return AgenticRunOutcome(
+        termination_reason=CONTEXT_EXHAUSTED_AFTER_COMPACTION,
+        usage=dict(failure.usage) if failure is not None else {},
+        evidence=evidence,
+    )
+
+
 def _non_negative_int(value: object, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a non-negative integer")

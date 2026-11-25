@@ -325,21 +325,30 @@ alone does not prove a provider maps that value to its wire protocol.
 ### Pi request routing across episodes
 
 Each `PiSession.run()` exports a fresh opaque `ALPHAAPOLLO_PI_RUN_ID` to its CLI
-child. Operator-owned Pi model files can use it in a gateway header:
+child and records it as `provider_metadata.pi_run_id` (private audit capture also
+writes it to `task.json`). It is separate from Pi's native session ID and from
+the benchmark episode identity, and it never modifies the parent environment.
 
-```json
-{"headers": {"x-conversation-id": "$ALPHAAPOLLO_PI_RUN_ID"}}
-```
+Gateways that balance several replicas keep requests with the same
+`X-Conversation-ID` on one replica, so later turns reuse its prefix cache instead
+of paying a cold prefill of the whole context. With the session option
+`conversation_header: true` (off by default; the robotics runtime turns it on for
+the RoboDojo default toolsets without changing the session configuration or its
+digest) and the bundled extension loaded, a session sends
+`X-Conversation-ID: <routing id>` with every model
+request (including its own compaction request) whose model uses the
+`openai-completions` API on an endpoint outside `openai.com`. The routing ID is
+the run ID of the invocation; rounds of a `continuation` session keep the ID of
+their first round because they resend the same conversation. Provider retries
+reuse it. One invocation per episode therefore gives one ID per episode attempt.
 
-The identifier stays fixed for requests, transient retries and compaction within
-that invocation. Reusing a session object or running independent invocations
-concurrently produces distinct IDs without modifying the parent environment.
-The outcome records `provider_metadata.pi_run_id`; private audit capture also
-records it in `task.json`. This is a client routing ID, separate from Pi's native
-session ID and the benchmark episode identity. No header is added automatically;
-the operator must configure the header their gateway accepts. Use one invocation
-per episode when the gateway routes by conversation. A process-wide fixed header
-value would group sequential episodes together even with `--no-session`.
+The header is transport only: prompts, payloads and the model's view are
+unchanged. `provider_metadata.conversation_header` records the header name, the
+ID and the number of model requests the extension sent it with (`0` when the
+extension is not loaded or the provider is not eligible). Without the option the
+session sends nothing and records nothing; an operator-configured
+`x-conversation-id` model header is then left as configured, otherwise the
+session's value replaces it.
 
 ### Other MCP servers
 
@@ -458,23 +467,39 @@ Native compaction summaries retain their explicit reserve-based output budget,
 fitted to the remaining context. Invalid counts, a smaller server context and
 counting failures stop execution before generation; history is never trimmed.
 `context_budgets` retains the actual counts and limits for generation and summaries.
+When a session declares an enabled `compaction` and a counted prompt still does not
+fit `context_limit`, PiSession raises `PiContextExhausted`, whose `context_exhaustion`
+records the prompt count, the limit and the compaction settings. A robotics episode
+scores it as a valid failure: a `context_tokens` method budget, agent termination
+`context_exhausted_after_compaction` (AlphaDiana-dev#332). Without declared compaction
+the same stop remains a plain error and the episode is system-invalid.
 
-With `context_limit`, `session.tokenize_timeout_s` may set a longer counting-request
-deadline for large image histories or remote services (for example, `300`). Omit
-it to retain the 10-second default. It must be finite, positive, fit the Node timer
-range, and not exceed a finite `session.timeout_s`. It applies to both generation and
-compaction counting; the outer session deadline and cancellation still apply.
-Explicit deadlines and measured counting durations appear in `context_budgets`
-as `tokenize_timeout_ms` and `tokenize_elapsed_ms`. A counting timeout still stops
-before generation without trimming history or changing the output-token budget.
+With `context_limit`, `session.tokenize_timeout_s` sets the timeout of each counting
+attempt (default 60 seconds; for example, `300` for very large image histories). All
+attempts and their backoff share one counting deadline of four attempt timeouts. The
+value must be finite, positive, fit the Node timer range, and not exceed a finite
+`session.timeout_s`. It applies to both generation and compaction counting; the outer
+session deadline and cancellation still apply. Explicit attempt timeouts and measured
+counting durations appear in `context_budgets` as `tokenize_timeout_ms` and
+`tokenize_elapsed_ms`. History is never trimmed.
 
-A `429` from `/tokenize` receives at most three retries with exponential backoff
-and jitter. `Retry-After` seconds and dates are respected within the same original
-counting deadline; waiting does not reset it or the outer session deadline.
-Cancellation interrupts both requests and waits. Other counting errors fail
-immediately, and this recovery never replays chat generation. Retried counts add
+A transient `/tokenize` failure (`429`, `502`, `503`, `504`, a connection error such
+as a reset, or an attempt timeout) receives at most three retries with exponential
+backoff and jitter; no new attempt starts more than 20 seconds after the first.
+`Retry-After` seconds and dates are respected within the same counting deadline;
+waiting does not reset it or the outer session deadline. Cancellation interrupts
+both requests and waits and still fails the request. When counting does not
+succeed (retries used up, the counting deadline, another HTTP error, or an invalid
+count) the request is not failed: it goes on with a conservative estimate (the last
+counted prompt plus one token per 2 bytes of appended text and 2048 per new image,
+or the whole prompt counted that way after a compaction), leaving at least 4096
+completion tokens, and its budget carries `tokenize_fallback: true` and
+`tokenize_failure`. The session's `provider_metadata.context_tokenize_fallbacks`
+counts such requests (present only when there were any). A server context smaller
+than `context_limit`, or a counted prompt that fills it, still fails. This recovery
+never replays chat generation. Retried counts add
 `tokenize_attempts` and `tokenize_retry_wait_ms` to `context_budgets`; numeric
-attempt/wait diagnostics also appear in native stderr, without request bodies,
+attempt/wait/failure diagnostics also appear in native stderr, without request bodies,
 headers, credentials or endpoint URLs.
 
 An explicit `session.timeout_s: null` removes the native CLI wall deadline; omission

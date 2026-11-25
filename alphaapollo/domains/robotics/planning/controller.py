@@ -17,7 +17,7 @@ from __future__ import annotations
 import signal
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
@@ -49,6 +49,7 @@ from alphaapollo.domains.robotics.runtime.evidence import (
     execution_scope,
     occurrence,
 )
+from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
 
 
 class EpisodeValidity(str, Enum):
@@ -149,10 +150,16 @@ class EpisodeSpec:
     driver_identity: str
     task: RobotTask
     episode_timeout_s: int | None = None
+    #: Pause the Episode deadline while a reporting agent waits on a model call.
+    episode_timeout_excludes_model_calls: bool = False
 
     def __post_init__(self) -> None:
         if self.episode_timeout_s is not None:
             _positive_int(self.episode_timeout_s, path="$.episode_timeout_s")
+        if not isinstance(self.episode_timeout_excludes_model_calls, bool):
+            raise TypeError("$.episode_timeout_excludes_model_calls must be a bool")
+        if self.episode_timeout_excludes_model_calls and self.episode_timeout_s is None:
+            raise ValueError("$.episode_timeout_excludes_model_calls requires $.episode_timeout_s")
         for name in (
             "episode_id",
             "profile_id",
@@ -222,6 +229,12 @@ class EpisodeSpec:
             **(
                 {"episode_timeout_s": self.episode_timeout_s}
                 if self.episode_timeout_s is not None
+                else {}
+            ),
+            # Present only when enabled, so existing Episode identities are unchanged.
+            **(
+                {"episode_timeout_excludes_model_calls": True}
+                if self.episode_timeout_excludes_model_calls
                 else {}
             ),
         }
@@ -552,9 +565,20 @@ def run_robot_episode(
     started = time.monotonic()
     try:
         signal.setitimer(signal.ITIMER_REAL, spec.episode_timeout_s)
-        return _run_robot_episode(
-            spec, method, backend, retry_ordinal=retry_ordinal, deadline_started=started
-        )
+        if not spec.episode_timeout_excludes_model_calls:
+            return _run_robot_episode(
+                spec, method, backend, retry_ordinal=retry_ordinal, deadline_started=started
+            )
+        # Leaving the activation resumes any open call before the finally below disarms.
+        with activate_model_call_clock(_pausing_model_call_clock()) as model_calls:
+            return _run_robot_episode(
+                spec,
+                method,
+                backend,
+                retry_ordinal=retry_ordinal,
+                deadline_started=started,
+                model_calls=model_calls,
+            )
     except _EpisodeDeadline as exc:
         # Native-phase expiry is handled inside the controller with a complete
         # action ledger. An interrupt during setup or evidence construction has
@@ -568,6 +592,48 @@ def run_robot_episode(
         signal.signal(signal.SIGALRM, previous)
 
 
+def _pausing_model_call_clock() -> ModelCallClock:
+    """Suspend the armed Episode alarm for the duration of each model call."""
+
+    remaining_s = 0.0
+
+    def pause() -> None:
+        nonlocal remaining_s
+        remaining_s, _interval = signal.getitimer(signal.ITIMER_REAL)
+        if remaining_s > 0:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+    def resume() -> None:
+        # Zero means the alarm had already fired; its exception is in flight.
+        if remaining_s > 0:
+            signal.setitimer(signal.ITIMER_REAL, remaining_s)
+
+    return ModelCallClock(on_pause=pause, on_resume=resume)
+
+
+def _wall_time_evidence(
+    spec: EpisodeSpec,
+    started: float,
+    model_calls: ModelCallClock | None,
+    *,
+    exhausted: bool,
+) -> dict[str, object]:
+    elapsed = time.monotonic() - started
+    evidence: dict[str, object] = {
+        "limit_s": spec.episode_timeout_s,
+        "elapsed_s": elapsed,
+        "exhausted": exhausted,
+    }
+    if model_calls is not None:
+        excluded = model_calls.excluded_s()
+        evidence.update(
+            excluded_model_call_s=excluded,
+            charged_s=max(0.0, elapsed - excluded),
+            model_calls=model_calls.calls,
+        )
+    return evidence
+
+
 def _run_robot_episode(
     spec: EpisodeSpec,
     method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
@@ -575,11 +641,53 @@ def _run_robot_episode(
     *,
     retry_ordinal: int = 0,
     deadline_started: float | None = None,
+    model_calls: ModelCallClock | None = None,
 ) -> EpisodeResult:
-    """Run one Episode, recording each Driver attempt before freezing its result."""
+    """Drive the shared protocol under the synchronous caller's deadline owner."""
+
+    episode = iterate_robot_episode(
+        spec,
+        method,
+        backend,
+        retry_ordinal=retry_ordinal,
+        deadline_started=deadline_started,
+        model_calls=model_calls,
+    )
+    try:
+        request = next(episode)
+        while True:
+            try:
+                decision = method.decide(request)
+            except (Exception, _EpisodeDeadline) as exc:
+                request = episode.throw(exc)
+            else:
+                request = episode.send(decision)
+    except StopIteration as finished:
+        return finished.value
+    finally:
+        episode.close()
+
+
+def iterate_robot_episode(
+    spec: EpisodeSpec,
+    method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
+    backend: RobotBackend,
+    *,
+    retry_ordinal: int = 0,
+    deadline_started: float | None = None,
+    model_calls: ModelCallClock | None = None,
+) -> Generator[DriverRequest, DriverDecision, EpisodeResult]:
+    """Yield decisions to a runner while retaining reset, budgets and result ownership.
+
+    Each yield supplies a DriverRequest; send back its DriverDecision or throw
+    the prediction error. The return value is the canonical EpisodeResult.
+    Interactive methods execute inside the existing interaction scope.
+    """
 
     if not isinstance(spec, EpisodeSpec):
         raise TypeError("spec must be an EpisodeSpec")
+    if spec.episode_timeout_s is not None and deadline_started is None:
+        raise ValueError("episode_timeout_s requires the synchronous run_robot_episode owner")
     _non_negative_int(retry_ordinal, path="$.retry_ordinal")
     episode_execution_id = str(uuid4())
     journal = ExecutionJournal(
@@ -691,29 +799,36 @@ def _run_robot_episode(
             ),
         )
         phase = _MethodPhaseState()
+        from alphaapollo.domains.robotics.policy.sampling import episode_sampling
+
         try:
-            if isinstance(method, InteractiveRoboticsEvaluationMethod):
-                _run_interactive_phase(
-                    spec,
-                    method,
-                    backend,
-                    interaction,
-                    phase=phase,
-                    driver_attempts=driver_attempts,
-                    settling_attempt_count=len(settling_attempts),
-                    episode_execution_id=episode_execution_id,
-                )
-            else:
-                _run_decision_phase(
-                    spec,
-                    method,
-                    backend,
-                    interaction,
-                    phase=phase,
-                    driver_attempts=driver_attempts,
-                    journal=journal,
-                    episode_execution_id=episode_execution_id,
-                )
+            with episode_sampling(
+                suite=spec.suite,
+                task_uid=spec.task_uid,
+                rollout_index=spec.rollout_index,
+                seed=spec.reset_seed,
+            ):
+                if isinstance(method, InteractiveRoboticsEvaluationMethod):
+                    _run_interactive_phase(
+                        spec,
+                        method,
+                        backend,
+                        interaction,
+                        phase=phase,
+                        driver_attempts=driver_attempts,
+                        settling_attempt_count=len(settling_attempts),
+                        episode_execution_id=episode_execution_id,
+                    )
+                else:
+                    yield from _run_decision_phase(
+                        spec,
+                        backend,
+                        interaction,
+                        phase=phase,
+                        driver_attempts=driver_attempts,
+                        journal=journal,
+                        episode_execution_id=episode_execution_id,
+                    )
         finally:
             # The helper's active stage survives both ordinary errors and interrupts.
             stage = phase.stage
@@ -731,11 +846,7 @@ def _run_robot_episode(
         outcome = EpisodeOutcome.FAILURE
         failure_stage = stage
         terminal_reason = "episode_wall_time_exhausted"
-        deadline_evidence = {
-            "limit_s": spec.episode_timeout_s,
-            "elapsed_s": time.monotonic() - started,
-            "exhausted": True,
-        }
+        deadline_evidence = _wall_time_evidence(spec, started, model_calls, exhausted=True)
     except (_EpisodeEvidenceError, RobotEvidenceError) as exc:
         validity = EpisodeValidity.EVIDENCE_INVALID
         failure_stage = exc.stage if isinstance(exc, _EpisodeEvidenceError) else stage
@@ -752,6 +863,15 @@ def _run_robot_episode(
         terminal_reason = "system_invalid"
         error = _exception_text(exc)
 
+    # An agent's bridge thread may still be stepping (e.g. after the deadline);
+    # wait for its in-flight step and refuse later ones before freezing.
+    if interaction is not None and not interaction.close_action_window():
+        validity = EpisodeValidity.EVIDENCE_INVALID
+        failure_stage = stage
+        terminal_reason = "evidence_invalid"
+        error = "an in-flight native action did not return before the Episode closed"
+    if deadline_evidence is None and deadline_started is not None:
+        deadline_evidence = _wall_time_evidence(spec, started, model_calls, exhausted=False)
     # Freeze only after Driver finally blocks have completed their attempt records.
     policy_actions, policy_attempts = _project_policy_evidence(interaction)
     return EpisodeResult(
@@ -864,7 +984,6 @@ def _run_interactive_phase(
 
 def _run_decision_phase(
     spec: EpisodeSpec,
-    method: RoboticsEvaluationMethod,
     backend: RobotBackend,
     interaction: EpisodeInteraction,
     *,
@@ -891,7 +1010,7 @@ def _run_decision_phase(
         cursor_before = interaction.policy_steps
         try:
             with execution_scope(journal, f"{episode_execution_id}/driver/{request.call_index}"):
-                candidate_decision = method.decide(request)
+                candidate_decision = yield request
             if isinstance(candidate_decision, DriverDecision):
                 decision = candidate_decision
             _validate_driver_did_not_mutate_backend(
@@ -1067,7 +1186,11 @@ def _parse_driver_outcome(
 
 
 def _interactive_stop_reason(termination_reason: str) -> DriverStopReason:
-    if termination_reason in {"max_turns", "method_budget_exhausted"}:
+    if termination_reason in {
+        "max_turns",
+        "method_budget_exhausted",
+        "context_exhausted_after_compaction",
+    }:
         return DriverStopReason.METHOD_BUDGET_EXHAUSTED
     if termination_reason in {"completed", "final", "finish", "finished", "model_output"}:
         return DriverStopReason.COMPLETED
@@ -1091,18 +1214,20 @@ def _validate_auditable_method_budget(evidence: Mapping[str, object]) -> None:
         )
     limit = budget["limit"]
     used = budget["used"]
+    # A turn budget stops exactly at its limit; a context budget is exhausted once
+    # the counted prompt no longer fits the declared context window.
     if (
-        budget["kind"] not in ("agent_turns", "environment_turns")
+        budget["kind"] not in ("agent_turns", "environment_turns", "context_tokens")
         or isinstance(limit, bool)
         or not isinstance(limit, int)
         or limit <= 0
         or isinstance(used, bool)
         or not isinstance(used, int)
-        or used != limit
+        or (used < limit if budget["kind"] == "context_tokens" else used != limit)
         or budget["exhausted"] is not True
     ):
         raise _EpisodeEvidenceError(
-            "method_budget does not prove exact exhaustion of the declared turn limit",
+            "method_budget does not prove exhaustion of the declared method budget",
             stage=EpisodeFailureStage.DRIVER,
         )
 

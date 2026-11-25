@@ -18,7 +18,7 @@ import json
 import os
 import subprocess
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,6 @@ from alphaapollo.domains.robotics.planning import (
     RoboticsRunManifest,
 )
 from alphaapollo.domains.robotics.planning.manifests import (
-    robot_episode_fingerprint,
     robot_episode_plan_digest,
 )
 from alphaapollo.domains.robotics.planning.planning import (
@@ -56,10 +55,7 @@ from alphaapollo.workflows.data import validate_inputs as _validate_injected_inp
 from alphaapollo.workflows.setup.robotics.config import RoboticsRunConfig, evaluation_profile_digest
 from alphaapollo.workflows.setup.robotics.records import (
     RoboticsRecord,
-    load_run_record,
-    write_robot_episode_evidence,
     write_robotics_run_manifest,
-    write_run_record,
 )
 from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
 
@@ -139,13 +135,6 @@ def build_robotics_episode_plan(
         raise InputDataError(str(exc)) from exc
     except PlanConfigurationError as exc:
         raise ConfigError(str(exc)) from exc
-
-
-def _robotics_episode_fingerprint(spec: EpisodeSpec) -> str:
-    fingerprint = robot_episode_fingerprint(spec.to_dict())
-    if fingerprint is None:
-        raise RuntimeError("EpisodeSpec did not produce a stable JSON fingerprint")
-    return fingerprint
 
 
 def _robotics_source_digest() -> str | None:
@@ -406,6 +395,9 @@ def _reject_existing_real_robotics_artifacts(root: Path, *, report_name: str) ->
         # A journal left by an earlier run is recovered when the new run
         # declares the same run_id, so it is run state like the rest.
         root / "workflow-memory.jsonl",
+        root / "parallel_execution.json",
+        root / "shared_policy",
+        root / "workers",
     ]
     existing = [
         candidate.relative_to(root).as_posix() for candidate in candidates if candidate.exists()
@@ -431,9 +423,9 @@ def _run_robotics_evaluation_replica(
     assert profile is not None and normalized.driver is not None
     root = Path(workdir or normalized.output.directory)
     should_resume = normalized.execution.resume if resume is None else resume
-    if normalized.driver.type != "fake":
+    if normalized.driver.type != "fake" or normalized.execution.concurrency > 1:
         if should_resume:
-            raise ConfigError("real robotics evaluation does not support resume")
+            raise ConfigError("real or parallel robotics evaluation does not support resume")
         report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
         _reject_existing_real_robotics_artifacts(root, report_name=report_name)
 
@@ -446,6 +438,12 @@ def _run_robotics_evaluation_replica(
         materialized,
         driver_identity="pending-run-manifest",
     )
+    from alphaapollo.workflows.setup.robotics.jobs import uses_harness
+
+    if normalized.execution.concurrency > 1 or uses_harness(normalized):
+        from alphaapollo.workflows.setup.robotics.jobs import plan_jobs
+
+        plan_jobs(normalized, provisional_episodes)
     if profile.initial_state_selection == "task_stream" and should_resume:
         raise ConfigError(
             f"{profile.benchmark} task_stream cannot resume without restoring simulator state"
@@ -466,6 +464,14 @@ def _run_robotics_evaluation_replica(
         if profile.episode_timeout_s is None:
             # A new optional limit must not add a null key to existing manifests.
             resolved_profile.pop("episode_timeout_s")
+        if not profile.episode_timeout_excludes_model_calls:
+            resolved_profile.pop("episode_timeout_excludes_model_calls")
+
+        backend_identity = dict(resources.backend_identity)
+        if normalized.execution.concurrency > 1 or uses_harness(normalized):
+            from alphaapollo.workflows.setup.robotics.jobs import parallel_identity
+
+            backend_identity["parallel_execution"] = parallel_identity(normalized)
         manifest = RoboticsRunManifest(
             requested_scope=normalized.execution.scope or "diagnostic",
             profile={
@@ -478,7 +484,7 @@ def _run_robotics_evaluation_replica(
             schedule=schedule_identity,
             adapter=resources.adapter_identity,
             deployment=resources.deployment_identity,
-            backend=resources.backend_identity,
+            backend=backend_identity,
             method=resources.method_identity,
         )
         try:
@@ -506,102 +512,38 @@ def _run_robotics_evaluation_replica(
         )
         formal_suites = profile.formal_suite_names if formal_execution else ()
 
-        def episode_cache_context(
-            index: int,
-            spec: EpisodeSpec,
-        ) -> tuple[Any, str, Path, Path]:
-            suite = profile.suite(spec.suite)
-            fingerprint = _robotics_episode_fingerprint(spec)
-            cache_key = _canonical_sha256(
-                {
-                    "run_manifest_digest": run_identity,
-                    "episode_fingerprint": fingerprint,
-                }
-            )
-            episode_root = root / "episodes" / cache_key
-            return suite, fingerprint, episode_root / "result.json", episode_root / "episode.json"
+        from alphaapollo.workflows.setup.robotics.persistence import EpisodePersistence
 
-        def load_cached(index: int, spec: EpisodeSpec) -> RoboticsRecord | None:
-            suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
-            if not should_resume:
-                return None
-            return load_run_record(
-                result_path,
-                problem_id=spec.episode_id,
-                identity_digest=run_identity,
-                fingerprint=fingerprint,
-                evaluator_identity=evaluator_identity,
-                expected_trajectory_location=evidence_path,
-                expected_problem_index=index,
-                expected_suite_task_count=suite.task_count,
-                expected_rollouts_per_task=profile.rollouts_per_task,
-                expected_formal_suites=tuple(formal_suites),
-            )
+        storage = EpisodePersistence(
+            root=root,
+            profile=profile,
+            run_identity=run_identity,
+            evaluator_identity=evaluator_identity,
+            formal_suites=tuple(formal_suites),
+            resume=should_resume,
+        )
+        storage.write_plan(episodes, manifest)
+        if normalized.execution.concurrency > 1 or (
+            uses_harness(normalized) and profile.benchmark == "robodojo"
+        ):
+            from alphaapollo.workflows.setup.robotics.parallel import evaluate_jobs
 
-        def persist(
-            index: int,
-            spec: EpisodeSpec,
-            result: object,
-            elapsed_seconds: Callable[[], float],
-        ) -> RoboticsRecord:
-            from alphaapollo.workflows.setup.robotics.records import robotics_episode_to_run_record
+            records = evaluate_jobs(normalized, episodes, storage, resources)
+        elif uses_harness(normalized):
+            from alphaapollo.workflows.setup.robotics.harness import evaluate_serial
 
-            suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
-            evidence_digest = write_robot_episode_evidence(
-                evidence_path,
-                result,
-                evaluator_identity=evaluator_identity,
-            )
-            record = robotics_episode_to_run_record(
-                result,
-                problem_index=index,
-                suite_task_count=suite.task_count,
-                rollouts_per_task=profile.rollouts_per_task,
-                formal_suites=formal_suites,
-                evidence_digest=evidence_digest,
-                trajectory_location=evidence_path,
-                wall_seconds=elapsed_seconds(),
-            )
-            write_run_record(
-                result_path,
-                record,
-                identity_digest=run_identity,
-                fingerprint=fingerprint,
-                evaluator_identity=evaluator_identity,
-                error=getattr(result, "error", None),
-            )
-            return record
-
-        # Save the complete schedule before execution so an absent task is visible offline.
-        from alphaapollo.workflows.setup.robotics.records import write_robotics_episode_plan
-
-        plan_entries = []
-        for index, spec in enumerate(episodes):
-            suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
-            plan_entries.append(
-                {
-                    "index": index,
-                    "episode": spec.to_dict(),
-                    "fingerprint": fingerprint,
-                    "result": result_path.relative_to(root).as_posix(),
-                    "evidence": evidence_path.relative_to(root).as_posix(),
-                    "suite_task_count": suite.task_count,
-                    "rollouts_per_task": profile.rollouts_per_task,
-                    "formal_suites": list(formal_suites),
-                }
-            )
-        write_robotics_episode_plan(root, plan_entries, manifest)
-
-        records = RoboticsEvaluator[RoboticsRecord](
-            method=resources.evaluation_method,  # type: ignore[arg-type]
-            activate_backend=resources.activate_backend,  # type: ignore[arg-type]
-            load_cached=load_cached,
-            persist=persist,  # type: ignore[arg-type]
-            fatal_error=lambda: resources.fatal_error,
-            invalid_episode_retries=profile.invalid_episode_retries,
-            numpy_seed=profile.numpy_seed,
-            finish_episode=resources.finish_episode,
-        ).evaluate(episodes)
+            records = evaluate_serial(normalized, episodes, storage, resources)
+        else:
+            records = RoboticsEvaluator[RoboticsRecord](
+                method=resources.evaluation_method,  # type: ignore[arg-type]
+                activate_backend=resources.activate_backend,  # type: ignore[arg-type]
+                load_cached=storage.load_cached,
+                persist=storage.persist,  # type: ignore[arg-type]
+                fatal_error=lambda: resources.fatal_error,
+                invalid_episode_retries=profile.invalid_episode_retries,
+                numpy_seed=profile.numpy_seed,
+                finish_episode=resources.finish_episode,
+            ).evaluate(episodes)
 
     from alphaapollo.workflows.setup.robotics.report import (
         build_report_from_directory,

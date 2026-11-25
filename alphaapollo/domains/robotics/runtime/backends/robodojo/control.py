@@ -113,6 +113,21 @@ class Control:
             return X5_GRASP_GEOMETRY
         return None
 
+    def reach_check(self, *, arm, waypoints):
+        """Predict, without moving, whether bounded servo steps reach each link-tip pose."""
+
+        converted = []
+        for waypoint in waypoints:
+            q = quaternion(waypoint["quaternion_xyzw"])
+            p = _array(waypoint["position"], (3,), "reach waypoint")
+            converted.append(dict(position=p.tolist(), quaternion_wxyz=q[[3, 0, 1, 2]].tolist()))
+        reply = self._active_request("ik_plan", arm=arm, waypoints=converted)
+        if "error" in reply:
+            raise ValueError(reply["error"])
+        if reply.get("physical_steps") != 0 or reply.get("step_id") != self.steps_used:
+            raise ValueError("reach check must not advance the simulator")
+        return reply["waypoints"]
+
     def execute(self, action: RobotAction) -> RobotTransition:
         return self.execute_guarded(action, before_dispatch=None)
 

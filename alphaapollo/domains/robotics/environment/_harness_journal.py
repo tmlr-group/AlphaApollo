@@ -33,6 +33,8 @@ _CALL_DIR = re.compile(r"call_\d+")
 # Distinct error kinds kept in evidence; repeats only raise a count.
 _MAX_ERROR_KINDS = 32
 _EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png"}
+# Public SceneRef fields of a measured locate result kept in entities.jsonl.
+_ENTITY_FIELDS = ("ref_id", "frame", "point_m", "uncertainty_m", "cameras", "method", "issued_step")
 
 
 def public_payload(observation_text: object) -> dict[str, Any]:
@@ -104,10 +106,14 @@ class HarnessJournal:
         *,
         load_artifact: Callable[[Any], bytes] | None,
         image_frame: str,
+        image_pointers: bool = False,
     ) -> None:
         self._workspace = workspace
         self._load_artifact = load_artifact
         self._image_frame = image_frame
+        self._image_pointers = image_pointers
+        # Frame files written by the latest start/turn, until the Environment takes them.
+        self._new_frames: list[str] = []
         self._last_obs: str | None = None
         # Error text -> occurrences. A full receipts file fails on every later
         # call, so repeats are counted rather than listed or logged again.
@@ -119,11 +125,34 @@ class HarnessJournal:
 
         return [{"error": error, "count": count} for error, count in self._errors.items()]
 
-    def start(self, *, instruction: str, payload: Mapping[str, Any], observation: Any) -> None:
-        self._guard(self._start, instruction, payload, observation)
+    def start(
+        self,
+        *,
+        instruction: str,
+        payload: Mapping[str, Any],
+        observation: Any,
+        context: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._new_frames = []
+        self._guard(self._start, instruction, payload, observation, context)
 
     def turn(self, evidence: Mapping[str, Any], transition: Any, observation: Any) -> None:
+        self._new_frames = []
         self._guard(self._turn, evidence, transition, observation)
+
+    def take_image_pointer(self) -> dict[str, str] | None:
+        """A text block naming the frames the last start/turn wrote, at most once.
+
+        The Environment places it before those frames. When the runtime later
+        drops the images from its context, this text stays, so the model can
+        still read the frames from the workspace. Only files actually written
+        are named; ``None`` when pointers are off or no frame was written.
+        """
+
+        frames, self._new_frames = self._new_frames, []
+        if not self._image_pointers or not frames:
+            return None
+        return {"type": "text", "text": f"These camera frames are saved as {', '.join(frames)}."}
 
     def report_incomplete(self) -> None:
         """Log once, at the end of the episode, that the record has gaps."""
@@ -166,8 +195,20 @@ class HarnessJournal:
         return self._guard(self._workspace.export, destination)
 
     # -- writers ---------------------------------------------------------
-    def _start(self, instruction: str, payload: Mapping[str, Any], observation: Any) -> None:
-        self._workspace.put("CONTEXT.md", f"## Task\n\n{instruction.strip()}\n".encode())
+    def _start(
+        self,
+        instruction: str,
+        payload: Mapping[str, Any],
+        observation: Any,
+        context: Mapping[str, Any] | None,
+    ) -> None:
+        text = f"## Task\n\n{instruction.strip()}\n"
+        if context:
+            # The prompt layers sent with the first observation (robot card, task
+            # requirements, skills), kept so they can be read again after compaction.
+            layers = json.dumps(context, ensure_ascii=False, indent=2, sort_keys=True)
+            text += f"\n## Prompt layers\n\n```json\n{layers}\n```\n"
+        self._workspace.put("CONTEXT.md", text.encode())
         self._write_observation(0, 0, payload, observation)
 
     def _turn(self, evidence: Mapping[str, Any], transition: Any, observation: Any) -> None:
@@ -178,6 +219,10 @@ class HarnessJournal:
         before, after = evidence.get("episode_steps_before"), evidence.get("episode_steps_after")
         obs_before, obs_after = self._last_obs, None
         moved = isinstance(before, int) and isinstance(after, int) and after > before
+        if moved:
+            # The stored frames no longer show the scene; until new ones are
+            # written, later receipts and entities point at no frames.
+            self._last_obs = None
         if moved and observation is not None and not transition.done:
             # A failed frame write must not also lose this call's receipt.
             try:
@@ -185,6 +230,7 @@ class HarnessJournal:
             except Exception as exc:  # noqa: BLE001 - the workspace is an auxiliary record
                 self._record_error(exc)
         request = evidence.get("request", {})
+        scope = evidence.get("scope")
         self._workspace.append(
             "receipts.jsonl",
             {
@@ -195,11 +241,56 @@ class HarnessJournal:
                 "args": _bounded(request.get("arguments", {}), _MAX_ARGS_BYTES),
                 "disposition": evidence.get("disposition"),
                 "result": _receipt_result(request.get("tool_id"), payload.get("tool", payload)),
+                **self._shell_receipt(request),
                 "done": bool(transition.done),
                 "obs_before": obs_before,
                 "obs_after": obs_after,
+                # Present only for an action a program relayed (robot module).
+                **(
+                    {"origin": scope["origin"]}
+                    if isinstance(scope, Mapping) and "origin" in scope
+                    else {}
+                ),
             },
         )
+        try:
+            self._record_entity(sequence, after, request, payload)
+        except Exception as exc:  # noqa: BLE001 - the receipt is already written
+            self._record_error(exc)
+
+    def _shell_receipt(self, request: Mapping[str, Any]) -> dict[str, Any]:
+        """For a ``bash`` call: exit code, time and output sizes before and after truncation."""
+
+        take = getattr(self._workspace, "take_shell_receipt", None)
+        receipt = (
+            take(request.get("call_id")) if request.get("tool_id") == "bash" and take else None
+        )
+        return {} if receipt is None else {"shell": receipt}
+
+    def _record_entity(
+        self, sequence: int, sim_step: Any, request: Mapping[str, Any], payload: Mapping[str, Any]
+    ) -> None:
+        """One registry line per measured locate result, as the model received it."""
+
+        if request.get("tool_id") != "locate":
+            return
+        tool = payload.get("tool")
+        result = tool.get("result") if isinstance(tool, Mapping) else None
+        if not isinstance(result, Mapping) or result.get("status") != "measured":
+            return
+        reference = result.get("reference")
+        if not isinstance(reference, Mapping):
+            return
+        entry = {
+            "seq": sequence,
+            "sim_step": sim_step,
+            "call_id": request.get("call_id"),
+            "query": result.get("query"),
+            # locate moves nothing, so the latest frames are the ones it measured.
+            "obs": self._last_obs,
+        }
+        entry.update({key: reference[key] for key in _ENTITY_FIELDS if key in reference})
+        self._workspace.append("entities.jsonl", entry)
 
     def _put_summary(self, text: str) -> None:
         # A lone surrogate from the runtime becomes "?" instead of failing the
@@ -226,7 +317,10 @@ class HarnessJournal:
                 continue
             files.append(name)
         # Exactly the observation fields the model received with this step.
-        state = {key: value for key, value in payload.items() if key != "tool"}
+        # The prompt layers of the first observation are kept in CONTEXT.md.
+        state = {
+            key: value for key, value in payload.items() if key not in ("tool", "prompt_layers")
+        }
         self._workspace.put(
             f"{directory}/state.json",
             json.dumps(_bounded(state), ensure_ascii=False, sort_keys=True).encode(),
@@ -237,6 +331,7 @@ class HarnessJournal:
             {"seq": sequence, "sim_step": sim_step, "dir": directory, "files": files},
         )
         self._last_obs = directory
+        self._new_frames = [f"{directory}/{name}" for name in files if name != "state.json"]
         return directory
 
     def _guard(self, function: Callable[..., Any], *args: Any) -> Any:

@@ -80,6 +80,20 @@ its prompt. Earlier conversation history is not resumed. Other tasks use separat
 workspaces. Use a new prepared run directory when changing this protocol; preserve
 existing configurations and results.
 
+If another recipe explicitly enables Pi conversation reuse, Apollo stores the
+conversation in a private temporary directory outside the editable workspace,
+passes its exact file with `--session` and its directory with `--session-dir`,
+and removes that directory on session close. `pi-audit/` stores invocation audit
+evidence; it is not the retained conversation directory. Missing or changed
+conversation state fails instead of silently starting a new conversation, and
+the workspace and system prompt must remain the same within a retained session.
+
+Sandbox launchers for that optional mode must expose the explicit session
+directory as well as the project and per-call audit directory. Keeping session
+state outside the project protects it from ordinary project cleanup; it does
+not prevent tools deliberately accessing runtime paths. These storage details
+do not enable conversation reuse in the fresh-round recipe above.
+
 Use `pi-runtime/models.example.json` and `pi-runtime/settings.json` as deployment
 profiles; supply credentials via the named environment variable. Compaction uses
 reserve16384/keepRecent20000. The selected contest protocol has five definitions

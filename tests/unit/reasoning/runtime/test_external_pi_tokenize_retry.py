@@ -24,8 +24,13 @@ import pytest
         "retry_after_date",
         "http400",
         "http401",
-        "http503",
+        "http500",
+        "transient_502",
+        "transient_reset",
+        "transient_timeout",
+        "cancel_inflight",
         "invalid_count",
+        "exhausted",
     ],
 )
 def test_tokenizer_rate_limit_recovery_is_bounded_and_preserves_counting(tmp_path, scenario):
@@ -58,6 +63,19 @@ const server = createServer(async (request, response) => {
   if (scenario.startsWith("recover") && attempts.length <= 2) status = 429;
   if (["persistent", "cancel", "deadline"].includes(scenario)) status = 429;
   if (scenario.startsWith("http")) status = Number(scenario.slice(4));
+  if (scenario === "transient_502" && attempts.length === 1) status = 502;
+  if (["transient_timeout", "cancel_inflight"].includes(scenario) && attempts.length === 1) {
+    // Hold the first count past the per-attempt timeout (or past the caller's cancel).
+    if (scenario === "cancel_inflight") {
+      setTimeout(() => controller.abort(new Error("fixture cancellation")), 25);
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    if (response.destroyed) return;
+  }
+  if (scenario === "transient_reset" && attempts.length === 1) {
+    request.socket.destroy();
+    return;
+  }
   if (scenario.startsWith("retry_after") && attempts.length === 1) {
     status = 429;
     if (scenario.endsWith("seconds")) {
@@ -72,7 +90,8 @@ const server = createServer(async (request, response) => {
   if (scenario === "deadline") response.setHeader("Retry-After", "3600");
   response.writeHead(status, { "Content-Type": "application/json" });
   response.end(JSON.stringify(status === 200 ? {
-    count: scenario === "invalid_count" ? 0 : 123, max_model_len: 262144,
+    count: scenario === "invalid_count" ? 0 : scenario === "exhausted" ? 262149 : 123,
+    max_model_len: 262144,
   } : { error: "fixture-only rejection" }));
   if (scenario === "cancel") {
     setTimeout(() => controller.abort(new Error("fixture cancellation")), 25);
@@ -97,7 +116,7 @@ const started = performance.now();
 let result, failure;
 try {
   result = await fitContext(payload, context, 262144, kind, controller.signal,
-    scenario === "deadline" ? 80 : 10000);
+    scenario === "deadline" ? 80 : scenario === "transient_timeout" ? 300 : 10000);
 } catch (error) { failure = error; }
 const elapsed = performance.now() - started;
 server.closeAllConnections();
@@ -108,7 +127,7 @@ for (const attempt of attempts) {
   assert.equal(attempt.body.messages[1].reasoning, "prior reasoning");
   assert.equal(attempt.body.chat_template_kwargs.reasoning_effort, "xhigh");
 }
-if (scenario.startsWith("recover") || scenario.startsWith("retry_after")) {
+if (["recover", "retry_after", "transient"].some(prefix => scenario.startsWith(prefix))) {
   assert.equal(failure, undefined);
   assert.equal(attempts.length, scenario.startsWith("recover") ? 3 : 2);
   assert.equal(result.payload.max_tokens, kind === "compaction" ? 7 : 262144 - 123);
@@ -117,24 +136,39 @@ if (scenario.startsWith("recover") || scenario.startsWith("retry_after")) {
   assert.equal(result.budget.tokenize_attempts, attempts.length);
   assert.ok(result.budget.tokenize_retry_wait_ms > 0);
   if (retryAt) assert.ok(attempts[1].time >= retryAt, "respect both forms of Retry-After");
-} else {
-  assert.ok(failure, "fail closed without a generation fallback");
+} else if (["persistent", "deadline", "http400", "http401", "http500", "invalid_count"]
+    .includes(scenario)) {
+  // Counting failed: the request goes on with a conservative estimate, marked as such.
+  assert.equal(failure, undefined);
+  assert.equal(result.budget.tokenize_fallback, true);
+  assert.equal(result.budget.kind, kind);
+  assert.ok(result.budget.prompt_tokens >= 1);
+  assert.equal(result.payload.max_tokens, 262144 - result.budget.prompt_tokens);
   if (scenario === "persistent") {
     assert.equal(attempts.length, 4);
-    assert.match(failure.message, /tokenize failed: HTTP 429/);
+    assert.equal(result.budget.tokenize_failure, "HTTP 429");
     assert.ok(elapsed < 5000, "attempt bound is independent of the larger deadline");
-  } else if (scenario.startsWith("cancel")) {
-    assert.equal(attempts.length, scenario === "cancel_before" ? 0 : 1);
-    assert.match(failure.message, /fixture cancellation/);
-    assert.ok(elapsed < 1000);
   } else if (scenario === "deadline") {
     assert.equal(attempts.length, 1);
-    assert.equal(failure.name, "TimeoutError");
+    assert.equal(result.budget.tokenize_failure, "deadline");
     assert.ok(elapsed < 1000, "Retry-After must not reset or exceed the original deadline");
   } else {
     assert.equal(attempts.length, 1, "other HTTP failures are not retried");
-    const expected = scenario === "invalid_count" ? /invalid count/ : new RegExp(scenario.slice(4));
-    assert.match(failure.message, expected);
+    assert.equal(result.budget.tokenize_failure,
+      scenario === "invalid_count" ? "invalid count" : `HTTP ${scenario.slice(4)}`);
+  }
+} else {
+  assert.ok(failure, "a cancel or an exhausted context still fails");
+  if (scenario.startsWith("cancel")) {
+    assert.equal(attempts.length, scenario === "cancel_before" ? 0 : 1);
+    assert.match(failure.message, /fixture cancellation/);
+    assert.ok(elapsed < 1000);
+  } else {
+    assert.equal(scenario, "exhausted");
+    assert.equal(attempts.length, 1);
+    // pi.py parses these counts into the auditable context-exhaustion record.
+    assert.equal(failure.message, "prompt exhausts context_limit; history was not " +
+      "truncated (prompt_tokens=262149, context_limit=262144)");
   }
 }
 console.log(JSON.stringify({ scenario, calls: attempts.length, elapsed_ms: Math.ceil(elapsed) }));
@@ -156,6 +190,7 @@ console.log(JSON.stringify({ scenario, calls: attempts.length, elapsed_ms: Math.
         set(record)
         == {
             "kind",
+            "failure",
             "attempt",
             "max_attempts",
             "retry_planned",
@@ -167,5 +202,11 @@ console.log(JSON.stringify({ scenario, calls: attempts.length, elapsed_ms: Math.
     assert "fixture-only-key" not in completed.stderr
     assert "127.0.0.1" not in completed.stderr
     assert "count this exact payload" not in completed.stderr
+    if scenario == "transient_502":
+        assert [record["failure"] for record in records] == ["HTTP 502"]
+    if scenario == "transient_timeout":
+        assert [record["failure"] for record in records] == ["attempt timeout"]
+    if scenario == "transient_reset":
+        assert [record["failure"] for record in records] == ["connection error"]
     if scenario == "persistent":
         assert len(records) == 4 and records[-1]["retry_planned"] is False

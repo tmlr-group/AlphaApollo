@@ -1,5 +1,17 @@
 # Robotics demo
 
+Use the RoboDojo default toolset as the default RoboDojo Agent setup:
+`configs/runs/robodojo_default_toolset.yaml` (Qwen via Pi) and
+`configs/runs/robodojo_default_toolset_gpt.yaml` (GPT via Pi). Both are v1.2.4 with a
+lean image context (pointing to `robodojo_default_toolset_v1_2_4.yaml` and
+`robodojo_default_toolset_v1_2_4_gpt.yaml`); the Qwen default follows the GPT default
+until it is tuned on Qwen. For faster debugging, start with the
+GPT recipe by signing in to OpenAI inside Pi Coding Agent (`/login openai`).
+See [the defaults](ROBODOJO.md#default-v124-with-a-lean-image-context) and
+[RoboDojo default toolset (v1.1)](ROBODOJO.md#default-toolset-v11) for the
+configuration summary and optional add-on recipes (`skills`, `single_view`,
+`vla_act`).
+
 For opt-in Pi/Qwen RoboDojo C0, C1 and L0-only development conditions, see
 [the P0 recipes](ROBODOJO_P0.md).
 
@@ -910,3 +922,13 @@ The [RoboDojo guide](ROBODOJO.md) describes standard panel preparation and
 shared Direct/Agent evaluation using `control_arm` and `vla_act`. Each episode
 owns a fresh native worker and Pi0.5 server. Budget-censored short tests are
 excluded from success rates; formal benchmark certification remains unsupported.
+
+## Native Direct VLA evaluation
+
+Use Diana as the evaluation entry point and Apollo as the native harness runtime.
+See the [migration guide](../../docs/environments/direct-vla-native-harness.md).
+The official RoboDojo recipe is [robodojo_official_harness.yaml](configs/runs/robodojo_official_harness.yaml); select matching official metadata and checkpoint separately.
+
+## Shared RoboDojo policy
+
+See [the shared-service guide](../../docs/guides/robodojo-shared-vla.md) for independent serial runs sharing an external VLA.

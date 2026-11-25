@@ -14,7 +14,6 @@ from dataclasses import replace
 from typing import Any
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
-from alphaapollo.domains.robotics.environment.projection import format_observation
 from alphaapollo.tool_execution.environments import (
     BaseEnvironment,
     EnvironmentContext,
@@ -70,7 +69,9 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
         if session is not None:
             metadata["session"] = session.snapshot()
         return EnvironmentTransition(
-            observation=format_observation(payload),
+            # The Environment owns the model-visible text: an opt-in toolset
+            # projects this terminal turn exactly like every other turn.
+            observation=self._environment.format_turn(payload),
             reward=transition.reward,
             done=True,
             success=False,
@@ -87,6 +88,10 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
     @property
     def records_compaction_summary(self) -> bool:
         return getattr(self._environment, "records_compaction_summary", False) is True
+
+    @property
+    def compaction_guide(self) -> str | None:
+        return getattr(self._environment, "compaction_guide", None)
 
     def record_compaction_summary(self, summary: str) -> bool:
         return self._environment.record_compaction_summary(summary)

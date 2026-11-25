@@ -60,8 +60,8 @@ def test_real_pi_compacts_and_accounts_for_every_request(
             if self.path == "/tokenize":
                 tokenize_requests.append(body)
                 if summary_error == "slow-tokenize" and len(tokenize_requests) == 1:
-                    time.sleep(11)  # A valid response exceeding the unchanged 10-second default.
-                status = 503 if summary_error == "tokenize" else 200
+                    time.sleep(11)  # A valid response exceeding the former 10-second default.
+                status = 500 if summary_error == "tokenize" else 200
                 if summary_error == "tokenize-transient" and len(tokenize_requests) <= 2:
                     status = 429
                 self.send_response(status)
@@ -232,19 +232,18 @@ export default function(pi) {
         env={**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"},
     )
     try:
-        if summary_error == "tokenize" or (
-            summary_error == "slow-tokenize" and tokenize_timeout_s is None
-        ):
-            expected_error = "tokenize failed" if summary_error == "tokenize" else "TimeoutError"
-            with pytest.raises(RuntimeError, match=expected_error):
-                session.run(
-                    AgentTask(
-                        task_id="counting-failure", system="No tools may run.", prompt="Start."
-                    ),
-                    workspace=tmp_path,
-                )
-            assert requests == [], "No generation fallback after counting failure"
-            assert len(tokenize_requests) == 1
+        if summary_error == "tokenize":
+            # Counting keeps failing: every request goes on with an estimate, marked
+            # in its budget and counted in the metadata; the episode does not end.
+            outcome = session.run(
+                AgentTask(task_id="counting-failure", system="No tools may run.", prompt="Start."),
+                workspace=tmp_path,
+            )
+            budgets = outcome.provider_metadata["context_budgets"]
+            assert requests and len(budgets) == len(requests) == len(tokenize_requests)
+            assert all(budget["tokenize_fallback"] is True for budget in budgets)
+            assert all(budget["tokenize_failure"] == "HTTP 500" for budget in budgets)
+            assert outcome.provider_metadata["context_tokenize_fallbacks"] == len(budgets)
             assert list(audit.glob("pi-*/events.jsonl"))
             return
         outcome = session.run(

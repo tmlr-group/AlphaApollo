@@ -306,6 +306,19 @@ class BackendRobotEpisode:
             if arm in names and type(value) in (float, int) and math.isfinite(value) and value >= 0
         }
 
+    def reach_check(self, *, arm: str, waypoints: Sequence[Mapping[str, Any]]) -> list[dict]:
+        """Robot-only prediction of whether bounded servo steps reach each pose.
+
+        Waypoints are end-effector poses in the same frame as ``eef_pose``
+        actions. Nothing moves and no step is spent; contact is not modelled.
+        """
+
+        self._require_active("check reach")
+        check = getattr(self._backend, "reach_check", None)
+        if not callable(check):
+            raise RuntimeError("this episode does not expose a reach check")
+        return check(arm=arm, waypoints=[dict(w) for w in waypoints])
+
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Optional robot-only controller preview; the required Episode protocol is unchanged."""
         self._require_active("preview_actions")
@@ -709,6 +722,35 @@ class BackendRobotEpisode:
         # Re-label with the public alias so the Backend camera key never
         # leaves the adapter.
         return public_point
+
+    def surface_objects(self, *, camera: str) -> dict:
+        """Surfaces above the support plane in one planner-visible depth view."""
+
+        self._require_active("locate objects")
+        measure = getattr(self._backend, "surface_objects", None)
+        if not callable(measure):
+            raise RuntimeError("this episode does not expose a metric surface map")
+        try:
+            observation = self._backend.observe()
+            registry = self._camera_registry(observation)
+            public = to_public_robot_observation(observation, camera_name_map=registry)
+            view = next((item for item in public.rgb_views if item.name == camera), None)
+            upright = (
+                view is not None
+                and planner_image_transform(view.orientation) is PlannerImageTransform.IDENTITY
+            )
+        except Exception:  # noqa: BLE001 - Backend details must stay private
+            failure = _public_camera_failure("locate_objects", camera=camera)
+        else:
+            failure = None
+        if failure is not None:
+            raise failure
+        backend_camera = registry.get(camera)
+        if backend_camera is None:
+            raise ValueError(f"unknown camera {camera!r}; available: {sorted(registry)}")
+        if not upright:
+            raise ValueError("surface map requires an upright planner-visible view")
+        return dict(measure(camera=backend_camera), camera=camera)
 
     def close(self) -> None:
         if self._closed:

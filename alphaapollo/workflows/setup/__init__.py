@@ -9,6 +9,7 @@ from importlib import import_module
 __all__ = [
     "ExecutionResources",
     "WorkflowEnvironmentBinding",
+    "WorkflowGenerationBinding",
     "WorkflowWorkspaceBinding",
     "compose_external_runtime",
     "compose_resources",

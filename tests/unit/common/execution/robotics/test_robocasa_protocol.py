@@ -39,6 +39,7 @@ class Gym:
 @pytest.fixture
 def created(monkeypatch):
     values = []
+    monkeypatch.setattr(module, "stabilize_counter_regions", lambda: None)
 
     def make(name, **options):
         env = Gym(name=name, **options)

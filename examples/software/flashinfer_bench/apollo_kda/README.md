@@ -52,6 +52,17 @@ The runtime configuration supplies `run_id`, `rounds`, `model`, `provider`,
 `timing_protocol`. Optional `environment` overrides belong to the isolated Pi
 process. Keep paths and credentials in private deployment configuration.
 
+For fresh sessions without a prompt profile, each revision includes the public
+task, previous frozen source, and official feedback. Retained conversations
+continue to receive only the new feedback. With the official prompt profile,
+`"history_window": 2` enables the same recent-plus-best context policy as the
+[Diana pipeline](../diana_pipeline/README.md#multi-round-context-and-stopping).
+It requires `"reuse_session": false`; retaining a conversation would preserve
+the older messages and defeat the intended bound. The default omits this option
+and keeps all history. Each `input.json` records `metadata.history_rounds`.
+This experimental option has CPU contract coverage; model quality and latency
+need the separate comparison in [MULTIROUND.md](../MULTIROUND.md).
+
 ## NCU tools
 
 The MCP server uses the stdio protocol supported by Apollo Pi, with no additional

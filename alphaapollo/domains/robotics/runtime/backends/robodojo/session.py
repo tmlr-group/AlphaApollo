@@ -19,9 +19,10 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.adapter import RoboD
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rdsim_hostenv import (
     check_gpu,
     check_launch_root,
-    check_shutdown_timeout,
+    check_native_checkout,
     preflight,
     uses_launcher,
+    worker_shutdown_timeout,
 )
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import connect_robodojo
 from alphaapollo.domains.robotics.runtime.episode import (
@@ -52,11 +53,30 @@ def _wait_for_available_port(port, timeout_s):
 class ManagedRoboDojoBackend:
     action_layout = ACTION_LAYOUT
 
-    def __init__(self, *, worker, policy, root, artifact_root, eval_seed):
+    def _ports_to_free(self, reuse_worker):
+        """Ports this episode is about to bind: a new worker's, and an owned policy's.
+
+        An external policy is a running operator-owned service on its port, so that port
+        is never expected to be free.
+        """
+        ports = [] if reuse_worker else [self.worker["port"]]
+        if (
+            not self.policy.active
+            and not getattr(self.policy, "external", False)
+            and getattr(self.policy, "server_id", None) is None
+        ):
+            ports.append(self.policy.options["port"])
+        return ports
+
+    def __init__(self, *, worker, policy, root, artifact_root, eval_seed, isolate_processes=True):
         if type(worker.get("require_exact_layout", False)) is not bool:
             raise TypeError("require_exact_layout must be a boolean")
         preflight(worker["worker_command"])  # rd-sim launch mode only; raises before any start
-        check_shutdown_timeout(worker["worker_command"], policy.options["shutdown_timeout_s"])
+        # An external shared policy declares no shutdown budget; the worker then gets a default
+        # that also covers the rd-sim launcher's teardown bound.
+        shutdown_timeout_s = worker_shutdown_timeout(
+            worker["worker_command"], policy.options.get("shutdown_timeout_s")
+        )
         check_gpu(worker["worker_command"])
         self.worker, self.policy = worker, policy
         # Absolute: worker arguments and RPC paths must also resolve inside an rd-sim container.
@@ -65,6 +85,7 @@ class ManagedRoboDojoBackend:
         self.store = ArtifactStore(Path(artifact_root))
         self.eval_seed = eval_seed
         panel = json.loads(Path(worker["evaluation_panel"]).read_text())
+        check_native_checkout(worker["worker_command"], worker["native_checkout"], panel)
         self.panel = native_panel(
             native_checkout=worker["native_checkout"],
             eval_seed=eval_seed,
@@ -73,7 +94,10 @@ class ManagedRoboDojoBackend:
         if self.panel["eval_seed"] != eval_seed:
             raise ValueError("RoboDojo panel group differs from evaluation Profile")
         self._backend = None
-        self._processes = ManagedProcesses(shutdown_timeout_s=policy.options["shutdown_timeout_s"])
+        self._processes = ManagedProcesses(
+            shutdown_timeout_s=shutdown_timeout_s,
+            isolate_processes=isolate_processes,
+        )
         self._episode_root = None
         self._closed = False
         self._policy_task = None
@@ -114,10 +138,7 @@ class ManagedRoboDojoBackend:
             reuse_worker = self._backend is not None
             if reuse_worker and self._worker_process.poll() is not None:
                 raise RuntimeError("RoboDojo task worker exited; restart the task from layout zero")
-            ports = [] if reuse_worker else [self.worker["port"]]
-            if not self.policy.active:
-                ports.append(self.policy.options["port"])
-            for port in ports:
+            for port in self._ports_to_free(reuse_worker):
                 # Never connect a readiness probe to a single-accept worker owned by someone else.
                 timeout_s = 90 if self._has_run_worker and port == self.worker["port"] else 0
                 _wait_for_available_port(port, timeout_s)
@@ -173,6 +194,7 @@ class ManagedRoboDojoBackend:
             self.worker["worker_command"]
             + (["--enable-depth"] if self.worker.get("enable_depth") else [])
             + (["--enable-calibration"] if self.worker.get("enable_calibration") else [])
+            + self._monocular_args()
             + [
                 "--task",
                 case["runtime_task"],
@@ -234,10 +256,34 @@ class ManagedRoboDojoBackend:
             self._fatal_error = error
             raise
 
+    def _monocular_args(self):
+        monocular = self.worker.get("monocular_depth")
+        if not monocular:
+            return []
+        return [
+            "--monocular-depth-code",
+            monocular["code"],
+            "--monocular-depth-weights",
+            monocular["weights"],
+            "--monocular-depth-encoder",
+            monocular.get("encoder", "vits"),
+        ]
+
+    def _has_depth(self):
+        return bool(self.worker.get("enable_depth") or self.worker.get("monocular_depth"))
+
     def back_project(self, *, camera, pixel_x, pixel_y):
-        if not self.worker.get("enable_depth"):
+        if not self._has_depth():
             raise RuntimeError("RoboDojo metric depth is disabled")
         return self._backend.back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
+
+    def surface_objects(self, *, camera):
+        if not self._has_depth():
+            raise RuntimeError("RoboDojo metric depth is disabled")
+        return self._backend.surface_objects(camera=camera)
+
+    def reach_check(self, *, arm, waypoints):
+        return self._backend.reach_check(arm=arm, waypoints=waypoints)
 
     def grasp_geometry(self):
         if not self.worker.get("enable_depth"):
@@ -313,7 +359,7 @@ class ManagedRoboDojoBackend:
                 self._backend.finish(
                     reason="terminal"
                     if self._backend.terminated or self._backend.truncated
-                    else "decision_budget"
+                    else "stopped_before_native_terminal"
                 )
         except Exception as exc:
             errors.append(f"native finish: {type(exc).__name__}: {exc}")

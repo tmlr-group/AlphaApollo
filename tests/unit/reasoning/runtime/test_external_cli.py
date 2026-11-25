@@ -226,6 +226,86 @@ def test_host_runner_wall_timeout_still_applies_with_an_unset_cancel(
     assert result.stdout == "started\n"
 
 
+_MODEL_CALL_SCRIPT = """
+import sys, time
+def mark(event):
+    sys.stderr.write("ALPHAAPOLLO_MODEL_CALL:" + event + "\\n"); sys.stderr.flush()
+mark("begin"); time.sleep({call_s}); mark("end")
+time.sleep({after_s})
+{tail}
+print("done", flush=True)
+"""
+
+
+@pytest.mark.parametrize("cancel", [None, threading.Event()])
+def test_host_runner_reports_a_slow_call_that_finishes_under_the_process_cap(
+    tmp_path: Path, cancel
+) -> None:
+    from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
+
+    clock = ModelCallClock()
+    with activate_model_call_clock(clock):
+        result = host_cli_runner(
+            [
+                sys.executable,
+                "-c",
+                _MODEL_CALL_SCRIPT.format(call_s=1.0, after_s=0.2, tail=""),
+            ],
+            prompt="",
+            workspace=tmp_path,
+            timeout_s=10.0,
+            env=None,
+            cancel=cancel,
+        )
+
+    assert result.timed_out is False and result.returncode == 0
+    assert result.stdout == "done\n"
+    # The markers paused the owner's clock live while the process ran.
+    assert clock.calls == 1 and 0.9 <= clock.excluded_s() < 5 and not clock.paused
+
+
+def test_host_runner_process_cap_reclaims_a_stuck_model_call(tmp_path: Path) -> None:
+    from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
+
+    clock = ModelCallClock()
+    started = time.monotonic()
+    with activate_model_call_clock(clock):
+        result = host_cli_runner(
+            [sys.executable, "-c", _MODEL_CALL_SCRIPT.format(call_s=60, after_s=0, tail="")],
+            prompt="",
+            workspace=tmp_path,
+            timeout_s=0.5,
+            env=None,
+        )
+
+    # The process deadline is absolute: an open call does not extend it.
+    assert result.timed_out is True and "done" not in result.stdout
+    assert time.monotonic() - started < 10
+    assert clock.calls == 1 and not clock.paused
+
+
+def test_host_runner_closes_a_call_left_open_by_its_process(tmp_path: Path) -> None:
+    from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
+
+    resumed: list[bool] = []
+    clock = ModelCallClock(on_resume=lambda: resumed.append(True))
+    with activate_model_call_clock(clock):
+        result = host_cli_runner(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.write('ALPHAAPOLLO_MODEL_CALL:begin\\n'); sys.exit(3)",
+            ],
+            prompt="",
+            workspace=tmp_path,
+            timeout_s=5.0,
+            env=None,
+        )
+        assert result.returncode == 3
+        assert resumed == [True] and not clock.paused
+    assert "ALPHAAPOLLO_MODEL_CALL:begin" in result.stderr
+
+
 def test_legacy_timeout_reports_when_the_killed_tree_outlives_its_drain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

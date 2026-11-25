@@ -1,5 +1,9 @@
 # Workflows
 
+Explicit [parallel role DAGs and named joins](../../docs/architecture/parallel-workflow-roles.md)
+are available through `workflow.parallel` with a shared generation/role binding.
+Ordinary ordered workflows keep their existing defaults and execution path.
+
 This package owns configuration-driven orchestration above Reasoning. A
 `WorkflowConfig` defines roles, steps, and transitions; a `RunConfig` binds that
 preset to prepared data, runtimes, verifiers, an Environment, and persistence.
@@ -16,6 +20,7 @@ alphaapollo/workflows/
 ├── config.py         # Configuration parsing and composition
 ├── graph.py          # Route conditions and graph validation
 ├── plans.py          # Immutable execution topology and indexes
+├── generation_binding.py # Explicit Native model-resource binding to Core
 ├── setup/
 │   ├── composition.py # General resource composition
 │   ├── runtime.py    # Runtime and granted-tool construction
@@ -53,6 +58,11 @@ its validation beside construction, so an accepted option has one owner.
 ### Resource ownership
 
 Import general `ExecutionResources` and `compose_resources` from `setup`.
+`WorkflowGenerationBinding` explicitly maps Native runtime names to a borrowed
+Core resource owner. Composition validates the mapping before acquiring a model
+client and owns the bound client's cancellation and cleanup. See
+[generation resource binding](../../docs/architecture/generation-resource-binding.md)
+for the programmatic API and supported backends.
 Robotics owns `compose_robotics_evaluation_resources` in `setup/robotics/resources.py`,
 exposed by the public `robotics` API. It validates and resolves runtime/verifier
 bindings before acquiring policy, method and backend resources. Shared builders

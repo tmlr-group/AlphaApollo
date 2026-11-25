@@ -48,26 +48,19 @@ the 50 Agent tool attempts. Each append consumes one STATE call and one attempt.
 The target-cell cap is `64*S+3200`, where S is the STATE-supported candidate count.
 Analysis tools read existing predictions without requesting new STATE cells.
 
-Partial STATE coverage emits a warning rather than rejecting the whole task.
-The warning and the ordered supported/unsupported lists are retained in preflight
-and episode records. The scout, append ledger and STATE ranking scope use only
-supported candidates. Both methods still return and grade every frozen candidate;
-the agent can use shared TRAIN/database evidence for unsupported candidates, whose
-missing STATE predictions have no implicit numerical value. Context, split-leakage,
-input, projection, license and saved-readout checks still apply. The generic
-all-coverage eligibility report is preserved as evidence; this composition records
-its explicit `allow-partial-with-warning-v1` policy alongside it.
+Partial STATE coverage retains a warning, ordered supported/unsupported lists,
+the generic eligibility report and the `allow-partial-with-warning-v1` policy in
+preflight/episode records. Scout, appends and STATE ranking use supported
+candidates; both methods return and grade the complete frozen index. Unsupported
+candidates may use shared TRAIN/database evidence and have no implied STATE
+score. Context, split-leakage, input, projection, license and saved-readout checks
+still apply.
 
-The formal recipe now requires the saved Diana readout decision from
-[Diana #147](https://github.com/tmlr-group/AlphaDiana/issues/147), consumed
-under [Apollo #641](https://github.com/tmlr-group/AlphaApollo/issues/641).
-This is an explicit change from the historical eight-cell recipe: configuration,
-STATE budget ledger and grading use the same 64-cell quantum. Historical results
-are not evidence for this new candidate. Scientific execution still requires the
-reviewed plan and actual matching assets.
-The formal recipe is version 3 and the preflight/prediction lock is version 2.
-Older recipes and locks require an explicit migration and new evidence; do not
-relabel an old run's version to admit it under this contract.
+The formal recipe requires a [saved Diana readout decision](https://github.com/tmlr-group/AlphaDiana/blob/main/docs/bio-state-readout-precheck.md).
+Configuration, STATE budgets and grading use 64-cell quanta, recipe version 3 and
+preflight/prediction lock version 2. Older recipes and locks require explicit
+migration and new evidence; scientific execution requires a reviewed plan and
+matching assets, not a relabeled version field.
 
 One model reply may request several independent tools. Backends execute them
 serially, counting each attempt. Dependent tools use IDs returned in earlier
@@ -117,8 +110,8 @@ them or establish model eligibility.
 | Per-cell `train_examples` | Public TRAIN perturbation/mean_diff examples for every Hallmark |
 | Per-cell `train_prediction` | Released STATE TRAIN responses and controls, shared across methods |
 | Per-cell `analysis` | Fixed image digest, metadata columns, control label and gene-set profile |
-| Per-cell `precheck_spec` | Hash-bound Diana v1 specification for the exact task/method and held-out partition |
-| Per-cell `precheck_decision` | Hash-bound saved Ready decision from that specification |
+| Per-cell `precheck_spec` | Diana v2 specification plus an independent approved `reference_path` |
+| Per-cell `precheck_decision` | Saved Ready decision plus its producer-written `decision.reference.json` |
 | `database_snapshot` | Seven-source exact-query SQLite replay cache and its hashes |
 | `evaluator_ledger_root` | Shared persistent protected TEST ledger |
 
@@ -225,13 +218,9 @@ inputs, exact database queries and grader bindings. It does not call the LLM,
 the protected grader. Native mode does not start STATE; resident modes load and
 verify all configured workers, then close them without running prediction calls.
 Require exit 0 and `status=preflight_passed`.
-Before any resident worker starts, the runner validates Diana's saved decision,
-copies its exact bytes under `readout-prechecks/`, and writes an admitted
-`preflight.json`. Only completed worker attestation changes its status to
-`preflight_passed`. The same read-only admission applies to ordinary runs and
-`--preflight`; neither path computes the held-out metric. Rejected admission is
-retained in `admission.json`, and startup/execution failures have a separate
-`execution-failure.json`.
+Saved-readout admission completes before resident workers start. Ordinary runs
+and `--preflight` use the same read-only check without computing the held-out
+metric; `preflight_passed` additionally requires completed worker attestation.
 An already consumed TEST scope blocks preflight and inference before paid calls.
 Preflight does not reserve TEST; grading retains the atomic claim.
 
@@ -293,13 +282,14 @@ expression artifacts and trajectories belong in experiment storage, not Git.
 
 ## 8. Grade and accept
 
-Grading checks the decisions in the prediction lock against the retained
-`readout-prechecks/` snapshots and their original specifications/evidence hashes.
-It does not depend on a mutable copy of the producer's decision file and never
-reevaluates the mapper or precheck metric. Missing or altered evidence is an
-invalid grading input, recorded in `grading-failure.json`, rather than a zero
-score. Protected evaluator failures are recorded separately with
-`test_evaluation_started: true`; their consumed TEST claim is preserved.
+Grading uses the locked readout snapshots and original specifications/evidence,
+without reading mutable producer decisions or reevaluating the mapper/metric.
+Retain the producer's published decision reference and complete `evidence/`
+archive; grading compares the captured decision against that independent approval
+and checks the evaluated evidence. Apollo also compares the actual runtime mapper
+values against the evaluated mapper before inference starts.
+Missing or altered evidence invalidates grading rather than producing a zero
+score. Protected evaluator failures retain their consumed TEST claim.
 
 Only grade after all episode receipts are completed and predictions are locked.
 Use the same source revision, configurations, prompt, schemas, assets and TEST
@@ -344,3 +334,20 @@ request/conversation retention is verified by offline regression tests, includin
 budget-ending instructions, rejected tools, API timeout and malformed responses.
 The targeted suite has 23 tests, including consumed TEST scopes and malformed
 candidate-ID recovery. It does not purchase model or STATE calls.
+
+Saved readout admission v2 checks actual JSON/NPZ contents, arrays and ordered
+axes against independent references. It does not recompute held-out metrics.
+The content-aware prediction lock adds `content_version: 1`, a published
+`capture_revision`, `preflight_content`, and each episode's `receipt_content` and
+`scores_content`. Diana's offline `apollo_run` import uses `path` and
+`reference_path` (normally `predictions.reference.json`) and checks these captured
+values; older hash-only captures require explicit migration. These fields extend
+the existing version-2 prediction lock; the existing grader's other protocol and
+TEST protections remain in force.
+
+
+The content capture has one shared 128 MiB serialized lock limit across producer,
+grader and Diana import, and an 8 MiB episode limit. Publication checks the exact
+serialized size before writing either complete lock; completed results are also
+accounted for as they arrive. Oversized captures fail instead of reporting PASS.
+Actual captured receipt and score values are checked again before consuming TEST.

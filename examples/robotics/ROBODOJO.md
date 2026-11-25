@@ -103,6 +103,136 @@ Three upright RGB views and measured dual-arm state form public observations.
 the reset observation. No object coordinates, reward internals or layouts are
 model inputs.
 
+## Default toolset (v1.1)
+
+The default RoboDojo Agent configurations:
+
+- **Default (Qwen via Pi)**: `configs/runs/robodojo_default_toolset.yaml`
+- **Default for GPT (GPT via Pi)**: `configs/runs/robodojo_default_toolset_gpt.yaml`
+
+Both are **v1.2.4 with a lean image context** (see [Default](#default-v124-with-a-lean-image-context)).
+The Qwen default follows the GPT default until it is tuned on Qwen; the two differ only in
+the model settings of their v1.2.4 base recipes. `DEFAULT_TOOLSET_ID` is
+`robodojo_default_v1_2_4`.
+
+The rest of this section describes v1.1, which v1.2.x builds on.
+
+### What v1.1 configures by default
+
+- **Tools (11)**: 7 robot tools (`observe`, `locate`, `move`, `grasp`, `release`,
+  `wait`, `finish`; RGB and camera calibration only — simulator depth is off and
+  no VLA is started) plus Pi's 4 general tools (`read`, `bash`, `edit`, `write`).
+  `grep`, `find`, and `ls` are withheld (`bash` runs them).
+- **Container and `robot` module**: general tools run inside a per-episode
+  rootless Podman container (`--network=none`, read-only rootfs, `cap-drop=ALL`,
+  `noexec` mounts, 128 PIDs / 2 GB RAM / 2 CPUs, scientific Python image
+  `sha256:84fe93d4...` with `numpy`, `Pillow`, `opencv-python-headless`, `scipy`).
+  Programs import `robot` to call the granted robot tools over the host Unix
+  socket relay (`finish` is disallowed from programs).
+- **Context and budgets**: Pi Coding Agent runtime; all images stay in context
+  (no `image_history_messages` cap); Qwen uses `context_limit: 131072` with Pi
+  compaction (`reserveTokens: 16384`, `keepRecentTokens: 20000`),
+  `episode_timeout_s: 6000`, `tool_timeout_s: 120`, and `bash_timeout_s: 600`
+  (120 s idle timeout after the last robot action).
+- **v1.1 guardrails**:
+  - Qwen sets `thinking_token_budget: 1536` (only sent to vLLM/Qwen, never to OpenAI).
+  - The system prompt writes programs only for 3+ operations on measured `locate`
+    targets and drops the `notes/` rule.
+  - Relay `stop_after_failure: true` and `max_actions_per_call: 16`: after the
+    first no-contact `grasp`, `unreachable` `move`, or `move` stopping > 1.5 cm
+    from its target, the program gets at most 2 recovery `release`/`move`
+    actions before being stopped.
+- **Optional add-ons (off by default)**:
+  - Skills (`pick_and_place`): `robodojo_default_toolset_v1_1_skills.yaml`
+  - Single-view `locate` (MoGe-2): `robodojo_default_toolset_v1_1_single_view.yaml`
+  - VLA (`vla_act`): `robodojo_default_toolset_v1_1_vla.yaml`
+
+### v1.2 (recorded, not the default)
+
+`robodojo_default_toolset_v1_2.yaml` (Qwen) and `robodojo_default_toolset_v1_2_gpt.yaml`
+(GPT) are v1.1 with two task-independent changes. Evaluated with GPT-6.1 Terra low on
+fast10 it did worse than v1.1 (2/10 vs 4/10), so it stays a recorded variant; its
+`continue_limit` is kept by the later candidates (v1.2.1 onward, PR #818/#819):
+
+- Toolset `robodojo_default_v1_2`: the `move` description and the pick steps keep
+  profile `precision` for the last centimetres before contact and the grasp-check lift
+  (descents, carries and other motion use `approach`); the `grasp` description and the
+  pick steps say that `contact: false` may also mean an object thinner than the 4 mm
+  contact gap, which a short lift tells apart. Only these texts differ from v1.1.
+- `session.continue_limit: 1`: when the model replies without a tool call while the
+  episode is still live, Pi sends one follow-up with the remaining control steps and
+  seconds; a second reply without a tool call in a row ends the run. The follow-up is
+  never sent after `episode_ended`, a recorded `finish`, or an exhausted step budget.
+
+### v1.2.1 candidate (not the default)
+
+`robodojo_default_toolset_v1_2_1.yaml` (Qwen) and `robodojo_default_toolset_v1_2_1_gpt.yaml`
+(GPT) are v1.1 with execution changes that add no parameter, under evaluation. Toolset
+`robodojo_default_v1_2_1`:
+
+- `move`: without `max_steps` the step budget follows the distance and the turn (three
+  times the steps the profile needs, plus 6, at most 96); profile `approach` (the
+  default) switches to 0.01 m / 0.05 rad steps for the last 0.03 m / 0.15 rad and
+  arrives within 5 mm. `precision` keeps small steps the whole way.
+- `grasp` and `release` stop once the opening stops changing (at most 0.2 mm in one
+  step, after at least 3 steps; `stop_reason: "settled"`); `steps` is the most to use.
+- `locate`: a two-view mark whose epipolar suggestion moves the second line of sight by
+  at most 1 cm at the point is measured with the suggestion and returned with
+  `corrected: true`, `correction_m` and the `original` result.
+- v1.2's `contact: false` text for thin objects is kept; v1.2's profile advice is not.
+  The pick steps name no profile.
+- `session.continue_limit: 2`.
+
+### Default: v1.2.4 with a lean image context
+
+`configs/runs/robodojo_default_toolset_gpt.yaml` points to
+`robodojo_default_toolset_v1_2_4_gpt.yaml` and `configs/runs/robodojo_default_toolset.yaml`
+to `robodojo_default_toolset_v1_2_4.yaml` (toolset `robodojo_default_v1_2_4`: v1.2.1's
+distance-based move budget, approach slowdown, settled gripper stop, corrected locate
+marks and follow-up after a text-only reply; v1.2.2's reach-limit arrival, 7-step release
+and two-step grasp settle; v1.2.3's straight back-out after a release; up to four locate
+mark pairs per call with an outline on request) and adds:
+
+- `driver.options.model_image_format: jpeg`: camera and marked images reach the model as
+  JPEG (quality 90); saved observations stay PNG.
+- `session.image_history_messages: 2` and `session.image_history_slack: 6`: the newest 2
+  image-bearing messages keep their images; the window may grow to 8 and then drops
+  back to the newest 2 at once, so between drops each request only appends to the last
+  one and the OpenAI prompt cache (or vLLM prefix caching) keeps hitting.
+
+On fast10 with GPT-6.1 Terra low (iterated on the evaluation layouts, one sample per
+scene) v1.2.4 against v1.1 (both full context): locate valid marks 66% -> 85% (78% with
+this context), moves reaching their target on the first call 76% -> 85% (81% with this
+context), success 4/10 (v1.1) against 3/10 (full context) and 4/10 (this context), within
+noise. The lean context costs the same per episode as the full PNG context (about $0.37),
+uploads about 70 MB instead of about 2.7 GB and takes 18 instead of 30 minutes. Use
+`robodojo_default_toolset_v1_2_4_gpt.yaml` (or remove `model_image_format` and both
+`image_history_*` keys, since `image_history_slack` requires `image_history_messages`) to
+get the full PNG context back (`robodojo_default_toolset_v1_2_4.yaml` for Qwen). The Qwen
+default has not been run on Qwen yet.
+
+### Debug with GPT first (Pi Coding Agent login)
+
+Before running full Qwen batches, debug with
+`configs/runs/robodojo_default_toolset_gpt.yaml` (`gpt-6.1-terra`,
+`thinking: low`, `provider: openai`).
+
+Sign in directly inside **Pi Coding Agent** on the run host:
+
+```bash
+pi
+# Inside Pi, run: /login openai
+# On a remote/headless host, complete OAuth in a browser and paste the redirect URL back into Pi.
+
+# Verify login readiness:
+pi auth check --provider openai --json
+```
+
+Pi stores its credentials on the host (`auth.json`), never inside the episode
+container. The GPT recipe sets `sampling: null`, `context_limit: null`, and
+`audit_directory: null`, so `thinking_token_budget` is omitted and Pi manages
+the context window itself.
+
 ## Sources and recipes
 
 Pins are centralized in `alphaapollo/domains/robotics/runtime/versions.json`:

@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -69,6 +70,19 @@ def _inspection(raw):
 
 
 _IDLE = "import signal,sys;signal.signal(signal.SIGTERM,lambda *_:sys.exit(0));signal.pause()"
+# PID 1 of a container that runs commands (the episode workspace's opt-in shell):
+# idle until stopped, and it reaps every orphan re-parented to it, so an orphan never
+# stays behind as a zombie that counts toward the process limit.
+REAPING_IDLE = (
+    "import os,signal,sys\n"
+    "signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))\n"
+    "signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGCHLD])\n"
+    "while True:\n"
+    " try:\n"
+    "  while os.waitpid(-1,os.WNOHANG)[0]:pass\n"
+    " except ChildProcessError:pass\n"
+    " signal.sigtimedwait([signal.SIGCHLD],60)\n"
+)
 
 
 def _digest(value):
@@ -92,6 +106,16 @@ class WorkspaceRefusal(Exception):
     """An agent-correctable refusal: report it without failing the workspace."""
 
 
+class WorkspaceSetupError(RuntimeError):
+    """The container could not be set up before the model acted: infrastructure."""
+
+
+# Setting up the container (engine queries, create, start, the first worker call)
+# may take this long, longer than one ordinary call: a loaded host (a simulator
+# booting, a busy engine database) can take tens of seconds for each engine call.
+SETUP_TIMEOUT_S = 120.0
+
+
 class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
     """One immutable workspace and container for exactly one RobotEnvironment.
 
@@ -102,6 +126,10 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
 
     _kind = "rootless_podman_readonly"
     _writable_mounts = frozenset()
+    # Whether a call that runs out of time fails alone (see _recover) or, as
+    # for this fixed reader, ends the workspace.
+    _survives_timeout = False
+    setup_timeout_s = SETUP_TIMEOUT_S
     _output_bytes = 1024
     _capture_bytes = 8192
 
@@ -259,6 +287,8 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             max_capture_bytes=capture,
         )
         try:
+            if result.timed_out and self._survives_timeout:
+                raise TimeoutError("workspace engine operation timed out")
             if result.timed_out or result.cancelled or result.output_limit_exceeded:
                 raise RuntimeError(
                     "workspace engine operation was interrupted or exceeded its bound"
@@ -288,6 +318,24 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
     def _worker_payload(self, tool, arguments):
         return json.dumps({"tool": tool, "arguments": dict(arguments)})
 
+    def _call_timeout_s(self, request):
+        """The time one call may take; each call has its own deadline."""
+        return self._timeout
+
+    def _init_program(self):
+        """The program PID 1 of the container runs (``python -c``)."""
+        return _IDLE
+
+    def _recover(self):
+        """Stop whatever a timed-out call left running; the workspace stays usable.
+
+        Killing the container's init ends every process in it. The container,
+        its mounts and the files in them are kept and it is started again.
+        """
+        deadline = time.monotonic() + 30
+        self._run(["stop", "--time", "0", self._container], deadline, cleanup=True)
+        self._checked(["start", self._container], deadline)
+
     def _prepare(self, deadline):
         if sys.platform != "linux" or os.geteuid() == 0:
             raise RuntimeError("workspace requires a local Linux rootless Podman engine")
@@ -299,7 +347,9 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         runtime = os.environ.get("XDG_RUNTIME_DIR")
         if runtime:
             self._env["XDG_RUNTIME_DIR"] = runtime
-        info = json.loads(self._checked(["info", "--format=json"], deadline, capture=131072))
+        info = self._engine_info = json.loads(
+            self._checked(["info", "--format=json"], deadline, capture=131072)
+        )
         if info.get("host", {}).get("security", {}).get("rootless") is not True:
             raise RuntimeError("workspace refuses a non-rootless Podman engine")
         image = self._checked(["image", "inspect", "--format", "{{.Id}}", self.image], deadline)
@@ -362,7 +412,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
                 "--volume",
                 str(source) + ":" + target + ":" + mode + ",noexec,nosuid,nodev",
             ]
-        command += [self.image, "-I", "-S", "-B", "-u", "-c", _IDLE]
+        command += [self.image, "-I", "-S", "-B", "-u", "-c", self._init_program()]
         self._attempted_create = True
         identifier = self._checked(command, deadline)
         if not _CID.fullmatch(identifier):
@@ -441,22 +491,31 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             self._context = _stable_context(context)
             if self._container is not None:
                 return
+            timeout = context.effective_timeout_s(max(self._timeout, self.setup_timeout_s))
+            started = time.monotonic()
             try:
                 if self.control is not None and self.control.cancelled:
                     raise RuntimeError("workspace initialization was cancelled")
-                deadline = time.monotonic() + context.effective_timeout_s(self._timeout)
-                self._prepare(deadline)
-                self._read_worker("ls", {}, deadline)
-            except BaseException:
+                self._prepare(started + timeout)
+                self._read_worker("ls", {}, started + timeout)
+            except BaseException as exc:
                 self._failed = True
                 try:
                     self._close()
                 except Exception:
                     self._cleanup_unconfirmed = True
+                cancelled = self.control is not None and self.control.cancelled
+                if isinstance(exc, Exception) and not cancelled:
+                    # Nothing the model did: say so, with what failed and when.
+                    raise WorkspaceSetupError(
+                        "workspace setup failed (infrastructure) after "
+                        f"{time.monotonic() - started:.1f} of {timeout:g} s: "
+                        f"{type(exc).__name__}: {str(exc)[:300]}"
+                    ) from exc
                 raise
 
     def execute(self, request, context):
-        timeout = context.effective_timeout_s(self._timeout)
+        timeout = context.effective_timeout_s(self._call_timeout_s(request))
         started = time.monotonic()
         deadline = started + timeout
         if not self._lock.acquire(blocking=False):
@@ -484,7 +543,22 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             try:
                 if self._container is None:
                     self._prepare(deadline)
-                output = self._read_worker(request.tool_id, request.arguments, deadline)
+                try:
+                    output = self._read_worker(request.tool_id, request.arguments, deadline)
+                except (TimeoutError, subprocess.TimeoutExpired):
+                    if not self._survives_timeout:
+                        raise
+                    # A slow call fails alone: it is stopped and reported to the
+                    # agent as a failed call, and the episode goes on.
+                    self._recover()
+                    row["timed_out"] = True
+                    return ToolResponse(
+                        request.call_id,
+                        request.tool_id,
+                        stderr=f"Workspace call timed out after {timeout:g} seconds and was "
+                        "stopped; the workspace is still available.",
+                        exit_code=1,
+                    )
                 row["completed"] = True
                 return ToolResponse(request.call_id, request.tool_id, stdout=output)
             except WorkspaceRefusal as refusal:

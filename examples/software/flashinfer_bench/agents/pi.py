@@ -16,7 +16,7 @@ from pathlib import Path
 from flashinfer_bench.evaluation_queue.failure_policy import failure_feedback  # noqa: E402
 from flashinfer_bench.evaluation_queue.queue_state import atomic, digest  # noqa: E402
 from flashinfer_bench.pipeline import AgentAdapter, immutable, run_chain
-from flashinfer_bench.prompts.profile import render
+from flashinfer_bench.prompts.profile import history_indices, render, validate_history_window
 
 HERE = Path(__file__).resolve().parent
 
@@ -242,6 +242,7 @@ def main():
 
     os.umask(0o077)
     config = read_json(sys.argv[1])
+    validate_history_window(config)
     root = Path(config["output_directory"])
     root.mkdir(parents=True, exist_ok=False)
     tasks = load_tasks(config["data"])
@@ -253,9 +254,9 @@ def main():
         jobs = {}
         for run_config, run_root, label in seed_runs(config, root):
             for task in tasks:
-                jobs[pool.submit(run_task, run_config, run_root, copy.deepcopy(task))] = (
-                    label + task.task_id
-                )
+                jobs[
+                    pool.submit(run_task, run_config, run_root, copy.deepcopy(task), stop_root=root)
+                ] = label + task.task_id
         for job in concurrent.futures.as_completed(jobs):
             try:
                 job.result()
@@ -268,7 +269,10 @@ def main():
 
 
 class PiAdapter(AgentAdapter):
-    def __init__(self, config, task, generate_fn=generate, evaluate_fn=evaluate):
+    def __init__(self, config, task, generate_fn=generate, evaluate_fn=evaluate, *, stop_root=None):
+        validate_history_window(config)
+        self.stop_root = Path(stop_root) if stop_root is not None else None
+        self.records = []
         self.config, self.task = config, task
         self.generate_fn, self.evaluate_fn = generate_fn, evaluate_fn
         self.previous, self.feedback, self.history = "", "", []
@@ -279,7 +283,9 @@ class PiAdapter(AgentAdapter):
 
     def check_stop(self, root):
         super().check_stop(root)
-        if (root.parent / "STOP").exists():
+        if (root.parent / "STOP").exists() or (
+            self.stop_root is not None and (self.stop_root / "STOP").exists()
+        ):
             raise RuntimeError("Operator requested stop at a round boundary")
 
     def prepare(self, number, folder):
@@ -295,7 +301,8 @@ class PiAdapter(AgentAdapter):
             )
             prompt += "\nRevise main.py using this feedback; leave the complete source file."
         if "prompt_profile" in self.config:
-            prompt = render(self.config, self.task, number, self.history)
+            indices = history_indices(self.config, self.records)
+            prompt = render(self.config, self.task, number, [self.history[i] for i in indices])
             self.task = copy.deepcopy(self.task)
             self.task.metadata["flashinfer"]["prompt_version"] = self.config["prompt_profile"]
             self.task.metadata["flashinfer"]["prompt_sha256"] = hashlib.sha256(
@@ -308,6 +315,11 @@ class PiAdapter(AgentAdapter):
                 "previous_source_sha256": hashlib.sha256(self.previous.encode()).hexdigest()
                 if number > 1
                 else None,
+                **(
+                    {"history_rounds": [i + 1 for i in indices]}
+                    if "prompt_profile" in self.config
+                    else {}
+                ),
             },
         )
         return prompt
@@ -327,6 +339,7 @@ class PiAdapter(AgentAdapter):
         }
 
     def accept(self, number, source, record):
+        self.records.append(record)
         self.previous, self.feedback = source, json.dumps(record["feedback"])
         self.history.append(
             f"### {number}-th attempt:\n```python\n{source}\n```\n"
@@ -346,5 +359,8 @@ class PiAdapter(AgentAdapter):
         return summary
 
 
-def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
-    return run_chain(PiAdapter(config, task, generate_fn, evaluate_fn), Path(root) / task.task_id)
+def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate, *, stop_root=None):
+    return run_chain(
+        PiAdapter(config, task, generate_fn, evaluate_fn, stop_root=stop_root),
+        Path(root) / task.task_id,
+    )

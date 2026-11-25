@@ -1,0 +1,28 @@
+defaults:
+  - robodojo_pi05_direct
+  - _self_
+
+# Direct pi0.5 on the RoboDojo panel through the pinned harness executor: each
+# task process runs its ordered rollout stream through the upstream Orchestrator
+# with an independent Isaac worker (ports backend.options.port ... + concurrency - 1),
+# while the run owns one batched pi0.5 service that serves both the OpenPI
+# identity endpoint (port) and the harness model protocol (harness_port).  The
+# policy launcher must forward argv to serving.robodojo_server.
+deployment:
+  options:
+    shared: true
+    harness_port: 18841
+    max_batch: 2
+    window_ms: 10
+    max_pending: 16
+    startup_timeout_s: 600
+
+execution:
+  engine: harness
+  harness_endpoint: ws://127.0.0.1:18841
+  run_id: robodojo-panel60-direct-harness
+  concurrency: 2
+  parallel_unit: task
+  # Bounds one whole task stream (six episodes of up to 1600 native steps, about
+  # 1000-1450 s each on an RTX 4090 with two workers per GPU), not one episode.
+  task_timeout_s: 14400

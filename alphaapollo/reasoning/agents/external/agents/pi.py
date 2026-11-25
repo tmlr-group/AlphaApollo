@@ -42,6 +42,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -65,19 +66,25 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     encode_arguments,
     flatten_content_blocks,
 )
+from alphaapollo.reasoning.model_call_clock import active_model_call_clock
 
 __all__ = [
     "EXTENSION_PATH",
     "IMAGE_HISTORY_ENV",
+    "IMAGE_HISTORY_SLACK_ENV",
     "INITIAL_CONTENT_ENV",
     "SAMPLING_ENV",
     "CONTEXT_ENV",
     "TOKENIZE_TIMEOUT_ENV",
     "AUDIT_ENV",
+    "MODEL_CALLS_ENV",
     "RUN_ID_ENV",
+    "CONVERSATION_ID_ENV",
+    "CONVERSATION_HEADER",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
+    "PiContextExhausted",
     "PiSession",
     "parse_mode_json",
     "probe_pi_cli_version",
@@ -102,20 +109,39 @@ INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
 #: Model-request image window enforced by the bundled extension.
 IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
 
+#: Extra image-bearing messages the window may hold before it drops back to
+#: ``image_history_messages``. Between drops the request only grows at its end,
+#: so a provider prompt cache that matches only whole earlier requests still hits.
+IMAGE_HISTORY_SLACK_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_SLACK"
+
 #: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
 SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
 TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
 AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
+#: Ask the bundled extension to bracket each model request on stderr.
+MODEL_CALLS_ENV = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS"
 EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
 
 #: Opaque per-invocation identifier available to operator-configured model headers.
 RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
+#: Gateway routing ID the bundled extension sends as ``CONVERSATION_HEADER`` with each
+#: OpenAI-compatible model request, so one conversation keeps reusing one replica's
+#: prefix cache. Transport only: the model never sees it.
+CONVERSATION_ID_ENV = "ALPHAAPOLLO_PI_CONVERSATION_ID"
+CONVERSATION_HEADER = "X-Conversation-ID"
+_CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:"
 _TURN_LIMIT_ENV = "ALPHAAPOLLO_PI_MAX_TURNS"
+# The extension's bound on consecutive follow-ups after a reply without a tool call
+# while the bridged episode is still live (0 = off, the extension's default).
+CONTINUE_LIMIT_ENV = "ALPHAAPOLLO_PI_CONTINUE_LIMIT"
 _TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
 _PUBLIC_LIFECYCLE_ENV = "ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
+#: The bundled extension ends a run deliberately after idle tool results; Pi then
+#: reports the cut stream as an aborted provider error.
+_IDLE_LIMIT_PREFIX = "ALPHAAPOLLO_PI_IDLE_LIMIT:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
 _COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:"
 _COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:"
@@ -132,12 +158,15 @@ _SESSION_ENV_KEYS = (
     SERVERS_ENV,
     INITIAL_CONTENT_ENV,
     IMAGE_HISTORY_ENV,
+    IMAGE_HISTORY_SLACK_ENV,
     SAMPLING_ENV,
     CONTEXT_ENV,
     TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
+    MODEL_CALLS_ENV,
     EXACT_SYSTEM_ENV,
     RUN_ID_ENV,
+    CONVERSATION_ID_ENV,
     _TURN_LIMIT_ENV,
     _PUBLIC_LIFECYCLE_ENV,
 )
@@ -157,23 +186,40 @@ def _private_audit_root(path: str | Path) -> Path:
     return root
 
 
-def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float]:
+def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float | bool]:
     if sampling is None:
         return {}
     if not isinstance(sampling, Mapping):
         raise TypeError("sampling must be a mapping")
-    unknown = set(sampling) - {"temperature", "top_p", "top_k", "seed", "max_tokens"}
+    unknown = set(sampling) - {
+        "temperature",
+        "top_p",
+        "top_k",
+        "seed",
+        "max_tokens",
+        "skip_special_tokens",
+        # vLLM's cap on reasoning tokens (needs its reasoning parser); the extension
+        # refuses to send it to OpenAI's own API.
+        "thinking_token_budget",
+    }
     if unknown:
         raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
     result = dict(sampling)
     for name, value in result.items():
+        if name == "skip_special_tokens":
+            # vLLM detokenization only; generation is unchanged. With the default
+            # (true) Qwen3.8 replies were observed to lose everything after the
+            # reasoning, so a valid tool call reached Pi as a thinking-only reply.
+            if not isinstance(value, bool):
+                raise ValueError("sampling.skip_special_tokens must be a boolean")
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"sampling.{name} must be a number")
-        if name in ("seed", "top_k", "max_tokens"):
+        if name in ("seed", "top_k", "max_tokens", "thinking_token_budget"):
             if not isinstance(value, int) or abs(value) > 2**53 - 1:
                 raise ValueError(f"sampling.{name} must be a JavaScript-safe integer")
-            if name == "max_tokens" and value < 1:
-                raise ValueError("sampling.max_tokens must be positive")
+            if name in ("max_tokens", "thinking_token_budget") and value < 1:
+                raise ValueError(f"sampling.{name} must be positive")
             if name == "top_k" and value < -1:
                 raise ValueError("sampling.top_k must be at least -1")
         elif not math.isfinite(value):
@@ -183,6 +229,77 @@ def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | f
         elif name == "top_p" and not 0 < value <= 1:
             raise ValueError("sampling.top_p must be greater than 0 and at most 1")
     return result
+
+
+# Pi Coding Agent's own compaction defaults (docs/domains/shared_setting.md).
+PI_DEFAULT_COMPACTION = {"enabled": True, "reserveTokens": 16384, "keepRecentTokens": 20000}
+
+
+def _normalize_compaction(value: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or set(value) != set(PI_DEFAULT_COMPACTION):
+        raise ValueError(f"compaction must set exactly {sorted(PI_DEFAULT_COMPACTION)}")
+    if type(value["enabled"]) is not bool or any(
+        type(value[name]) is not int or value[name] < 1
+        for name in ("reserveTokens", "keepRecentTokens")
+    ):
+        raise ValueError("compaction needs a boolean and two positive token counts")
+    return dict(value)
+
+
+_CONTEXT_EXHAUSTED = re.compile(
+    r"prompt exhausts context_limit; history was not truncated "
+    r"\(prompt_tokens=(\d+), context_limit=(\d+)\)"
+)
+
+
+class PiContextExhausted(RuntimeError):
+    """The counted prompt still exceeds context_limit although compaction is enabled.
+
+    ``context_exhaustion`` is the auditable record a caller may score as the
+    method exhausting its declared context budget (AlphaDiana-dev#332).
+    """
+
+    def __init__(self, message: str, *, context_exhaustion: Mapping[str, Any]) -> None:
+        self.context_exhaustion = dict(context_exhaustion)
+        super().__init__(message)
+
+
+def _request_options_failure(
+    detail: str, *, context_limit: int | None, compaction: Mapping[str, Any] | None
+) -> RuntimeError:
+    message = "pi request options failed: " + detail
+    match = _CONTEXT_EXHAUSTED.search(detail)
+    if (
+        match is None
+        or compaction is None
+        or compaction.get("enabled") is not True
+        or context_limit is None
+        or int(match.group(2)) != context_limit
+        or int(match.group(1)) < context_limit
+    ):
+        return RuntimeError(message)
+    return PiContextExhausted(
+        message,
+        context_exhaustion={
+            "context_limit": context_limit,
+            "prompt_tokens": int(match.group(1)),
+            "compaction": dict(compaction),
+        },
+    )
+
+
+def pi_compaction_settings(env: Mapping[str, str]) -> dict[str, Any]:
+    """Pi's effective compaction: its agent settings.json over Pi's defaults."""
+    root = env.get("PI_CODING_AGENT_DIR") or str(Path.home() / ".pi" / "agent")
+    path = Path(root) / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        settings = {}
+    configured = settings.get("compaction", {}) if isinstance(settings, Mapping) else None
+    if not isinstance(configured, Mapping):
+        raise RuntimeError(f"Pi settings {path} hold no compaction mapping")
+    return {name: configured.get(name, default) for name, default in PI_DEFAULT_COMPACTION.items()}
 
 
 def _clean_session_environment(source: Mapping[str, str]) -> dict[str, str]:
@@ -319,13 +436,17 @@ class PiSession:
         isolate_discovery: bool = False,
         configured_default: bool = False,
         image_history_messages: int | None = None,
+        image_history_slack: int | None = None,
         sampling: Mapping[str, Any] | None = None,
         context_limit: int | None = None,
         tokenize_timeout_s: float | None = None,
+        compaction: Mapping[str, Any] | None = None,
         audit_directory: str | Path | None = None,
         experimental_public_lifecycle_continuation: bool = False,
         continuation: bool = False,
+        conversation_header: bool = False,
         max_turns: int | None = None,
+        continue_limit: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -346,23 +467,36 @@ class PiSession:
             )
         if not isinstance(continuation, bool):
             raise TypeError("continuation must be a bool")
+        if not isinstance(conversation_header, bool):
+            raise TypeError("conversation_header must be a bool")
+        self._conversation_header = conversation_header
+        self._routing_id: str | None = None
         if max_turns is not None and (
             type(max_turns) is not int or not 1 <= max_turns <= 2**53 - 1
         ):
             raise ValueError("max_turns must be a positive JavaScript-safe integer")
         self._max_turns = max_turns
+        if continue_limit is not None and (
+            type(continue_limit) is not int or not 0 <= continue_limit <= 2**53 - 1
+        ):
+            raise ValueError("continue_limit must be a non-negative JavaScript-safe integer")
+        self._continue_limit = continue_limit
         self._continuation = continuation
         self._conversation_directory: tempfile.TemporaryDirectory[str] | None = None
         self._conversation_context: tuple[Path, str] | None = None
         self._conversation_id: str | None = None
         self._conversation_failed = False
         self._sampling = _normalize_sampling(sampling)
+        if "thinking_token_budget" in self._sampling and provider in ("openai", "openai-codex"):
+            raise ValueError("sampling.thinking_token_budget is not sent to OpenAI's own API")
         if context_limit is not None:
             if type(context_limit) is not int or not 1 <= context_limit <= 2**53 - 1:
                 raise ValueError("context_limit must be a positive JavaScript-safe integer")
             if "max_tokens" in self._sampling:
                 raise ValueError("context_limit and sampling.max_tokens are mutually exclusive")
         self._context_limit = context_limit
+        # Pi compacts by its own settings file; a declared value is verified per run.
+        self._compaction = None if compaction is None else _normalize_compaction(compaction)
         self._tokenize_timeout_ms = None
         if tokenize_timeout_s is not None:
             if context_limit is None:
@@ -393,6 +527,15 @@ class PiSession:
             or image_history_messages < 1
         ):
             raise ValueError("image_history_messages must be a positive integer when provided")
+        if image_history_slack is not None:
+            if (
+                isinstance(image_history_slack, bool)
+                or not isinstance(image_history_slack, int)
+                or not 0 <= image_history_slack <= 2**53 - 1
+            ):
+                raise ValueError("image_history_slack must be a non-negative integer")
+            if image_history_messages is None:
+                raise ValueError("image_history_slack requires image_history_messages")
         if tool_mode not in _TOOL_MODES:
             raise ValueError(f"tool_mode must be one of {list(_TOOL_MODES)}, got {tool_mode!r}")
         if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
@@ -428,6 +571,8 @@ class PiSession:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
             scoped_env[IMAGE_HISTORY_ENV] = str(image_history_messages)
+            if image_history_slack:
+                scoped_env[IMAGE_HISTORY_SLACK_ENV] = str(image_history_slack)
         if self._sampling:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
@@ -511,14 +656,19 @@ class PiSession:
             or self._sampling
             or self._context_limit is not None
             or self._max_turns is not None
+            or self._continue_limit is not None
             or self._audit_directory is not None
             or self._exact_system_prompt(task)
         ):
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
             argv.extend(("--no-extensions", "-e", str(EXTENSION_PATH)))
-        elif self._isolate_discovery:
-            argv.append("--no-extensions")
+        else:
+            if self._isolate_discovery:
+                argv.append("--no-extensions")
+            if active_model_call_clock() is not None:
+                # Only the timing report needs the extension; keep discovery as configured.
+                argv.extend(("-e", str(EXTENSION_PATH)))
         argv.extend(self._settings.extra_args)
         return argv
 
@@ -621,8 +771,23 @@ class PiSession:
             else _clean_session_environment(os.environ)
         )
         run_env[RUN_ID_ENV] = run_id
+        routing_id = run_id
+        if self._continuation:
+            # Rounds of one continued conversation resend the same prefix: keep
+            # their routing ID so they reach the replica that already cached it.
+            routing_id = self._routing_id = self._routing_id or run_id
+        if self._conversation_header:
+            run_env[CONVERSATION_ID_ENV] = routing_id
+        compaction = pi_compaction_settings(run_env)
+        if self._compaction is not None and compaction != self._compaction:
+            raise RuntimeError(
+                f"Pi compaction settings {compaction} differ from the declared {self._compaction}"
+            )
         if self._max_turns is not None:
             run_env[_TURN_LIMIT_ENV] = str(self._max_turns)
+        if self._continue_limit is not None:
+            # Declared in the recipe: overrides any value in the caller's environment.
+            run_env[CONTINUE_LIMIT_ENV] = str(self._continue_limit)
         if self._public_lifecycle_enabled:
             lifecycle = self._public_lifecycle_context
             self._public_lifecycle_context = None
@@ -660,6 +825,16 @@ class PiSession:
                 else _clean_session_environment(os.environ)
             )
             run_env[AUDIT_ENV] = str(audit / "events.jsonl")
+            settings = replace(settings, env=run_env)
+        if active_model_call_clock() is not None:
+            # A budget owner excludes model-call time; the CLI runner forwards
+            # the extension's markers to that clock while Pi runs.
+            run_env = (
+                dict(settings.env)
+                if settings.env is not None
+                else _clean_session_environment(os.environ)
+            )
+            run_env[MODEL_CALLS_ENV] = "1"
             settings = replace(settings, env=run_env)
         initial_content_path = self._initial_content_path
         if initial_content_path is not None:
@@ -735,6 +910,23 @@ class PiSession:
         outcome = replace(
             outcome, provider_metadata={**outcome.provider_metadata, "pi_run_id": run_id}
         )
+        if self._conversation_header:
+            # ``requests`` counts the model requests the extension acknowledged
+            # sending the header with; 0 means none carried it.
+            outcome = replace(
+                outcome,
+                provider_metadata={
+                    **outcome.provider_metadata,
+                    "conversation_header": {
+                        "name": CONVERSATION_HEADER,
+                        "id": routing_id,
+                        "requests": sum(
+                            line.startswith(_CONVERSATION_HEADER_PREFIX)
+                            for line in run.stderr.splitlines()
+                        ),
+                    },
+                },
+            )
         if audit is not None:
             if not (audit / "events.jsonl").stat().st_size and not (
                 run.timed_out or run.cancelled or run.returncode != 0
@@ -762,8 +954,10 @@ class PiSession:
                 and (self._context_limit is not None or self._audit_directory is not None)
                 and not (run.timed_out or run.cancelled)
             ):
-                raise RuntimeError(
-                    "pi request options failed: " + line.removeprefix(_SAMPLING_FAILURE_PREFIX)
+                raise _request_options_failure(
+                    line.removeprefix(_SAMPLING_FAILURE_PREFIX),
+                    context_limit=self._context_limit,
+                    compaction=self._compaction,
                 )
             if line.startswith(_CONTEXT_BUDGET_PREFIX):
                 budget = json.loads(line.removeprefix(_CONTEXT_BUDGET_PREFIX))
@@ -795,12 +989,16 @@ class PiSession:
         if self._context_limit is not None:
             if not budgets and not (run.timed_out or run.cancelled):
                 raise RuntimeError("pi extension did not acknowledge context_limit")
+            # Requests whose prompt was estimated because /tokenize kept failing
+            # (each budget says so); recorded only when there were any.
+            fallbacks = sum(1 for budget in budgets if budget.get("tokenize_fallback") is True)
             outcome = replace(
                 outcome,
                 provider_metadata={
                     **outcome.provider_metadata,
                     "context_limit": self._context_limit,
                     "context_budgets": budgets,
+                    **({"context_tokenize_fallbacks": fallbacks} if fallbacks else {}),
                 },
             )
         compaction_requests = []
@@ -832,6 +1030,25 @@ class PiSession:
                     **({"compaction_error": compaction_failure} if compaction_failure else {}),
                 },
             )
+        if (
+            outcome.termination_reason == "external_error"
+            and outcome.provider_metadata.get("assistant_stop_reason") == "error"
+            and "aborted" in str(outcome.provider_metadata.get("provider_error", "")).lower()
+            and any(line.startswith(_IDLE_LIMIT_PREFIX) for line in run.stderr.splitlines())
+            and not (run.timed_out or run.cancelled)
+        ):
+            # The harness stopped an agent that kept calling tools without acting. That
+            # is the agent's own outcome, not a provider fault: end it like a final reply.
+            outcome = replace(
+                outcome,
+                termination_reason="final",
+                provider_metadata={**outcome.provider_metadata, "harness_stop": "idle_limit"},
+            )
+
+        outcome = replace(
+            outcome,
+            provider_metadata={**outcome.provider_metadata, "compaction_settings": compaction},
+        )
         if self._sampling:
             applied = 0
             for line in run.stderr.splitlines():
@@ -1403,7 +1620,7 @@ def _project_assistant(
             if value:
                 events.append(ExternalEvent(kind="reasoning", content=value, raw=block))
         elif block_type in {"toolCall", "tool_call"}:
-            call_id = str(block.get("id") or "call")
+            call_id = str(block.get("id") or "").strip() or "call"
             if call_id in seen_call_ids:
                 continue
             seen_call_ids.add(call_id)
@@ -1412,7 +1629,7 @@ def _project_assistant(
                     kind="tool_call",
                     tool_call=ToolCall(
                         id=call_id,
-                        name=str(block.get("name") or "tool"),
+                        name=str(block.get("name") or "").strip() or "tool",
                         arguments=encode_arguments(block.get("arguments", block.get("input", {}))),
                     ),
                     raw=block,
@@ -1425,8 +1642,8 @@ def _tool_call_event(record: Mapping[str, Any]) -> ExternalEvent:
     return ExternalEvent(
         kind="tool_call",
         tool_call=ToolCall(
-            id=str(record.get("toolCallId") or "call"),
-            name=str(record.get("toolName") or "tool"),
+            id=str(record.get("toolCallId") or "").strip() or "call",
+            name=str(record.get("toolName") or "").strip() or "tool",
             arguments=encode_arguments(record.get("args", {})),
         ),
         raw=record,
@@ -1442,13 +1659,13 @@ def _tool_result_event(record: Mapping[str, Any]) -> ExternalEvent:
         recorded_raw["result"] = {**dict(result), "content": recorded_content}
     elif not isinstance(result, Mapping) and "result" in record:
         recorded_raw["result"] = recorded_content
-    call_id = record.get("toolCallId")
-    tool_id = record.get("toolName")
+    call_id = str(record.get("toolCallId") or "").strip() or None
+    tool_id = str(record.get("toolName") or "").strip() or None
     return ExternalEvent(
         kind="tool_result",
         content=flatten_content_blocks(recorded_content),
-        call_id=str(call_id) if call_id else None,
-        tool_id=str(tool_id) if tool_id else None,
+        call_id=call_id,
+        tool_id=tool_id,
         failed=bool(record.get("isError")),
         raw=recorded_raw,
     )

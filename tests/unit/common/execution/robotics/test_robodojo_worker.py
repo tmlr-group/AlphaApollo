@@ -27,7 +27,11 @@ def worker(tmp_path, monkeypatch):
             get_end_effector_real_val=lambda r: {0: [0.01, 0.011]},
             get_real_endpose=lambda r: [[0, 0, 0, 1, 0, 0, 0]],
         )
-        reward_manager = SimpleNamespace(get_score=lambda: [25])
+        reward_manager = SimpleNamespace(
+            get_score=lambda: [25],
+            score_completed_count=[1],
+            score_meta=[{"mode": "transition", "gradient": [25, 100]}],
+        )
         failed_layouts = {0}
         motion_error = False
 
@@ -191,11 +195,15 @@ def test_worker_exposes_physical_fingers_only_with_diagnostic_depth(
 
 def test_native_termination_partial_score_and_task_cursor_preserved(worker, tmp_path):
     worker.dispatch("reset", {"seed": 0})
+    # Outside Isaac there is no stage to probe: the initial state carries no bodies.
+    initial = json.loads((worker.output / "initial_state.json").read_text())["observed_state"]
+    assert initial["bodies"] is None and len(initial["states"]) == 14
     reply = active(worker, "chunk_step", actions=[[0] * 14])
     assert reply["steps"][0]["score"] == 0.25
     assert [e[0] for e in worker.test_events][-3:] == ["action", "termination", "observe"]
     outcome = active(worker, "finish_pilot", reason="terminal")
     assert outcome["valid_for_success_rate"] and outcome["score"] == 0.25
+    assert outcome["native_score"] == 0.25 and outcome["native_score_raw"] == 25
     second = tmp_path / "second"
     second.mkdir()
     case = worker.panel["cases"][1]
@@ -223,6 +231,90 @@ def test_budget_stop_is_not_a_measured_failure(worker):
     worker.dispatch("reset", {"seed": 0})
     outcome = active(worker, "finish_pilot", reason="decision_budget")
     assert not outcome["complete"] and not outcome["valid_for_success_rate"]
+
+
+_GRADED = ("native_score", "native_score_raw", "score_tiers_completed", "score_tiers")
+
+
+def test_stop_before_native_end_records_graded_score_only_on_the_evaluation_side(worker):
+    worker.test_env.is_episode_end = lambda: False
+    worker.test_env.reward_manager = SimpleNamespace(
+        get_score=lambda: [40.0],
+        score_completed_count=[2],
+        score_meta=[{"mode": "transition", "gradient": [15, 40, 100]}],
+    )
+    worker.dispatch("reset", {"seed": 0})
+    reply = active(worker, "chunk_step", actions=[[0] * 14])
+    # The harness scores only native termination; the step reply carries no tier state.
+    assert reply["steps"][0]["score"] == 0.0
+    trace = (worker.output / "actions.jsonl").read_text()
+    assert not any(name in json.dumps(reply) or name in trace for name in _GRADED)
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert outcome["status"] == "native_stopped" and outcome["score"] == 0.0
+    expected = dict(
+        native_score=0.4,
+        native_score_raw=40.0,
+        score_tiers_completed=2,
+        score_tiers=[15.0, 40.0, 100.0],
+        native_score_error=None,
+    )
+    assert {key: outcome[key] for key in expected} == expected
+    stored = json.loads((worker.output / "evaluation_outcome.json").read_text())
+    assert {key: stored[key] for key in expected} == expected
+
+
+def test_native_success_scores_one(worker):
+    worker.test_env.success = [True]
+    worker.dispatch("reset", {"seed": 0})
+    active(worker, "chunk_step", actions=[[0] * 14])
+    assert active(worker, "finish_pilot", reason="terminal")["native_score"] == 1.0
+
+
+def test_paired_score_counts_achieved_checks(worker):
+    worker.test_env.reward_manager = SimpleNamespace(
+        get_score=lambda: [20.0],
+        score_completed_count=[0],
+        score_achieved=[[20]],
+        score_meta=[{"mode": "paired", "gradient": [20, 80]}],
+    )
+    worker.dispatch("reset", {"seed": 0})
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert outcome["native_score"] == 0.2
+    assert outcome["score_tiers_completed"] == 1
+
+
+def test_invalid_tier_metadata_keeps_the_measured_score(worker):
+    worker.test_env.reward_manager = SimpleNamespace(
+        get_score=lambda: [25.0],
+        score_completed_count=[1],
+        score_meta=[{"mode": "transition", "gradient": [float("nan"), 100]}],
+    )
+    worker.dispatch("reset", {"seed": 0})
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert outcome["native_score"] == 0.25 and outcome["native_score_raw"] == 25
+    assert outcome["score_tiers"] is None and outcome["native_score_error"]
+
+
+def test_native_success_keeps_its_score_when_reward_manager_is_unavailable(worker):
+    worker.test_env.success = [True]
+    worker.dispatch("reset", {"seed": 0})
+    active(worker, "chunk_step", actions=[[0] * 14])
+    worker.test_env.reward_manager = None
+    outcome = active(worker, "finish_pilot", reason="terminal")
+    assert outcome["native_score"] == 1.0
+    assert outcome["native_score_raw"] is None and outcome["native_score_error"]
+
+
+def test_failed_score_read_is_missing_not_zero_and_never_fails_the_episode(worker):
+    def broken():
+        raise RuntimeError("reward manager unavailable")
+
+    worker.test_env.reward_manager = SimpleNamespace(get_score=broken)
+    worker.dispatch("reset", {"seed": 0})
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert not worker.poisoned and outcome["status"] == "native_stopped"
+    assert all(outcome[name] is None for name in _GRADED)
+    assert outcome["native_score_error"] == "RuntimeError: reward manager unavailable"
 
 
 def test_wrong_step_rejected_before_motion(worker):
@@ -304,3 +396,53 @@ def test_reused_worker_can_restore_native_budget_after_an_explicit_extension(wor
     value.dispatch("reset", {"seed": 1})
     assert worker.test_env.step_lim == value.metadata["max_episode_steps"] == 1050
     assert "extra_episode_steps" not in value.metadata
+
+
+def test_depth_audit_keeps_the_measured_frame_on_the_evaluator_side_only(worker):
+    worker.dispatch("reset", {"seed": 0})
+    depth = np.full((24, 32), 0.8, dtype=np.float32)
+    depth[8:12, 10:16] = 0.75
+    calibration = dict(
+        width=32,
+        height=24,
+        intrinsics=[[30.0, 0, 15.5], [0, 30.0, 11.5], [0, 0, 1]],
+        extrinsics=[[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0.8], [0, 0, 0, 1]],
+    )
+    worker.depth_frames = {"fixed_camera": (depth, calibration)}
+    worker.observation["cam_high"] = np.zeros((24, 32, 3), dtype=np.uint8)
+    plain = active(worker, "surface_objects", camera="fixed_camera")
+    assert not (worker.output / "depth-audit").exists()
+    worker.depth_audit = True
+    audited = active(worker, "surface_objects", camera="fixed_camera")
+    assert audited == plain  # the reply is unchanged
+    (saved,) = (worker.output / "depth-audit").iterdir()
+    frame = np.load(saved)
+    np.testing.assert_array_equal(frame["depth"], depth)
+    assert frame["rgb"].shape == (24, 32, 3) and frame["eef_positions"].shape == (2, 3)
+
+
+def test_monocular_worker_measures_surfaces_on_estimated_depth(worker):
+    worker.dispatch("reset", {"seed": 0})
+    calibration = dict(
+        width=32,
+        height=24,
+        intrinsics=[[30.0, 0, 15.5], [0, 30.0, 11.5], [0, 0, 1]],
+        extrinsics=[[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0.8], [0, 0, 0, 1]],
+    )
+    estimated = np.full((24, 32), 0.8)
+    estimated[8:16, 10:20] = 0.75
+    calls = []
+
+    class Estimator:
+        def depth(self, key, rgb, calibration, eef_positions):
+            calls.append((key, rgb.shape, np.shape(eef_positions)))
+            return estimated
+
+    worker.depth_frames = {"fixed_camera": (None, calibration)}  # calibration-only capture
+    worker.observation["cam_high"] = np.zeros((24, 32, 3), dtype=np.uint8)
+    assert "error" in active(worker, "surface_objects", camera="fixed_camera")
+    worker.monocular = Estimator()
+    reply = active(worker, "surface_objects", camera="fixed_camera")
+    (region,) = reply["regions"]
+    assert abs(region["height_m"] - 0.05) < 0.005
+    assert calls == [(("fixed_camera", worker.steps), (24, 32, 3), (2, 3))]

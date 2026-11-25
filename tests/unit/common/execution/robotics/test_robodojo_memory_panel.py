@@ -95,3 +95,24 @@ def test_occupied_port_has_a_deadline(monkeypatch):
     with pytest.raises(RuntimeError, match="19113"):
         session._wait_for_available_port(19113, 0)
     assert sock.bind.call_count == 1
+
+
+def test_reset_never_expects_an_external_policy_port_to_be_free():
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.runtime.backends.robodojo.session import (
+        ManagedRoboDojoBackend,
+    )
+
+    def ports(policy, reuse_worker=False):
+        backend = object.__new__(ManagedRoboDojoBackend)
+        backend.worker, backend.policy = {"port": 19200}, policy
+        return backend._ports_to_free(reuse_worker)
+
+    owned = SimpleNamespace(active=False, external=False, options={"port": 18830})
+    shared = SimpleNamespace(active=False, external=True, options={"port": 18830})
+    assert ports(owned) == [19200, 18830]
+    # The shared service listens on its port for the whole run; probing it would fail every reset.
+    assert ports(shared) == [19200]
+    assert ports(shared, reuse_worker=True) == []
+    assert ports(SimpleNamespace(active=True, external=False, options={"port": 18830})) == [19200]

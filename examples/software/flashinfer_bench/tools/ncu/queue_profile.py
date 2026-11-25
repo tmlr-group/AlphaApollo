@@ -1,6 +1,8 @@
 """CPU-side NCU launcher: immutable request to an operator-owned profiling worker."""
+
 import sys
 from pathlib import Path as _Path
+
 sys.path.insert(0, str(_Path(__file__).resolve().parents[3]))
 
 import argparse

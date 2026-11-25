@@ -95,6 +95,21 @@ class RunScopedVLAAdapter:
                 self.quarantine(exc)
             raise
 
+    def iter_infer(self, *, observation: object, prompt: str):
+        """Keep quarantine ownership when the harness supplies the model response."""
+        if self._fatal_error is not None:
+            raise RuntimeError("the run-scoped VLA policy is permanently unavailable") from (
+                self._fatal_error
+            )
+        try:
+            return (yield from self._adapter.iter_infer(observation=observation, prompt=prompt))
+        except Exception as exc:
+            from alphaapollo.domains.robotics.tools.vla import PolicyPredictionError
+
+            if not isinstance(exc, PolicyPredictionError):
+                self.quarantine(exc)
+            raise
+
     def quarantine(self, error: BaseException) -> None:
         """Latch the first fatal error and begin non-blocking transport cleanup."""
 
@@ -189,8 +204,25 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
             raise TypeError("finish_episode must be callable or None")
         self._finish_episode = finish_episode
 
-    def evaluate(self, episodes: Sequence[EpisodeSpec]) -> list[StoredEpisode]:
-        """Return persisted or cached records in schedule order."""
+    def evaluate(
+        self,
+        episodes: Sequence[EpisodeSpec],
+        *,
+        reset_prefix: Sequence[EpisodeSpec] = (),
+        reset_only_indices: Sequence[int] = (),
+    ) -> list[StoredEpisode]:
+        """Return persisted or cached records in schedule order.
+
+        A reset prefix reconstructs a fixed-initial-state task's reset stream
+        before evaluating its suffix. It uses the same operation as cached
+        reset priming, without pretending those unexecuted episodes are cached
+        results. Callers must establish that reset-only replay is supported;
+        this is not simulator or policy state restoration.
+
+        For noncontiguous shards, reset_only_indices identifies omitted rollouts
+        in a full ordered stream through each task's last assigned episode. They
+        only advance reset state: no cache lookup, policy call or score is emitted.
+        """
 
         if isinstance(episodes, (str, bytes, bytearray)) or not isinstance(episodes, Sequence):
             raise TypeError("episodes must be a sequence of EpisodeSpec values")
@@ -198,6 +230,27 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         for index, spec in enumerate(schedule):
             if not isinstance(spec, EpisodeSpec):
                 raise TypeError(f"episodes[{index}] must be an EpisodeSpec")
+        prefix = tuple(reset_prefix)
+        reset_targets = self._reset_only_targets(schedule, reset_only_indices)
+        if prefix and reset_targets:
+            raise ValueError("reset_prefix and reset_only_indices cannot be combined")
+        if prefix:
+            if not schedule:
+                raise ValueError("reset_prefix requires a nonempty evaluation suffix")
+            first = schedule[0]
+            stream = (first.suite, first.task_uid, first.task, first.reset_seed)
+            if first.rollout_index != len(prefix):
+                raise ValueError("reset_prefix must contain every preceding rollout from zero")
+            for index, spec in enumerate((*prefix, *schedule)):
+                if not isinstance(spec, EpisodeSpec):
+                    raise TypeError("reset_prefix entries must be EpisodeSpec values")
+                if (
+                    (spec.suite, spec.task_uid, spec.task, spec.reset_seed) != stream
+                    or spec.simulator_seed_scope != "task_environment"
+                    or spec.rollout_index != index
+                    or spec.initial_state_index != index
+                ):
+                    raise ValueError("reset_prefix and suffix must form one contiguous task stream")
 
         if self._numpy_seed is not None:
             _seed_numpy(self._numpy_seed)
@@ -205,13 +258,41 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         # Resolve every cache entry before acquiring the Backend.  Besides
         # avoiding an unused simulator for a complete resume, this guarantees
         # a cache validation failure cannot leave a newly created Backend open.
-        cached = tuple(self._load_cached(index, spec) for index, spec in enumerate(schedule))
-        if all(record is not None for record in cached):
-            return [cast(StoredEpisode, record) for record in cached]
+        cached = tuple(
+            None if index in reset_targets else self._load_cached(index, spec)
+            for index, spec in enumerate(schedule)
+        )
+        if all(
+            record is not None for index, record in enumerate(cached) if index not in reset_targets
+        ):
+            return [
+                cast(StoredEpisode, record)
+                for index, record in enumerate(cached)
+                if index not in reset_targets
+            ]
 
         backend = self._activate_backend()
+        for spec in prefix:
+            # Priming may write backend recording artifacts. Keep them distinct
+            # from scored episodes and from other workers replaying this prefix.
+            self._prime_cached_task_environment(
+                backend, spec, episode_id=f"reset-prefix:{schedule[0].episode_id}:{spec.episode_id}"
+            )
+            fatal = self._read_fatal_error()
+            if fatal is not None:
+                raise RuntimeError("Backend failed while replaying the reset prefix") from fatal
         records: list[StoredEpisode] = []
         for index, spec in enumerate(schedule):
+            if index in reset_targets:
+                self._prime_cached_task_environment(
+                    backend,
+                    spec,
+                    episode_id=f"reset-prefix:{reset_targets[index]}:{spec.episode_id}",
+                )
+                fatal = self._read_fatal_error()
+                if fatal is not None:
+                    raise RuntimeError("Backend failed while replaying reset-only gaps") from fatal
+                continue
             cached_record = cached[index]
             if cached_record is not None:
                 if spec.simulator_seed_scope == "task_environment":
@@ -220,6 +301,50 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
                 continue
             records.append(self._evaluate_fresh(index, spec, backend))
         return records
+
+    @staticmethod
+    def _reset_only_targets(
+        schedule: Sequence[EpisodeSpec], indices: Sequence[int]
+    ) -> dict[int, str]:
+        """Validate complete task streams before any cache/resource side effect."""
+        if not indices:
+            return {}
+        if any(type(i) is not int or not 0 <= i < len(schedule) for i in indices):
+            raise ValueError("reset_only_indices must be valid schedule indices")
+        omitted = set(indices)
+        if len(omitted) != len(indices):
+            raise ValueError("reset_only_indices must not contain duplicates")
+        groups: dict[tuple[str, str], list[int]] = {}
+        previous = None
+        for index, spec in enumerate(schedule):
+            key = (spec.suite, spec.task_uid)
+            if key != previous and key in groups:
+                raise ValueError("reset_only_indices require grouped task streams")
+            groups.setdefault(key, []).append(index)
+            previous = key
+        targets = {}
+        for group in groups.values():
+            skipped = omitted.intersection(group)
+            if not skipped:
+                continue
+            if group[-1] in omitted:
+                raise ValueError("reset_only_indices must precede an assigned episode")
+            first = schedule[group[0]]
+            for rollout, index in enumerate(group):
+                spec = schedule[index]
+                if (
+                    spec.task != first.task
+                    or spec.reset_seed != first.reset_seed
+                    or spec.simulator_seed_scope != "task_environment"
+                    or spec.rollout_index != rollout
+                    or spec.initial_state_index != rollout
+                ):
+                    raise ValueError(
+                        "reset_only_indices require unchanged contiguous fixed-state tasks"
+                    )
+            target = next(schedule[i].episode_id for i in group if i not in omitted)
+            targets.update((i, target) for i in skipped)
+        return targets
 
     def _evaluate_fresh(
         self,
@@ -302,11 +427,13 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         return error
 
     @staticmethod
-    def _prime_cached_task_environment(backend: RobotBackend, spec: EpisodeSpec) -> None:
+    def _prime_cached_task_environment(
+        backend: RobotBackend, spec: EpisodeSpec, *, episode_id: str | None = None
+    ) -> None:
         reset = backend.reset(
             spec.task,
             EpisodeResetContext(
-                episode_id=spec.episode_id,
+                episode_id=spec.episode_id if episode_id is None else episode_id,
                 initial_state_index=spec.initial_state_index,
                 simulator_seed=spec.reset_seed,
             ),

@@ -232,6 +232,30 @@ def test_legacy_public_distribution_contract_remains_available():
     assert LIBERO_DISTRIBUTIONS[1].benchmark == "liberopro"
 
 
+@pytest.mark.parametrize("render_mode", [None, True, 0, [], "egl", "deterministic"])
+def test_invalid_render_mode_rejected_before_native_acquisition(render_mode):
+    with pytest.raises(ValueError, match="render_mode"):
+        LiberoBackend(render_mode=render_mode)
+
+
+def test_single_sample_failure_aborts_reset_and_closes_native_environment(tmp_path, monkeypatch):
+    env = _Env()
+    backend = _backend(env, tmp_path, render_mode="single_sample")
+
+    def fail_render(environment, raw):
+        raise RobotProtocolError("unsupported render context")
+
+    monkeypatch.setattr(libero_observation, "single_sample_reset_observation", fail_render)
+    try:
+        with pytest.raises(RobotProtocolError, match="unsupported render context"):
+            backend.reset(_task(), _context())
+        assert env.closed
+        assert env.reset_calls == 1
+        assert env.actions == []
+    finally:
+        backend.close()
+
+
 def test_validate_accepts_task_rows_and_rejects_legacy_scenario_fields():
     validate_libero_task(_task())
     for field in (

@@ -310,6 +310,13 @@ def agent_tool_response_payload(
             payload["isError"] = True
         return _bound_agent_payload(payload)
     if isinstance(result, ToolResponse):
+        from alphaapollo.domains.robotics.tools.default_toolset import ToolsetResponse
+
+        if isinstance(result, ToolsetResponse):
+            payload["result"] = deepcopy(result.public_receipt)
+            if result.exit_code:
+                payload["isError"] = True
+            return _bound_agent_payload(payload)
         if result.tool_id == "locate":
             from alphaapollo.domains.robotics.tools.locate_tool import LocateResponse
 
@@ -519,9 +526,10 @@ _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # result. Camera calibration and proposal review have separate budgets below;
 # errors and ordinary tool results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
-# Episode-workspace pages are at most 8 KiB of UTF-8 text; the bound is measured on that text.
-MAX_WORKSPACE_RESULT_BYTES = 16 * 1024
-_WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
+# Episode-workspace pages are at most 8 KiB of UTF-8 text, or 50 KB with Pi's own
+# file tools (pi_file_tools.py); the bound is measured on that text.
+MAX_WORKSPACE_RESULT_BYTES = 64 * 1024
+_WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write", "edit", "bash"})
 # Workspace executor preflight codes whose messages are fixed strings.
 _WORKSPACE_REFUSAL_CODES = frozenset(
     {
@@ -607,6 +615,7 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
         "initial_eef_pos",
         "eef_delta_m",
         "final_yaw_rad",
+        "no_motion",
     }
 )
 _BACK_PROJECT_FIELDS = frozenset(
@@ -644,6 +653,7 @@ def _project_tool_result(
                     "episode_steps_used",
                     "stop_reason",
                     "command_completed",
+                    "repeated_hold",
                 },
             )
         result = _copy_fields(
@@ -656,6 +666,7 @@ def _project_tool_result(
                 "requested_max_actions",
                 "effective_max_actions",
                 "episode_steps_before",
+                "holding_arm",
                 "min_vla_actions",
             },
         )
@@ -838,6 +849,43 @@ def _project_tool_result(
     if tool_id == "view_camera_meta":
         cameras = output.get("cameras")
         return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
+    if tool_id == "pick_place":
+        return _copy_fields(
+            output,
+            {
+                "primitive",
+                "arm",
+                "outcome",
+                "stages",
+                "gripper_opening",
+                "handover_point_xy",
+                "other_arm",
+                "measured_targets",
+                "reach_check",
+                "repeated_failure",
+                "thin_object",
+                "turn_limited",
+                "landed",
+                "note",
+                "place_shift",
+                "retry",
+                "arm_switch",
+                "relay",
+                "camera",
+                "table_z_m",
+                "image_size",
+                "regions",
+                "moves",
+                "not_attempted",
+                "simulator_steps_executed",
+                "episode_steps_used",
+                "stop_reason",
+            },
+        )
+    if tool_id == "locate_objects":
+        return _copy_fields(
+            output, {"camera", "episode_steps_used", "table_z_m", "image_size", "regions"}
+        )
     if tool_id == "back_project":
         result = _copy_fields(output, _BACK_PROJECT_FIELDS)
         if isinstance(output.get("surface_pair"), Mapping):
@@ -1074,7 +1122,7 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             limit = MAX_REVIEW_RESULT_BYTES
         if (
             key == "result"
-            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS
+            and payload.get("tool_id") in {*_PERCEPTION_TOOL_IDS, "locate_objects", "pick_place"}
             and payload.get("exit_code") == 0
         ):
             limit = MAX_PERCEPTION_RESULT_BYTES
@@ -1095,6 +1143,10 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 # ASCII-escaped JSON instead would cut a non-ASCII page and
                 # lose its next-offset marker.
                 text = value["text"]
+        elif key == "error" and payload.get("tool_id") == "bash":
+            # A failing command's output is what the agent asked for: Pi's own
+            # 50 KB bound applies to it, not the 1 KiB of an error message.
+            limit = MAX_WORKSPACE_RESULT_BYTES
         elif key == "result" and payload.get("tool_id") == "act":
             # At most sixteen resolved waypoints plus their measured receipts.
             limit = 16 * 1024
@@ -1271,6 +1323,206 @@ def load_observation_image_blocks(
             }
         )
     return tuple(blocks)
+
+
+def region_overview_blocks(
+    observation: PublicRobotObservation,
+    load_artifact: Callable[[Any], bytes],
+    outcome: ToolResponse | ToolError | None,
+    identify: Callable[[str], Mapping[int, str] | None] | None = None,
+) -> tuple[Mapping[str, Any], ...] | None:
+    """Show a successful ``locate_objects`` result on the view it measured.
+
+    The planner matches measured regions to what it sees. Drawing each region's
+    bbox and id on an enlarged copy of the same frame replaces three unchanged
+    camera views with the one image that carries the ids. Returns ``None`` when
+    the outcome is not a successful region measurement, so the caller keeps the
+    ordinary feedback views.
+    """
+
+    if (
+        not isinstance(outcome, ToolResponse)
+        or outcome.tool_id not in {"locate_objects", "pick_place"}
+        or outcome.exit_code != 0
+    ):
+        return None
+    output = json.loads(outcome.stdout)
+    regions = output.get("regions")
+    view = next((v for v in observation.rgb_views if v.name == output.get("camera")), None)
+    if view is None or not isinstance(regions, list) or not regions:
+        return None
+    import io
+
+    from PIL import Image, ImageDraw
+
+    data = load_artifact(view.artifact_ref)
+    data = _upright_png(data, view.orientation) or data
+    scale = 2
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        source = image.convert("RGB")
+    canvas = source.resize((source.width * scale, source.height * scale), Image.Resampling.BICUBIC)
+    draw = ImageDraw.Draw(canvas)
+    for region in regions:
+        left, top, right, bottom = (scale * int(v) for v in region["bbox"])
+        draw.rectangle((left - 2, top - 2, right + 2, bottom + 2), outline=(255, 0, 255), width=2)
+        label = str(region["id"])
+        anchor = (left - 2, max(0, top - 14))
+        box = draw.textbbox(anchor, label)
+        draw.rectangle((box[0] - 2, box[1] - 1, box[2] + 2, box[3] + 1), fill=(255, 0, 255))
+        draw.text(anchor, label, fill=(255, 255, 255))
+    # Pi delivers tool images in a separate message, away from their text captions,
+    # so each image also says what it is.
+    canvas = _with_header(
+        canvas, "FULL VIEW: REGION POSITIONS AND IDS (do not read small symbols here)"
+    )
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
+        return None
+    blocks: list[Mapping[str, Any]] = [
+        {
+            "type": "text",
+            "text": (
+                f"{view.name.upper()} WITH NUMBERED REGIONS (enlarged {scale}x; each box is a "
+                "region's bbox and the number is its id)"
+            ),
+        },
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+    ]
+    closeups = _region_closeups(source, regions)
+    if closeups is not None:
+        # The tiles come first: shown after the full view they were overruled by the
+        # first impression of a turned object (measured with the planner model).
+        blocks[0:0] = (
+            {
+                "type": "text",
+                "text": (
+                    "CLOSE-UPS OF SMALL REGIONS (number = region id). An elongated one is "
+                    "turned so that its long axis is vertical, by the smaller of the two "
+                    "possible turns, and its label gives that turn in degrees "
+                    "(counter-clockwise seen from above, the sign convention of a place "
+                    "turn). Such a tile shows the object as it would look after that turn, "
+                    "not as it lies: a symbol that reads upright in a tile labelled turned "
+                    "+40 lies turned 40 degrees clockwise from upright and needs a turn of "
+                    "+40 to stand upright. These tiles are the evidence for what each small "
+                    "thing is: read every symbol or shape here, one tile at a time. Where "
+                    "a tile and your impression from a full view disagree, the tile is "
+                    "right, because a turned object is easy to misread in a full view."
+                ),
+            },
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{closeups}"}},
+        )
+        labels = identify(closeups) if identify is not None else None
+        known = {region["id"] for region in regions}
+        listed = "; ".join(
+            f"{region_id}: {label}"
+            for region_id, label in sorted((labels or {}).items())
+            if region_id in known
+        )
+        if listed:
+            blocks.insert(
+                2,
+                {
+                    "type": "text",
+                    "text": (
+                        "REGION IDENTITIES, read from the close-ups by a separate fresh call "
+                        f"to the planner model (id: what it is): {listed}. Use these for what "
+                        "each region is; check a doubtful one in its close-up."
+                    ),
+                },
+            )
+    return tuple(blocks)
+
+
+def _with_header(image: Any, text: str) -> Any:
+    """Return the image with a caption band on top, drawn at twice the default font size."""
+
+    from PIL import Image, ImageDraw
+
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    box = probe.textbbox((0, 0), text)
+    label = Image.new("RGB", (box[2] + 6, box[3] + 6), (0, 0, 0))
+    ImageDraw.Draw(label).text((3, 3), text, fill=(255, 255, 255))
+    label = label.resize((label.width * 2, label.height * 2), Image.Resampling.NEAREST)
+    width = max(image.width, label.width)
+    framed = Image.new("RGB", (width, image.height + label.height), (0, 0, 0))
+    framed.paste(label, (0, 0))
+    framed.paste(image, (0, label.height))
+    return framed
+
+
+_CLOSEUP_TILE_PX = 168
+_CLOSEUP_MAX_BBOX_PX = 90
+_CLOSEUP_MAX_TILES = 12
+_CLOSEUP_MIN_HEIGHT_M = 0.008  # flat mats and pads carry nothing to read
+
+
+def _region_closeups(source: Any, regions: Sequence[Mapping[str, Any]]) -> str | None:
+    """Tile enlarged, long-axis-vertical crops of the small elongated regions."""
+
+    import io
+
+    from PIL import Image, ImageDraw
+
+    tiles = []
+    for region in regions:
+        yaw = region.get("long_axis_yaw_deg")
+        left, top, right, bottom = (int(v) for v in region["bbox"])
+        extent = max(right - left, bottom - top)
+        height = float((region.get("size_m") or (0.0, 0.0, 1.0))[2])
+        if (
+            region.get("touches_image_edge")
+            or extent > _CLOSEUP_MAX_BBOX_PX
+            or height < _CLOSEUP_MIN_HEIGHT_M
+        ):
+            continue
+        # World x is image right and world y is image up for the fixed view, so the
+        # world yaw of the long axis is also its angle in the image.
+        turn = 0.0 if yaw is None else (90.0 - float(yaw) + 90.0) % 180.0 - 90.0
+        # Crop wide enough that the turned object still fits, then keep the centre.
+        half = max(8, int(1.1 * extent))
+        cx, cy = (left + right) // 2, (top + bottom) // 2
+        full = int(_CLOSEUP_TILE_PX / 0.7)
+        crop = source.crop((cx - half, cy - half, cx + half, cy + half))
+        crop = crop.resize((full, full), Image.Resampling.BICUBIC)
+        crop = crop.rotate(turn, resample=Image.Resampling.BICUBIC)
+        inset = (full - _CLOSEUP_TILE_PX) // 2
+        crop = crop.crop((inset, inset, inset + _CLOSEUP_TILE_PX, inset + _CLOSEUP_TILE_PX))
+        draw = ImageDraw.Draw(crop)
+        # The tile shows the object as it would look after this turn, so the turn
+        # is part of the evidence about how the object lies.
+        label = str(region["id"]) + (f"  turned {turn:+.0f}" if abs(turn) >= 0.5 else "")
+        box = draw.textbbox((3, 2), label)
+        draw.rectangle((box[0] - 2, box[1] - 1, box[2] + 2, box[3] + 1), fill=(255, 0, 255))
+        draw.text((3, 2), label, fill=(255, 255, 255))
+        tiles.append(crop)
+        if len(tiles) == _CLOSEUP_MAX_TILES:
+            break
+    if not tiles:
+        return None
+    columns = min(6, len(tiles))
+    rows = (len(tiles) + columns - 1) // columns
+    gap = 4
+    sheet = Image.new(
+        "RGB",
+        (columns * (_CLOSEUP_TILE_PX + gap) - gap, rows * (_CLOSEUP_TILE_PX + gap) - gap),
+        (255, 255, 255),
+    )
+    for index, tile in enumerate(tiles):
+        sheet.paste(
+            tile,
+            (
+                (index % columns) * (_CLOSEUP_TILE_PX + gap),
+                (index // columns) * (_CLOSEUP_TILE_PX + gap),
+            ),
+        )
+    sheet = _with_header(sheet, "CLOSE-UPS: READ WHAT EACH REGION IS HERE (label = region id)")
+    buffer = io.BytesIO()
+    sheet.save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return encoded if len(encoded) <= MAX_MODEL_INLINE_IMAGE_DATA_CHARS else None
 
 
 def _libero_policy_png(data: bytes, orientation: RobotImageOrientation | None) -> bytes:

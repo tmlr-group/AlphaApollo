@@ -185,7 +185,18 @@ def main():
                 raise ValueError("public snapshot identity changed")
             public[name] = data.decode("utf-8")
         agent = bounded["inventory"](root, request["written"], core["read_registered"])
-        if request["tool"] == "write":
+        if request["tool"] == "pi_operation":
+            # Pi's own file tools (pi_file_tools.mjs); see _pi_operations.py.
+            pi = runpy.run_path("/opt/pi-operations.py")
+            tree = pi["Tree"](root, harness_names(root), {**public, **agent}, AGENT_DIRS)
+            try:
+                result = pi["operate"](
+                    tree, request["arguments"], bounded["write_file"], bounded["writable_path"]
+                )
+                output, refused = json.dumps(result, ensure_ascii=False), False
+            except pi["Refusal"] as refusal:
+                output, refused = str(refusal), True
+        elif request["tool"] == "write":
             result = bounded["write_file"](root, agent, request["arguments"])
             output, refused = json.dumps(result, sort_keys=True), False
         else:

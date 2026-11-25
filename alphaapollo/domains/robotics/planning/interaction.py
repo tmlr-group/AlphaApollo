@@ -19,7 +19,8 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import threading
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from inspect import getattr_static
 from typing import Any
@@ -62,6 +63,8 @@ __all__ = [
 
 _MISSING = object()
 _HORIZON_REASON = "policy_horizon_exhausted"
+# Bounds how long the controller waits for an in-flight native step at close.
+_ACTION_WINDOW_DRAIN_S = 120.0
 
 
 class _EpisodeDeadline(BaseException):
@@ -197,6 +200,11 @@ class EpisodeInteraction:
         self._fatal: BaseException | None = None
         self._proxy_claimed = False
         self._proxy: ControllerBackendProxy | None = None
+        # A tool-loop or served agent steps from its bridge thread while the
+        # controller's thread waits; the controller must not freeze or finish
+        # the Episode while a native step is in flight.
+        self._dispatch_lock = threading.RLock()
+        self._action_window_closed = False
 
     @property
     def supports_action_capabilities(self) -> bool:
@@ -306,11 +314,30 @@ class EpisodeInteraction:
         self._proxy = proxy
         return proxy
 
+    def close_action_window(self) -> bool:
+        """Refuse later actions once any in-flight one returns; False if it never does."""
+
+        if not self._dispatch_lock.acquire(timeout=_ACTION_WINDOW_DRAIN_S):
+            return False
+        try:
+            self._action_window_closed = True
+        finally:
+            self._dispatch_lock.release()
+        return True
+
     def execute_policy(
         self, action: RobotAction, *, before_dispatch: Callable[[], None] | None = None
     ) -> RobotTransition:
         """Execute one raw action and append a complete policy ledger entry."""
 
+        with self._dispatch_lock:
+            if self._action_window_closed:
+                raise ActionDispatchExpired("the controller has closed this Episode's actions")
+            return self._execute_policy_locked(action, before_dispatch=before_dispatch)
+
+    def _execute_policy_locked(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> RobotTransition:
         self.raise_if_fatal()
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
@@ -632,6 +659,34 @@ class ControllerBackendProxy:
         if point.observation_timestamp != self._interaction.observation.timestamp:
             raise RobotProtocolError("grounded point timestamp disagrees with current observation")
         return replace(point, steps_used=status.episode_steps_used)
+
+    def surface_objects(self, *, camera: str) -> dict:
+        """Forward the read-only surface map of the current frame; never steps the simulator."""
+
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        measure = getattr(self._interaction._backend, "surface_objects", None)
+        if not callable(measure):
+            raise RuntimeError("this episode does not expose a metric surface map")
+        before = self.status()
+        result = measure(camera=camera)
+        if self.status().episode_steps_used != before.episode_steps_used:
+            raise RobotProtocolError("surface map changed the episode step count")
+        return {**result, "episode_steps_used": before.episode_steps_used}
+
+    def reach_check(self, *, arm: str, waypoints: Sequence[Mapping[str, Any]]) -> list[dict]:
+        """Forward the robot-only reach prediction; never steps the simulator."""
+
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        check = getattr(self._interaction._backend, "reach_check", None)
+        if not callable(check):
+            raise RuntimeError("this episode does not expose a reach check")
+        before = self.status()
+        result = check(arm=arm, waypoints=waypoints)
+        if self.status().episode_steps_used != before.episode_steps_used:
+            raise RobotProtocolError("reach check changed the episode step count")
+        return result
 
     def status(self) -> RobotEpisodeStatus:
         """Return the atomic policy-relative state for ``BackendRobotEpisode``.

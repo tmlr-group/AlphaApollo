@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import threading
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,9 @@ OBS_EVICT_BYTES = 96 * 1024 * 1024
 # bound; it keeps the harness well below the worker's 4096-entry walk bound,
 # past which every workspace call would fail.
 MAX_OBS_FILES = 2048
+# With key frames kept, eviction removes these last: the initial observation and
+# up to this many of the earliest other directories the agent's notes cite.
+MAX_CITED_KEY_FRAMES = 16
 
 
 def harness_path(path: str) -> str:
@@ -51,7 +55,12 @@ def is_image(path: str) -> bool:
 class HarnessArea:
     """Fixed-layout, append-or-replace files owned by one episode."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self, root: Path, *, cited_calls: Callable[[], Iterable[int]] | None = None
+    ) -> None:
+        """``cited_calls``, when given, keeps key frames: it returns the
+        ``obs/call_N`` numbers the agent's notes cite, read at each eviction."""
+
         self.root = Path(root)
         self.root.mkdir(mode=0o700, exist_ok=False)
         for name in MOUNT_POINTS:
@@ -63,6 +72,7 @@ class HarnessArea:
         # Running digests of jsonl files, extended by each appended line.
         self._digests: dict[str, Any] = {}
         self._evicted: list[int] = []
+        self._cited_calls = cited_calls
 
     def manifest(self) -> dict[str, dict[str, object]]:
         with self._lock:
@@ -165,15 +175,28 @@ class HarnessArea:
                 calls[call] = (size + int(record["bytes"]), count + 1)
         return calls
 
+    def _key_frames(self, calls: Iterable[int]) -> set[int]:
+        """The initial observation and the earliest cited directories still present."""
+
+        if self._cited_calls is None:
+            return set()
+        present = set(calls)
+        cited = sorted(present.intersection(self._cited_calls()) - {0})
+        return (present & {0}) | set(cited[:MAX_CITED_KEY_FRAMES])
+
     def _evict(self, incoming: int) -> None:
         # Drop the oldest observation directories first; text files stay.
         calls = self._obs_usage()
+        keep = self._key_frames(calls)
+        newest = max(calls, default=None)
         evicted: set[str] = set()
         while calls and (
             sum(size for size, _ in calls.values()) + incoming > OBS_EVICT_BYTES
             or sum(count for _, count in calls.values()) > MAX_OBS_FILES
         ):
-            oldest = min(calls)
+            # Key frames, then the frames just written, go last; the bounds
+            # above hold whatever the notes cite.
+            oldest = min(calls, key=lambda call: (call == newest, call in keep, call))
             for path in [p for p in self._files if p.startswith(f"obs/call_{oldest:04d}/")]:
                 (self.root / path).unlink(missing_ok=True)
                 del self._files[path]

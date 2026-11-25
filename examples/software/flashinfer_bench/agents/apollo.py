@@ -14,7 +14,7 @@ from flashinfer_bench.agents.apollo_session import make_runtime
 from flashinfer_bench.agents.pi import evaluate, summarize  # noqa: E402
 from flashinfer_bench.evaluation_queue.queue_state import atomic
 from flashinfer_bench.pipeline import AgentAdapter, immutable, run_chain
-from flashinfer_bench.prompts.profile import render
+from flashinfer_bench.prompts.profile import history_indices, render, validate_history_window
 
 EXAMPLE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(EXAMPLE / "diana_pipeline"))
@@ -32,10 +32,12 @@ def plain(value):
 
 class ApolloAdapter(AgentAdapter):
     def __init__(self, config, task, runtime_factory=make_runtime, evaluate_fn=evaluate):
+        validate_history_window(config, fresh_sessions=not config.get("reuse_session", True))
         self.config, self.task = config, task
         self.runtime_factory, self.evaluate_fn = runtime_factory, evaluate_fn
         self.runtime, self.feedback, self.history = None, "", []
         self.previous = ""
+        self.records = []
 
     def start(self, root):
         self.runtime = self.runtime_factory(self.config)
@@ -43,6 +45,7 @@ class ApolloAdapter(AgentAdapter):
     def prepare(self, number, folder):
         from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 
+        indices = []
         prompt = self.task.problem if number == 1 else self.feedback
         if number > 1 and not self.config.get("reuse_session", True):
             prompt = (
@@ -53,7 +56,8 @@ class ApolloAdapter(AgentAdapter):
                 + self.feedback
             )
         if self.config.get("prompt_profile"):
-            prompt = render(self.config, self.task, number, self.history)
+            indices = history_indices(self.config, self.records)
+            prompt = render(self.config, self.task, number, [self.history[i] for i in indices])
         prompt += (
             "\nLeave the complete candidate in main.py. "
             "Use the supplied skills and NCU tools when useful."
@@ -69,6 +73,7 @@ class ApolloAdapter(AgentAdapter):
                 "workflow_name": self.config["run_id"],
                 "workflow_input_id": self.task.task_id,
                 "branch_index": 0,
+                "history_rounds": [i + 1 for i in indices],
             },
             round_index=number - 1,
         )
@@ -93,6 +98,7 @@ class ApolloAdapter(AgentAdapter):
 
     def accept(self, number, source, record):
         self.previous = source
+        self.records.append(record)
         self.feedback = "Official feedback from the previous candidate:\n" + json.dumps(
             record["feedback"], ensure_ascii=False
         )
