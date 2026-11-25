@@ -51,6 +51,19 @@ from alphacore.environments.lifecycle import (
 )
 
 
+class EnvironmentCleanupPending(RuntimeError):
+    """Environment teardown can resume on its owning thread after settlement."""
+
+    def __init__(self, handles):
+        self.handles = tuple(handles)
+        super().__init__("Environment cleanup is waiting for tool settlement")
+
+    def finish(self, close):
+        for handle in self.handles:
+            handle.settlement_blocking()
+        close()
+
+
 class EnvironmentRuntimeError(RuntimeError):
     """A terminal Environment failure that must not be scored as a final answer."""
 

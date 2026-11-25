@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from alphaapollo.tool_execution.environments.default.outcome import tool_call_metadata_rows
 from alphaapollo.tool_execution.sandbox.approved_python import LIMITS
 
 from .control import action_digest
@@ -13,11 +14,19 @@ def validate_operations(folder, trajectory, recipe):
     paths = list((folder / "operations").glob("*.json"))
     calls = {}
     for turn in trajectory["turns"]:
+        metadata = turn["environment_transition"]["metadata"]
+        rows = {
+            row.get("tool_request", {}).get("call_id"): row
+            for row in tool_call_metadata_rows(metadata)
+        }
         for call in turn["generation_response"]["tool_calls"]:
             if call["function"]["name"] == "run_python":
                 if call["id"] in calls:
                     raise ValueError("Repeated Python call identity requires reconciliation.")
-                calls[call["id"]] = (call, turn["environment_transition"]["metadata"])
+                # A v2 turn keeps each call's settled fields in its own row; a
+                # call with no row keeps the bare metadata so verification
+                # rejects it instead of reading a sibling's outcome.
+                calls[call["id"]] = (call, rows.get(call["id"], metadata))
     if not paths and not calls:
         return
     used = set()

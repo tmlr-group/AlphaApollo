@@ -1164,6 +1164,8 @@ def _build_runtime(
     tools: Sequence[Mapping[str, Any]],
     event_observer=None,
     execution_control=None,
+    generation_factory=None,
+    scheduling=None,
 ) -> tuple[object, object | None]:
     options = _thaw_json(resolved.options)
     if resolved.resource.type == "external":
@@ -1180,9 +1182,12 @@ def _build_runtime(
         verifier_formats=verifier_formats,
         **({"event_observer": event_observer} if event_observer else {}),
         **({"execution_control": execution_control} if execution_control else {}),
+        **({"managed": True} if generation_factory is not None else {}),
     )
     sampling = options["sampling"]
     try:
+        if generation_factory is not None:
+            backend = generation_factory(backend)
         runtime = AlphaApolloAgentRuntime(
             backend,
             model=options["model"],
@@ -1198,6 +1203,16 @@ def _build_runtime(
             image_history_messages=options["image_history_messages"],
             **({"event_observer": event_observer} if event_observer else {}),
             **({"execution_control": execution_control} if execution_control else {}),
+            **(
+                {
+                    "scheduling": scheduling,
+                    "generation_dispatcher": (
+                        backend.dispatcher if scheduling.mode == "independent" else None
+                    ),
+                }
+                if scheduling is not None
+                else {}
+            ),
         )
     except BaseException:
         lifecycle_resources._shutdown_resources((backend,))
@@ -1243,6 +1258,7 @@ def _build_backend(
     verifier_formats: Mapping[str, str],
     event_observer=None,
     execution_control=None,
+    managed=False,
 ) -> object:
     spec = (
         value
@@ -1270,24 +1286,27 @@ def _build_backend(
             )
         )
     canonical_backend_type = _canonical_openai_backend_type()
-    return _OwnedGenerationBackend(
-        canonical_backend_type(
-            base_url=options["base_url"],
-            api_key=options["api_key"],
-            max_retries=options["max_retries"],
-            timeout=float(options["timeout"]),
-            return_token_ids=options["return_token_ids"],
-            **(
-                {"context_limit": options["context_limit"]}
-                if options.get("context_limit") is not None
-                else {}
-            ),
-            max_concurrency=options["max_concurrency"],
-            **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
-            **({"stream": options["stream"]} if "stream" in options else {}),
-            **({"event_observer": event_observer} if event_observer else {}),
-            **({"execution_control": execution_control} if execution_control else {}),
+    backend = canonical_backend_type(
+        base_url=options["base_url"],
+        api_key=options["api_key"],
+        max_retries=options["max_retries"],
+        timeout=float(options["timeout"]),
+        return_token_ids=options["return_token_ids"],
+        **(
+            {"context_limit": options["context_limit"]}
+            if options.get("context_limit") is not None
+            else {}
         ),
+        max_concurrency=options["max_concurrency"],
+        **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
+        **({"stream": options["stream"]} if "stream" in options else {}),
+        **({"event_observer": event_observer} if event_observer else {}),
+        **({"execution_control": execution_control} if execution_control else {}),
+    )
+    if managed:
+        return backend
+    return _OwnedGenerationBackend(
+        backend,
         transient_retries=options.get("transient_retries", 0),
         execution_control=execution_control,
     )

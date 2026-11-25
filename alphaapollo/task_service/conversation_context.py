@@ -120,7 +120,20 @@ def snapshot(state, task_ids, config, notes, *, pins=()):
             if response.content:
                 facts.append({"unverified_assistant": response.content})
             metadata = transition.metadata
-            if metadata.get("tool_response"):
+            if metadata.get("tool_invocations_schema_version") == 2:
+                for row in metadata.get("tool_invocations", ()):
+                    visible = row.get("observation")
+                    if not isinstance(visible, dict) or "tool_id" not in visible:
+                        facts.append({"observation": transition.observation})
+                        continue
+                    facts.append(
+                        {
+                            "turn": turn["index"],
+                            "tool_evidence": visible,
+                            "request": row.get("tool_request"),
+                        }
+                    )
+            elif metadata.get("tool_response"):
                 observation = transition.observation
                 try:
                     if not observation.startswith("<tool_response>\n") or not observation.endswith(
@@ -142,7 +155,11 @@ def snapshot(state, task_ids, config, notes, *, pins=()):
                         "request": metadata.get("tool_request"),
                     }
                 )
-            if transition.done is not True and not metadata.get("tool_response"):
+            if (
+                transition.done is not True
+                and not metadata.get("tool_response")
+                and metadata.get("tool_invocations_schema_version") != 2
+            ):
                 facts.append({"observation": transition.observation})
         extracts.append(
             {"task_id": task_id, "goal": stored["prompt"], "status": "completed", "evidence": facts}

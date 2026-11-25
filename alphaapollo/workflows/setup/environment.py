@@ -31,6 +31,7 @@ from alphaapollo.reasoning.agents.evidence import (
 from alphaapollo.reasoning.agents.evidence import (
     wire_generation_tool_call as _wire_generation_tool_call,
 )
+from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
 from alphaapollo.tool_execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -126,6 +127,11 @@ class _OwnedEnvironment:
             self._execution_control.check()
         return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
 
+    def bind_execution_control(self, control):
+        bind = getattr(self._environment, "bind_execution_control", None)
+        if callable(bind):
+            bind(control)
+
     def step(self, action: object) -> object:
         if self._execution_control is not None:
             self._execution_control.check()
@@ -161,6 +167,9 @@ class _OwnedEnvironment:
         try:
             if callable(close):
                 close()
+        except EnvironmentCleanupPending:
+            self._closed = False
+            raise
         except Exception:
             if self._execution_control is not None:
                 self._execution_control.cleanup_errors.append("Environment close failed.")
@@ -227,6 +236,10 @@ def _default_continuation_messages(
     assistant = _generation_response_message(response)
     calls = assistant.get("tool_calls", [])
     metadata = getattr(transition, "metadata", {}) or {}
+    if metadata.get("tool_invocations_schema_version") == 2:
+        from alphaapollo.tool_execution.environments.default.turn import turn_continuation
+
+        return turn_continuation(assistant, transition)
     request = metadata.get("tool_request") if isinstance(metadata, Mapping) else None
     call_id = request.get("call_id") if isinstance(request, Mapping) else None
     matching = [call for call in calls if call.get("id") == call_id]

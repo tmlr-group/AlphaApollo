@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 
 from alphaapollo.records.trajectory.recorder import sanitize_capture_value
+from alphaapollo.tool_execution.environments.default.outcome import tool_call_metadata_rows
 
 from .storage import read_json, read_records
 
@@ -180,9 +181,11 @@ def tool_arguments(value):
 def tool_projection(response, transition):
     """Project only call arguments and the matching canonical tool outcome."""
     metadata = transition.get("metadata", {})
-    executed = metadata.get("tool_response", {})
-    request = metadata.get("tool_request", {})
-    error = metadata.get("tool_error", {})
+    rows = {}
+    for row in tool_call_metadata_rows(metadata):
+        request = row.get("tool_request", {})
+        if isinstance(request.get("call_id"), str):
+            rows[request["call_id"]] = row
     calls = response.get("tool_calls", [])
     if not isinstance(calls, list) or len(calls) > 32:
         raise ValueError("unsupported tool projection")
@@ -190,6 +193,10 @@ def tool_projection(response, transition):
     for call in calls:
         call_id = call.get("id")
         name = call.get("function", {}).get("name")
+        row = rows.get(call_id) if isinstance(call_id, str) else None
+        request = row.get("tool_request", {}) if row is not None else {}
+        executed = row.get("tool_response", {}) if row is not None else {}
+        error = row.get("tool_error", {}) if row is not None else {}
         matching = (
             isinstance(call_id, str)
             and request.get("call_id") == call_id
