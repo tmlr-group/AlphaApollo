@@ -333,10 +333,11 @@ class ParallelToolBridge:
                         "tool and enclosing role must use distinct resources"
                     )
                 now = time.monotonic()
+                grace = _settlement_grace(context.timeout_s)
                 deadline = (
                     None
                     if context.timeout_s is None
-                    else now + context.timeout_s + _settlement_grace(context.timeout_s)
+                    else now + context.timeout_s + grace
                 )
                 deadlines = [deadline] + [getattr(p, "deadline", None) for p in self._parents]
                 deadline = min((d for d in deadlines if d is not None), default=None)
@@ -350,10 +351,10 @@ class ParallelToolBridge:
                     def start(child, binding=binding, request=request, operation_id=operation_id):
                         bounded_timeout = context.timeout_s
                         if bounded_timeout is not None and child.deadline is not None:
-                            # Never extend a tool past its own timeout or past the
-                            # turn's remaining settlement grace.
+                            # Keep the turn's settlement grace ahead of Core's hard deadline so
+                            # a serialized sibling's own exit-124 timeout can still arrive first.
                             bounded_timeout = min(
-                                bounded_timeout, max(0.0, child.deadline - time.monotonic())
+                                bounded_timeout, max(0.0, child.deadline - time.monotonic() - grace)
                             )
                         if child.cancelled:
                             return _UnstartedWork(operation_id, OperationCancelled(child.reason))
