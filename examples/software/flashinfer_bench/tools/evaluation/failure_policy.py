@@ -12,6 +12,9 @@ INFRASTRUCTURE_MARKERS = (
     "reference execution failed",
     "reference failed",
     "baseline failed",
+    # Triton discovers libcuda through this host tool before candidate execution.
+    # A missing sandbox mount must not become model-facing repair feedback.
+    "no such file or directory: '/sbin/ldconfig'",
 )
 EXECUTION_FAILURES = {"COMPILE_ERROR", "RUNTIME_ERROR", "TIMEOUT"}
 NORMAL_STATUSES = {"PASSED", "INCORRECT_NUMERICAL", "INCORRECT_SHAPE", "INCORRECT_DTYPE"}

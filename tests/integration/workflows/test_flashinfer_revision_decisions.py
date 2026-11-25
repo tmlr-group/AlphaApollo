@@ -281,3 +281,93 @@ def test_invalid_prompt_profile_fails_before_evidence_or_model_call(
         )
     assert calls == []
     assert not output.exists()
+
+
+def test_missing_triton_host_tool_stops_before_another_revision(config, task, tmp_path):
+    """A real pilot's missing ldconfig must not spend another model round."""
+    from alphaapollo.reasoning.agents.agent_runtime import AgentResult
+
+    calls = []
+
+    def chooser(c, t, records, folder, **kwargs):
+        calls.append(len(records))
+        return dict(
+            choices=dict(action="continue", session="fresh", focus="baseline", context="full"),
+            parent_round=None,
+            history_rounds=[],
+        )
+
+    class Runtime:
+        closed = False
+
+        def run_batch(self, batch):
+            return [AgentResult(task_id=batch[0].task_id, final_text="frozen-source")]
+
+        def close(self):
+            self.closed = True
+
+    runtime = Runtime()
+
+    def evaluate(c, t, source, folder, generation):
+        trace = dict(
+            evaluation=dict(
+                status="RUNTIME_ERROR",
+                log="FileNotFoundError: [Errno 2] No such file or directory: '/sbin/ldconfig'",
+            )
+        )
+        (folder / "traces.json").write_text(json.dumps([trace]))
+        return dict(
+            correct=None,
+            score=None,
+            metadata=dict(
+                flashinfer=dict(
+                    scorable=False,
+                    category="incomplete_evaluation",
+                    expected_workloads=1,
+                    observed_traces=1,
+                    trace_errors=[],
+                    counts={"unclassified_execution_failure": 1},
+                    workloads=[
+                        dict(status="RUNTIME_ERROR", category="unclassified_execution_failure")
+                    ],
+                )
+            ),
+        )
+
+    adapter = JevAdapter(
+        config,
+        task,
+        decision_directory=tmp_path / "decisions",
+        decision_options={},
+        chooser=chooser,
+        runtime_factory=lambda c: runtime,
+        evaluate_fn=evaluate,
+    )
+    policy = tmp_path / "policy"
+    with pytest.raises(RuntimeError, match="Infrastructure failure"):
+        run_chain(adapter, policy)
+    assert calls == [0] and adapter.records == [] and runtime.closed
+    assert (policy / "round-01/candidate.py").read_text() == "frozen-source"
+    assert (policy / "round-01/traces.json").exists()
+    assert not (policy / "round-01/result.json").exists()
+    assert not (policy / "round-02").exists()
+    assert json.loads((policy / "status.json").read_text())["status"] == "failed"
+
+
+def test_candidate_type_error_remains_repair_feedback(tmp_path):
+    from flashinfer_bench.pipeline.pi import summarize
+
+    trace = dict(evaluation=dict(status="RUNTIME_ERROR", log="TypeError: unsupported operand"))
+    (tmp_path / "traces.json").write_text(json.dumps([trace]))
+    report = dict(
+        scorable=False,
+        category="incomplete_evaluation",
+        expected_workloads=1,
+        observed_traces=1,
+        trace_errors=[],
+        counts={"unclassified_execution_failure": 1},
+        workloads=[dict(status="RUNTIME_ERROR", category="unclassified_execution_failure")],
+    )
+    result = summarize(dict(correct=None, score=None, metadata=dict(flashinfer=report)), tmp_path)
+    assert result["official_score"] is None and result["official_valid"] is False
+    assert result["feedback"]["error_summaries"] == ["TypeError: unsupported operand"]
