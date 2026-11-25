@@ -459,10 +459,11 @@ class GeneDiscoveryRunConfig:
             self.inputs.perturbhd_parquet,
         )
         checkpoint = self.inputs.state_model_dir / "checkpoints" / "best.ckpt"
-        h5ad_files = (
-            self.inputs.state_model_dir / "eval_best.ckpt" / "adata_pred.h5ad",
-            self.inputs.state_model_dir / "eval_best.ckpt" / "adata_real.h5ad",
-        )
+        evaluation_dir = self.inputs.state_model_dir / "eval_best.ckpt"
+        h5ad_files = []
+        if self.target_scoring is not None:
+            h5ad_files.append(evaluation_dir / "adata_pred.h5ad")
+        h5ad_files.append(evaluation_dir / "adata_real.h5ad")
         for model_file in (
             checkpoint,
             *h5ad_files,

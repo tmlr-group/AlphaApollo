@@ -63,8 +63,9 @@ A zero weight skips the database readout and tool. Evo2 is disabled.
 
 The repository provides the runner and config template. Ask the experiment
 artifact owner for the versioned K562 bundle before attempting validation.
-The [artifact guide](../../docs/domains/bio/artifacts/README.md#frozen-k562-ranking)
-lists the required files and the available upstream sources.
+The [bundle builder](../../docs/domains/bio/artifacts/README.md#build-a-versioned-launcher-bundle)
+exports a ready config and its assets from the original frozen feature exports,
+fitted heads and Diana split files.
 
 Use a source checkout with the [approved provider environment](../../docs/guides/environments/package-combinations.md#explicit-source-development).
 With that environment active, install this checkout with
@@ -415,7 +416,8 @@ python examples/bio/run_gene_discovery.py \
 Use the original Parquet member name from the
 [official archive manifest](../../docs/domains/bio/references/dev10/dataset.yaml).
 The STATE directory must contain the bound `checkpoints/best.ckpt` and the
-release's `eval_best.ckpt/adata_real.h5ad` and `eval_best.ckpt/adata_pred.h5ad`.
+release's `eval_best.ckpt/adata_real.h5ad` for basal controls. The default
+`train_ridge` target scoring also uses `eval_best.ckpt/adata_pred.h5ad`.
 When launching an editor export outside the checkout, use an absolute binding
 path as above. To run the Qwen preset, select `gene_discovery_qwen.yaml` and
 provide the Pi gateway environment described earlier.
@@ -446,9 +448,14 @@ experiment:
 ```
 
 The packaged Gene Discovery run enables TRAIN-only calibration. Set
-`target_scoring: null` to reproduce raw global response magnitude. The calibrated
-mode fits the existing StandardScaler/RidgeCV recipe on released TRAIN predictions
-and TRAIN phenotype values, freezes numeric coefficients before the scout, and
+`target_scoring: null` in the budgeted launcher to score raw global response
+magnitude. Configuration validation and input preparation can then skip
+`eval_best.ckpt/adata_pred.h5ad`. Running without that file requires an AlphaDiana
+build that supports `require_released_prediction` in `prepare_gene_discovery_inputs`.
+The legacy argument-based runner still requires both H5AD files.
+
+The calibrated mode fits the existing StandardScaler/RidgeCV recipe on released
+TRAIN predictions and TRAIN phenotype values, freezes coefficients before the scout, and
 applies them to each live STATE matrix with a verified feature axis. No validation
 or test targets enter fitting or Agent input. `effects` then means signed target
 prediction (higher is better); `global_abs_effects` retains the original magnitude.

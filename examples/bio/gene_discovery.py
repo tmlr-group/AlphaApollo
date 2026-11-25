@@ -17,6 +17,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Mapping, Sequence
+from inspect import signature
 from pathlib import Path
 from typing import Any
 
@@ -380,9 +381,20 @@ def run_gene_discovery(
         if not database_report["active_sources"]:
             tool_ids = tuple(tool for tool in tool_ids if tool != "bio_database_retrieve")
             retrieval = None
+    preparation_options = {}
+    if inference_budget is not None and target_scoring is None:
+        if "require_released_prediction" in signature(prepare_gene_discovery_inputs).parameters:
+            preparation_options["require_released_prediction"] = False
+        elif not (paths.state_model_dir / "eval_best.ckpt" / "adata_pred.h5ad").is_file():
+            raise RuntimeError(
+                "Gene Discovery without adata_pred.h5ad requires an AlphaDiana build "
+                "that supports require_released_prediction=False in input preparation. "
+                "Install the AlphaDiana build documented for this recipe."
+            )
     prepared_inputs = prepare_gene_discovery_inputs(
         paths,
         reuse_state_output=False,
+        **preparation_options,
     )
     if inference_budget is not None:
         if precomputed_state_output is not None or precomputed_state_evidence is not None:

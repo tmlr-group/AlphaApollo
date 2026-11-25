@@ -25,14 +25,72 @@ The repository supplies the launcher and schemas. This bundle has no published
 download location. The [pinned official archive](../references/weighted-workflow.yaml)
 provides the effects for the grader and reference split membership.
 
-The bundle producer can generate official split manifests using `build owned-splits`
-in the [canonical GEARS workflow](../../../guides/bio/perturbhd.md#commands).
-This command uses the reviewed Linux environment and verified raw inputs. The
-comparison guide's `prepare_splits.sh` imports reference membership from the archive
-and sets `evidence_source: artifact-derived`. This launcher requires the separate
-GEARS output with `evidence_source: official`. A Diana candidate index contains
-ordered perturbation–Hallmark rows. The bundle producer must export the same axes
-in the launcher JSON shape below.
+Obtain the official split manifests from the data coordinator. The coordinator
+can generate them using `build owned-splits` in the
+[canonical GEARS workflow](../../../guides/bio/perturbhd.md#commands). That command
+uses the reviewed Linux environment and reads the verified benchmark inputs.
+The comparison guide's `prepare_splits.sh` imports archive membership with
+`evidence_source: artifact-derived`. This launcher requires the GEARS output
+with `evidence_source: official`.
+
+### Build a versioned launcher bundle
+
+Create a `sources.yaml` beside the frozen exports. The example paths are
+relative to that file. Each split supplies an official Diana split manifest
+and its original fitted heads. By default, the builder generates candidate
+indexes from the manifest's TEST IDs and the original STATE head's sorted
+Hallmark IDs. To keep an existing candidate order, add `candidate_index`
+with the path to the corresponding Diana JSON file containing ordered `rows`.
+
+```yaml
+test_outcomes_read: false
+state_features: ./frozen/state-features.npz
+database_features: ./frozen/database-features.npz
+splits:
+  split-1:
+    split_manifest: ./official/seed1-split.json
+    state: {head: ./frozen/state-1.npz, axes: ./frozen/state-1-axes.json}
+  split-2:
+    split_manifest: ./official/seed2-split.json
+    state: {head: ./frozen/state-2.npz, axes: ./frozen/state-2-axes.json}
+    database: {head: ./frozen/db-2.npz, axes: ./frozen/db-2-axes.json}
+  split-3:
+    split_manifest: ./official/seed3-split.json
+    state: {head: ./frozen/state-3.npz, axes: ./frozen/state-3-axes.json}
+    database: {head: ./frozen/db-3.npz, axes: ./frozen/db-3-axes.json}
+```
+
+Each source feature NPZ contains `genes`, ordered `feature_ids`, a numeric
+`features` matrix (genes × features), and a boolean `available` row mask.
+The builder aligns sources by gene ID and marks absent rows as unavailable.
+Each fitted head NPZ contains `coefficients` (Hallmarks × features) and
+`intercept` in the order given by its axes JSON. The axes JSON contains ordered
+`feature_ids`, ordered `phenotype_ids`, and the actual `train_ids` used for fitting.
+Keep the original `x_mean` and `x_scale` arrays together if the fitted head used
+a StandardScaler. The builder folds that scaler into the linear weights.
+
+```bash
+python -m examples.bio.frozen_ranking.build_bundle \
+  --inputs sources.yaml --out frozen-k562-bundle
+python -m examples.bio.frozen_ranking \
+  --config frozen-k562-bundle/frozen-ranking.yaml --validate-config
+```
+
+The builder exports the launcher YAML, Pi profiles, bank, mapper NPZs, ordered
+candidate axes and pinned TRAIN manifest. It uses the checked-in launcher
+template by default. Pass `--template` for an existing frozen experiment's
+launcher with different settings. The upstream feature and fit exports must
+come from the same run. The builder preserves this fit and leaves protected
+effects for separate grading.
+
+With the development dependencies installed, you can exercise both commands
+using synthetic sources before obtaining the frozen exports:
+
+```bash
+python -m pytest -q tests/integration/examples/bio/test_frozen_ranking_bundle.py
+```
+
+### Launcher bundle format
 
 | Artifact | Required contents |
 |---|---|

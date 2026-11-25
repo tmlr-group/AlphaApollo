@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -74,8 +75,9 @@ def test_startup_preflight_precedes_preparation_and_removes_unusable_retrieval(
     )
     monkeypatch.setattr(gene_discovery, "load_state_model_binding", lambda _: None)
 
-    def prepare(*args, **kwargs):
+    def prepare(paths, *, reuse_state_output, require_released_prediction=True):
         assert (cfg.inputs.run_dir / "database-preflight.json").is_file()
+        assert require_released_prediction is False
         return object()
 
     def adaptive(*args, **kwargs):
@@ -94,6 +96,44 @@ def test_startup_preflight_precedes_preparation_and_removes_unusable_retrieval(
         retrieval=cfg.retrieval,
     )
     assert result.name == "demo_run.json"
+
+
+@pytest.mark.parametrize("with_released_prediction", [True, False])
+def test_raw_adaptive_run_explains_older_diana_when_prediction_is_absent(
+    tmp_path, monkeypatch, with_released_prediction
+):
+    from examples.bio import gene_discovery
+
+    cfg = GeneDiscoveryRunConfig.from_mapping(
+        _run_mapping(tmp_path), source=tmp_path / "recipe.yaml", validate_inputs=False
+    )
+    prediction = cfg.inputs.state_model_dir / "eval_best.ckpt" / "adata_pred.h5ad"
+    if with_released_prediction:
+        prediction.parent.mkdir(parents=True)
+        prediction.touch()
+    prepared = object()
+
+    def prepare(paths, *, reuse_state_output):
+        assert prediction.is_file()
+        return prepared
+
+    def adaptive(paths, prepared_inputs, **kwargs):
+        assert prepared_inputs is prepared
+        return cfg.inputs.run_dir / "demo_run.json"
+
+    monkeypatch.setattr(gene_discovery, "load_state_model_binding", lambda _: None)
+    monkeypatch.setattr(gene_discovery, "prepare_gene_discovery_inputs", prepare)
+    monkeypatch.setattr(gene_discovery, "_run_adaptive_gene_discovery", adaptive)
+    if with_released_prediction:
+        result = gene_discovery.run_gene_discovery(
+            cfg.inputs, inference_budget=cfg.inference_budget, pi_environment={}
+        )
+        assert result == cfg.inputs.run_dir / "demo_run.json"
+    else:
+        with pytest.raises(RuntimeError, match="requires an AlphaDiana build"):
+            gene_discovery.run_gene_discovery(
+                cfg.inputs, inference_budget=cfg.inference_budget, pi_environment={}
+            )
 
 
 _DATASETS_BY_CONTEXT = {
@@ -228,6 +268,51 @@ def test_gene_run_config_resolves_paths_and_has_stable_digest(tmp_path: Path) ->
             config.to_mapping(), source=source, validate_inputs=False
         ).digest
     )
+
+
+def test_gene_run_config_requires_prediction_only_for_target_scoring(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["target_scoring"] = None
+    source = tmp_path / "gene.yaml"
+    checkpoint = tmp_path / "model" / "checkpoints" / "best.ckpt"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b"test checkpoint")
+    binding = load_state_model_binding(
+        REPO / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+    )
+    model_spec = binding.model_spec.model_copy(
+        update={"checkpoint_sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest()}
+    )
+    runtime_binding = binding.runtime_binding.model_copy(
+        update={"model_spec_digest": model_spec.digest}
+    )
+    binding = binding.model_copy(
+        update={"model_spec": model_spec, "runtime_binding": runtime_binding}
+    )
+    (tmp_path / "binding.yaml").write_text(binding.model_dump_json(), encoding="utf-8")
+    raw["inputs"]["perturbhd_parquet"] = "replogle_k562_essential_full-h.all-all.pq"
+    (tmp_path / raw["inputs"]["perturbhd_parquet"]).touch()
+    evaluation_dir = tmp_path / "model" / "eval_best.ckpt"
+    evaluation_dir.mkdir()
+    real = evaluation_dir / "adata_real.h5ad"
+    real.write_bytes(b"\x89HDF\r\n\x1a\n")
+    prediction = evaluation_dir / "adata_pred.h5ad"
+
+    assert GeneDiscoveryRunConfig.from_mapping(raw, source=source).target_scoring is None
+    prediction.write_bytes(b"not HDF5")
+    assert GeneDiscoveryRunConfig.from_mapping(raw, source=source).target_scoring is None
+
+    raw["target_scoring"] = {"method": "train_ridge", "alphas": [1.0]}
+    with pytest.raises(ValueError, match=r"not HDF5: .*adata_pred\.h5ad"):
+        GeneDiscoveryRunConfig.from_mapping(raw, source=source)
+    prediction.unlink()
+    with pytest.raises(FileNotFoundError, match=r"adata_pred\.h5ad"):
+        GeneDiscoveryRunConfig.from_mapping(raw, source=source)
+
+    raw["target_scoring"] = None
+    real.unlink()
+    with pytest.raises(FileNotFoundError, match=r"adata_real\.h5ad"):
+        GeneDiscoveryRunConfig.from_mapping(raw, source=source)
 
 
 def test_research_protocol_budget_round_trip_and_no_protocol_digest_compatibility(tmp_path):
