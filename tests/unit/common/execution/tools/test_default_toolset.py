@@ -1313,6 +1313,7 @@ def test_v0_texts_and_identities_are_pinned_whatever_v1_adds():
         *dt.V1_TOOLSET_IDS,
         *dt.V1_1_TOOLSET_IDS,
         *dt.VLA_TOOLSET_IDS,
+        *dt.V1_2_TOOLSET_IDS,
     )
     assert dt.V0_TOOLSET_IDS == (
         "robodojo_default_v0",

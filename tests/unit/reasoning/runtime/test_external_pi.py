@@ -1223,6 +1223,33 @@ def test_pi_context_limit_rejects_invalid_inputs(limit) -> None:
         PiSession(context_limit=limit)
 
 
+@pytest.mark.parametrize("limit", [True, -1, 1.5, "1", 2**53])
+def test_pi_continue_limit_rejects_invalid_inputs(limit) -> None:
+    with pytest.raises(ValueError, match="continue_limit"):
+        PiSession(continue_limit=limit)
+
+
+@pytest.mark.parametrize("limit", [0, 1])
+def test_pi_continue_limit_is_declared_to_the_extension(
+    tmp_path, recorded_tool_stream, monkeypatch, limit
+) -> None:
+    # A value in the caller's environment is overridden by the declared one.
+    monkeypatch.setenv(pi_module.CONTINUE_LIMIT_ENV, "7")
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    PiSession(continue_limit=limit, runner=recorder).run(_task(), workspace=tmp_path)
+    assert recorder.kwargs["env"][pi_module.CONTINUE_LIMIT_ENV] == str(limit)
+    assert str(EXTENSION_PATH) in recorder.argv
+
+
+def test_pi_continue_limit_absent_leaves_the_environment(
+    tmp_path, recorded_tool_stream, monkeypatch
+) -> None:
+    monkeypatch.delenv(pi_module.CONTINUE_LIMIT_ENV, raising=False)
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    PiSession(runner=recorder).run(_task(), workspace=tmp_path)
+    assert pi_module.CONTINUE_LIMIT_ENV not in (recorder.kwargs["env"] or {})
+
+
 def test_pi_context_limit_has_one_budget_authority() -> None:
     with pytest.raises(ValueError, match="mutually exclusive"):
         PiSession(context_limit=262144, sampling={"max_tokens": 8192})

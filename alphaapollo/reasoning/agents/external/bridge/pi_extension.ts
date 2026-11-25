@@ -1459,7 +1459,22 @@ export default async function (pi: ExtensionAPI) {
   const continueLimit = continueLimitRaw === undefined ? 0 : Number(continueLimitRaw);
   let consecutiveContinuations = 0;
   let totalContinuations = 0;
-  const episodeState: { terminated?: boolean; used?: number; limit?: number } = {};
+  const episodeState: {
+    terminated?: boolean; used?: number; limit?: number; remaining?: number; seconds?: number;
+  } = {};
+  const stepsExhausted = (): boolean =>
+    (episodeState.used !== undefined && episodeState.limit !== undefined
+      && episodeState.used >= episodeState.limit)
+    || episodeState.remaining === 0;
+  const budgetText = (): string => {
+    if (episodeState.used !== undefined && episodeState.limit !== undefined) {
+      return ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.`;
+    }
+    if (episodeState.remaining === undefined) return "";
+    return episodeState.seconds === undefined
+      ? ` ${episodeState.remaining} control steps remain.`
+      : ` ${episodeState.remaining} control steps and ${episodeState.seconds} seconds remain.`;
+  };
   const idleLimitRaw = process.env[IDLE_LIMIT_ENV_KEY];
   const idleLimit = idleLimitRaw === undefined ? 0 : Number(idleLimitRaw);
   if (!Number.isSafeInteger(idleLimit) || idleLimit < 0) {
@@ -1473,14 +1488,28 @@ export default async function (pi: ExtensionAPI) {
   let idleResults = 0;
   let idleLimitReached = false;
   let idleNudged = false;
+  // How far the episode has gone, in whichever form the tool results report it: steps
+  // used, or the steps remaining of the RoboDojo default toolset's state block. With
+  // only the first form read, no result of that toolset ever counted as idle.
+  const progressMark = (): number | undefined =>
+    episodeState.used !== undefined
+      ? episodeState.used
+      : episodeState.remaining === undefined ? undefined : -episodeState.remaining;
   const countIdle = (before: number | undefined, context: { abort(): void }): void => {
     if (idleLimit === 0 || idleLimitReached) return;
-    idleResults = episodeState.used !== undefined && episodeState.used === before ? idleResults + 1 : 0;
+    // After the episode has ended (or its steps are used up) nothing can change the scene:
+    // such results are not idle, and the nudge ("the environment has not terminated") would
+    // be false.
+    if (episodeState.terminated === true || stepsExhausted()) {
+      idleResults = 0;
+      return;
+    }
+    const now = progressMark();
+    idleResults = now !== undefined && now === before ? idleResults + 1 : 0;
     if (idleResults === 0) idleNudged = false;
     if (idleNudge > 0 && !idleNudged && idleResults >= idleNudge && idleResults < idleLimit) {
       idleNudged = true;
-      const budget = episodeState.used !== undefined && episodeState.limit !== undefined
-        ? ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.` : "";
+      const budget = budgetText();
       pi.sendUserMessage(
         `Your last ${idleResults} tool calls changed nothing in the scene, and the environment has not ` +
         "terminated: the task is not achieved, however complete it looks." + budget +
@@ -1519,7 +1548,18 @@ export default async function (pi: ExtensionAPI) {
       const text = (block as { type?: unknown; text?: unknown }).type === "text"
         ? String((block as { text?: unknown }).text ?? "") : "";
       const terminated = /environment_terminated\\*"\s*:\s*(true|false)/.exec(text);
-      if (terminated === null) continue;
+      if (terminated === null) {
+        // The RoboDojo default toolset's state block: steps_remaining and
+        // seconds_remaining, plus episode_ended (or a recorded finish) once it is over.
+        const remaining = /steps_remaining\\*"\s*:\s*(\d+)/.exec(text);
+        if (remaining === null) continue;
+        episodeState.remaining = Number(remaining[1]);
+        const seconds = /seconds_remaining\\*"\s*:\s*(\d+(?:\.\d+)?)/.exec(text);
+        if (seconds !== null) episodeState.seconds = Math.floor(Number(seconds[1]));
+        episodeState.terminated = /episode_ended\\*"\s*:\s*true/.test(text)
+          || /finish\\*"\s*:\s*\\*"recorded/.test(text);
+        return;
+      }
       episodeState.terminated = terminated[1] === "true";
       const used = /episode_steps_used\\*"\s*:\s*(\d+)/.exec(text);
       const limit = /max_episode_steps\\*"\s*:\s*(\d+)/.exec(text);
@@ -1565,8 +1605,7 @@ export default async function (pi: ExtensionAPI) {
       if (stoppedLoop === undefined) return;
       const stopped = stoppedLoop;
       stoppedLoop = undefined;
-      const exhausted = episodeState.used !== undefined && episodeState.limit !== undefined
-        && episodeState.used >= episodeState.limit;
+      const exhausted = stepsExhausted();
       const record = {
         type: "alphaapollo_continuation",
         stop_reason: "repetition_loop",
@@ -1586,8 +1625,7 @@ export default async function (pi: ExtensionAPI) {
         consecutiveContinuations += 1;
         totalContinuations += 1;
         record.sent = true;
-        const budget = episodeState.used !== undefined && episodeState.limit !== undefined
-          ? ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.` : "";
+        const budget = budgetText();
         pi.sendUserMessage(
           "Your last reply was stopped because its reasoning had started repeating the same text without " +
           "reaching a decision. The episode is still running." + budget +
@@ -1629,8 +1667,7 @@ export default async function (pi: ExtensionAPI) {
         sent: false,
         skipped: undefined as string | undefined,
       };
-      const exhausted = episodeState.used !== undefined && episodeState.limit !== undefined
-        && episodeState.used >= episodeState.limit;
+      const exhausted = stepsExhausted();
       if (stopReason === "error" || stopReason === "aborted") record.skipped = "provider_" + stopReason;
       else if (episodeState.terminated === true) record.skipped = "environment_terminated";
       else if (exhausted) record.skipped = "step_budget_exhausted";
@@ -1640,8 +1677,7 @@ export default async function (pi: ExtensionAPI) {
         consecutiveContinuations += 1;
         totalContinuations += 1;
         record.sent = true;
-        const budget = episodeState.used !== undefined && episodeState.limit !== undefined
-          ? ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.` : "";
+        const budget = budgetText();
         pi.sendUserMessage(
           lostTextTokens > 0
             ? `Your last reply was cut off in transmission: about ${lostTextTokens} tokens written after your ` +
@@ -1650,7 +1686,9 @@ export default async function (pi: ExtensionAPI) {
               " Re-issue the call you had decided on now, as exactly one tool call, without deliberating again."
             : "The episode is still running: the environment has not terminated." + budget +
               " A reply without a tool call neither ends nor scores the episode. " +
-              "Choose the next action from the latest observation and respond with exactly one tool call.",
+              "Choose the next action from the latest observation: fix a requirement of the task " +
+              "that is not met yet or, if every requirement is confirmed, use the tool that ends " +
+              "the episode. Respond with exactly one tool call.",
           { deliverAs: "followUp" },
         );
       }
@@ -1667,7 +1705,7 @@ export default async function (pi: ExtensionAPI) {
     try {
       // A tool executed: the model is acting again, so the follow-up bound resets.
       consecutiveContinuations = 0;
-      const stepsBefore = episodeState.used;
+      const stepsBefore = progressMark();
       readEpisodeState(event.content);
       countIdle(stepsBefore, context);
       recordAudit(event, context);

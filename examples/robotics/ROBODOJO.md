@@ -142,6 +142,21 @@ The default RoboDojo Agent configuration is **v1.1**:
   - Single-view `locate` (MoGe-2): `robodojo_default_toolset_v1_1_single_view.yaml`
   - VLA (`vla_act`): `robodojo_default_toolset_v1_1_vla.yaml`
 
+### v1.2 candidate (not the default)
+
+`robodojo_default_toolset_v1_2.yaml` (Qwen) and `robodojo_default_toolset_v1_2_gpt.yaml`
+(GPT) are v1.1 with two task-independent changes, under evaluation:
+
+- Toolset `robodojo_default_v1_2`: the `move` description and the pick steps keep
+  profile `precision` for the last centimetres before contact and the grasp-check lift
+  (descents, carries and other motion use `approach`); the `grasp` description and the
+  pick steps say that `contact: false` may also mean an object thinner than the 4 mm
+  contact gap, which a short lift tells apart. Only these texts differ from v1.1.
+- `session.continue_limit: 1`: when the model replies without a tool call while the
+  episode is still live, Pi sends one follow-up with the remaining control steps and
+  seconds; a second reply without a tool call in a row ends the run. The follow-up is
+  never sent after `episode_ended`, a recorded `finish`, or an exhausted step budget.
+
 ### Debug with GPT first (Pi Coding Agent login)
 
 Before running full Qwen batches, debug with

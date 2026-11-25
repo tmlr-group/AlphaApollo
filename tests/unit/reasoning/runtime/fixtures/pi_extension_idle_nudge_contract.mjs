@@ -66,6 +66,89 @@ try {
   toolResult({ toolCallId: "h", content: state(700), details: {} }, context);
   toolResult({ toolCallId: "i", content: state(700), details: {} }, context);
   assert.equal(aborts, 1);
+
+  // The RoboDojo default toolset reports the steps that remain instead of the steps
+  // used: its results count the same way (qw3: one workspace command sent five turns
+  // running at step 0 was never counted).
+  const remaining = (steps) => [{
+    type: "text",
+    text: JSON.stringify({ content: JSON.stringify({
+      result: "same answer", steps_remaining: steps, seconds_remaining: 5000,
+    }), ok: true }),
+  }];
+  const laterHandlers = new Map();
+  const laterSent = [];
+  let laterAborts = 0;
+  const laterContext = { abort() { laterAborts += 1; } };
+  await loadExtension({
+    on(name, handler) { laterHandlers.get(name) ?? laterHandlers.set(name, handler); },
+    setActiveTools() {},
+    sendUserMessage(content, options) { laterSent.push({ content, options }); },
+  });
+  const later = laterHandlers.get("tool_result");
+  later({ toolCallId: "a", content: remaining(1050), details: {} }, laterContext);
+  later({ toolCallId: "b", content: remaining(1050), details: {} }, laterContext);
+  assert.equal(laterSent.length, 0);
+  later({ toolCallId: "c", content: remaining(1050), details: {} }, laterContext);
+  assert.equal(laterSent.length, 1);
+  assert.match(laterSent[0].content, /1050 control steps and 5000 seconds remain/);
+  // A call that used steps ends the streak.
+  later({ toolCallId: "d", content: remaining(970), details: {} }, laterContext);
+  later({ toolCallId: "e", content: remaining(970), details: {} }, laterContext);
+  assert.equal(laterSent.length, 1);
+  assert.equal(laterAborts, 0);
+  later({ toolCallId: "f", content: remaining(970), details: {} }, laterContext);
+  later({ toolCallId: "g", content: remaining(970), details: {} }, laterContext);
+  later({ toolCallId: "h", content: remaining(970), details: {} }, laterContext);
+  assert.equal(laterSent.length, 2);
+  assert.equal(laterAborts, 1);
+
+  // After the episode has ended, further results are not idle: no nudge, no abort.
+  const ended = (steps) => [{
+    type: "text",
+    text: JSON.stringify({ content: JSON.stringify({
+      result: "same answer", steps_remaining: steps, seconds_remaining: 4000, episode_ended: true,
+    }), ok: true }),
+  }];
+  const endHandlers = new Map();
+  const endSent = [];
+  let endAborts = 0;
+  const endContext = { abort() { endAborts += 1; } };
+  await loadExtension({
+    on(name, handler) { endHandlers.get(name) ?? endHandlers.set(name, handler); },
+    setActiveTools() {},
+    sendUserMessage(content, options) { endSent.push({ content, options }); },
+  });
+  const afterEnd = endHandlers.get("tool_result");
+  for (const id of ["a", "b", "c", "d", "e", "f"]) {
+    afterEnd({ toolCallId: id, content: ended(0), details: {} }, endContext);
+  }
+  assert.equal(endSent.length, 0);
+  assert.equal(endAborts, 0);
+
+  // A zero-step finish after read-only checks: the finish result is not idle either.
+  const finishHandlers = new Map();
+  const finishSent = [];
+  let finishAborts = 0;
+  const finishContext = { abort() { finishAborts += 1; } };
+  await loadExtension({
+    on(name, handler) { finishHandlers.get(name) ?? finishHandlers.set(name, handler); },
+    setActiveTools() {},
+    sendUserMessage(content, options) { finishSent.push({ content, options }); },
+  });
+  const beforeFinish = finishHandlers.get("tool_result");
+  beforeFinish({ toolCallId: "a", content: remaining(400), details: {} }, finishContext);
+  beforeFinish({ toolCallId: "b", content: remaining(400), details: {} }, finishContext);
+  const finished = [{
+    type: "text",
+    text: JSON.stringify({ content: JSON.stringify({
+      finish: "recorded", steps_remaining: 400, seconds_remaining: 3000,
+    }), ok: true }),
+  }];
+  beforeFinish({ toolCallId: "c", content: finished, details: {} }, finishContext);
+  beforeFinish({ toolCallId: "d", content: finished, details: {} }, finishContext);
+  assert.equal(finishSent.length, 0);
+  assert.equal(finishAborts, 0);
 } finally {
   process.stderr.write = originalWrite;
 }
