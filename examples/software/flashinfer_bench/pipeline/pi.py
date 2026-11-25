@@ -207,6 +207,30 @@ def summarize(result, folder):
         "statuses": [row["status"] for row in report.get("workloads", [])],
         "workload_metrics": report.get("workloads", []),
     }
+    numerical = [
+        trace["evaluation"].get("correctness") or {}
+        for trace in traces
+        if (trace.get("evaluation") or {}).get("status") == "INCORRECT_NUMERICAL"
+    ]
+    if numerical:
+        # Preserve measured error magnitudes without exposing workload inputs or
+        # replacing the unchanged official traces with model-facing summaries.
+        errors = {"workloads": len(numerical)}
+        for field in ("max_absolute_error", "max_relative_error"):
+            values = [
+                row[field]
+                for row in numerical
+                if type(row.get(field)) in (int, float) and math.isfinite(row[field])
+            ]
+            if values:
+                errors[field] = max(values)
+        feedback["numerical_errors"] = errors
+        resolved = report.get("resolved_eval_config", {})
+        feedback["numerical_tolerance"] = {
+            field: resolved[field]
+            for field in ("atol", "rtol", "required_matched_ratio")
+            if resolved.get(field) is not None
+        }
     if failure:
         feedback.update(failure)
         feedback["next_action"] = "Fix the reported candidate error in the next revision."

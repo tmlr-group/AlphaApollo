@@ -39,6 +39,12 @@ official feedback and revision objective; prior task/source/history remains in
 that conversation rather than being appended again. A fresh conversation receives
 the selected frozen history. Explicit prompt profiles keep their rendering contract.
 
+Ordinary adaptive prompts use aggregate official feedback instead of repeating
+per-workload UUIDs and successful timing rows. Numerical failures include measured
+error magnitudes and the resolved official tolerances. Complete workload metrics
+and traces remain in the saved records; this projection does not change scoring
+or pass thresholds. Explicit prompt profiles retain their full feedback rendering.
+
 Remove `history_window` in adaptive mode: Jev owns context selection. Use a new
 run ID and workspace. Without `--execute`, only the initial decision is made;
 later decisions require real scored feedback. Exported YAML describes a control

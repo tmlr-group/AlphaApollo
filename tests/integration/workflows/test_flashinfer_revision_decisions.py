@@ -223,6 +223,8 @@ def test_controlled_chain_restores_parent_resets_session_and_stops(
     assert len(requests) == 3 and len(runtimes) == 2
     assert all(r.closed for r in runtimes)
     assert restored == [None, "source-1", "source-1"]
+    assert ("private-input" in requests[1].prompt) == profile
+    assert adapter.records[0]["feedback"]["workload_metrics"] == ["private-input"]
     if profile:
         assert "source-1" in requests[1].prompt
     else:
@@ -366,6 +368,39 @@ def test_missing_triton_host_tool_stops_before_another_revision(config, task, tm
     assert not (policy / "round-01/result.json").exists()
     assert not (policy / "round-02").exists()
     assert json.loads((policy / "status.json").read_text())["status"] == "failed"
+
+
+def test_numerical_feedback_preserves_error_magnitudes_and_raw_evidence(tmp_path):
+    from flashinfer_bench.pipeline.pi import summarize
+
+    traces = [
+        dict(
+            workload={"inputs": "private-inputs"},
+            evaluation=dict(
+                status="INCORRECT_NUMERICAL",
+                correctness={"max_absolute_error": absolute, "max_relative_error": relative},
+            ),
+        )
+        for absolute, relative in ((0.125, 3352.2), (0.125, 1452636.75), (None, None))
+    ]
+    path = tmp_path / "traces.json"
+    path.write_text(json.dumps(traces))
+    original = path.read_bytes()
+    report = dict(
+        scorable=True,
+        category="scored",
+        counts={"passed": 22, "candidate_incorrect": 3},
+        workloads=[dict(status="INCORRECT_NUMERICAL") for _ in range(3)],
+        resolved_eval_config=dict(atol=0.01, rtol=0.01, required_matched_ratio=None),
+    )
+    result = summarize(dict(correct=False, score=0, metadata=dict(flashinfer=report)), tmp_path)
+    assert result["feedback"]["numerical_errors"] == dict(
+        workloads=3, max_absolute_error=0.125, max_relative_error=1452636.75
+    )
+    assert result["feedback"]["numerical_tolerance"] == dict(atol=0.01, rtol=0.01)
+    assert result["official_valid"] is True and result["search_reward"] == 0
+    assert "private-inputs" not in json.dumps(result)
+    assert path.read_bytes() == original
 
 
 def test_candidate_type_error_remains_repair_feedback(tmp_path):

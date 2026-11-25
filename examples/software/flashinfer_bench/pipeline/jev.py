@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,6 +130,18 @@ class JevAdapter(ApolloAdapter):
         )
         immutable(folder / "input.json", plain(request))
         return request
+
+    def feedback_text(self, record):
+        if self.config.get("prompt_profile"):
+            return super().feedback_text(record)
+        # Counts and aggregate error/timing evidence suffice for revision. Keep
+        # the per-workload UUIDs and successful timing rows in the raw record.
+        feedback = {
+            key: value
+            for key, value in record["feedback"].items()
+            if key not in {"statuses", "workload_metrics"}
+        }
+        return json.dumps(feedback, ensure_ascii=False)
 
     def accept(self, number, source, record):
         super().accept(number, source, record)

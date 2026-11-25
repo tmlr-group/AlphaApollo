@@ -103,15 +103,16 @@ class ApolloAdapter(AgentAdapter):
     def record(self, source, generation, result, folder):
         return summarize(result, folder)
 
+    def feedback_text(self, record):
+        return json.dumps(record["feedback"], ensure_ascii=False)
+
     def accept(self, number, source, record):
         self.previous = source
         self.records.append(record)
-        self.feedback = "Official feedback from the previous candidate:\n" + json.dumps(
-            record["feedback"], ensure_ascii=False
-        )
+        text = self.feedback_text(record)
+        self.feedback = "Official feedback from the previous candidate:\n" + text
         self.history.append(
-            f"### {number}-th attempt:\n```python\n{source}\n```\n"
-            f"### Runtime Metrics:\n{json.dumps(record['feedback'])}"
+            f"### {number}-th attempt:\n```python\n{source}\n```\n### Runtime Metrics:\n{text}"
         )
         self.feedback += "\nImprove the existing main.py, retaining correctness."
 
