@@ -113,7 +113,7 @@ def tool_call_metadata_rows(metadata: Any) -> tuple[Mapping[str, Any], ...]:
         return ()
     if metadata.get("tool_invocations_schema_version") == 2:
         rows = metadata.get("tool_invocations")
-        if isinstance(rows, (str, bytes)) or not isinstance(rows, tuple(Sequence)):
+        if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence):
             raise TypeError("tool_invocations must be a sequence of objects")
         if any(not isinstance(row, Mapping) for row in rows):
             raise TypeError("tool_invocations must be a sequence of objects")

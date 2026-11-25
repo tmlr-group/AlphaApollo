@@ -28,6 +28,7 @@ from alphacore.execution.concurrency import (
     Settlement,
 )
 
+from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
 from alphaapollo.tool_execution.environments.default._environment import DefaultEnvironment
 from alphaapollo.tool_execution.environments.default.bridge import (
     ToolBridgeResult,
@@ -59,30 +60,17 @@ def _settlement_grace(timeout_s: float | None) -> float:
 
 
 class _UnstartedWork:
-    """Settle a factory attempt that never dispatched without leaking admission.
+    """The bridge checked cancellation before entering the binding factory."""
 
-    Core treats a raising factory as an unknown settlement and retains the
-    permit and conflict claims until reconciliation. A stop that lands between
-    Core's own check and ``binding.start`` therefore settles here instead:
-    cancelled when the operation never started, failed when the binding's own
-    factory raised before producing work.
-    """
-
-    def __init__(self, operation_id: str, error: BaseException, *, started: bool):
+    def __init__(self, operation_id: str, error: BaseException):
         self._operation_id = operation_id
         self._error = error
-        self._outcome = "failed" if started else "cancelled"
 
     async def result(self):
         raise self._error
 
     async def settlement(self):
-        evidence = (
-            "tool binding factory raised before dispatch"
-            if self._outcome == "failed"
-            else "tool never started"
-        )
-        return Settlement(self._operation_id, self._outcome, evidence)
+        return Settlement(self._operation_id, "cancelled", "tool never started")
 
     def request_cancel(self, reason: str) -> None:
         return None
@@ -220,17 +208,25 @@ class ParallelToolBridge:
         )
         return CloseReport(not pending and not errors, pending, errors)
 
-    def close(self):
+    def _stop_admission(self):
         self._closing = True
         self.control.cancel("parallel tool bridge closed")
+        # dispatch may be registering its final handle as cancellation arrives.
+        with self._lock:
+            return tuple(handle for handle in self.handles if not handle.settlement_done)
+
+    def close(self):
+        self._stop_admission()
         report = self.cleanup_report()
+        if not report.unresolved_operation_ids:
+            for unsubscribe in self._subscriptions:
+                unsubscribe()
+            self._subscriptions.clear()
+            self.control.close()
         if not report.closed:
             error = ToolTurnExecutionError("tool work remains unacknowledged")
             error.cleanup_report = report
             raise error
-        for unsubscribe in self._subscriptions:
-            unsubscribe()
-        self.control.close()
 
     def dispatch(self, action, context):
         if not self._lock.acquire(blocking=False):
@@ -346,20 +342,14 @@ class ParallelToolBridge:
                                 bounded_timeout, max(0.0, child.deadline - time.monotonic())
                             )
                         if child.cancelled:
-                            return _UnstartedWork(
-                                operation_id, OperationCancelled(child.reason), started=False
-                            )
+                            return _UnstartedWork(operation_id, OperationCancelled(child.reason))
                         if child.deadline is not None and time.monotonic() >= child.deadline:
                             return _UnstartedWork(
                                 operation_id,
                                 OperationDeadlineExceeded(f"Deadline expired for {child.scope_id}"),
-                                started=False,
                             )
                         bounded = replace(context, timeout_s=bounded_timeout)
-                        try:
-                            work = binding.start(request, bounded, child, operation_id)
-                        except BaseException as error:
-                            return _UnstartedWork(operation_id, error, started=True)
+                        work = binding.start(request, bounded, child, operation_id)
                         return _ValidatedWork(
                             work,
                             request,
@@ -466,6 +456,12 @@ class ParallelToolEnvironment(DefaultEnvironment):
 
     def bind_execution_control(self, control):
         self._tool_bridge.bind_execution_control(control)
+
+    def close(self):
+        pending = self._tool_bridge._stop_admission()
+        if pending:
+            raise EnvironmentCleanupPending(pending)
+        super().close()
 
     def project_response(self, response):
         return {
