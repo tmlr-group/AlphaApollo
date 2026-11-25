@@ -353,6 +353,19 @@ def test_no_contact_grasp_opens_rises_and_stops(tmp_path):
     assert summary["arm"]["opening_m"] == 0.088 and summary["arm"]["pose"][2] == 0.89
 
 
+def test_a_gripper_that_settles_before_its_last_step_is_a_finished_call(tmp_path):
+    # From v1.2.1 a grasp or release ends "settled" once the fingers stop moving.
+    done, calls = _run(tmp_path, *ARGS, scenario={"gripper_settles": True})
+    line, summary = _result(done)
+    assert done.returncode == 0 and line.startswith("placed: ")
+    assert summary["result"] == "placed" and summary["contact_at_grasp"] is True
+    assert _stages(summary) == PLACED
+    grippers = [
+        stage for stage in summary["stages"] if stage["stage"] in ("open", "grasp", "release")
+    ]
+    assert [stage["stop_reason"] for stage in grippers] == ["settled"] * 3
+
+
 def test_grasp_that_did_not_finish_closing_is_not_read_as_contact(tmp_path):
     done, calls = _run(tmp_path, *ARGS, scenario={"grasp": {"1": "timeout"}})
     line, summary = _result(done)
