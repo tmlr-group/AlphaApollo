@@ -102,6 +102,29 @@ try {
   later({ toolCallId: "h", content: remaining(970), details: {} }, laterContext);
   assert.equal(laterSent.length, 2);
   assert.equal(laterAborts, 1);
+
+  // After the episode has ended, further results are not idle: no nudge, no abort.
+  const ended = (steps) => [{
+    type: "text",
+    text: JSON.stringify({ content: JSON.stringify({
+      result: "same answer", steps_remaining: steps, seconds_remaining: 4000, episode_ended: true,
+    }), ok: true }),
+  }];
+  const endHandlers = new Map();
+  const endSent = [];
+  let endAborts = 0;
+  const endContext = { abort() { endAborts += 1; } };
+  await loadExtension({
+    on(name, handler) { endHandlers.get(name) ?? endHandlers.set(name, handler); },
+    setActiveTools() {},
+    sendUserMessage(content, options) { endSent.push({ content, options }); },
+  });
+  const afterEnd = endHandlers.get("tool_result");
+  for (const id of ["a", "b", "c", "d", "e", "f"]) {
+    afterEnd({ toolCallId: id, content: ended(0), details: {} }, endContext);
+  }
+  assert.equal(endSent.length, 0);
+  assert.equal(endAborts, 0);
 } finally {
   process.stderr.write = originalWrite;
 }
