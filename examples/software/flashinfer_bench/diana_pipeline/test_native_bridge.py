@@ -18,6 +18,9 @@ def test_real_diana_pi_cap_and_context_policy(tmp_path):
     if not cli:
         pytest.skip("Set ALPHADIANA_PI_BIN to installed Pi 1.5.0")
     from alphadiana.harness._native.deploy import bridge
+    if os.environ.get("FLASHINFER_PI_BRIDGE"):
+        from types import SimpleNamespace
+        bridge = SimpleNamespace(__file__=os.environ["FLASHINFER_PI_BRIDGE"])
 
     config = json.loads((Path(__file__).parent / "config.json").read_text())
     calls = []
