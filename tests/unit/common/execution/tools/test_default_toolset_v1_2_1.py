@@ -42,6 +42,7 @@ def test_v1_2_1_ids_grants_and_behaviour():
         "robodojo_default_v1_2_1",
         "robodojo_default_v1_2_2",
         "robodojo_default_v1_2_3",
+        "robodojo_default_v1_2_4",
     )
     assert V1_2_1 in dt.TOOLSET_IDS
     assert V1_2_1 in dt.V1_FAMILY_TOOLSET_IDS
@@ -604,3 +605,209 @@ def test_within_reach_handles_missing_and_erroring_reach_check():
     assert not dt.DefaultToolset(
         SimpleNamespace(reach_check=raise_value), behavior=dt.toolset_behavior(V1_2_3)
     )._within_reach("left", pose)
+
+
+# ---------------------------------------------------------------------------
+# v1.2.4: several pairs per locate call and an outline on request
+# ---------------------------------------------------------------------------
+
+V1_2_4 = dt.TOOLSET_V1_2_4_ID
+
+
+def test_v1_2_4_changes_only_the_locate_contract():
+    assert dt.toolset_behavior(V1_2_4) == dt.replace(
+        dt.toolset_behavior(V1_2_3), locate_several=True
+    )
+    v123, v124 = dt.SPECS_BY_TOOLSET[V1_2_3], dt.SPECS_BY_TOOLSET[V1_2_4]
+    assert {tool for tool in v123 if v123[tool] != v124[tool]} == {"locate"}
+    properties = v124["locate"].parameters["properties"]
+    assert properties["points"]["maxItems"] == 2 * dt.LOCATE_MAX_PAIRS
+    assert properties["outline"] == {"type": "boolean"}
+    assert "outline" not in v123["locate"].parameters["properties"]
+    assert "outline_error" in v124["locate"].description
+    assert (
+        "grasp" not in v124["locate"].description.split("Several points")[1].split("It is not")[0]
+    )
+    assert dt.system_prompt(V1_2_4) == dt.system_prompt(V1_2_3)
+    assert dt.toolset_identity(V1_2_4)["version"] == "v1.2.4"
+
+
+def _corners(yaw, center=(0.1, 0.2), half=(0.05, 0.02), z=0.80):
+    import math
+
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [
+        [
+            center[0] + sx * half[0] * c - sy * half[1] * s,
+            center[1] + sx * half[0] * s + sy * half[1] * c,
+            z,
+        ]
+        for sx, sy in ((1, 1), (1, -1), (-1, -1), (-1, 1))
+    ]
+
+
+@pytest.mark.parametrize("yaw_deg", [0, 30, -60, 89])
+@pytest.mark.parametrize("corners", [4, 3])
+def test_outline_of_a_rotated_top_face(yaw_deg, corners):
+    import math
+
+    yaw = math.radians(yaw_deg)
+    pts = _corners(yaw)
+    # Any three corners: the fourth is completed at the right angle.
+    outline = dt.outline_from_points(pts[:corners] if corners == 4 else [pts[3], pts[0], pts[1]])
+    assert outline["center"] == pytest.approx([0.1, 0.2, 0.80], abs=1e-4)
+    assert outline["length_m"] == pytest.approx(0.10, abs=1e-4)
+    assert outline["width_m"] == pytest.approx(0.04, abs=1e-4)
+    # The long axis is undirected: compare modulo pi.
+    diff = (outline["long_axis_yaw"] - yaw + math.pi / 2) % math.pi - math.pi / 2
+    assert abs(diff) < 2e-3
+
+
+def test_outline_of_two_ends():
+    import math
+
+    outline = dt.outline_from_points([[0.0, 0.0, 0.78], [-0.1, 0.1, 0.80]])
+    assert outline["center"] == pytest.approx([-0.05, 0.05, 0.79], abs=1e-4)
+    assert outline["length_m"] == pytest.approx(math.hypot(0.1, 0.1), abs=1e-4)
+    assert outline["long_axis_yaw"] == pytest.approx(-math.pi / 4, abs=1e-3)
+    assert "width_m" not in outline
+
+
+def _two_view_rig(tmp_path, monkeypatch, toolset):
+    rpc = GripperRPC()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(toolset))
+    tools._start()
+    first, second, point, p1, p2, normal = _pair()
+    meta = {
+        c.camera: {
+            "width": 640,
+            "height": 480,
+            "intrinsics": [[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]],
+            "extrinsics": np.asarray(c.camera_to_world).tolist(),
+        }
+        for c in (first, second)
+    }
+    views = [SimpleNamespace(name=name, orientation="upright", artifact_ref=None) for name in meta]
+    monkeypatch.setattr(type(episode), "camera_metadata", lambda self: meta)
+    monkeypatch.setattr(type(episode), "observe", lambda self: SimpleNamespace(rgb_views=views))
+    monkeypatch.setattr(tools, "_load_view", lambda view: _png())
+    step = tools._steps_used()
+    tools._delivered = {"head": step, "left_wrist": step}
+
+    def marks_of(world):
+        a = [int(round(v)) for v in project_point(first, world)]
+        b = [int(round(v)) for v in project_point(second, world)]
+        return [
+            {"camera": "head", "x": a[0], "y": a[1]},
+            {"camera": "left_wrist", "x": b[0], "y": b[1]},
+        ]
+
+    return episode, tools, point, marks_of
+
+
+def test_locate_measures_several_pairs_and_an_outline(tmp_path, monkeypatch):
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_4)
+    try:
+        ends = [point, point + np.asarray([0.06, 0.0, 0.0])]
+        marks = [m for end in ends for m in marks_of(end)]
+        response, receipt = call(tools, "locate", points=marks)
+        assert [p["valid"] for p in receipt["points"]] == [True, True]
+        assert "outline" not in receipt and "outline_error" not in receipt
+        assert len(response.annotated) == 2
+        _, receipt = call(tools, "locate", points=marks, outline=True)
+        assert receipt["outline"]["length_m"] == pytest.approx(0.06, abs=0.01)
+        assert abs(receipt["outline"]["long_axis_yaw"]) < 0.2
+        # Not one top face: the second point is 5 cm higher.
+        tall = [m for end in (point, point + np.asarray([0.06, 0.0, 0.05])) for m in marks_of(end)]
+        _, receipt = call(tools, "locate", points=tall, outline=True)
+        assert "outline" not in receipt and "in height" in receipt["outline_error"]
+        # One pair: the v1.2.3 result, unchanged.
+        _, single = call(tools, "locate", points=marks[:2])
+        assert single["valid"] is True and "points" not in single
+        _, receipt = call(tools, "locate", points=marks[:2], outline=True)
+        assert receipt["error"].startswith("bad_argument: outline needs two or more pairs")
+        _, receipt = call(tools, "locate", points=marks[:3])
+        assert receipt["error"].startswith("bad_argument: points must list one to 4 pairs")
+        _, receipt = call(tools, "locate", points=marks + marks + marks[:2])
+        assert receipt["error"].startswith("bad_argument: points must list one to 4 pairs")
+    finally:
+        episode.close()
+
+
+def test_an_invalid_pair_gives_no_outline(tmp_path, monkeypatch):
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_4)
+    try:
+        good = marks_of(point)
+        bad = marks_of(point + np.asarray([0.06, 0.0, 0.0]))
+        bad[1] = {"camera": "left_wrist", "x": bad[1]["x"] + 60, "y": bad[1]["y"] + 60}
+        _, receipt = call(tools, "locate", points=good + bad, outline=True)
+        assert receipt["points"][0]["valid"] is True
+        assert receipt["points"][1]["valid"] is False and "reason" in receipt["points"][1]
+        assert receipt["outline_error"].startswith("every pair must be valid")
+    finally:
+        episode.close()
+
+
+def test_v1_2_3_keeps_two_marks(tmp_path, monkeypatch):
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_3)
+    try:
+        marks = marks_of(point) + marks_of(point + np.asarray([0.06, 0.0, 0.0]))
+        _, receipt = call(tools, "locate", points=marks)
+        assert receipt["error"].startswith("bad_argument: points must list exactly two marks")
+    finally:
+        episode.close()
+
+
+def test_outline_from_points_handles_degenerate_and_vertical_inputs():
+    import math
+
+    # Coincident points must not crash.
+    for count in (2, 3, 4):
+        outline = dt.outline_from_points([[0.1, 0.2, 0.8]] * count)
+        assert outline["center"] == [0.1, 0.2, 0.8]
+        assert outline["length_m"] == 0.0
+        assert outline["long_axis_yaw"] == 0.0
+        if count == 2:
+            assert "width_m" not in outline
+        else:
+            assert outline["width_m"] == 0.0
+
+    # Three collinear points keep their true span instead of extrapolating a fourth point.
+    collinear3 = dt.outline_from_points([[0.0, 0.0, 0.8], [0.05, 0.0, 0.8], [0.10, 0.0, 0.8]])
+    assert collinear3["center"] == pytest.approx([0.05, 0.0, 0.8], abs=1e-4)
+    assert collinear3["length_m"] == pytest.approx(0.10, abs=1e-4)
+    assert collinear3["width_m"] == pytest.approx(0.0, abs=1e-4)
+
+    # Yaw along -y normalizes to +pi/2, staying inside (-pi/2, pi/2].
+    vertical = dt.outline_from_points([[0.0, 0.05, 0.8], [0.0, -0.05, 0.8]])
+    assert vertical["long_axis_yaw"] == pytest.approx(math.pi / 2, abs=1e-3)
+
+
+def test_locate_pairs_rejects_same_camera_in_first_pair_and_accepts_four_pairs(
+    tmp_path, monkeypatch
+):
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_4)
+    try:
+        pair0 = marks_of(point)
+        pair1 = marks_of(point + np.asarray([0.06, 0.0, 0.0]))
+        bad_first = [pair0[0], pair0[0], *pair1]
+        _, receipt = call(tools, "locate", points=bad_first)
+        assert "points[0] and points[1] must be in two different cameras" in receipt["error"]
+        bad_second = [*pair0, pair1[0], pair1[0]]
+        _, receipt = call(tools, "locate", points=bad_second)
+        assert "points[2] and points[3] must be in two different cameras" in receipt["error"]
+        # Four pairs (the maximum) with outline: all valid and annotated.
+        corners = _corners(0.0, center=(point[0], point[1]), half=(0.03, 0.02), z=point[2])
+        marks = [m for corner in corners for m in marks_of(np.asarray(corner))]
+        response, receipt = call(tools, "locate", points=marks, outline=True)
+        assert len(receipt["points"]) == 4 and all(p["valid"] for p in receipt["points"])
+        assert receipt["outline"]["length_m"] == pytest.approx(0.06, abs=0.01)
+        assert receipt["outline"]["width_m"] == pytest.approx(0.04, abs=0.01)
+        assert len(response.annotated) == 2
+    finally:
+        episode.close()

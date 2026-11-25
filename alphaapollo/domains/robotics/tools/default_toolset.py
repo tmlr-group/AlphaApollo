@@ -97,8 +97,16 @@ TOOLSET_V1_2_2_ID = "robodojo_default_v1_2_2"
 # goes back and sideways first backs out along the gripper axis, so the open fingers do
 # not sweep the object just let go (r003/r006/r010 T10 sweeps, G-4 and M-6).
 TOOLSET_V1_2_3_ID = "robodojo_default_v1_2_3"
+# v1.2.4: v1.2.3 plus several points per locate call (L3) and, on request, the outline of
+# one object's top face from them (L7 without a grasp suggestion; geo ablation r007).
+TOOLSET_V1_2_4_ID = "robodojo_default_v1_2_4"
 V1_2_TOOLSET_IDS = (TOOLSET_V1_2_ID,)
-V1_2_1_TOOLSET_IDS = (TOOLSET_V1_2_1_ID, TOOLSET_V1_2_2_ID, TOOLSET_V1_2_3_ID)
+V1_2_1_TOOLSET_IDS = (
+    TOOLSET_V1_2_1_ID,
+    TOOLSET_V1_2_2_ID,
+    TOOLSET_V1_2_3_ID,
+    TOOLSET_V1_2_4_ID,
+)
 # Toolsets whose prompt states the relay's stop after a failed grasp or move.
 PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS, *V1_2_1_TOOLSET_IDS)
 # Toolsets whose prompt is built from the grant (general tools, skills).
@@ -142,6 +150,7 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_1_ID: TOOL_IDS,
     TOOLSET_V1_2_2_ID: TOOL_IDS,
     TOOLSET_V1_2_3_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -159,6 +168,7 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_1_ID: (),
     TOOLSET_V1_2_2_ID: (),
     TOOLSET_V1_2_3_ID: (),
+    TOOLSET_V1_2_4_ID: (),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
@@ -169,6 +179,7 @@ V1_2_1_VERSION_BY_TOOLSET = {
     TOOLSET_V1_2_1_ID: "v1.2.1",
     TOOLSET_V1_2_2_ID: "v1.2.2",
     TOOLSET_V1_2_3_ID: "v1.2.3",
+    TOOLSET_V1_2_4_ID: "v1.2.4",
 }
 
 # Public camera names and the environment views they read.
@@ -281,6 +292,11 @@ SINGLE_VIEW_FAULTS_KEPT = 5
 # centimetres below the top of what they just held).
 DEPART_M = 0.05
 DEPART_MIN_M = 0.02
+# v1.2.4: locate measures up to this many mark pairs in one call.
+LOCATE_MAX_PAIRS = 4
+# v1.2.4: the points of an outline must lie within this height of each other (one top face):
+# three times the measurement error L1 accepts, well below a block's height.
+OUTLINE_MAX_HEIGHT_SPREAD_M = 3 * LOCATE_AUTO_CORRECT_M
 
 
 def _fmt(value: float) -> str:
@@ -1026,6 +1042,50 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_3_ID] = {
                 _REACHED_V1_2_2.replace('- "reached": every listed arm arrived.', _DEPART_V1_2_3),
             ),
         ),
+    ),
+}
+
+# v1.2.4: several pairs in one locate call, and an outline on request.
+_LOCATE_TAIL_V1 = """The point lies on a visible surface. It is not the centre of the object and it is not
+a grasp pose. Never estimate coordinates from an image by eye."""
+_LOCATE_SEVERAL_V1_2_4 = f"""Several points: list up to {LOCATE_MAX_PAIRS} pairs of marks in points (each pair the same
+physical point in two cameras, measured as above). Returns points: one result per
+pair, in order, each with valid, point and, when needed, reason or suggestion.
+
+Outline (optional, with two or more pairs on ONE object): add "outline": true and mark
+the two ends of a long object, or three or four corners of its flat top face. When
+every pair is valid and the points lie within {_fmt(OUTLINE_MAX_HEIGHT_SPREAD_M)} m in height, the result adds
+outline: center [x, y, z] (z: the top face), long_axis_yaw (radians), length_m and,
+from three or four corners, width_m (three corners are completed to a rectangle).
+Otherwise outline_error says why. Two corners of one edge give that edge's direction,
+not the object's long axis.
+
+{_LOCATE_TAIL_V1}"""
+
+
+def _thaw(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thaw(item) for item in value]
+    return value
+
+
+def _locate_v1_2_4_parameters() -> dict[str, Any]:
+    parameters = _thaw(SPECS_BY_ID["locate"].parameters)
+    parameters["properties"]["points"]["maxItems"] = 2 * LOCATE_MAX_PAIRS
+    parameters["properties"]["outline"] = {"type": "boolean"}
+    return parameters
+
+
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_3_ID],
+    "locate": replace(
+        _v1_spec(
+            SPECS_BY_ID["locate"],
+            _v1_2_1_text(LOCATE_V1_2_1_DESCRIPTION, (_LOCATE_TAIL_V1, _LOCATE_SEVERAL_V1_2_4)),
+        ),
+        parameters=_locate_v1_2_4_parameters(),
     ),
 }
 
@@ -1779,6 +1839,9 @@ class ToolBehavior:
     grasp_two_steady: bool = False
     # v1.2.3: after a release, a move that goes back and sideways backs out first.
     move_depart_after_release: bool = False
+    # v1.2.4: locate takes up to LOCATE_MAX_PAIRS mark pairs and, with outline, returns the
+    # outline of one object's top face.
+    locate_several: bool = False
 
 
 V1_2_1_BEHAVIOR = ToolBehavior(
@@ -1791,10 +1854,12 @@ V1_2_2_BEHAVIOR = replace(
     V1_2_1_BEHAVIOR, move_reach_limit=True, release_fall_wait=True, grasp_two_steady=True
 )
 V1_2_3_BEHAVIOR = replace(V1_2_2_BEHAVIOR, move_depart_after_release=True)
+V1_2_4_BEHAVIOR = replace(V1_2_3_BEHAVIOR, locate_several=True)
 BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_1_ID: V1_2_1_BEHAVIOR,
     TOOLSET_V1_2_2_ID: V1_2_2_BEHAVIOR,
     TOOLSET_V1_2_3_ID: V1_2_3_BEHAVIOR,
+    TOOLSET_V1_2_4_ID: V1_2_4_BEHAVIOR,
 }
 
 
@@ -1978,13 +2043,23 @@ class DefaultToolset:
 
         points = request.arguments.get("points")
         allowed = (1, 2) if self._single_view is not None else (2,)
+        several = self.behavior.locate_several
+        if several:
+            allowed = tuple(range(2, 2 * LOCATE_MAX_PAIRS + 1, 2))
         if not isinstance(points, list) or len(points) not in allowed:
             raise _ModelError(
                 "bad_argument",
                 "points must list one or two marks"
                 if self._single_view is not None
+                else f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
+                if several
                 else "points must list exactly two marks",
             )
+        outline = request.arguments.get("outline", False) if several else False
+        if type(outline) is not bool:
+            raise _ModelError("bad_argument", "outline must be true or false")
+        if outline and len(points) < 4:
+            raise _ModelError("bad_argument", "outline needs two or more pairs of marks")
         marks = []
         for index, point in enumerate(points):
             if not isinstance(point, Mapping):
@@ -2008,6 +2083,13 @@ class DefaultToolset:
             marks.append(_Marked(camera, (point["x"], point["y"])))
         if len(marks) == 2 and marks[0].camera == marks[1].camera:
             raise _ModelError("bad_argument", "the two marks must be in two different cameras")
+        if len(marks) > 2:
+            for pair in range(0, len(marks), 2):
+                if marks[pair].camera == marks[pair + 1].camera:
+                    raise _ModelError(
+                        "bad_argument",
+                        f"points[{pair}] and points[{pair + 1}] must be in two different cameras",
+                    )
         step = self._steps_used()
         for mark in marks:
             if self._delivered.get(mark.camera) != step:
@@ -2016,6 +2098,8 @@ class DefaultToolset:
                     f"the {mark.camera} image is from before the last action. Call observe, "
                     "then mark the point in the new image.",
                 )
+        if len(marks) > 2:
+            return self._locate_pairs(request, marks, outline=outline)
         key = (step, tuple((mark.camera, mark.pixel) for mark in marks))
         repeats = (
             self._last_locate[1] + 1 if self._last_locate and self._last_locate[0] == key else 0
@@ -2130,6 +2214,103 @@ class DefaultToolset:
                     _mark_image(self._load_view(view), mark.pixel, extra),
                 )
             )
+        return ToolsetResponse(request, receipt, annotated=annotated)
+
+    def _locate_pairs(self, request, marks, *, outline):
+        """v1.2.4: measure each mark pair as a two-view point; the outline on request."""
+
+        from alphacore.environments.robotics.orientation import transform_stored_visible_pixel
+
+        from alphaapollo.domains.robotics.runtime.locate_geometry import (
+            CameraCalibration,
+            _ray,
+            project_point,
+        )
+
+        observation = self.episode.observe()
+        views = {view.name: view for view in observation.rgb_views}
+        metadata = self.episode.camera_metadata()
+        drawn: dict[str, list] = {}
+        results, valid = [], []
+        for pair in range(0, len(marks), 2):
+            calibrations, stored = [], []
+            for mark in marks[pair : pair + 2]:
+                view_name = CAMERAS[mark.camera]
+                if view_name not in views or view_name not in metadata:
+                    raise RuntimeError(f"camera {mark.camera} has no current calibrated image")
+                meta = metadata[view_name]
+                if (meta["width"], meta["height"]) != (IMAGE_WIDTH, IMAGE_HEIGHT):
+                    raise RuntimeError("camera size differs from the published image size")
+                calibrations.append(
+                    CameraCalibration(
+                        camera=view_name,
+                        width=meta["width"],
+                        height=meta["height"],
+                        intrinsics=meta["intrinsics"],
+                        camera_to_world=meta["extrinsics"],
+                        frame=self.frame,
+                    )
+                )
+                stored.append(
+                    transform_stored_visible_pixel(
+                        pixel_x=mark.pixel[0],
+                        pixel_y=mark.pixel[1],
+                        image_width=meta["width"],
+                        image_height=meta["height"],
+                        orientation=views[view_name].orientation,
+                    )
+                )
+            result = triangulate_marks(calibrations, stored, _ray, project_point)
+            corrected = None
+            if (
+                self.behavior.locate_auto_correct
+                and not result["valid"]
+                and result.get("suggestion") is not None
+            ):
+                corrected = auto_correct_marks(calibrations, stored, result["suggestion"])
+                if corrected is not None:
+                    result = corrected
+            entry: dict[str, Any] = {"valid": result["valid"]}
+            if result["valid"]:
+                entry["point"] = _rounded(result["point"], 4)
+                valid.append(result["point"])
+            else:
+                entry["reason"] = result["reason"]
+            second = marks[pair + 1]
+            meta, view = metadata[CAMERAS[second.camera]], views[CAMERAS[second.camera]]
+            ring = None
+            if corrected is not None:
+                ring = _visible_pixel(result["mark"], meta, view.orientation)
+                entry.update(corrected=True, correction_m=round(result["correction_m"], 4))
+            elif not result["valid"] and result.get("suggestion") is not None:
+                ring = _visible_pixel(result["suggestion"], meta, view.orientation)
+            if ring is not None:
+                entry["suggestion"] = {"camera": second.camera, "x": ring[0], "y": ring[1]}
+            label = str(pair // 2 + 1)
+            drawn.setdefault(marks[pair].camera, []).append((marks[pair].pixel, None, label))
+            drawn.setdefault(second.camera, []).append((second.pixel, ring, label))
+            results.append(entry)
+        receipt: dict[str, Any] = {"points": results}
+        if outline:
+            if len(valid) < len(results):
+                receipt["outline_error"] = "every pair must be valid; mark the invalid ones again"
+            else:
+                heights = [point[2] for point in valid]
+                spread = max(heights) - min(heights)
+                if spread > OUTLINE_MAX_HEIGHT_SPREAD_M:
+                    receipt["outline_error"] = (
+                        f"the points differ by {spread:.3f} m in height, more than "
+                        f"{_fmt(OUTLINE_MAX_HEIGHT_SPREAD_M)} m: they are not on one flat top face"
+                    )
+                else:
+                    receipt["outline"] = outline_from_points(valid)
+        annotated = [
+            (
+                f"{camera.upper()} (MARKED)",
+                _mark_image_many(self._load_view(views[CAMERAS[camera]]), items),
+            )
+            for camera, items in drawn.items()
+        ]
         return ToolsetResponse(request, receipt, annotated=annotated)
 
     def _locate_single_view(self, request, mark, views, metadata, step, repeats, deadline=None):
@@ -3459,6 +3640,92 @@ def _mark_image(png: bytes, pixel: tuple[int, int], suggestion: tuple[int, int] 
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
+
+
+def _mark_image_many(png: bytes, items) -> bytes:
+    """Several numbered marks on one image: (pixel, suggestion or None, label) each."""
+
+    from PIL import Image, ImageDraw
+
+    image = Image.open(io.BytesIO(_mark_image(png, items[0][0], items[0][1]))).convert("RGB")
+    for pixel, suggestion, _ in items[1:]:
+        image = Image.open(io.BytesIO(_mark_image(_png_bytes(image), pixel, suggestion)))
+    draw = ImageDraw.Draw(image)
+    for (x, y), _, label in items:
+        draw.text((x + 11, y - 22), label, fill=(255, 0, 0))
+    return _png_bytes(image)
+
+
+def _png_bytes(image) -> bytes:
+    out = io.BytesIO()
+    image.convert("RGB").save(out, format="PNG")
+    return out.getvalue()
+
+
+def outline_from_points(points: Sequence[Sequence[float]]) -> dict[str, Any]:
+    """v1.2.4: the outline of one top face from two to four measured points.
+
+    Two points are the ends of a long object: center between them, long axis along them.
+    Three points are corners: the fourth corner completes the parallelogram at the
+    corner whose angle is closest to a right angle. Four corners give the smallest
+    rectangle around them (its sides follow one of the corner-to-corner directions).
+    z is the points' mean height (the top face). long_axis_yaw is in (-pi/2, pi/2].
+    """
+
+    pts = np.asarray(points, dtype=float)
+    z = float(pts[:, 2].mean())
+    xy = pts[:, :2]
+    if len(xy) == 2:
+        delta = xy[1] - xy[0]
+        center, length, width = xy.mean(axis=0), float(np.linalg.norm(delta)), None
+        yaw = math.atan2(delta[1], delta[0])
+    else:
+        if len(xy) == 3:
+            e1, e2 = xy[1] - xy[0], xy[2] - xy[0]
+            if abs(float(e1[0] * e2[1] - e1[1] * e2[0])) > 1e-9:
+
+                def _cos(i: int) -> float:
+                    a, b = xy[(i + 1) % 3] - xy[i], xy[(i + 2) % 3] - xy[i]
+                    return abs(float(a @ b)) / max(
+                        float(np.linalg.norm(a) * np.linalg.norm(b)), 1e-9
+                    )
+
+                corner = min(range(3), key=_cos)
+                xy = np.vstack([xy, xy[(corner + 1) % 3] + xy[(corner + 2) % 3] - xy[corner]])
+        best = None
+        for i in range(len(xy)):
+            for j in range(i + 1, len(xy)):
+                d = xy[j] - xy[i]
+                if np.linalg.norm(d) < 1e-9:
+                    continue
+                u = d / np.linalg.norm(d)
+                v = np.asarray([-u[1], u[0]])
+                a, b = xy @ u, xy @ v
+                area = (a.max() - a.min()) * (b.max() - b.min())
+                if best is None or area < best[0] - 1e-12:
+                    best = (area, u, v, a, b)
+        if best is None:
+            center, length, width, yaw = xy.mean(axis=0), 0.0, 0.0, 0.0
+        else:
+            _, u, v, a, b = best
+            extent_u, extent_v = float(a.max() - a.min()), float(b.max() - b.min())
+            mid_u, mid_v = (a.max() + a.min()) / 2, (b.max() + b.min()) / 2
+            center = mid_u * u + mid_v * v
+            axis = u if extent_u >= extent_v else v
+            length, width = max(extent_u, extent_v), min(extent_u, extent_v)
+            yaw = math.atan2(axis[1], axis[0])
+    if yaw <= -math.pi / 2:
+        yaw += math.pi
+    elif yaw > math.pi / 2:
+        yaw -= math.pi
+    outline: dict[str, Any] = {
+        "center": _rounded([float(center[0]), float(center[1]), z], 4),
+        "long_axis_yaw": round(yaw, 3),
+        "length_m": round(length, 4),
+    }
+    if width is not None:
+        outline["width_m"] = round(width, 4)
+    return outline
 
 
 class SingleViewClient:
