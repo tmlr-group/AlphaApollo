@@ -117,6 +117,18 @@ returned by one continuation count separately. Chat-style `image_url` blocks,
 Responses-style `input_image` blocks, and generic `image` blocks are recognized;
 the replacement text block preserves the Chat or Responses content dialect.
 
+The external Pi session takes the same window as
+`session.image_history_messages`, plus an optional `session.image_history_slack`
+(a non-negative integer, default 0). With slack S the window may hold up to N+S
+image-bearing messages; once a newer one would make it N+S+1 it drops back to the
+newest N at once, and a dropped message never regains its images. Between those
+drops each request only appends to the previous one. OpenAI's prompt cache reused
+a request only as a whole earlier request: with S = 0 every call strips one older
+message, and from the third call on only the system prompt and tool definitions
+were cached (about 21-29% of the input tokens of a RoboDojo episode, against 98%
+without a window). A slack trades a few more images per request for cache hits on
+all but one call in S+1.
+
 ## The invariant that matters
 
 Passing is not certifying. `VerificationResult.certified` requires a `pass`

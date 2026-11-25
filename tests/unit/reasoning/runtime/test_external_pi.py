@@ -1145,6 +1145,7 @@ def _supports_transform_types() -> bool:
         _CONTRACT,
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
+        FIXTURES / "pi_extension_image_window_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
         FIXTURES / "pi_extension_tokenize_fallback_contract.mjs",
         FIXTURES / "pi_extension_model_call_contract.mjs",
@@ -1248,6 +1249,32 @@ def test_pi_continue_limit_absent_leaves_the_environment(
     recorder = _Recorder(stdout=recorded_tool_stream)
     PiSession(runner=recorder).run(_task(), workspace=tmp_path)
     assert pi_module.CONTINUE_LIMIT_ENV not in (recorder.kwargs["env"] or {})
+
+
+@pytest.mark.parametrize("slack", [True, -1, 1.5, "2"])
+def test_pi_image_history_slack_rejects_invalid_inputs(slack) -> None:
+    with pytest.raises(ValueError, match="image_history_slack"):
+        PiSession(image_history_messages=2, image_history_slack=slack)
+
+
+def test_pi_image_history_slack_requires_an_image_window() -> None:
+    with pytest.raises(ValueError, match="requires image_history_messages"):
+        PiSession(image_history_slack=4)
+
+
+@pytest.mark.parametrize(("slack", "declared"), [(None, None), (0, None), (6, "6")])
+def test_pi_image_history_slack_is_declared_to_the_extension(
+    tmp_path, recorded_tool_stream, monkeypatch, slack, declared
+) -> None:
+    # A stale value in the caller's environment never reaches the extension.
+    monkeypatch.setenv(pi_module.IMAGE_HISTORY_SLACK_ENV, "9")
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    PiSession(image_history_messages=2, image_history_slack=slack, runner=recorder).run(
+        _task(), workspace=tmp_path
+    )
+    env = recorder.kwargs["env"]
+    assert env[IMAGE_HISTORY_ENV] == "2"
+    assert env.get(pi_module.IMAGE_HISTORY_SLACK_ENV) == declared
 
 
 def test_pi_context_limit_has_one_budget_authority() -> None:

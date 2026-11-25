@@ -71,6 +71,7 @@ from alphaapollo.reasoning.model_call_clock import active_model_call_clock
 __all__ = [
     "EXTENSION_PATH",
     "IMAGE_HISTORY_ENV",
+    "IMAGE_HISTORY_SLACK_ENV",
     "INITIAL_CONTENT_ENV",
     "SAMPLING_ENV",
     "CONTEXT_ENV",
@@ -107,6 +108,11 @@ INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
 
 #: Model-request image window enforced by the bundled extension.
 IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
+
+#: Extra image-bearing messages the window may hold before it drops back to
+#: ``image_history_messages``. Between drops the request only grows at its end,
+#: so a provider prompt cache that matches only whole earlier requests still hits.
+IMAGE_HISTORY_SLACK_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_SLACK"
 
 #: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
 SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
@@ -152,6 +158,7 @@ _SESSION_ENV_KEYS = (
     SERVERS_ENV,
     INITIAL_CONTENT_ENV,
     IMAGE_HISTORY_ENV,
+    IMAGE_HISTORY_SLACK_ENV,
     SAMPLING_ENV,
     CONTEXT_ENV,
     TOKENIZE_TIMEOUT_ENV,
@@ -429,6 +436,7 @@ class PiSession:
         isolate_discovery: bool = False,
         configured_default: bool = False,
         image_history_messages: int | None = None,
+        image_history_slack: int | None = None,
         sampling: Mapping[str, Any] | None = None,
         context_limit: int | None = None,
         tokenize_timeout_s: float | None = None,
@@ -519,6 +527,15 @@ class PiSession:
             or image_history_messages < 1
         ):
             raise ValueError("image_history_messages must be a positive integer when provided")
+        if image_history_slack is not None:
+            if (
+                isinstance(image_history_slack, bool)
+                or not isinstance(image_history_slack, int)
+                or image_history_slack < 0
+            ):
+                raise ValueError("image_history_slack must be a non-negative integer")
+            if image_history_messages is None:
+                raise ValueError("image_history_slack requires image_history_messages")
         if tool_mode not in _TOOL_MODES:
             raise ValueError(f"tool_mode must be one of {list(_TOOL_MODES)}, got {tool_mode!r}")
         if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
@@ -554,6 +571,8 @@ class PiSession:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
             scoped_env[IMAGE_HISTORY_ENV] = str(image_history_messages)
+            if image_history_slack:
+                scoped_env[IMAGE_HISTORY_SLACK_ENV] = str(image_history_slack)
         if self._sampling:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)

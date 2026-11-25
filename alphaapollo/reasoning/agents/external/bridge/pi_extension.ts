@@ -118,6 +118,7 @@ export function robotCompactionInputs(
 }
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
+const IMAGE_HISTORY_SLACK_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_SLACK";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
 const CONTEXT_ENV_KEY = "ALPHAAPOLLO_PI_CONTEXT_LIMIT";
 const TOKENIZE_TIMEOUT_ENV_KEY = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS";
@@ -624,23 +625,66 @@ function imageIsolationFailure(
   };
 }
 
-function windowImageHistory(messages: AgentMessage[], keep: number): AgentMessage[] {
-  let remaining = keep;
-  const windowed: AgentMessage[] = [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (!hasImages(message)) {
-      windowed.push(message);
-    } else if (remaining > 0) {
-      remaining -= 1;
-      windowed.push(message);
-    } else {
-      windowed.push(withoutImages(message));
-    }
+/** Identity of an image-bearing message that stays the same across model calls. */
+function imageMessageKey(message: AgentMessage, index: number): string {
+  const record = message as { role?: unknown; toolCallId?: unknown; customType?: unknown };
+  if (record.role === "toolResult" && typeof record.toolCallId === "string") {
+    return `tool:${record.toolCallId}`;
   }
-  windowed.reverse();
-  return windowed;
+  if (typeof record.customType === "string") return `custom:${record.customType}`;
+  return `index:${index}`;
 }
+
+/**
+ * The image-bearing messages whose images go to the model. With `slack` 0 these
+ * are the `keep` most recent ones on every call. With `slack` > 0 newer ones are
+ * added without dropping older ones until there are more than `keep + slack`; then
+ * the window falls back to the `keep` most recent at once, and a dropped message
+ * never regains its images. Between those drops each request only grows at its
+ * end, so a prompt cache that reuses whole earlier requests keeps hitting (OpenAI's
+ * did not reuse a prefix that ended inside an earlier request: with `slack` 0 it
+ * cached only the system prompt and tools from the third call on).
+ */
+export class ImageWindow {
+  private readonly window: string[] = [];
+  private readonly dropped = new Set<string>();
+
+  constructor(
+    private readonly keep: number,
+    private readonly slack: number = 0,
+  ) {}
+
+  /** How many of the most recent buffered tool results must keep their images. */
+  get capacity(): number {
+    return this.keep + this.slack;
+  }
+
+  apply(messages: AgentMessage[]): AgentMessage[] {
+    const keys = messages.map((message, index) =>
+      hasImages(message) ? imageMessageKey(message, index) : undefined,
+    );
+    const present = new Set(keys.filter((key): key is string => key !== undefined));
+    for (let index = this.window.length - 1; index >= 0; index -= 1) {
+      if (!present.has(this.window[index])) this.window.splice(index, 1);
+    }
+    for (const key of keys) {
+      if (key !== undefined && !this.dropped.has(key) && !this.window.includes(key)) {
+        this.window.push(key);
+      }
+    }
+    if (this.window.length > this.keep + this.slack) {
+      for (const key of this.window.splice(0, this.window.length - this.keep)) {
+        this.dropped.add(key);
+      }
+    }
+    const kept = new Set(this.window);
+    return messages.map((message, index) => {
+      const key = keys[index];
+      return key !== undefined && !kept.has(key) ? withoutImages(message) : message;
+    });
+  }
+}
+
 
 /**
  * True when the tail of a reasoning text is a degenerate loop: fewer than 12% of
@@ -1350,6 +1394,19 @@ export default async function (pi: ExtensionAPI) {
   ) {
     throw new Error(`${IMAGE_HISTORY_ENV_KEY} must be a positive integer`);
   }
+  const imageHistorySlackRaw = process.env[IMAGE_HISTORY_SLACK_ENV_KEY];
+  const imageHistorySlack =
+    imageHistorySlackRaw === undefined ? 0 : Number(imageHistorySlackRaw);
+  if (!Number.isInteger(imageHistorySlack) || imageHistorySlack < 0) {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} must be a non-negative integer`);
+  }
+  if (imageHistorySlackRaw !== undefined && imageHistoryMessages === undefined) {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} requires ${IMAGE_HISTORY_ENV_KEY}`);
+  }
+  const imageWindow =
+    imageHistoryMessages === undefined
+      ? undefined
+      : new ImageWindow(imageHistoryMessages, imageHistorySlack);
 
   const reasoningHistoryRaw = process.env[REASONING_HISTORY_ENV_KEY];
   const reasoningHistory =
@@ -1383,13 +1440,14 @@ export default async function (pi: ExtensionAPI) {
           event.messages,
           initialContent,
         );
+        const window = imageWindow as ImageWindow;
         const restored = restoreBufferedToolImages(
           withInitialObservation,
           bufferedToolContent,
-          imageHistoryMessages,
+          window.capacity,
         );
         return {
-          messages: withReasoningWindow(windowImageHistory(restored, imageHistoryMessages)),
+          messages: withReasoningWindow(window.apply(restored)),
         };
       } catch {
         // Pi otherwise reports and ignores hook failures, which could continue
