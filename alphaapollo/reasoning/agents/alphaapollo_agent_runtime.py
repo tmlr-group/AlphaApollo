@@ -67,6 +67,7 @@ from alphaapollo.records.runtime_events import (
     RuntimeStage,
     RuntimeStageEvent,
 )
+from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
 
 __all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector", "NativeSchedulingOptions"]
 
@@ -386,6 +387,7 @@ class _PerSlotEnvironmentBatch:
 
     def close(self) -> None:
         closed: set[int] = set()
+        draining = set()
         first_error: BaseException | None = None
         # Failed factories retain empty slots so later Environments still close
         # on their original workers while construction unwinds.
@@ -404,10 +406,16 @@ class _PerSlotEnvironmentBatch:
                 # Released on the thread that created it, for the same reason it
                 # is stepped there.
                 self._executors[index].submit(close).result()
+            except EnvironmentCleanupPending as pending:
+                # Finish on the slot thread when proof arrives, even if the batch exits.
+                worker = self._executors[index]
+                pending.cleanup_future = worker.submit(pending.finish, close)
+                draining.add(worker)
+                first_error = first_error or pending
             except BaseException as exc:
                 first_error = first_error or exc
         for executor in self._executors:
-            executor.shutdown(wait=True)
+            executor.shutdown(wait=executor not in draining)
         if first_error is not None:
             raise first_error
 
@@ -738,9 +746,11 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         finally:
             try:
                 environment_batch.close()
-            except BaseException:
+            except BaseException as cleanup_error:
                 if primary_error is None:
                     raise
+                if isinstance(cleanup_error, EnvironmentCleanupPending):
+                    primary_error.environment_cleanup_pending = cleanup_error
 
     async def arun_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         """Advance independent trajectories; generation stays on Core's owner loop."""

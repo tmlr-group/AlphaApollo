@@ -1,3 +1,3 @@
 # Experimental Native concurrency provider; ordinary recipes keep pyproject defaults.
 # Install this provider, then install Apollo from this PR checkout.
-alphacore[memory] @ git+https://github.com/tmlr-group/AlphaCore.git@35f552741050e2f9851ccf0f3aaea6bcf3bf5e18
+alphacore[memory] @ git+https://github.com/tmlr-group/AlphaCore.git@af2070a73695d8fc6a5f116c00022a09f1d282f4

@@ -65,7 +65,7 @@ def validate_role_binding(binding, runtimes, control):
         raise ValueError("role admission and generation must use distinct resource IDs")
     if not isinstance(control, RunControl):
         raise ValueError("parallel Workflow requires a shared RunControl")
-    for runtime in runtimes.values():
+    for name, runtime in runtimes.items():
         if (
             not isinstance(runtime, AlphaApolloAgentRuntime)
             or runtime._scheduling.mode != "independent"
@@ -74,6 +74,11 @@ def validate_role_binding(binding, runtimes, control):
             raise ValueError(
                 "parallel roles require independent Native runtimes bound to this RunControl"
             )
+        resource = binding.runtimes.get(name)
+        if resource is None or not runtime._generation_dispatcher.is_bound_to(
+            binding.owner, resource
+        ):
+            raise ValueError(f"runtime {name!r} uses a different generation owner or resource")
 
 
 class _RoleWork:
@@ -125,16 +130,15 @@ def _role_reached_completion(output):
     and carry the verdict on the last transition: ``done`` with ``success``. A
     truncated reply or an empty final answer still fails the join in both cases.
     """
-    accepted = not output.output_truncated and bool(output.final_text.strip())
+    if output.output_truncated or not output.final_text.strip():
+        return False
+    transition = output.turns[-1].environment_transition if output.turns else None
+    verdict = getattr(transition, "success", None)
+    if verdict is False:
+        return False
     if output.termination_reason in {"final", "completed", "model_output"}:
-        return accepted
-    turns = output.turns
-    transition = turns[-1].environment_transition if turns else None
-    return (
-        accepted
-        and getattr(transition, "done", False) is True
-        and getattr(transition, "success", None) is True
-    )
+        return True
+    return getattr(transition, "done", False) is True and verdict is True
 
 
 class _ParallelSession:

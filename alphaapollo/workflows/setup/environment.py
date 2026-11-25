@@ -31,6 +31,7 @@ from alphaapollo.reasoning.agents.evidence import (
 from alphaapollo.reasoning.agents.evidence import (
     wire_generation_tool_call as _wire_generation_tool_call,
 )
+from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
 from alphaapollo.tool_execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -170,6 +171,9 @@ class _OwnedEnvironment:
         try:
             if callable(close):
                 close()
+        except EnvironmentCleanupPending:
+            self._closed = False
+            raise
         except Exception as error:
             self._close_error = error
             if self._execution_control is not None:

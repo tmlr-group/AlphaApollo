@@ -10,7 +10,7 @@ from dataclasses import replace
 
 import pytest
 from alphacore.execution.cancellation import OperationCancelled, OperationControl
-from alphacore.execution.concurrency import ConflictClaim, ResourceLimits, ResourceOwner
+from alphacore.execution.concurrency import ConflictClaim, ResourceLimits, ResourceOwner, Settlement
 from alphacore.execution.thread_work import ThreadWork
 from alphacore.execution.tools.schemas import ToolCallRecord
 from alphacore.generation import GenerationResponse, ToolCall
@@ -337,16 +337,23 @@ def test_plural_observations_and_continuations_reuse_existing_redaction():
         env.close()
 
 
-def test_native_initialization_binds_trajectory_stop_to_active_tool_turn():
+@pytest.mark.parametrize("provided", [False, True])
+def test_native_initialization_binds_trajectory_stop_to_active_tool_turn(provided):
     from alphaapollo.native_runtime import AgentTask
     from alphaapollo.reasoning.agents.environment_lifecycle import invoke_environment_init
+    from alphaapollo.workflows.environment_binding import WorkflowEnvironmentBinding
 
     control = OperationControl("trajectory")
     with fixture() as (bridge, starts, releases, _):
         env = ParallelToolEnvironment(tool_bridge=bridge)
+        task = AgentTask("task", "system", "prompt", tools=("echo",), metadata={"actor": "solver"})
+        if provided:
+            env = WorkflowEnvironmentBinding.for_environment(
+                env, tool_specs=bridge.tool_specs(), identity={"kind": "test"}
+            ).owned_factory()(task)
         invoke_environment_init(
             env,
-            AgentTask("task", "system", "prompt", metadata={"actor": "solver"}),
+            task,
             seed=None,
             execution_control=control,
         )
@@ -540,57 +547,47 @@ def test_serialized_siblings_each_receive_their_own_timeout_result():
 
 
 @pytest.mark.parametrize("error", [OperationCancelled("cancelled"), RuntimeError("boom")])
-def test_factory_stop_settles_and_releases_permit_and_claim(error):
-    owner = ResourceOwner({"tools": ResourceLimits(1, 8)})
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    spec = ToolSpec(
-        "echo",
-        "Echo a number",
-        {
-            "type": "object",
-            "properties": {"value": {"type": "integer"}},
-            "required": ["value"],
-            "additionalProperties": False,
-        },
-    )
-    raised = []
+def test_factory_failure_retains_exclusive_claim_until_work_is_confirmed_done(error):
+    with fixture() as (template, starts, _, _), concurrent.futures.ThreadPoolExecutor(2) as pool:
+        released = threading.Event()
+        running = threading.Event()
 
-    def start(request, context, child, operation_id):
-        if not raised:
-            raised.append(error)
-            raise error
+        def side_effect():
+            running.set()
+            released.wait(5)
 
-        def run(scope):
-            scope.check()
-            return ToolBridgeResult(
-                request=request,
-                response=ToolResponse(request.call_id, request.tool_id, stdout="ok"),
-                record=ToolCallRecord(tool_id=request.tool_id, args=request.arguments),
-            )
+        def start(request, context, child, operation_id):
+            if request.call_id == "a":
+                work.append(pool.submit(side_effect))
+                raise error
+            return template.bindings["echo"].start(request, context, child, operation_id)
 
-        return ThreadWork(operation_id, pool, run, child)
-
-    bridge = ParallelToolBridge(
-        owner=owner,
-        bindings={"echo": ToolInvocationBinding("tools", start)},
-        catalog=ToolCatalog([spec]),
-        allowed_tool_ids=["echo"],
-        max_tool_calls=8,
-    )
-    try:
-        with pytest.raises(ToolTurnExecutionError):
-            bridge.dispatch(action("a"), context())
-        snapshot = owner.snapshot()[0]
-        assert snapshot.unknown_operation_ids == ()
-        assert snapshot.running_operation_ids == () and snapshot.pending_operation_ids == ()
-        assert bridge.cleanup_report().closed
-        # The exclusive session claim was released: a later turn through the
-        # same binding acquires the permit and completes.
-        result = bridge.dispatch(action("a"), context())
-        assert result.invocations[0].response.exit_code == 0
-    finally:
-        pool.shutdown(wait=True)
-        assert owner.close(3).closed
+        work = []
+        binding = ToolInvocationBinding("tools", start)
+        options = dict(
+            owner=template.owner,
+            bindings={"echo": binding},
+            catalog=template.catalog,
+            allowed_tool_ids=["echo"],
+            max_tool_calls=8,
+        )
+        first, second = ParallelToolBridge(**options), ParallelToolBridge(**options)
+        try:
+            with pytest.raises(ToolTurnExecutionError) as caught:
+                first.dispatch(action("a"), context())
+            assert caught.value.__cause__ is error and running.wait(2)
+            (handle,) = first.handles
+            assert template.owner.snapshot()[0].unknown_operation_ids == (handle.operation_id,)
+            later = pool.submit(second.dispatch, action("b"), context())
+            until(lambda: template.owner.snapshot()[0].pending_operation_ids)
+            assert not starts["b"].is_set()
+        finally:
+            released.set()
+            work[0].result(2)
+            template.owner.reconcile(Settlement(handle.operation_id, "failed", "worker joined"))
+        assert later.result(2).invocations[0].response.exit_code == 0
+        assert first.cleanup_report().cleanup_errors[0].error is error
+        second.close()
 
 
 def test_unsettled_timeout_failure_keeps_runtime_usable_for_later_batches():
@@ -654,8 +651,7 @@ def test_unsettled_timeout_failure_keeps_runtime_usable_for_later_batches():
         try:
             task = AgentTask("t", "system", "prompt", tools=("echo",), metadata={"actor": "solver"})
             # The binding overruns its bounded timeout and Core stops the turn;
-            # the episode's close must record the unacknowledged bridge instead
-            # of failing the slot and poisoning the runtime.
+            # slot cleanup waits for real settlement before the runtime is reused.
             with pytest.raises(ToolTurnExecutionError):
                 runtime.run_batch([task])
             until(lambda: first.cleanup_report().closed)
@@ -731,3 +727,94 @@ def test_workflow_projection_keeps_singular_v1_events_unchanged():
     kind, payload = events[0]
     assert kind is TrajectoryEventType.TOOL_CALLED
     assert payload["request"]["call_id"] == "a" and payload["response"]["exit_code"] == 0
+
+
+def test_workspace_and_session_stay_owned_until_pending_tool_settles():
+    from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
+    from alphaapollo.tool_execution.workspace import WorkspaceLease
+
+    cleanup = []
+
+    class Provider:
+        def acquire(self, **kwargs):
+            return WorkspaceLease("test-workspace", lambda: cleanup.append("workspace"))
+
+    with fixture() as (bridge, starts, releases, _):
+        env = ParallelToolEnvironment(
+            tool_bridge=bridge,
+            workspace_provider=Provider(),
+            cleanup=lambda session: cleanup.append("session"),
+        )
+        env.init(session_id="session", actor="solver")
+        releases["a"] = threading.Event()
+        with concurrent.futures.ThreadPoolExecutor(1) as caller:
+            turn = caller.submit(env.step, action("a"))
+            assert starts["a"].wait(2)
+            try:
+                with pytest.raises(EnvironmentCleanupPending) as waiting:
+                    env.close()
+                with pytest.raises(ToolTurnExecutionError):
+                    turn.result(2)
+                assert cleanup == [] and env.session.state.value != "closed"
+            finally:
+                releases["a"].set()
+            waiting.value.finish(env.close)
+        env.close()
+        assert cleanup == ["session", "workspace"] and env.session.state.value == "closed"
+
+
+def test_task_view_projects_v2_call_outcomes():
+    from alphaapollo.task_service.display_data import tool_projection
+
+    with fixture() as (bridge, _, _, _):
+        env = ParallelToolEnvironment(tool_bridge=bridge)
+        env.init(session_id="session", actor="solver")
+        calls = action("a", "b")
+        transition = env.step(calls)
+        view = tool_projection(calls, {"metadata": transition.metadata})
+        assert [(r["call_id"], r["status"]) for r in view] == [
+            ("a", "completed"),
+            ("b", "completed"),
+        ]
+        env.close()
+
+
+def test_batch_rounds_finishes_deferred_cleanup_on_the_environment_thread():
+    from alphaapollo.native_runtime import AgentTask
+    from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import _PerSlotEnvironmentBatch
+    from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
+    from alphaapollo.tool_execution.workspace import WorkspaceLease
+    from alphaapollo.workflows.environment_binding import WorkflowEnvironmentBinding
+
+    threads = []
+
+    class Provider:
+        def acquire(self, **kwargs):
+            threads.append(threading.get_ident())
+            return WorkspaceLease("test-workspace", lambda: threads.append(threading.get_ident()))
+
+    with fixture() as (bridge, starts, releases, _):
+        factory = WorkflowEnvironmentBinding(
+            lambda task: ParallelToolEnvironment(tool_bridge=bridge, workspace_provider=Provider()),
+            bridge.tool_specs(),
+            {"name": "parallel-tools"},
+        ).owned_factory()
+        control = OperationControl("batch-test")
+        task = AgentTask("t", "system", "prompt", tools=("echo",), metadata={"actor": "solver"})
+        batch = _PerSlotEnvironmentBatch([task], factory, seed=None, execution_control=control)
+        batch.init([task])
+        releases["a"] = threading.Event()
+        try:
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                step = pool.submit(batch.step, [action("a")], [True])
+                assert starts["a"].wait(3)
+                control.cancel()
+                with pytest.raises(ToolTurnExecutionError):
+                    step.result(3)
+            with pytest.raises(EnvironmentCleanupPending) as pending:
+                batch.close()
+            assert len(threads) == 1
+        finally:
+            releases["a"].set()
+        pending.value.cleanup_future.result(3)
+        assert len(threads) == 2 and threads[0] == threads[1]

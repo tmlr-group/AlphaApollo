@@ -475,8 +475,9 @@ def test_domain_success_reaches_synthesis_without_native_reasons():
         assert len([name for name, _ in requests if name == "synthesis"]) == 1
 
 
-def test_domain_failure_before_join_prevents_synthesis():
-    with rig(result_reason="invalid_packing", result_success=False) as (
+@pytest.mark.parametrize("reason", ["invalid_packing", "completed", "final", "model_output"])
+def test_domain_failure_before_join_prevents_synthesis(reason):
+    with rig(result_reason=reason, result_success=False) as (
         executor,
         starts,
         _,
@@ -531,6 +532,30 @@ def test_role_admission_cannot_hold_the_generation_resource_it_will_wait_for():
             WorkflowGenerationBinding(owner, {"a": "shared"}, role_resource="shared")
     finally:
         assert owner.close(3).closed
+
+
+@pytest.mark.parametrize("different_owner", [False, True])
+def test_direct_executor_checks_actual_dispatcher_before_admitting_roles(different_owner):
+    with rig(generation_limit=1) as (executor, starts, _, _, _, _, owner, control):
+        other = ResourceOwner({"roles": ResourceLimits(1, 1), "generation": ResourceLimits(1, 1)})
+        try:
+            resource = "generation" if different_owner else "roles"
+            binding = WorkflowGenerationBinding(
+                other if different_owner else owner,
+                {name: resource for name in NAMES},
+                role_resource="roles" if different_owner else "generation",
+            )
+            with pytest.raises(ValueError, match="generation owner or resource"):
+                WorkflowExecutor(
+                    executor.workflow,
+                    executor._runtimes,
+                    {},
+                    role_binding=binding,
+                    execution_control=control,
+                )
+            assert not any(event.is_set() for event in starts.values())
+        finally:
+            assert other.close().closed
 
 
 def test_composed_roles_reject_shared_environment_without_closing_the_first_owner():

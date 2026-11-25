@@ -24,6 +24,7 @@ from alphaapollo.reasoning.agents.environment_lifecycle import (
     invoke_environment_init,
     normalize_environment_init,
 )
+from alphaapollo.tool_execution.environments.base import EnvironmentCleanupPending
 
 
 class _EnvironmentWork(ThreadWork):
@@ -162,7 +163,10 @@ class SlotEnvironmentDriver:
             try:
                 method = getattr(environment, "close", None)
                 if callable(method):
-                    method()
+                    try:
+                        method()
+                    except EnvironmentCleanupPending as pending:
+                        pending.finish(method)
             except BaseException as error:
                 errors.append(error)
             if errors:
