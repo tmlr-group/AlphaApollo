@@ -17,6 +17,7 @@ from alphadiana.scorer.bio import load_packaged_bio_grading_config
 from alphaapollo.domains.bio.runtime.evolution import RankingStrategy, RevisionEvaluation
 from alphaapollo.domains.bio.tools import PREDICTED_CELLS_ARTIFACT_TYPE, StatePrediction
 from alphaapollo.tool_execution import ExecutionContext, ToolRequest
+from alphaapollo.workflows.config import ConfigError
 from examples.bio import adaptive_vc, gene_discovery
 from examples.bio.adaptive_vc import (
     AdaptiveVCBudget,
@@ -399,6 +400,10 @@ def test_inference_only_launcher_has_no_parquet_or_evaluator(
     with pytest.raises(ValueError, match="split-3 manifest"):
         run_gene_discovery.main([*args, "--validate-config"])
     split.write_text(json.dumps(manifest), encoding="utf-8")
+    with monkeypatch.context() as missing_binding:
+        missing_binding.delenv("BIO_STATE_MODEL_BINDING")
+        with pytest.raises(ConfigError, match="BIO_STATE_MODEL_BINDING"):
+            run_gene_discovery.main([*args, "--validate-config"])
     assert run_gene_discovery.main([*args, "--validate-config"]) == 0
     assert run_gene_discovery.main(args) == 0
 

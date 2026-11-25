@@ -25,7 +25,7 @@ for command in uv "${PODMAN_BIN:-podman}"; do
 done
 unset PYTHONPATH PYTHONHOME
 
-state_version=$("$host_python" - "$reviewed" "$recipe" "$release" "$download" <<'PY'
+runtime_profile=$("$host_python" - "$reviewed" "$recipe" "$release" "$download" <<'PY'
 import hashlib
 import sys
 from pathlib import Path
@@ -43,8 +43,11 @@ if (source["checkpoint_sha256"], source["arc_state_version"]) != (
 ):
     raise ValueError("Published STATE source does not match the reviewed model binding")
 
+release_profile = yaml.safe_load(release.read_text(encoding="utf-8"))
+runtime = release_profile["runtime"]
+model_subdir = f"{spec.mode}/{spec.cell_context}"
 files = {
-    **yaml.safe_load(release.read_text(encoding="utf-8")),
+    **release_profile["files"],
     "checkpoints/best.ckpt": spec.checkpoint_sha256,
     "config.yaml": spec.configuration_digest,
 }
@@ -52,7 +55,7 @@ for name, expected_sha256 in files.items():
     path = hf_hub_download(
         repo_id=source["repository"],
         revision=source["revision"],
-        filename=f"{spec.mode}/{spec.cell_context}/{name}",
+        filename=f"{model_subdir}/{name}",
         local_dir=download,
         token=False,
     )
@@ -60,26 +63,34 @@ for name, expected_sha256 in files.items():
         actual_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
     if actual_sha256 != expected_sha256:
         raise ValueError(f"Published STATE file {name} does not match its reviewed SHA-256")
-print(spec.arc_state_version)
+print("\t".join((
+    spec.arc_state_version,
+    runtime["python"],
+    runtime["torch_backend"],
+    runtime["torch_version"],
+    model_subdir,
+    f"localhost/alphaapollo-bio-vc-{spec.id.removeprefix('state-')}:source",
+)))
 PY
 )
+IFS=$'\t' read -r state_version python_version torch_backend torch_version model_subdir image_tag <<< "$runtime_profile"
 
 if [[ ! -f "$runtime/pyvenv.cfg" ]]; then
-  uv venv --python 3.12 "$runtime"
+  uv venv --python "$python_version" "$runtime"
 fi
-uv pip install --python "$runtime/bin/python" --torch-backend=cu126 \
-  'torch==2.7.0+cu126' "arc-state==$state_version"
+uv pip install --python "$runtime/bin/python" --torch-backend="$torch_backend" \
+  "torch==$torch_version" "arc-state==$state_version"
 uv pip check --python "$runtime/bin/python"
 uv pip freeze --python "$runtime/bin/python" > "$work/arc-state-versions.txt"
 
-model_dir="$download/fewshot/k562"
+model_dir="$download/$model_subdir"
 STATE_RUNTIME_DIR="$runtime" \
 STATE_MODEL_DIR="$model_dir" \
 STATE_BINDING="$reviewed" \
 STATE_PYTHON="$host_python" \
 BUILD_TMP_ROOT="${BUILD_TMP_ROOT:-$work}" \
-BIO_VC_PULL_POLICY=missing \
-BIO_VC_IMAGE_TAG="${BIO_VC_IMAGE_TAG:-localhost/alphaapollo-bio-vc-fewshot-k562:source}" \
+BIO_VC_PULL_POLICY="${BIO_VC_PULL_POLICY:-missing}" \
+BIO_VC_IMAGE_TAG="${BIO_VC_IMAGE_TAG:-$image_tag}" \
   bash "$root/examples/bio/build_vc_image.sh" | tee "$work/state-image-build.log"
 
 reference=$(sed -n 's/^reference=//p' "$work/state-image-build.log")

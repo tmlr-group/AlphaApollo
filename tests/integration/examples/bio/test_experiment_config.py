@@ -394,6 +394,7 @@ def test_research_protocol_example_resolves_shared_yaml(monkeypatch):
     from examples.bio.config import load_gene_discovery_run_config
 
     monkeypatch.setenv("BIO_STATE_MODEL_DIR", "/operator/state-model")
+    monkeypatch.setenv("BIO_STATE_MODEL_BINDING", "/operator/state-model-binding.yaml")
     monkeypatch.setenv("BIO_PERTURBHD_PARQUET", "/operator/perturbhd.parquet")
     source = Path(__file__).resolve().parents[4] / "examples/bio/configs/research_protocol.yaml"
     configured = load_gene_discovery_run_config(source, validate_inputs=False)

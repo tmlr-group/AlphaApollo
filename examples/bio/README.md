@@ -27,15 +27,23 @@ to install Python, run `uv python install 3.11` and set
 ```bash
 export BIO_WORK="$PWD/runs/bio/source-reproduction"
 mkdir -p "$BIO_WORK"
-git clone https://github.com/tmlr-group/AlphaCore.git "$BIO_WORK/AlphaCore-dev"
-git clone https://github.com/tmlr-group/AlphaDiana.git "$BIO_WORK/AlphaDiana-dev"
+apollo_remote=$(git remote get-url origin)
+apollo_remote=${apollo_remote%/}
+source_namespace=${apollo_remote%/*}
+git clone -- "${BIO_CORE_SOURCE_URL:-$source_namespace/AlphaCore-dev.git}" "$BIO_WORK/AlphaCore-dev"
+git clone -- "${BIO_DIANA_SOURCE_URL:-$source_namespace/AlphaDiana-dev.git}" "$BIO_WORK/AlphaDiana-dev"
 bash install/bio/install_from_source.sh \
   "$BIO_WORK/AlphaCore-dev" "$BIO_WORK/AlphaDiana-dev" "$BIO_WORK/venv"
 source "$BIO_WORK/venv/bin/activate"
 ```
 
-The installer builds the current Apollo commit and the pinned Core and
-Diana revisions. It installs the locked Node.js and Pi releases and records
+The clone commands use the namespace of the Apollo checkout's `origin`. Set
+`BIO_CORE_SOURCE_URL` and `BIO_DIANA_SOURCE_URL` to the corresponding Git URLs
+if your Apollo remote is a fork or the repositories use different namespaces.
+
+The installer builds the current Apollo commit and the Core and Diana revisions
+from [the source revision lock](../../install/bio/source-revisions.env). It
+installs the locked Node.js and Pi releases and records
 the source revisions in `$VIRTUAL_ENV/share/alphaapollo-bio/source-revisions.txt`.
 Production installations use the [approved package combination](../../docs/guides/environments/package-combinations.md).
 
@@ -100,10 +108,12 @@ export BIO_ARCHIVE="$BIO_WORK/cache/downloads/analysis-data/analysis_data.zip"
 
 For live STATE, install uv, rootless Podman 5.8 or later, and NVIDIA container
 support. Allow at least 10 GiB for the temporary image build, plus space for
-the container store and model files. Select an available GPU for inference.
+the container store and model files. Set the example's BIO_GPU to an available device.
 The script downloads the pinned public K562 model and real H5AD from
 Hugging Face, installs the pinned STATE release, and builds a local image
-and binding. Run it with the Bio environment active.
+and binding. Run it with the Bio environment active. The
+[STATE release recipe](state-fewshot-k562-release.yaml) records the compatible
+Python and PyTorch versions and CUDA backend.
 The public checkpoint and control-cell file are listed in the
 [Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md).
 
@@ -413,12 +423,9 @@ PODMAN_BIN=/path/to/podman \
 bash examples/bio/build_vc_image.sh
 ```
 
-On the canonical A100-2 server, `examples/bio/build_vc_image_a100.sh` is the
-reviewed path: it starts from `localhost/alphaapollo-state-apollo:v3`, which
-already contains the pinned runtime and all eight Replogle checkpoints, and
-keeps exactly the model selected by `STATE_BINDING` at `/models/state-model`.
-`STATE_MODEL_DIR` supplies only the asset location; every model identity is
-derived from and checked against that binding.
+For a fresh K562 setup, [prepare the public K562 inputs](#prepare-public-k562-inputs).
+`STATE_MODEL_DIR` supplies the asset location. The builder checks the model
+against `STATE_BINDING`.
 
 Set `PODMAN_ROOT`, `PODMAN_RUNROOT`, and `PODMAN_RUNTIME` when the upgraded
 rootless Podman uses dedicated storage or an explicit OCI runtime.
@@ -457,10 +464,8 @@ python -m examples.bio.state_sandbox_smoke \
   --gpu 0
 ```
 
-The binding shape is shown in `state-fewshot-k562.example.yaml`; a real binding
-must use the immutable digest printed by the build script. On A100-2, the
-reviewed K562 runtime is rebuilt with `build_vc_image_a100.sh` and
-`PODMAN5_BIN` set to the installed Podman 5 binary.
+The binding shape is shown in `state-fewshot-k562.example.yaml`. Use the
+generated binding or supply the immutable image digest printed by the builder.
 
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
@@ -475,14 +480,12 @@ it is not run.
 The Gene and Drug experiment profiles live in `alphaapollo/configs/bio/`; both
 reference the protected grading recipe in `alphaapollo/configs/grader/`. The
 Gene launcher composes its complete run config from
-`examples/bio/configs/gene_discovery.yaml`:
+`examples/bio/configs/gene_discovery.yaml`. Use the exported model directory,
+binding and GPU from [public K562 preparation](#prepare-public-k562-inputs).
 
 ```bash
-BIO_STATE_MODEL_DIR=/path/to/state-checkpoint \
-BIO_STATE_MODEL_BINDING="$PWD/alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml" \
 BIO_PERTURBHD_DATASET_ID=replogle_k562_essential_full \
 BIO_PERTURBHD_PARQUET=/path/to/replogle_k562_essential_full-h.all-all.pq \
-BIO_GPU=6 \
 python examples/bio/run_gene_discovery.py \
   --config examples/bio/configs/gene_discovery.yaml \
   --validate-config
@@ -491,10 +494,11 @@ python examples/bio/run_gene_discovery.py \
 Use the original Parquet member name from the
 [official archive manifest](../../docs/domains/bio/references/dev10/dataset.yaml).
 The STATE directory must contain the bound `checkpoints/best.ckpt` and the
-release's `eval_best.ckpt/adata_real.h5ad` for basal controls. The default
-`train_ridge` target scoring also uses `eval_best.ckpt/adata_pred.h5ad`.
-When launching an editor export outside the checkout, use an absolute binding
-path as above. To run the Qwen preset, select `gene_discovery_qwen.yaml` and
+release's `eval_best.ckpt/adata_real.h5ad` for basal controls. For default
+`train_ridge` scoring, place the release's prediction file in the model
+directory at `eval_best.ckpt/adata_pred.h5ad`.
+When launching an editor export outside the checkout, use the absolute path to
+your generated binding. To run the Qwen preset, select `gene_discovery_qwen.yaml` and
 provide the Pi gateway environment described earlier.
 
 Remove `--validate-config` to run. Config mode writes `resolved-config.yaml`
@@ -763,10 +767,9 @@ The model receives only the ID of a preceding differential-expression artifact
 and `top_n`; gene sets and analysis policy remain task-bound and are staged into
 the canonical network-disabled analysis sandbox.
 The command writes `model_result.json`, including the exact tool-call arguments
-and final interpretation. Its input is a deliberately constructed gene-level DE
-fixture, so this validates model/MCP/tool callability but is not captured VC
-evidence and does not replace Ruiqiu's sandbox receipt or the full BIO-PR-21
-acceptance trace.
+and final interpretation.
+The constructed gene-level DE fixture exercises the model and MCP tool calls.
+Full Bio VC acceptance requires captured VC evidence and its sandbox receipt.
 
 ## Drug perturbation reliability smoke
 

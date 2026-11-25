@@ -1,4 +1,4 @@
-# Numerical, data and transport libraries in the A100-1 validation environment.
+# Numerical, data and transport libraries for the Bio source profile.
 anndata==0.12.19
 anyio==4.14.1
 httpx==0.28.1

@@ -151,16 +151,20 @@ def capture(split_dir: Path, out: Path, *, resume: bool = False) -> Path:
         "sources": sources,
         "split_digests": {name: manifest.digest for name, manifest in splits.items()},
         "recipe_sha256": sha256(_RECIPE),
-        "producer_sha256": sha256(Path(__file__)),
         "scikit_learn": version("scikit-learn"),
     }
+    producer_sha256 = sha256(Path(__file__))
     identity_path = out / "capture.json"
     if resume:
-        if json.loads(identity_path.read_text(encoding="utf-8")) != identity:
+        original = json.loads(identity_path.read_text(encoding="utf-8"))
+        # Journal compatibility depends on the capture inputs, including the ordered genes.
+        # A retry fix can finish an existing journal without changing those inputs.
+        if any(original.get(key) != value for key, value in identity.items()):
             raise ValueError("The capture inputs differ from this output directory")
     else:
         out.mkdir(parents=True)
-        identity_path.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
+        receipt = {**identity, "producer_sha256": producer_sha256}
+        identity_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 
     with ThreadPoolExecutor(max_workers=len(sources)) as workers:
         captures = {
@@ -184,7 +188,7 @@ def capture(split_dir: Path, out: Path, *, resume: bool = False) -> Path:
                     source: settings.model_copy(
                         update={
                             "requests_per_second": acquisition[
-                                "followup_requests_per_second_per_pair"
+                                "followup_requests_per_second_per_provider"
                             ]
                         }
                     )
@@ -217,6 +221,7 @@ def capture(split_dir: Path, out: Path, *, resume: bool = False) -> Path:
         json.dumps(
             {
                 "feature_sha256": sha256(destination),
+                "producer_sha256": producer_sha256,
                 "status_counts": counts,
                 "provider_journal_sha256": {
                     path.name: sha256(path) for path in sorted(out.glob("*.jsonl"))

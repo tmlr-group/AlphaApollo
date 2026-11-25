@@ -1,7 +1,6 @@
 # Build the same provider wheels for source and offline Bio installations.
 
-core_revision=76758a70c372e18b9f68a6a8f1efd8ea3da04973
-source_diana_revision=7cdc6c6432713566fb211c6b7b4449242d256484
+source "$kit/source-revisions.env"
 
 check_build_python() {
   "$1" -c '
