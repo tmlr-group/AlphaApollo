@@ -26,6 +26,7 @@ from alphaapollo.reasoning.agents.external.agents import (
     CodexViaPiSession,
     FakeExternalSession,
     PiSession,
+    ServedExternalSession,
 )
 from alphaapollo.reasoning.agents.external.bridge import (
     alphaapollo_bridge,
@@ -40,6 +41,7 @@ __all__ = [
     "CodexViaPiSession",
     "FakeExternalSession",
     "PiSession",
+    "ServedExternalSession",
     "alphaapollo_bridge",
     "available_agents",
     "normalize_mcp_servers",
@@ -54,6 +56,7 @@ _AGENTS: dict[str, type[Any]] = {
     "codex_via_pi": CodexViaPiSession,
     "pi": PiSession,
     "fake": FakeExternalSession,
+    "served": ServedExternalSession,
 }
 
 

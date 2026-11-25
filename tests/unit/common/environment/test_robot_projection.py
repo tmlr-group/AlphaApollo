@@ -1140,3 +1140,38 @@ def test_runtime_failure_projection_excludes_all_private_error_fields(private_me
     assert projected["actions_executed"] == 2
     assert projected["simulator_steps_executed"] == 6
     assert private_message in response.stdout
+
+
+def test_long_vla_receipt_keeps_step_accounting_and_marks_omitted_arms():
+    from alphaapollo.tool_execution.environments.default.projection import (
+        MAX_OBSERVATION_STREAM_BYTES,
+    )
+
+    rows = [
+        {
+            "arm": f"arm{i}",
+            "frame": "world",
+            "eef_delta_m": [0.012345678901234] * 3,
+            "gripper_opening_normalized": [0.987654321012345, 0.654321098765432],
+        }
+        for i in range(8)
+    ]
+    accounting = {
+        "stop_reason": "step_limit",
+        "simulator_steps_executed": 3,
+        "episode_steps_before": 7,
+        "episode_steps_used": 10,
+        "requested_max_actions": 5,
+        "effective_max_actions": 3,
+    }
+    output = {**accounting, "measured_motion": rows, "inference_metadata": [{"private": True}]}
+    response = ToolResponse(tool_id="vla_act", call_id="many-arms", stdout=json.dumps(output))
+    result = agent_tool_response_payload(response)["result"]
+    kept = len(result["measured_motion"])
+    assert 0 < kept < len(rows)
+    assert result == {
+        **accounting,
+        "measured_motion": rows[:kept],
+        "measured_motion_truncated": len(rows) - kept,
+    }
+    assert len(json.dumps(result, sort_keys=True).encode()) <= MAX_OBSERVATION_STREAM_BYTES

@@ -27,6 +27,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import PiSession
         (False, "deterministic", False, None),
         (False, "disabled", False, None),
         (False, None, True, None),
+        (False, "tokenize-transient", True, None),
         (False, "tokenize", True, None),
         (False, None, True, 30),
         (False, "slow-tokenize", True, None),
@@ -59,8 +60,11 @@ def test_real_pi_compacts_and_accounts_for_every_request(
             if self.path == "/tokenize":
                 tokenize_requests.append(body)
                 if summary_error == "slow-tokenize" and len(tokenize_requests) == 1:
-                    time.sleep(11)  # A valid response exceeding the unchanged 10-second default.
-                self.send_response(503 if summary_error == "tokenize" else 200)
+                    time.sleep(11)  # A valid response exceeding the former 10-second default.
+                status = 500 if summary_error == "tokenize" else 200
+                if summary_error == "tokenize-transient" and len(tokenize_requests) <= 2:
+                    status = 429
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 try:
@@ -228,19 +232,18 @@ export default function(pi) {
         env={**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"},
     )
     try:
-        if summary_error == "tokenize" or (
-            summary_error == "slow-tokenize" and tokenize_timeout_s is None
-        ):
-            expected_error = "tokenize failed" if summary_error == "tokenize" else "TimeoutError"
-            with pytest.raises(RuntimeError, match=expected_error):
-                session.run(
-                    AgentTask(
-                        task_id="counting-failure", system="No tools may run.", prompt="Start."
-                    ),
-                    workspace=tmp_path,
-                )
-            assert requests == [], "No generation fallback after counting failure"
-            assert len(tokenize_requests) == 1
+        if summary_error == "tokenize":
+            # Counting keeps failing: every request goes on with an estimate, marked
+            # in its budget and counted in the metadata; the episode does not end.
+            outcome = session.run(
+                AgentTask(task_id="counting-failure", system="No tools may run.", prompt="Start."),
+                workspace=tmp_path,
+            )
+            budgets = outcome.provider_metadata["context_budgets"]
+            assert requests and len(budgets) == len(requests) == len(tokenize_requests)
+            assert all(budget["tokenize_fallback"] is True for budget in budgets)
+            assert all(budget["tokenize_failure"] == "HTTP 500" for budget in budgets)
+            assert outcome.provider_metadata["context_tokenize_fallbacks"] == len(budgets)
             assert list(audit.glob("pi-*/events.jsonl"))
             return
         outcome = session.run(
@@ -262,14 +265,25 @@ export default function(pi) {
     assert all(all(body.get(key) == value for key, value in sampling.items()) for body in requests)
     assert all(body.get("reasoning_effort") == "xhigh" for body in requests)
     if context_audit:
-        assert len(tokenize_requests) == len(requests)
-        for body in requests:
-            assert (
-                body["max_tokens"] == 262044 if body.get("tools") else body["max_tokens"] <= 26214
-            )
+        assert len(tokenize_requests) == len(requests) + (
+            2 if summary_error == "tokenize-transient" else 0
+        )
         budgets = outcome.provider_metadata["context_budgets"]
         assert len(budgets) == len(requests)
+        # Pi 1.5 sizes summaries from the model output limit fitted to its own
+        # estimate; the extension still caps them to the counted remaining space.
+        for body, budget in zip(requests, budgets, strict=True):
+            remaining = budget["context_limit"] - budget["prompt_tokens"]
+            assert body["max_tokens"] == budget["max_tokens"]
+            assert (
+                body["max_tokens"] == 262044
+                if body.get("tools")
+                else 0 < body["max_tokens"] <= remaining
+            )
         assert {b["kind"] for b in budgets} == {"generation", "compaction"}
+        if summary_error == "tokenize-transient":
+            assert budgets[0]["tokenize_attempts"] == 3
+            assert budgets[0]["tokenize_retry_wait_ms"] >= 750
         if tokenize_timeout_s is not None:
             assert all(b["tokenize_timeout_ms"] == 30000 for b in budgets)
             if summary_error == "slow-tokenize":

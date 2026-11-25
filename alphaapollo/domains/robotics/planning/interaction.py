@@ -19,7 +19,8 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from inspect import getattr_static
 from typing import Any
@@ -42,6 +43,10 @@ from alphacore.environments.robotics.schemas import (
     RobotTransition,
 )
 
+from alphaapollo.domains.robotics.runtime.episode import (
+    ActionDispatchExpired,
+    execute_with_dispatch_guard,
+)
 from alphaapollo.domains.robotics.runtime.evidence import (
     ExecutionJournal,
     current_execution_parent,
@@ -58,6 +63,14 @@ __all__ = [
 
 _MISSING = object()
 _HORIZON_REASON = "policy_horizon_exhausted"
+# Bounds how long the controller waits for an in-flight native step at close.
+_ACTION_WINDOW_DRAIN_S = 120.0
+
+
+class _EpisodeDeadline(BaseException):
+    """Only the controller scores wall time. An agent may attach its partial evidence."""
+
+    evidence: dict[str, object] | None = None
 
 
 def _non_negative_int(value: object, *, name: str) -> int:
@@ -145,6 +158,8 @@ class EpisodeInteraction:
         policy_horizon: int,
         episode_execution_id: str | None = None,
         execution_journal: ExecutionJournal | None = None,
+        deadline_monotonic: float | None = None,
+        public_time_budget_s: int | None = None,
     ) -> None:
         if not implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
@@ -168,6 +183,7 @@ class EpisodeInteraction:
         if backend.termination_reason is not None:
             raise RobotProtocolError("active post-settling Backend cannot have a terminal reason")
 
+        self.public_time_budget_s = public_time_budget_s
         self._execution_journal = execution_journal
         self._episode_execution_id = episode_execution_id
         self._backend = backend
@@ -175,6 +191,7 @@ class EpisodeInteraction:
         self._reset_context = reset_context
         self._reset = reset
         self._observation = observation
+        self.deadline_monotonic = deadline_monotonic
         self._policy_horizon = _positive_int(policy_horizon, name="policy_horizon")
         self._raw_step_origin = raw_step_origin
         self._policy_steps = 0
@@ -183,6 +200,11 @@ class EpisodeInteraction:
         self._fatal: BaseException | None = None
         self._proxy_claimed = False
         self._proxy: ControllerBackendProxy | None = None
+        # A tool-loop or served agent steps from its bridge thread while the
+        # controller's thread waits; the controller must not freeze or finish
+        # the Episode while a native step is in flight.
+        self._dispatch_lock = threading.RLock()
+        self._action_window_closed = False
 
     @property
     def supports_action_capabilities(self) -> bool:
@@ -292,9 +314,30 @@ class EpisodeInteraction:
         self._proxy = proxy
         return proxy
 
-    def execute_policy(self, action: RobotAction) -> RobotTransition:
+    def close_action_window(self) -> bool:
+        """Refuse later actions once any in-flight one returns; False if it never does."""
+
+        if not self._dispatch_lock.acquire(timeout=_ACTION_WINDOW_DRAIN_S):
+            return False
+        try:
+            self._action_window_closed = True
+        finally:
+            self._dispatch_lock.release()
+        return True
+
+    def execute_policy(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None = None
+    ) -> RobotTransition:
         """Execute one raw action and append a complete policy ledger entry."""
 
+        with self._dispatch_lock:
+            if self._action_window_closed:
+                raise ActionDispatchExpired("the controller has closed this Episode's actions")
+            return self._execute_policy_locked(action, before_dispatch=before_dispatch)
+
+    def _execute_policy_locked(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> RobotTransition:
         self.raise_if_fatal()
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
@@ -352,7 +395,7 @@ class EpisodeInteraction:
         try:
             if journal is not None:
                 journal.update(occurrence_id, backend_entered=True)
-            candidate = self._backend.execute(action)
+            candidate = execute_with_dispatch_guard(self._backend, action, before_dispatch)
             failure_stage = "transition_validation"
             if isinstance(candidate, RobotTransition):
                 transition = candidate
@@ -386,6 +429,23 @@ class EpisodeInteraction:
         except Exception as exc:
             if after is None:
                 after = self._safe_raw_steps()
+            if (
+                isinstance(exc, ActionDispatchExpired)
+                and before_dispatch is not None
+                and failure_stage == "backend_execute"
+                and after == before
+            ):
+                # Native preparation can run before the guard. No command was sent,
+                # so the action ledger and the usable interaction stay unchanged.
+                if journal is not None:
+                    journal.update(
+                        occurrence_id,
+                        kind="native_dispatch_refusal",
+                        status="raised",
+                        failure_stage="pre_dispatch",
+                        steps_after=after,
+                    )
+                raise
             if not consumed and after == before + 1:
                 consumed = True
                 self._policy_steps += 1
@@ -525,9 +585,46 @@ class ControllerBackendProxy:
         return self._interaction.observation
 
     def execute(self, action: RobotAction) -> RobotTransition:
+        return self.execute_guarded(action, before_dispatch=None)
+
+    def execute_guarded(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> RobotTransition:
         self._require_initialized()
-        transition = self._interaction.execute_policy(action)
+        transition = self._interaction.execute_policy(action, before_dispatch=before_dispatch)
         return self._interaction._proxy_transition(transition)
+
+    def gripper_command_specs(self):
+        """Forward declared native command units without unrecorded robot steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        before = self.status()
+        read = getattr(self._interaction._backend, "gripper_command_specs", None)
+        result = tuple(read()) if callable(read) else ()
+        if self.status() != before:
+            raise RuntimeError("gripper capability discovery changed episode state")
+        return result
+
+    def motion_declaration(self):
+        """Read reset-scoped motion facts without unrecorded native steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        before = self.status()
+        read = getattr(self._interaction._backend, "motion_declaration", None)
+        result = read() if callable(read) else None
+        if self.status() != before:
+            raise RuntimeError("motion declaration discovery changed episode state")
+        return result
+
+    def grasp_geometry(self):
+        """Read optional robot facts without permitting unrecorded physical steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        self.status()
+        read = getattr(self._interaction._backend, "grasp_geometry", None)
+        result = read() if callable(read) else None
+        self.status()
+        return result
 
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Forward optional controller geometry without spending policy steps."""
@@ -562,6 +659,34 @@ class ControllerBackendProxy:
         if point.observation_timestamp != self._interaction.observation.timestamp:
             raise RobotProtocolError("grounded point timestamp disagrees with current observation")
         return replace(point, steps_used=status.episode_steps_used)
+
+    def surface_objects(self, *, camera: str) -> dict:
+        """Forward the read-only surface map of the current frame; never steps the simulator."""
+
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        measure = getattr(self._interaction._backend, "surface_objects", None)
+        if not callable(measure):
+            raise RuntimeError("this episode does not expose a metric surface map")
+        before = self.status()
+        result = measure(camera=camera)
+        if self.status().episode_steps_used != before.episode_steps_used:
+            raise RobotProtocolError("surface map changed the episode step count")
+        return {**result, "episode_steps_used": before.episode_steps_used}
+
+    def reach_check(self, *, arm: str, waypoints: Sequence[Mapping[str, Any]]) -> list[dict]:
+        """Forward the robot-only reach prediction; never steps the simulator."""
+
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        check = getattr(self._interaction._backend, "reach_check", None)
+        if not callable(check):
+            raise RuntimeError("this episode does not expose a reach check")
+        before = self.status()
+        result = check(arm=arm, waypoints=waypoints)
+        if self.status().episode_steps_used != before.episode_steps_used:
+            raise RobotProtocolError("reach check changed the episode step count")
+        return result
 
     def status(self) -> RobotEpisodeStatus:
         """Return the atomic policy-relative state for ``BackendRobotEpisode``.

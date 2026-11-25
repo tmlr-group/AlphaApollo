@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, ClassVar, Literal
 
@@ -42,6 +42,20 @@ from alphacore.environments.robotics.schemas import (
 from alphaapollo.domains.robotics.runtime.evidence import action_with_scope, occurrence
 
 _MISSING = object()
+
+
+class ActionDispatchExpired(TimeoutError):
+    """The dispatch guard refused an action before it was sent."""
+
+
+def execute_with_dispatch_guard(target, action, before_dispatch):
+    """Let a backend with a separate preparation step guard its native send."""
+    if before_dispatch is not None:
+        guarded = getattr(target, "execute_guarded", None)
+        if callable(guarded):
+            return guarded(action, before_dispatch=before_dispatch)
+        before_dispatch()
+    return target.execute(action)
 
 
 def _freeze_public_json(value: Any) -> Any:
@@ -244,6 +258,67 @@ class BackendRobotEpisode:
             camera_name_map=self._camera_registry(observation),
         )
 
+    def grasp_geometry(self):
+        """Translate the optional backend profile's camera through public aliases."""
+        from dataclasses import replace
+
+        from alphaapollo.domains.robotics.runtime.grasp_geometry import ParallelJawGraspGeometry
+
+        self._require_active("read grasp geometry")
+        read = getattr(self._backend, "grasp_geometry", None)
+        geometry = read() if callable(read) else None
+        if geometry is None:
+            return None
+        if not isinstance(geometry, ParallelJawGraspGeometry):
+            raise ValueError("backend grasp geometry must be ParallelJawGraspGeometry")
+        registry = self._camera_registry(self._backend.observe())
+        public = next((name for name, key in registry.items() if key == geometry.camera), None)
+        if public is None:
+            raise ValueError("grasp geometry camera is not publicly available")
+        return replace(geometry, camera=public)
+
+    def jaw_openings_m(self) -> dict[str, float]:
+        """Return measured pad separations for current named or explicitly mapped grippers."""
+        self._require_active("read jaw openings")
+        observation = self._backend.observe()
+        values = observation.backend_metadata.get("jaw_openings_m", {})
+        if not isinstance(values, Mapping):
+            return {}
+        arms = observation.state.get("arms", {})
+        names = set(arms)
+        if not names and values:
+            from alphaapollo.domains.robotics.runtime.gripper_commands import (
+                NUMERIC_GRIPPER_COMMAND_ACTION,
+                NUMERIC_GRIPPER_EEF_ACTION,
+            )
+
+            capabilities = self.action_capabilities()
+            if capabilities is not None and (
+                {NUMERIC_GRIPPER_COMMAND_ACTION, NUMERIC_GRIPPER_EEF_ACTION}
+                & capabilities.semantic_actions
+            ):
+                # A legacy single-arm observation has no named-arm map. Accept
+                # only explicit metric metadata keyed by its declared encoding.
+                names = {spec.end_effector for spec in self.gripper_command_specs()}
+        return {
+            arm: float(value)
+            for arm, value in values.items()
+            if arm in names and type(value) in (float, int) and math.isfinite(value) and value >= 0
+        }
+
+    def reach_check(self, *, arm: str, waypoints: Sequence[Mapping[str, Any]]) -> list[dict]:
+        """Robot-only prediction of whether bounded servo steps reach each pose.
+
+        Waypoints are end-effector poses in the same frame as ``eef_pose``
+        actions. Nothing moves and no step is spent; contact is not modelled.
+        """
+
+        self._require_active("check reach")
+        check = getattr(self._backend, "reach_check", None)
+        if not callable(check):
+            raise RuntimeError("this episode does not expose a reach check")
+        return check(arm=arm, waypoints=[dict(w) for w in waypoints])
+
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Optional robot-only controller preview; the required Episode protocol is unchanged."""
         self._require_active("preview_actions")
@@ -290,6 +365,11 @@ class BackendRobotEpisode:
         }
 
     def execute(self, action: RobotAction) -> PublicRobotTransition:
+        return self.execute_guarded(action, before_dispatch=None)
+
+    def execute_guarded(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> PublicRobotTransition:
         self._require_active("execute")
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
@@ -307,7 +387,7 @@ class BackendRobotEpisode:
             steps_after=None,
         ) as boundary:
             try:
-                transition = self._backend.execute(action)
+                transition = execute_with_dispatch_guard(self._backend, action, before_dispatch)
             except Exception:
                 # A synchronous Backend may reject before native dispatch. Its
                 # complete atomic status proves that case recoverable; an advanced
@@ -327,6 +407,43 @@ class BackendRobotEpisode:
             self._poisoned = False
             self._last_action = action
             return public_transition
+
+    def motion_declaration(self):
+        self._require_active("motion_declaration")
+        read = getattr(self._backend, "motion_declaration", None)
+        return read() if callable(read) else None
+
+    def gripper_command_specs(self):
+        """Read explicit reset-scoped native command encodings without stepping."""
+        from alphaapollo.domains.robotics.runtime.gripper_commands import gripper_channels
+
+        self._require_active("read typed gripper command specs")
+        read = getattr(self._backend, "gripper_command_specs", None)
+        if not callable(read):
+            return ()
+        before = self._backend.status()
+        specs = tuple(read())
+        if self._backend.status() != before:
+            self._poisoned = True
+            raise RuntimeError("gripper capability discovery unexpectedly changed episode state")
+        capabilities = self.action_capabilities()
+        if capabilities is None:
+            return ()
+        gripper_channels(capabilities.native_layout, specs)
+        return specs
+
+    def native_gripper_commands(self) -> dict[str, float]:
+        """Last acknowledged native scalar intent, never inferred from measured gap."""
+        from alphaapollo.domains.robotics.runtime.gripper_commands import native_gripper_commands
+
+        self._require_active("read native gripper commands")
+        capabilities = self.action_capabilities()
+        if capabilities is None:
+            return {}
+        specs = self.gripper_command_specs()
+        if not specs:
+            return {}
+        return native_gripper_commands(self._last_action, capabilities.native_layout, specs)
 
     def gripper_command(self) -> bool | None:
         """Last validated single-arm command, never inferred from finger width.
@@ -605,6 +722,35 @@ class BackendRobotEpisode:
         # Re-label with the public alias so the Backend camera key never
         # leaves the adapter.
         return public_point
+
+    def surface_objects(self, *, camera: str) -> dict:
+        """Surfaces above the support plane in one planner-visible depth view."""
+
+        self._require_active("locate objects")
+        measure = getattr(self._backend, "surface_objects", None)
+        if not callable(measure):
+            raise RuntimeError("this episode does not expose a metric surface map")
+        try:
+            observation = self._backend.observe()
+            registry = self._camera_registry(observation)
+            public = to_public_robot_observation(observation, camera_name_map=registry)
+            view = next((item for item in public.rgb_views if item.name == camera), None)
+            upright = (
+                view is not None
+                and planner_image_transform(view.orientation) is PlannerImageTransform.IDENTITY
+            )
+        except Exception:  # noqa: BLE001 - Backend details must stay private
+            failure = _public_camera_failure("locate_objects", camera=camera)
+        else:
+            failure = None
+        if failure is not None:
+            raise failure
+        backend_camera = registry.get(camera)
+        if backend_camera is None:
+            raise ValueError(f"unknown camera {camera!r}; available: {sorted(registry)}")
+        if not upright:
+            raise ValueError("surface map requires an upright planner-visible view")
+        return dict(measure(camera=backend_camera), camera=camera)
 
     def close(self) -> None:
         if self._closed:

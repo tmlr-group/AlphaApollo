@@ -36,7 +36,10 @@ def resolve(module: str, name: str) -> Any:
     """Load the audited adapter only from a clean, pinned source checkout."""
     spec = importlib.util.find_spec("vla_eval")
     if spec is None or spec.origin is None:
-        raise RuntimeError("use containers exec to load the pinned robotics harness container")
+        raise RuntimeError(
+            "install the pinned third_party/vla-evaluation-harness checkout in the execution "
+            "environment, or use its configured robotics container"
+        )
     package = Path(spec.origin).resolve().parent
     try:
         root = Path(git_output(package, "rev-parse", "--show-toplevel"))

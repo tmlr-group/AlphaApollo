@@ -1,0 +1,19 @@
+defaults:
+  - robodojo_pi05_harness
+  - override /robotics/profiles@evaluation_profile: robodojo/official_v1
+  - _self_
+
+# Official metadata must be prepared with panel=official and the checkpoint's
+# training seed selected separately from the evaluation/layout group.
+deployment:
+  options:
+    reuse_for_task: true
+    max_batch: 8
+    max_pending: 128
+
+execution:
+  run_id: robodojo-official-direct-harness
+  # Whole-task streams preserve native layout skipping and episode resets.
+  # This is an example worker count, not a measured capacity limit.
+  concurrency: 2
+  task_timeout_s: 172800

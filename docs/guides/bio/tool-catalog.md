@@ -2,9 +2,8 @@
 
 Last reviewed: 2026-10-03
 
-The optional [`bio_kg_query`](knowledge-graphs.md) tool reads Diana-curated,
-content-bound KG neighborhoods through the same function-call/MCP executor.
-It requires explicit task candidate bindings and is disabled by default.
+The optional [`bio_kg_query`](knowledge-graphs.md) tool provides task-bound KG
+retrieval. It requires explicit candidate bindings and is disabled by default.
 
 Xuan approved #507's grants, integration and readiness review and waived the
 additional reviewer and source-disposition gates. #507 is closed, and the
@@ -29,9 +28,7 @@ Tracked by #507 and PR #590; owner: @ZYM66. These results cover the opt-in bundl
 not registered evaluation grants. `Passed (constructed)` is execution evidence,
 not admission of a biological task or proof of scientific understanding.
 
-Supplemental result: an [experimental local-Codex/remote-Harness check](local-codex-remote-check.md)
-subsequently completed all six real model-issued tool calls in 55.54 seconds.
-It used constructed inputs and an isolated transport prototype. A subsequent registered Pi session using DeepSeek completed all six tools on
+A subsequent registered Pi session using DeepSeek completed all six tools on
 constructed inputs; see [the review validation record](tool-bundle-review-validation.md).
 The captured-task release gate remains separate from model execution.
 
@@ -58,25 +55,10 @@ The registered GPT-5.6 Sol/medium captured model check passed all six tools in
 
 ### Historical constructed-input checks (2026-10-01)
 
-Actual-image checks ran on a rootless Linux deployment at implementation revision
-`6f7270c1`: six tools executed twice, followed by direct NumPy/Scanpy/SciPy reference
-comparisons (numeric `rtol=1e-6`, `atol=1e-8`). The check passed in 34.71 seconds;
-an earlier run passed in 35.41 seconds. Both used explicitly constructed inputs.
-The test retains original observations/receipts/artifacts and writes `checks.json`.
-Reproduce with `tests/integration/examples/bio/test_tool_bundle_real.py` and the instructions in
-[the Bio example README](../../../examples/bio/README.md#build-and-verify-without-a-model).
-
-- Analysis image: `sha256:45bafc0c84f13f194b2f8c26520645fc8ec83e767b51f1b49518b27335fa7732`.
-- Retrieval image: `sha256:1280067a8a05cbefec589c00947baeb94143f6a5dd9243e4b468d49275bf442b`.
-- Deployment: isolated Podman 5.8.0, matching crun/conmon, file locking, unchanged
-  networkless sandbox profile. No containers remained after the first acceptance run.
-- A real-model attempt discovered all six MCP tools, but the provider rejected
-  inference because the configured account's credits were exhausted. No scientific
-  tool call ran in that attempt. Alternative authentication was deferred by the user.
-  A later registered DeepSeek/Pi run passed on constructed inputs.
-- At that checkpoint, matching capture inputs had not been established. The
-  2026-10-03 check above supplies captured-input execution evidence through
-  `BIO_TOOL_BUNDLE_CONFIG`.
+A registered DeepSeek/Pi run passed on constructed inputs.
+At that checkpoint, matching capture inputs had not been established. The
+2026-10-03 check above supplies captured-input execution evidence through
+`BIO_TOOL_BUNDLE_CONFIG`.
 
 ### Canonical capability-readiness table (2026-10-03)
 

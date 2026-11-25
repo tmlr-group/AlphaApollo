@@ -38,6 +38,11 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.reasoning.agents.external_agent_runtime import ExternalRunOutcome
+from alphaapollo.reasoning.model_call_clock import (
+    ModelCallClock,
+    ModelCallStderrScanner,
+    active_model_call_clock,
+)
 
 __all__ = [
     "CliRun",
@@ -231,7 +236,14 @@ def host_cli_runner(
 
     if cancel is not None and cancel.is_set():
         return CliRun("", "", returncode=-1, timed_out=False, cancelled=True)
-    encoded_prompt = prompt.encode("utf-8") if cancel is not None or timeout_s is None else None
+    # Model-call reports arrive on stderr while the process runs, so an active
+    # clock needs the incremental pump rather than one blocking communicate().
+    model_calls = active_model_call_clock()
+    encoded_prompt = (
+        prompt.encode("utf-8")
+        if cancel is not None or timeout_s is None or model_calls is not None
+        else None
+    )
     # start_new_session puts the agent and everything it spawns into one process
     # group, so a timeout takes the whole tree down. Killing only the agent would
     # orphan the shell commands and MCP servers it was in the middle of running,
@@ -248,7 +260,7 @@ def host_cli_runner(
         env=None if env is None else dict(env),
         start_new_session=True,
     )
-    if cancel is None and timeout_s is not None:
+    if cancel is None and timeout_s is not None and model_calls is None:
         try:
             stdout, stderr = process.communicate(prompt, timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -268,7 +280,11 @@ def host_cli_runner(
     assert encoded_prompt is not None
     stdout, stderr, returncode, cancelled, timed_out, stream_interrupted, cleanup_incomplete = (
         _pump(
-            process, encoded_prompt, timeout_s, cancel if cancel is not None else threading.Event()
+            process,
+            encoded_prompt,
+            timeout_s,
+            cancel if cancel is not None else threading.Event(),
+            model_calls=model_calls,
         )
     )
     dropped_partial_record = False
@@ -290,10 +306,18 @@ def _pump(
     prompt: bytes,
     timeout_s: float | None,
     cancel: threading.Event,
+    *,
+    model_calls: ModelCallClock | None = None,
 ) -> tuple[str, str, int, bool, bool, bool, bool]:
-    """Feed stdin and own the direct process and pipe lifecycles to completion."""
+    """Feed stdin and own the direct process and pipe lifecycles to completion.
+
+    With ``model_calls``, stderr marker lines pause that clock live. The
+    process deadline stays absolute so a stuck call cannot outlive it.
+    """
 
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
+    scanner = None if model_calls is None else ModelCallStderrScanner(model_calls)
+
     buffers: dict[int, bytearray] = {}
     stream_fds: dict[str, int] = {}
     selector = selectors.DefaultSelector()
@@ -322,6 +346,8 @@ def _pump(
             selector.register(process.stdin, selectors.EVENT_WRITE)
 
         while True:
+            if scanner is not None and "stderr" in stream_fds:
+                scanner.scan(buffers[stream_fds["stderr"]])
             now = time.monotonic()
             if not (cancelled or timed_out):
                 if cancel.is_set():
@@ -415,6 +441,11 @@ def _pump(
         for stream in streams:
             with contextlib.suppress(Exception):
                 stream.close()
+        if scanner is not None:
+            if "stderr" in stream_fds:
+                scanner.scan(buffers[stream_fds["stderr"]])
+            # The process cannot finish a call it no longer runs; resume the owner.
+            scanner.close()
 
     if not direct_exited:
         direct_exited, _ = _observe_process_exit(process)

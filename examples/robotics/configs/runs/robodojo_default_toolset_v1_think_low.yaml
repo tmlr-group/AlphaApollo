@@ -1,0 +1,13 @@
+# Ablation of the RoboDojo default toolset v1: Pi thinking level low instead of medium.
+# Everything else is robodojo_default_toolset_v1.yaml.
+defaults:
+  - robodojo_default_toolset_v1
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      session:
+        thinking: low
+execution:
+  run_id: robodojo-default-toolset-v1-think-low

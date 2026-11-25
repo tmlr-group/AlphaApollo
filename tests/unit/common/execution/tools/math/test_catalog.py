@@ -102,9 +102,9 @@ def test_math_descriptors_derive_bridge_limits_and_environment_allowlist() -> No
     assert math_bridge_limits(("read", "python_execute")) == (None, None)
     assert math_bridge_limits(("read", "cgal_surface_remesh", "sage_execute")) == (
         600.0,
-        4,
+        None,
     )
-    assert math_bridge_limits(("preset-math-all",)) == (600.0, 4)
+    assert math_bridge_limits(("preset-math-all",)) == (600.0, None)
 
 
 def test_math_presets_expand_to_one_ordered_explicit_allowlist() -> None:
@@ -168,7 +168,7 @@ def test_agent_visible_math_specs_explain_runtime_and_verifier_boundaries() -> N
     assert "not the external Agent workspace" in descriptions["python_execute"]
     assert "most recent simple assignment" in descriptions["python_execute"]
     assert "alphaapollo-cgal-remesh:6.1.1" in descriptions["cgal_surface_remesh"]
-    assert "four total calls" in descriptions["cgal_surface_remesh"]
+    assert "networkless container" in descriptions["cgal_surface_remesh"]
     assert "persistent Engine" in descriptions["matlab_execute"]
     assert "fresh Sage process" in descriptions["sage_execute"]
     assert "no hidden interpreter or file state" in descriptions["regina_inspect"]

@@ -88,10 +88,11 @@ that same version's wording. The system prompt remains the supplied v24 prompt.
 Shared tool wording is visible to other Agent recipes; numeric action ceilings,
 execution and Direct inference behavior are unchanged.
 
-The Agent keeps 60 turns, image history 2, temperature 0, top-p 1, seed 7,
-2048 output tokens. Thinking behavior follows the existing server's chat template;
-the recipe does not override it (robotics rejects provider-specific sampling options
-that are absent from the resolved method identity). There is no `finish`, primitive arm
+The Agent keeps 60 turns and image history 2. Sampling follows the
+[shared settings](../../docs/domains/shared_setting.md): `medium` thinking,
+temperature 1, top-p 0.95, seed 0, and a 131,072-token context with output from
+the remaining context. Runs before 2026-11-18 used temperature 0, top-p 1, seed 7,
+2048 output tokens and the server's default thinking. There is no `finish`, primitive arm
 tool, or cross-episode memory. Long tasks may exhaust the Agent turn budget
 before the native horizon. Long conversations can still exceed the planner's
 context window. RoboCasa emits three images per observation, so the planner

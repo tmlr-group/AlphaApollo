@@ -235,13 +235,14 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
-    def test_reuse_session_is_composed_for_codex_with_a_shared_workspace(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("agent, model", [("codex", "gpt-5.6-sol"), ("pi", "local-model")])
+    def test_reuse_session_is_composed_with_a_shared_workspace(
+        self, tmp_path: Path, agent: str, model: str
     ) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"].update(
-            agent="codex",
-            model="gpt-5.6-sol",
+            agent=agent,
+            model=model,
             reuse_workspace=True,
             reuse_session=True,
             session={},
@@ -251,6 +252,11 @@ class TestRuntimeResourceValidation:
         with workflow_resources.compose_resources(config) as resources:
             runtime = resources.runtimes["solver"]
             assert runtime._reuse_session is True  # type: ignore[attr-defined]
+            session = runtime._session_factory()  # type: ignore[attr-defined]
+            try:
+                assert session.supports_continuation is True
+            finally:
+                session.close()
 
     def test_reuse_session_requires_workspace_and_a_verified_provider(self, tmp_path: Path) -> None:
         missing_workspace = _run_mapping(tmp_path)
@@ -265,7 +271,7 @@ class TestRuntimeResourceValidation:
             reuse_workspace=True,
             reuse_session=True,
         )
-        with pytest.raises(ConfigError, match="verified only for agent 'codex'"):
+        with pytest.raises(ConfigError, match="supported for agents 'codex' and 'pi'"):
             workflow_resources._validate_composition_config(
                 parse_run_config(unverified, base_dir=tmp_path)
             )
@@ -560,7 +566,7 @@ class TestBridgedToolGrants:
         args = session["mcp_servers"]["alphaapollo"]["args"]
         assert args[args.index("--tools") + 1] == "cgal_surface_remesh"
         assert args[args.index("--timeout-s") + 1] == "600.0"
-        assert args[args.index("--max-tool-calls") + 1] == "4"
+        assert "--max-tool-calls" not in args
 
     def test_codex_grant_keeps_sandbox_and_approves_only_granted_tools(
         self, tmp_path: Path
@@ -694,7 +700,7 @@ class TestBridgedToolGrants:
         args = session["mcp_servers"]["alphaapollo"]["args"]
         assert args[args.index("--tools") + 1] == ",".join(tools)
         assert args[args.index("--timeout-s") + 1] == "600.0"
-        assert args[args.index("--max-tool-calls") + 1] == "4"
+        assert "--max-tool-calls" not in args
 
     def test_environment_backed_external_host_math_grant_is_rejected_before_agent_probe(
         self,
@@ -823,7 +829,7 @@ class TestBridgedToolGrants:
         assert "python_execute" not in tool_ids
         args = session["mcp_servers"]["alphaapollo"]["args"]
         assert args[args.index("--tools") + 1] == "cgal_surface_remesh"
-        assert args[args.index("--max-tool-calls") + 1] == "4"
+        assert "--max-tool-calls" not in args
 
     def test_unknown_math_preset_fails_before_agent_probe(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

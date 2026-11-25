@@ -25,6 +25,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -35,9 +36,11 @@ from alphaapollo.reasoning.agents.external.agents import pi as pi_module
 from alphaapollo.reasoning.agents.external.agents.pi import (
     AUDIT_ENV,
     CONTEXT_ENV,
+    CONVERSATION_ID_ENV,
     EXTENSION_PATH,
     IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
+    MODEL_CALLS_ENV,
     RUN_ID_ENV,
     SAMPLING_ENV,
     SERVERS_ENV,
@@ -51,6 +54,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import (
 from alphaapollo.reasoning.agents.external.cli import CliRun
 from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
+    _external_initial_prompt,
     project_outcome,
 )
 
@@ -133,8 +137,11 @@ class _ConsumingRecorder(_Recorder):
 
 
 class TestArgv:
-    def test_isolation_flags_are_always_present(self) -> None:
-        argv = PiSession().argv(_task())
+    def test_default_session_is_isolated(self) -> None:
+        session = PiSession()
+        argv = session.argv(_task())
+        assert session.supports_continuation is False
+        assert not {"--session", "--session-dir", "--continue"} & set(argv)
         for flag in ("-p", "--no-session", "--no-approve"):
             assert flag in argv
         assert argv[argv.index("--mode") + 1] == "json"
@@ -208,6 +215,147 @@ class TestArgv:
         assert argv[argv.index("--provider") + 1] == "openai-codex"
         assert argv[argv.index("--model") + 1] == "gpt-5.4-mini"
         assert "--no-builtin-tools" in argv
+
+
+class _ConversationRecorder(_Recorder):
+    def __init__(self) -> None:
+        super().__init__()
+        self.session_id = "pi-conversation"
+        self.calls = 0
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+        self.calls += 1
+        path = Path(argv[argv.index("--session") + 1])
+        header = {
+            "type": "session",
+            "version": 3,
+            "id": self.session_id,
+            "cwd": str(kwargs["workspace"].resolve()),
+        }
+        if not path.exists():
+            path.write_text(json.dumps(header) + "\n", encoding="utf-8")
+        self.stdout = _stream(
+            header,
+            _assistant_message(
+                [{"type": "text", "text": f"round {self.calls}"}],
+                provider="openai",
+                model="test-model",
+                usage={"input": 5, "output": self.calls, "totalTokens": 5 + self.calls},
+            ),
+        )
+        return super().__call__(argv, **kwargs)
+
+
+class TestSessionContinuation:
+    def test_second_run_uses_the_same_private_transcript(self, tmp_path: Path) -> None:
+        recorder = _ConversationRecorder()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            assert session.supports_continuation is True
+            initial = _task()
+            first = session.run(initial, workspace=tmp_path)
+            path = Path(recorder.argv[recorder.argv.index("--session") + 1])
+            first_arguments = list(recorder.argv)
+            assert path.is_file()
+            assert tmp_path not in path.parents
+            assert path.parent.stat().st_mode & 0o077 == 0
+            assert first_arguments[first_arguments.index("--session-dir") + 1] == str(path.parent)
+            assert not {"--no-session", "--continue", "--resume"} & set(first_arguments)
+
+            revised = AgentTask(task_id="round-2", system=initial.system, prompt="Public score: 42")
+            second = session.run(revised, workspace=tmp_path)
+            assert recorder.argv == first_arguments
+            assert recorder.kwargs["prompt"] == revised.prompt
+            assert first.final_text == "round 1"
+            assert second.final_text == "round 2"
+            assert second.provider_metadata["usage_by_message"][0]["output"] == 2
+            assert len(second.provider_metadata["usage_by_message"]) == 1
+            assert first.provider_metadata["session_id"] == recorder.session_id
+            assert second.provider_metadata["session_id"] == recorder.session_id
+            assert first.provider_metadata["conversation_continued"] is False
+            assert second.provider_metadata["conversation_continued"] is True
+            assert first.provider_metadata["pi_run_id"] != second.provider_metadata["pi_run_id"]
+        finally:
+            session.close()
+
+        assert not path.parent.exists()
+        with pytest.raises(RuntimeError, match="closed"):
+            session.run(_task(), workspace=tmp_path)
+
+    @pytest.mark.parametrize("fault", ["missing", "changed", "stdout"])
+    def test_invalid_saved_identity_fails_without_starting_a_new_conversation(
+        self, tmp_path: Path, fault: str
+    ) -> None:
+        recorder = _ConversationRecorder()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            session.run(_task(), workspace=tmp_path)
+            path = Path(recorder.argv[recorder.argv.index("--session") + 1])
+            if fault == "missing":
+                path.unlink()
+                expected_error = "requires an intact saved conversation"
+                expected_invocations = 1
+            elif fault == "changed":
+                header = json.loads(path.read_text(encoding="utf-8"))
+                header["id"] = "replacement"
+                path.write_text(json.dumps(header) + "\n", encoding="utf-8")
+                expected_error = "saved Pi conversation identity changed"
+                expected_invocations = 1
+            else:
+                recorder.session_id = "different stdout ID"
+                expected_error = "returned a different conversation"
+                expected_invocations = 2
+
+            with pytest.raises(RuntimeError, match=expected_error):
+                session.run(_task(), workspace=tmp_path)
+            with pytest.raises(RuntimeError, match="cannot resume a failed Pi conversation"):
+                session.run(_task(), workspace=tmp_path)
+            assert recorder.calls == expected_invocations
+        finally:
+            session.close()
+
+    def test_failed_round_has_no_result_and_cannot_be_replayed(self, tmp_path: Path) -> None:
+        recorder = _ConversationRecorder()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            session.run(_task(), workspace=tmp_path)
+            recorder.returncode = 1
+            with pytest.raises(RuntimeError, match="Pi conversation round failed.*external_error"):
+                session.run(_task(), workspace=tmp_path)
+            with pytest.raises(RuntimeError, match="cannot resume a failed Pi conversation"):
+                session.run(_task(), workspace=tmp_path)
+            assert recorder.calls == 2
+        finally:
+            session.close()
+
+    @pytest.mark.parametrize("mismatch", ["workspace", "system"])
+    def test_requires_the_original_workspace_and_system(
+        self, tmp_path: Path, mismatch: str
+    ) -> None:
+        recorder = _ConversationRecorder()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            initial = _task()
+            session.run(initial, workspace=tmp_path)
+            workspace = tmp_path
+            system = initial.system
+            if mismatch == "workspace":
+                workspace = tmp_path / "other"
+                workspace.mkdir()
+            else:
+                system = "different instructions"
+            revised = AgentTask(task_id="round-2", system=system, prompt="Revise the candidate.")
+
+            with pytest.raises(RuntimeError, match="requires the original workspace and system"):
+                session.run(revised, workspace=workspace)
+            assert recorder.calls == 1
+        finally:
+            session.close()
+
+    @pytest.mark.parametrize("flag", ["--session=other.jsonl", "--no-session", "--continue"])
+    def test_rejects_external_session_selection(self, flag: str) -> None:
+        with pytest.raises(ValueError, match="owns its session selection"):
+            PiSession(continuation=True, extra_args=[flag])
 
 
 class TestConfiguredDefaultProbe:
@@ -998,7 +1146,19 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
+        FIXTURES / "pi_extension_tokenize_fallback_contract.mjs",
+        FIXTURES / "pi_extension_model_call_contract.mjs",
+        FIXTURES / "pi_extension_conversation_header_contract.mjs",
+        FIXTURES / "pi_extension_continuation_contract.mjs",
+        FIXTURES / "pi_extension_reasoning_window_contract.mjs",
+        FIXTURES / "pi_extension_idle_limit_contract.mjs",
+        FIXTURES / "pi_extension_idle_nudge_contract.mjs",
+        FIXTURES / "pi_extension_repetition_contract.mjs",
+        FIXTURES / "pi_extension_timing_contract.mjs",
         FIXTURES / "pi_extension_system_prompt_contract.mjs",
+        FIXTURES / "pi_extension_public_lifecycle_contract.mjs",
+        FIXTURES / "pi_extension_compaction_summary_contract.mjs",
+        FIXTURES / "pi_extension_compaction_guide_contract.mjs",
     ],
 )
 def test_pi_extension_contract(contract: Path) -> None:
@@ -1061,6 +1221,33 @@ def test_pi_sampling_requires_extension_acknowledgement(tmp_path: Path) -> None:
 def test_pi_context_limit_rejects_invalid_inputs(limit) -> None:
     with pytest.raises(ValueError, match="context_limit"):
         PiSession(context_limit=limit)
+
+
+@pytest.mark.parametrize("limit", [True, -1, 1.5, "1", 2**53])
+def test_pi_continue_limit_rejects_invalid_inputs(limit) -> None:
+    with pytest.raises(ValueError, match="continue_limit"):
+        PiSession(continue_limit=limit)
+
+
+@pytest.mark.parametrize("limit", [0, 1])
+def test_pi_continue_limit_is_declared_to_the_extension(
+    tmp_path, recorded_tool_stream, monkeypatch, limit
+) -> None:
+    # A value in the caller's environment is overridden by the declared one.
+    monkeypatch.setenv(pi_module.CONTINUE_LIMIT_ENV, "7")
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    PiSession(continue_limit=limit, runner=recorder).run(_task(), workspace=tmp_path)
+    assert recorder.kwargs["env"][pi_module.CONTINUE_LIMIT_ENV] == str(limit)
+    assert str(EXTENSION_PATH) in recorder.argv
+
+
+def test_pi_continue_limit_absent_leaves_the_environment(
+    tmp_path, recorded_tool_stream, monkeypatch
+) -> None:
+    monkeypatch.delenv(pi_module.CONTINUE_LIMIT_ENV, raising=False)
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    PiSession(runner=recorder).run(_task(), workspace=tmp_path)
+    assert pi_module.CONTINUE_LIMIT_ENV not in (recorder.kwargs["env"] or {})
 
 
 def test_pi_context_limit_has_one_budget_authority() -> None:
@@ -1131,6 +1318,15 @@ def test_pi_context_budget_is_bound_to_configuration(tmp_path, recorded_tool_str
     outcome = session.run(_task(), workspace=tmp_path)
     assert outcome.provider_metadata["context_budgets"] == [budget]
     assert recorder.kwargs["env"][CONTEXT_ENV] == "262144"
+    assert "context_tokenize_fallbacks" not in outcome.provider_metadata
+    # Requests sent with an estimate because /tokenize kept failing are counted.
+    estimated = {**budget, "tokenize_fallback": True, "tokenize_failure": "HTTP 502"}
+    recorder.stderr = "\n".join(
+        pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(row) for row in (budget, estimated, estimated)
+    )
+    outcome = session.run(_task(), workspace=tmp_path)
+    assert outcome.provider_metadata["context_tokenize_fallbacks"] == 2
+    assert outcome.provider_metadata["context_budgets"] == [budget, estimated, estimated]
     budget["max_tokens"] = 8192
     recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
     with pytest.raises(RuntimeError, match="does not match"):
@@ -1392,3 +1588,382 @@ def test_routing_and_exact_prompt_share_one_invocation_environment(tmp_path, too
         assert env["KEEP_ME"] == "yes"
     assert len(set(ids)) == 3
     assert parent == {RUN_ID_ENV: "stale-id", EXACT_SYSTEM_ENV: "stale-prompt", "KEEP_ME": "yes"}
+
+
+def test_conversation_header_id_is_fresh_per_invocation_and_recorded(
+    tmp_path, recorded_tool_stream
+) -> None:
+    ids = []
+
+    def capture(argv, **kwargs):
+        ids.append(kwargs["env"][CONVERSATION_ID_ENV])
+        assert ids[-1] == kwargs["env"][RUN_ID_ENV]
+        acknowledged = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:1\n" * 2
+        return CliRun(recorded_tool_stream, "startup note\n" + acknowledged, 0, timed_out=False)
+
+    parent = {CONVERSATION_ID_ENV: "stale-conversation"}
+    session = PiSession(conversation_header=True, env=parent, runner=capture)
+    outcomes = [session.run(_task(), workspace=tmp_path) for _ in range(2)]
+    # One episode is one invocation: its turns share the ID, the next episode gets another.
+    assert ids[0] != ids[1] and "stale-conversation" not in ids
+    assert [outcome.provider_metadata["conversation_header"] for outcome in outcomes] == [
+        {"name": "X-Conversation-ID", "id": value, "requests": 2} for value in ids
+    ]
+
+
+@pytest.mark.parametrize("options", [{}, {"conversation_header": False}])
+def test_conversation_header_is_off_unless_enabled(tmp_path, recorded_tool_stream, options) -> None:
+    # Off by default: a Pi session sends no routing header and records none, as on main.
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    outcome = PiSession(env={CONVERSATION_ID_ENV: "stale"}, runner=recorder, **options).run(
+        _task(), workspace=tmp_path
+    )
+    assert CONVERSATION_ID_ENV not in recorder.kwargs["env"]
+    assert "conversation_header" not in outcome.provider_metadata
+    with pytest.raises(TypeError, match="conversation_header must be a bool"):
+        PiSession(conversation_header="yes")
+
+
+@pytest.mark.parametrize("enabled", [1, "true", None])
+def test_public_lifecycle_opt_in_requires_boolean(enabled):
+    with pytest.raises(TypeError, match="must be a bool"):
+        PiSession(experimental_public_lifecycle_continuation=enabled)
+
+
+def test_public_lifecycle_requires_environment_and_original_deadline(tmp_path):
+    with pytest.raises(ValueError, match="Environment MCP bridge"):
+        PiSession(experimental_public_lifecycle_continuation=True)
+    session = PiSession(
+        experimental_public_lifecycle_continuation=True,
+        tool_mode="no_builtin",
+        mcp_servers={"environment": {"command": "unused"}},
+    )
+    with pytest.raises(ValueError, match="prepared public Environment"):
+        session.run(_task(), workspace=tmp_path)
+    with pytest.raises(ValueError, match="wall time including model calls"):
+        session.prepare_initial_observation(
+            "receipt",
+            prompt="",
+            workspace=tmp_path,
+            environment_metadata={"exclude_model_time": True, "deadline_monotonic": 1.0},
+        )
+    with pytest.raises(ValueError, match="original wall-time deadline"):
+        session.prepare_initial_observation("receipt", prompt="", workspace=tmp_path)
+
+
+def test_public_lifecycle_uses_public_receipt_and_preserves_original_deadline(
+    tmp_path, monkeypatch
+):
+    runner = _Recorder()
+    session = PiSession(
+        experimental_public_lifecycle_continuation=True,
+        tool_mode="no_builtin",
+        mcp_servers={"environment": {"command": "unused"}},
+        runner=runner,
+    )
+    receipt = {
+        "environment_terminated": False,
+        "next_action_required": True,
+        "episode_steps_used": 820,
+        "max_episode_steps": 1050,
+        "remaining_steps": 230,
+        "remaining_calls": 2,
+    }
+    monkeypatch.setattr(pi_module, "time", SimpleNamespace(time=lambda: 1000, monotonic=lambda: 25))
+    deadline = 145
+    prompt = _external_initial_prompt(
+        session,
+        "task\n\n" + json.dumps(receipt),
+        prompt="task",
+        workspace=tmp_path,
+        memory_context="Previous episode: tried once.",
+        environment_metadata={"deadline_monotonic": deadline, "public_lifecycle_receipt": receipt},
+    )
+    assert prompt.endswith("Previous episode: tried once.")
+    session.run(_task(), workspace=tmp_path)
+    effective = json.loads(runner.kwargs["env"]["ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"])
+    assert effective["deadline_unix_s"] == 1120
+    assert effective["receipt"] == receipt
+    with pytest.raises(ValueError, match="prepared public Environment"):
+        session.run(_task(), workspace=tmp_path)
+
+
+def test_pi_plain_environment_prompt_is_unchanged(tmp_path):
+    session = PiSession()
+    assert (
+        session.prepare_initial_observation(
+            "task\n\nplain receipt", prompt="task", workspace=tmp_path
+        )
+        == "task\n\nplain receipt"
+    )
+
+
+def test_pi_sampling_accepts_skip_special_tokens() -> None:
+    session = PiSession(sampling={"temperature": 0, "seed": 7, "skip_special_tokens": False})
+
+    assert session._sampling == {"temperature": 0, "seed": 7, "skip_special_tokens": False}
+
+
+def test_pi_reports_model_calls_only_while_a_budget_clock_is_active(tmp_path) -> None:
+    from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
+
+    recorder = _Recorder()
+    session = PiSession(env={MODEL_CALLS_ENV: "1"}, runner=recorder)
+    session.run(_task(), workspace=tmp_path)
+    assert MODEL_CALLS_ENV not in recorder.kwargs["env"]
+    assert str(EXTENSION_PATH) not in recorder.argv
+    with activate_model_call_clock(ModelCallClock()):
+        session.run(_task(), workspace=tmp_path)
+    # A plain session must load the reporting extension, not only set its switch.
+    assert recorder.kwargs["env"][MODEL_CALLS_ENV] == "1"
+    assert recorder.argv[-2:] == ["-e", str(EXTENSION_PATH)]
+    assert "--no-extensions" not in recorder.argv
+    session.run(_task(), workspace=tmp_path)
+    assert MODEL_CALLS_ENV not in recorder.kwargs["env"]
+    assert str(EXTENSION_PATH) not in recorder.argv
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_idle_limit_abort_ends_the_run_like_a_final_reply(tmp_path, marked):
+    identity = {"provider": "qwen", "model": "qwen3.8-27b"}
+    stream = _stream(
+        _assistant_message(
+            [{"type": "toolCall", "id": "c1", "name": "inspect_image", "arguments": {}}],
+            stopReason="toolUse",
+            **identity,
+        ),
+        _tool_result_record("c1", "inspect_image", [{"type": "text", "text": "same view"}]),
+        _assistant_message(
+            [], stopReason="error", errorMessage="This operation was aborted", **identity
+        ),
+    )
+    stderr = 'ALPHAAPOLLO_PI_IDLE_LIMIT:{"type": "alphaapollo_idle_limit"}\n' if marked else ""
+
+    outcome = PiSession(runner=_Recorder(stream, stderr)).run(_task(), workspace=tmp_path)
+
+    if marked:
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["harness_stop"] == "idle_limit"
+    else:
+        # Without the harness marker an abort stays a provider error.
+        assert outcome.termination_reason == "external_error"
+
+
+def _pi_agent_dir(tmp_path: Path, settings: dict[str, Any] | None) -> dict[str, str]:
+    agent_dir = tmp_path / "pi-agent"
+    agent_dir.mkdir()
+    if settings is not None:
+        (agent_dir / "settings.json").write_text(json.dumps(settings))
+    return {**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir)}
+
+
+def test_pi_records_its_effective_compaction_settings(tmp_path, recorded_empty_stream):
+    from alphaapollo.reasoning.agents.external.agents.pi import PI_DEFAULT_COMPACTION
+
+    env = _pi_agent_dir(tmp_path, {"compaction": {"keepRecentTokens": 30000}})
+    session = PiSession(env=env, runner=_Recorder(stdout=recorded_empty_stream))
+    outcome = session._run_once(_task(), workspace=tmp_path, cancel=None)
+    assert outcome.provider_metadata["compaction_settings"] == {
+        **PI_DEFAULT_COMPACTION,
+        "keepRecentTokens": 30000,
+    }
+
+
+def test_pi_refuses_a_run_whose_compaction_differs_from_the_declared(tmp_path):
+    from alphaapollo.reasoning.agents.external.agents.pi import PI_DEFAULT_COMPACTION
+
+    recorder = _Recorder()
+    env = _pi_agent_dir(tmp_path, {"compaction": {"enabled": False}})
+    session = PiSession(env=env, compaction=PI_DEFAULT_COMPACTION, runner=recorder)
+    with pytest.raises(RuntimeError, match="compaction settings"):
+        session._run_once(_task(), workspace=tmp_path, cancel=None)
+    assert recorder.argv == []
+    with pytest.raises(ValueError, match="compaction"):
+        PiSession(compaction={"enabled": True})
+
+
+def test_pi_extension_records_ungranted_and_truncated_tool_refusals(tmp_path):
+    """Ungranted or truncated tool calls rejected before execute() still step the Environment."""
+
+    if not _supports_transform_types():
+        if os.environ.get("CI"):
+            pytest.fail("CI must provide Node.js with TypeScript transform support")
+        pytest.skip("a Node.js release with TypeScript transform support is required")
+
+    import sys
+
+    from alphaapollo.domains.robotics.tools import VLA_ACT_SPEC
+    from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
+        ENVIRONMENT_SOCKET_NAME,
+    )
+    from alphaapollo.tool_execution.tools import ToolCatalog
+    from tests.unit.common.environment.test_robot_environment import (
+        ScriptedBridge,
+        _environment,
+        _ok_result,
+    )
+    from tests.unit.reasoning.runtime.test_external_agent_runtime import _runtime
+
+    physical = ScriptedBridge([_ok_result()])
+    environment = _environment(tool_bridge=physical, catalog=ToolCatalog((VLA_ACT_SPEC,)))
+    driver = tmp_path / "ungranted_refusal_driver.mjs"
+    driver.write_text(
+        """
+import { pathToFileURL } from "node:url";
+const [extensionPath] = process.argv.slice(2);
+const { default: install } = await import(pathToFileURL(extensionPath).href);
+const tools = new Map();
+const hooks = new Map();
+const context = { abort() { process.exitCode = 1; } };
+await install({
+  registerTool(tool) { tools.set(tool.name, tool); },
+  on(name, callback) {
+    const list = hooks.get(name) ?? [];
+    list.push(callback);
+    hooks.set(name, list);
+  },
+  setActiveTools() {},
+});
+const emit = async (event) => {
+  for (const hook of hooks.get(event.type) ?? []) await hook(event, context);
+  process.stdout.write(JSON.stringify(event) + "\\n");
+};
+const usage = {
+  input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+try {
+  await emit({ type: "session", id: "s1", version: 3 });
+  // Turn 0: ungranted workspace tool ("ls") rejected before execute().
+  const turn0 = {
+    role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
+    stopReason: "toolUse", timestamp: Date.now(), usage,
+    content: [{ type: "toolCall", id: "c_ls", name: "ls", arguments: { path: "/workspace" } }],
+  };
+  await emit({ type: "message_end", message: turn0 });
+  await emit({
+    type: "tool_execution_start", toolCallId: "c_ls", toolName: "ls", args: { path: "/workspace" },
+  });
+  await emit({
+    type: "tool_execution_end", toolCallId: "c_ls", toolName: "ls", isError: true,
+    result: { content: [{ type: "text", text: "Tool ls not found" }] },
+  });
+  await emit({
+    type: "message_end",
+    message: {
+      role: "toolResult", toolCallId: "c_ls", toolName: "ls", isError: true,
+      content: [{ type: "text", text: "Tool ls not found" }], timestamp: Date.now(),
+    },
+  });
+  // Turn 1: length-truncated tool call with blank name and non-object salvaged arguments.
+  const turn1 = {
+    role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
+    stopReason: "length", timestamp: Date.now(), usage,
+    content: [{ type: "toolCall", id: "c_trunc", name: "  ", arguments: "incomplete" }],
+  };
+  await emit({ type: "message_end", message: turn1 });
+  await emit({
+    type: "tool_execution_start", toolCallId: "c_trunc", toolName: "  ", args: "incomplete",
+  });
+  await emit({
+    type: "tool_execution_end", toolCallId: "c_trunc", toolName: "  ", isError: true,
+    result: { content: [{ type: "text", text: "Tool call was truncated" }] },
+  });
+  await emit({
+    type: "message_end",
+    message: {
+      role: "toolResult", toolCallId: "c_trunc", toolName: "  ", isError: true,
+      content: [{ type: "text", text: "Tool call was truncated" }], timestamp: Date.now(),
+    },
+  });
+  // Turn 2: valid granted tool call executes normally.
+  const args = { instruction: "pick the red cube" };
+  const turn2 = {
+    role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
+    stopReason: "toolUse", timestamp: Date.now(), usage,
+    content: [{ type: "toolCall", id: "c_ok", name: "vla_act", arguments: args }],
+  };
+  await emit({ type: "message_end", message: turn2 });
+  await emit({ type: "tool_execution_start", toolCallId: "c_ok", toolName: "vla_act", args });
+  const executed = await tools.get("vla_act").execute("c_ok", args);
+  await emit({
+    type: "tool_execution_end", toolCallId: "c_ok", toolName: "vla_act", isError: false,
+    result: executed,
+  });
+  await emit({
+    type: "message_end",
+    message: {
+      role: "toolResult", toolCallId: "c_ok", toolName: "vla_act", isError: false,
+      content: executed.content, timestamp: Date.now(),
+    },
+  });
+  // Turn 3: final assistant text.
+  await emit({
+    type: "message_end",
+    message: {
+      role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
+      stopReason: "stop", timestamp: Date.now(), usage,
+      content: [{ type: "text", text: "Finished." }],
+    },
+  });
+  await emit({ type: "agent_settled" });
+} finally {
+  for (const hook of hooks.get("session_shutdown") ?? []) await hook({}, context);
+}
+""",
+        encoding="utf-8",
+    )
+
+    class Session:
+        def run(self, _task, *, workspace):
+            child_env = os.environ.copy()
+            child_env["ALPHAAPOLLO_MCP_SERVERS"] = json.dumps(
+                {
+                    "robot": {
+                        "command": sys.executable,
+                        "args": [
+                            "-m",
+                            "alphaapollo.reasoning.agents.external.bridge.mcp_server",
+                            "--environment-socket",
+                            str(workspace / ENVIRONMENT_SOCKET_NAME),
+                            "--tools",
+                            "vla_act",
+                        ],
+                    }
+                }
+            )
+            repo_root = str(Path(__file__).resolve().parents[4])
+            child_env["PYTHONPATH"] = repo_root + os.pathsep + child_env.get("PYTHONPATH", "")
+            completed = subprocess.run(
+                [_NODE, "--experimental-transform-types", str(driver), str(EXTENSION_PATH)],
+                cwd=workspace,
+                env=child_env,
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            assert completed.returncode == 0, completed.stderr
+            return parse_mode_json(completed.stdout)
+
+        def close(self):
+            pass
+
+    runtime = _runtime(
+        Session, environment_factory=lambda _task: environment, workspace_root=tmp_path / "ws"
+    )
+    result = runtime.run(
+        AgentTask(task_id="t1", system="Use tools.", prompt="pick the red cube", tools=("vla_act",))
+    )
+    assert result.final_text == "Finished."
+    assert len(physical.dispatched) == 1
+    turns = environment.execution_evidence["turns"]
+    assert [turn["disposition"] for turn in turns[:3]] == [
+        "rejected",
+        "rejected",
+        "dispatch_returned",
+    ]
+    assert turns[0]["external_rejection"] is True
+    assert turns[0]["request"]["tool_id"] == "ls"
+    assert turns[1]["external_rejection"] is True
+    assert turns[1]["request"]["tool_id"] == "tool"

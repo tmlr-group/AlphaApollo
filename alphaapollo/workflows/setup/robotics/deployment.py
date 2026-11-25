@@ -22,12 +22,11 @@ import os
 import signal
 import socket
 import subprocess
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-
-from alphacore.execution.process_group import signal_process_group
 
 from alphaapollo.domains.robotics.planning.manifests import validate_location_free_identity
 from alphaapollo.domains.robotics.policy.serving.openpi import SERVICE_ROOT
@@ -107,10 +106,15 @@ class _OpenPIDeploymentSpec:
     shutdown_timeout_s: float | None = None
     api_key_env: str | None = None
     source_checkout: str = "third_party/openpi"
+    benchmark: str = "libero"
+    harness_port: int | None = None
+    max_batch: int = 1
+    window_ms: float = 10
+    cuda_visible_devices: str | None = None
 
 
 def _openpi_deployment_spec(
-    resource: ResourceConfig, *, adapter_identity: OpenPIAdapterIdentity
+    resource: ResourceConfig, *, adapter_identity: OpenPIAdapterIdentity, benchmark: str = "libero"
 ) -> _OpenPIDeploymentSpec:
     if resource.type != "openpi":
         raise ConfigError("deployment.type must be 'openpi'")
@@ -127,6 +131,10 @@ def _openpi_deployment_spec(
             "api_key_env",
             "expected",
             "source_checkout",
+            "harness_port",
+            "max_batch",
+            "window_ms",
+            "cuda_visible_devices",
         },
         required={
             "lifecycle",
@@ -193,7 +201,9 @@ def _openpi_deployment_spec(
     if lifecycle == "managed":
         from alphaapollo.domains.robotics.policy import LIBERO_OPENPI_ADAPTER_IDENTITY
 
-        if adapter_identity != LIBERO_OPENPI_ADAPTER_IDENTITY:
+        if adapter_identity != LIBERO_OPENPI_ADAPTER_IDENTITY and not (
+            benchmark == "robocasa" and raw.get("harness_port") is not None
+        ):
             raise ConfigError(
                 "managed OpenPI deployment only supports the pinned LIBERO adapter; "
                 "use deployment.options.lifecycle='external' for this adapter"
@@ -205,12 +215,40 @@ def _openpi_deployment_spec(
         _validate_checkpoint_locator(checkpoint)
     else:
         forbidden = [
-            key for key in ("checkpoint", "shutdown_timeout_s", "source_checkout") if key in raw
+            key
+            for key in (
+                "checkpoint",
+                "shutdown_timeout_s",
+                "source_checkout",
+                "harness_port",
+                "max_batch",
+                "window_ms",
+                "cuda_visible_devices",
+            )
+            if key in raw
         ]
         if forbidden:
             raise ConfigError(
                 f"external OpenPI deployment rejects managed-only fields: {forbidden}"
             )
+    devices = raw.get("cuda_visible_devices")
+    if devices is not None and (
+        not isinstance(devices, str) or not devices.strip() or any(c.isspace() for c in devices)
+    ):
+        raise ConfigError("deployment.options.cuda_visible_devices must be a CUDA device selector")
+    harness_port = raw.get("harness_port")
+    if harness_port is None and any(key in raw for key in ("max_batch", "window_ms")):
+        raise ConfigError("managed batching options require harness_port or the Diana native entry")
+    if harness_port is not None and (
+        type(harness_port) is not int or not 1 <= harness_port <= 65535 or harness_port == port
+    ):
+        raise ConfigError("deployment.options.harness_port must be a distinct TCP port")
+    from alphaapollo.domains.robotics.policy.serving.batching import validate_batch_options
+
+    try:
+        validate_batch_options(raw.get("max_batch", 1), raw.get("window_ms", 10), 256, inference)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
     return _OpenPIDeploymentSpec(
         lifecycle=lifecycle,
         host=host,
@@ -221,6 +259,11 @@ def _openpi_deployment_spec(
         checkpoint=checkpoint,
         shutdown_timeout_s=shutdown,
         api_key_env=api_key_env,
+        benchmark="libero" if benchmark == "liberopro" else benchmark,
+        harness_port=harness_port,
+        max_batch=raw.get("max_batch", 1),
+        window_ms=raw.get("window_ms", 10),
+        cuda_visible_devices=devices,
         source_checkout=_non_empty_string_value(
             raw.get("source_checkout", "third_party/openpi"),
             "deployment.options.source_checkout",
@@ -249,28 +292,99 @@ class _ManagedOpenPIProcess:
     code_identity: Mapping[str, str]
     _closed: bool = False
 
+    def exit_status(self) -> int | None:
+        """Read the leader's exit status without reaping it.
+
+        ``close`` resolves the process group through the leader; reaping here
+        would leave any workers the model forked into its session unreachable
+        for group signalling.
+        """
+
+        if self.process.returncode is not None:
+            return self.process.returncode
+        try:
+            status = os.waitid(os.P_PID, self.process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return None
+        if status is None or status.si_pid != self.process.pid:
+            return None
+        return status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
+
     def raise_if_exited(self) -> None:
-        returncode = self.process.poll()
-        if returncode is not None:
-            raise RuntimeError(
-                f"managed OpenPI process exited before readiness (exit code {returncode})"
-            )
+        code = self.exit_status()
+        if code is not None:
+            raise RuntimeError(f"managed OpenPI process exited before readiness (exit code {code})")
+
+    def wait_ready(self, host: str, port: int, timeout_s: float) -> None:
+        """Poll the native health endpoint without opening a policy session."""
+        from urllib.error import URLError
+        from urllib.request import ProxyHandler, build_opener
+
+        host = f"[{host}]" if ":" in host else host
+        opener = build_opener(ProxyHandler({}))
+        deadline = time.monotonic() + timeout_s
+        while True:
+            self.raise_if_exited()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("managed OpenPI readiness timed out")
+            try:
+                with opener.open(
+                    f"http://{host}:{port}/healthz", timeout=min(1, remaining)
+                ) as response:
+                    if response.status == 200:
+                        return
+            except (URLError, TimeoutError, OSError):
+                pass
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
     def close(self) -> None:
+        """Stop the owned session even when only the leader already exited.
+
+        The model forks workers into its own session. Always signal the group
+        through the still-unreaped leader so a crashed or cancelled startup
+        cannot leave those workers running; resolving is safe when the group is
+        already gone.
+        """
+
         if self._closed:
             return
-        self._closed = True
-        if self.process.poll() is not None:
-            return
-        signal_process_group(self.process, signal.SIGTERM)
+        pgid = self.process.pid  # The launcher uses start_new_session=True.
+        if self.process.returncode is None:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+                deadline = time.monotonic() + self.shutdown_timeout_s
+                while self.exit_status() is None and time.monotonic() < deadline:
+                    time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                # Escalate before reaping, even if only workers are still alive.
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                # Darwin can reject a signal to a zombie-only group.
+                # Confirm absence below before considering cleanup complete.
+                if self.exit_status() is None:
+                    raise
+
+        deadline = time.monotonic() + self.shutdown_timeout_s
         try:
             self.process.wait(timeout=self.shutdown_timeout_s)
-        except subprocess.TimeoutExpired:
-            signal_process_group(self.process, signal.SIGKILL)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("owned OpenPI process group did not stop after SIGKILL") from exc
+        # The PGID can be recycled after wait(). Only probe it from here on.
+        while True:
             try:
-                self.process.wait(timeout=self.shutdown_timeout_s)
-            except subprocess.TimeoutExpired as exc:
-                raise RuntimeError("owned OpenPI process group did not stop after SIGKILL") from exc
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                self._closed = True
+                return
+            except PermissionError:
+                # A dying group on Darwin can return EPERM until it disappears.
+                pass
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("owned OpenPI process group is still present after shutdown")
+            time.sleep(min(0.01, remaining))
 
 
 def _deployment_api_key(deployment: _OpenPIDeploymentSpec) -> str | None:
@@ -287,6 +401,8 @@ def _deployment_api_key(deployment: _OpenPIDeploymentSpec) -> str | None:
 
 def _start_managed_openpi(
     deployment: _OpenPIDeploymentSpec,
+    *,
+    stats_output: Path | None = None,
 ) -> _ManagedOpenPIProcess | None:
     if deployment.lifecycle == "external":
         return None
@@ -297,10 +413,38 @@ def _start_managed_openpi(
     environment["ALPHAAPOLLO_OPENPI_SOURCE"] = str(
         Path(deployment.source_checkout).expanduser().resolve()
     )
+    command = ["bash", str(_MANAGED_OPENPI_LAUNCHER)]
+    extra = []
+    if deployment.cuda_visible_devices is not None:
+        environment["CUDA_VISIBLE_DEVICES"] = deployment.cuda_visible_devices
+    if deployment.harness_port is not None:
+        environment["JAX_PLATFORMS"] = "cuda"
+        environment.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+        _require_port_available(deployment.host, deployment.harness_port)
+        source = Path(deployment.source_checkout).expanduser().resolve()
+        runtime = (
+            Path(os.environ.get("ALPHAAPOLLO_OPENPI_VENV", str(source / ".venv")))
+            .expanduser()
+            .resolve()
+        )
+        command = [str(runtime / "bin/python"), "-I", str(_MANAGED_OPENPI_SERVER)]
+        extra = [
+            "--benchmark",
+            deployment.benchmark,
+            "--harness-port",
+            str(deployment.harness_port),
+            "--max-batch",
+            str(deployment.max_batch),
+            "--window-ms",
+            str(deployment.window_ms),
+            "--request-timeout-s",
+            str(deployment.infer_timeout_s),
+        ]
+    if stats_output is not None:
+        extra += ["--stats-output", str(stats_output)]
     process = subprocess.Popen(  # noqa: S603 - fixed packaged launcher and argv
         [
-            "bash",
-            str(_MANAGED_OPENPI_LAUNCHER),
+            *command,
             "--checkpoint",
             deployment.checkpoint,
             "--checkpoint-identity",
@@ -309,6 +453,7 @@ def _start_managed_openpi(
             deployment.host,
             "--port",
             str(deployment.port),
+            *extra,
         ],
         start_new_session=True,
         env=environment,

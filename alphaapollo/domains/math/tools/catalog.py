@@ -95,7 +95,6 @@ MATH_TOOL_DESCRIPTORS: Mapping[str, MathToolDescriptor] = MappingProxyType(
                 "Podman; treat preview metrics as diagnostic, not acceptance."
             ),
             bridge_timeout_s=600.0,
-            bridge_max_tool_calls=4,
         ),
         MATLAB_EXECUTE_SPEC.tool_id: MathToolDescriptor(
             MATLAB_EXECUTE_SPEC,

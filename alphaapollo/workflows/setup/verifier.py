@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
@@ -40,6 +41,20 @@ from alphaapollo.workflows.config import (
     _non_empty_string,
 )
 from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
+
+
+def resolve_benchmark_paths(name: str, options: dict, base_dir: Path) -> None:
+    """Keep official verifier assets bound to their recipe when exporting a new YAML."""
+    if name in {"math.ale_bench", "math.horizon_math", "math.algotune"}:
+        fields = ("data_dir", "upstream_root", "generation_file")
+    elif name == "software.flashinfer_bench":
+        options = options.get("data", {})
+        fields = ("dataset_root", "manifest_path")
+    else:
+        return
+    for key in fields:
+        if key in options:
+            options[key] = str((base_dir / Path(options[key]).expanduser()).resolve())
 
 
 @dataclass(frozen=True, slots=True)

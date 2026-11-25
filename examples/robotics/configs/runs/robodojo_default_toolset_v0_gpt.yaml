@@ -1,0 +1,69 @@
+# RoboDojo default toolset v0 with GPT through the Codex app-server runtime.
+# Tools, system prompt, task text, observations and budgets are identical to
+# robodojo_default_toolset_v0.yaml; only the runtime differs. Codex owns its
+# context and has no per-message image window, so image history differs from
+# the Pi/Qwen run: report this runtime confound with every comparison.
+defaults:
+  - robotics/evaluation
+  - robotics/environment@environment: robodojo
+  - /runtime@runtimes.robot_agent: external
+  - override /robotics/profiles@evaluation_profile: robodojo/fast10_v1
+  - _self_
+
+dataset:
+  path: ${oc.env:ALPHAAPOLLO_ROBODOJO_DATASET}/public/test.parquet
+  format: parquet
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [domain, group_id]
+  task_payload_path: ${oc.env:ALPHAAPOLLO_ROBODOJO_DATASET}/private/test.parquet
+  task_payload_key: env_payload
+  task_payload_envelope: robot_task
+evaluation_profile:
+  episode_timeout_s: 6000
+environment:
+  options:
+    artifact_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT}
+    backend:
+      options:
+        enable_calibration: true
+runtimes:
+  robot_agent:
+    options:
+      agent: codex_app_server
+      model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,gpt-6.2-sol}
+      concurrency: 1
+      tools: [observe, locate, move, grasp, release, wait, finish]
+      workspace_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}/agent-workspaces
+      keep_workspaces: true
+      reuse_workspace: false
+      post_termination_grace_s: 30
+      session:
+        cli: ${oc.env:ALPHAAPOLLO_CODEX_CLI,codex}
+        model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,gpt-6.2-sol}
+        reasoning_effort: ${oc.env:ALPHAAPOLLO_AGENT_EFFORT,medium}
+        timeout_s: 6000
+        sandbox: read-only
+        max_continuations: 2
+        network_retries: 3
+driver:
+  type: agent
+  options:
+    runtime: robot_agent
+    toolset: robodojo_default_v0
+    tool_timeout_s: null
+    image_frame: upright
+execution:
+  engine: alphaapollo
+  scope: diagnostic
+  run_id: robodojo-default-toolset-v0-gpt
+  concurrency: 1
+  resume: false
+  coverage:
+    suites: [robodojo]
+    tasks: all
+    rollouts: all
+output:
+  directory: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}
+  format: jsonl

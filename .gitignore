@@ -33,7 +33,7 @@ ENV/
 .claude/
 .planning/
 .ci-dependencies/
-CLAUDE.md
+CLAUDE.local.md
 
 # Runtime output
 logs/

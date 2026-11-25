@@ -18,7 +18,10 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.parametrize("suite", LIBEROPRO_SUITES)
-def test_published_pro_cell_prepares_renders_steps_and_reuses_environment(tmp_path, suite):
+@pytest.mark.parametrize("render_mode", ["native", "single_sample"])
+def test_published_pro_cell_prepares_renders_steps_and_reuses_environment(
+    tmp_path, suite, render_mode
+):
     from alphacore.environments.robotics.protocol import RobotProtocolError
     from alphacore.environments.robotics.schemas import (
         EpisodeResetContext,
@@ -50,7 +53,7 @@ def test_published_pro_cell_prepares_renders_steps_and_reuses_environment(tmp_pa
         backend_metadata=metadata,
     )
     store = ArtifactStore(tmp_path / "artifacts")
-    backend = LiberoBackend(artifact_store=store, asset_root=asset_root)
+    backend = LiberoBackend(artifact_store=store, asset_root=asset_root, render_mode=render_mode)
     try:
         reset = backend.reset(task, EpisodeResetContext(f"{suite}-0", 0, 7))
         assert reset.info["runtime_provenance"]["asset_revision"]
@@ -74,6 +77,12 @@ def test_published_pro_cell_prepares_renders_steps_and_reuses_environment(tmp_pa
         assert transition.observation.state != reset.observation.state
         reset_next = backend.reset(task, EpisodeResetContext(f"{suite}-1", 1, 7))
         assert reset_next.info["seed_lifecycle"]["environment_reused"] is True
+        if render_mode == "single_sample":
+            for result in (reset, reset_next):
+                environment = result.observation.backend_metadata["environment"]
+                assert environment["rendering"]["offscreen_samples"] == 0
+                assert environment["rendering"]["renderer"]
+                assert environment["diagnostic_only"]
         assert backend.steps_used == 0
         neutral = backend.execute(RobotAction(kind="continuous", arguments={"values": [0.0] * 7}))
         assert neutral.steps_used == backend.steps_used == 1
