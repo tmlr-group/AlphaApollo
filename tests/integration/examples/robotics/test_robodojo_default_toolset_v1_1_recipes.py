@@ -415,6 +415,24 @@ def test_gpt_default_is_v1_2_4_with_the_lean_image_context(
         pi_runner_version=None,
     )
     assert identity["model_image_format"] == "jpeg"
+    assert identity["image_history_messages"] == 2
+    expected_identity = methods._agent_method_identity(
+        parse_robotics_run_config(expected),
+        spec=_validate(expected),
+        pi_configured_default=False,
+        pi_runner_version=None,
+    )
+    no_slack = deepcopy(actual)
+    no_slack["runtimes"]["robot_agent"]["options"]["session"]["image_history_slack"] = 0
+    no_slack_identity = methods._agent_method_identity(
+        parse_robotics_run_config(no_slack),
+        spec=_validate(no_slack),
+        pi_configured_default=False,
+        pi_runner_version=None,
+    )
+    session_sha = identity["generation_backend"]["config"]["session_config_sha256"]
+    assert session_sha != expected_identity["generation_backend"]["config"]["session_config_sha256"]
+    assert session_sha != no_slack_identity["generation_backend"]["config"]["session_config_sha256"]
 
 
 def test_model_image_format_is_a_validated_part_of_the_method(

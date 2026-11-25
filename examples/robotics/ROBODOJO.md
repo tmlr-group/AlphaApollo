@@ -193,16 +193,19 @@ mark pairs per call with an outline on request) and adds:
 - `driver.options.model_image_format: jpeg`: camera and marked images reach the model as
   JPEG (quality 90); saved observations stay PNG.
 - `session.image_history_messages: 2` and `session.image_history_slack: 6`: the newest 2
-  image-bearing tool results keep their images; the window may grow to 8 and then drops
+  image-bearing messages keep their images; the window may grow to 8 and then drops
   back to the newest 2 at once, so between drops each request only appends to the last
   one and the OpenAI prompt cache keeps hitting.
 
 On fast10 with GPT-6.1 Terra low (iterated on the evaluation layouts, one sample per
-scene) v1.2.4 against v1.1: locate valid marks 66% -> 85%, moves reaching their target on
-the first call 76% -> 85%, success 4/10 (v1.1) against 3/10 (full context) and 4/10 (this
-context), within noise. The lean context costs the same per episode as the full PNG
-context (about $0.37), uploads about 70 MB instead of about 2.7 GB and takes 18 instead
-of 30 minutes. Removing either setting gives the full context back.
+scene) v1.2.4 against v1.1 (both full context): locate valid marks 66% -> 85% (78% with
+this context), moves reaching their target on the first call 76% -> 85% (81% with this
+context), success 4/10 (v1.1) against 3/10 (full context) and 4/10 (this context), within
+noise. The lean context costs the same per episode as the full PNG context (about $0.37),
+uploads about 70 MB instead of about 2.7 GB and takes 18 instead of 30 minutes. Use
+`robodojo_default_toolset_v1_2_4_gpt.yaml` (or remove `model_image_format` and both
+`image_history_*` keys, since `image_history_slack` requires `image_history_messages`) to
+get the full PNG context back.
 
 ### Debug with GPT first (Pi Coding Agent login)
 

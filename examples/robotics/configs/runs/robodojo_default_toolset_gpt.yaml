@@ -2,7 +2,7 @@
 # Points to robodojo_default_toolset_v1_2_4_gpt.yaml (gpt-6.1-terra, thinking: low,
 # provider: openai) and adds:
 # - images sent to the model as JPEG (driver.options.model_image_format);
-# - an image window that keeps the 2 newest image-bearing tool results and may grow to
+# - an image window that keeps the 2 newest image-bearing messages and may grow to
 #   8 before it drops back to 2 (session.image_history_messages / image_history_slack),
 #   so requests only append between drops and the OpenAI prompt cache keeps hitting.
 # On fast10 (GPT-6.1 Terra low, evaluation layouts) this costs the same per episode as the
