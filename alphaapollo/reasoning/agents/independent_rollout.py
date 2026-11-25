@@ -17,13 +17,14 @@ import uuid
 from dataclasses import replace
 
 from alphacore.execution.cancellation import OperationCancelled, OperationControl
-from alphacore.execution.concurrency import CleanupFailure, CloseReport
+from alphacore.execution.concurrency import AdmissionQueueFull, CleanupFailure, CloseReport
 
 from alphaapollo.reasoning.agents.agent_runtime import AgentTurn
 from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import (
     _content_of,
     _is_cancellation,
     _termination_reason,
+    _uses_episode_schemas,
     _validate_generation_requests,
     _validate_generation_responses,
     _validate_tasks,
@@ -136,6 +137,16 @@ class _RolloutSession:
         await handle.settlement()
         return value
 
+    async def submit_generation(self, request, scope):
+        # Only the bounded set of active slots waits here. A rejected submission
+        # has not started, so the same prepared request can safely be admitted later.
+        while True:
+            self.check_weights()
+            try:
+                return self.runtime._generation_dispatcher.submit(request, control=scope)
+            except AdmissionQueueFull:
+                await asyncio.sleep(0.05)
+
     async def run_slot(self, slot):
         stage = RuntimeStage.INIT
         scope = self.control.child(f"{self.scope_id}:{slot.position}")
@@ -151,11 +162,15 @@ class _RolloutSession:
             while slot.active:
                 self.check()
                 stage = RuntimeStage.GENERATE
-                request = runtime._request_for(slot)
+                episode_schemas = None
+                if _uses_episode_schemas(slot.task):
+                    episode_schemas = await self._value(
+                        self.driver.submit_episode_schemas(slot.position, scope)
+                    )
+                request = runtime._request_for(slot, episode_schemas=episode_schemas)
                 self._register_request(request)
-                self.check_weights()
                 started = time.perf_counter()
-                handle = runtime._generation_dispatcher.submit(request, control=scope)
+                handle = await self.submit_generation(request, scope)
                 self.generation_handles.append(handle)
                 response = await self._value(handle)
                 self.check()
@@ -359,7 +374,17 @@ async def run_independent(runtime, tasks):
         for _ in range(min(len(tasks), runtime._scheduling.max_active_trajectories)):
             admit()
         while active:
-            task = await completed.get()
+            # Slot teardown has independent ownership and may outlive a caller
+            # stop. Observe the stop even when no slot can post a completion.
+            try:
+                task = await asyncio.wait_for(completed.get(), 0.05)
+            except asyncio.TimeoutError:
+                task = None
+            if task is None:
+                if session.primary_error is not None:
+                    raise session.primary_error
+                session.check()
+                continue
             active.remove(task)
             succeeded, value = task.result()
             if not succeeded:

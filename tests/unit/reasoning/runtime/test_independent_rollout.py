@@ -174,9 +174,20 @@ def tasks(*names):
 
 
 @contextmanager
-def rig(f=None, *, window=2, limit=2, control=None, max_turns=3, cleanup_timeout=0.15):
+def rig(
+    f=None,
+    *,
+    window=2,
+    limit=2,
+    pending=8,
+    control=None,
+    max_turns=3,
+    cleanup_timeout=0.15,
+    environment_type=Environment,
+    tools=(),
+):
     f = f or Fixture()
-    owner = ResourceOwner({"policy": ResourceLimits(limit, 8)})
+    owner = ResourceOwner({"policy": ResourceLimits(limit, pending)})
     raw = Model(f)
     dispatcher = GenerationDispatcher(raw, owner=owner, resource="policy", owns_backend=True)
     events, timings = [], []
@@ -185,7 +196,8 @@ def rig(f=None, *, window=2, limit=2, control=None, max_turns=3, cleanup_timeout
         model="model",
         generation_dispatcher=dispatcher,
         scheduling=NativeSchedulingOptions("independent", window, cleanup_timeout),
-        environment_factory=lambda task: Environment(task, f),
+        environment_factory=lambda task: environment_type(task, f),
+        tools=tools,
         execution_control=control,
         max_turns=max_turns,
         seed=37,
@@ -529,3 +541,88 @@ def test_independent_capability_mismatches_fail_before_work(bad):
         with pytest.raises((TypeError, ValueError)):
             AlphaApolloAgentRuntime(backend, **options)
         assert not f.log and not f.requests
+
+
+def test_stop_while_final_close_is_blocked_retains_worker_until_release():
+    from alphaapollo.tool_execution.control import StopRequested
+
+    f = Fixture()
+    f.turns = 1
+    f.gates["close:a"] = threading.Event()
+    control = RunControl()
+    with rig(f, control=control, cleanup_timeout=0.05) as (_, runtime, *rest):
+        with concurrent.futures.ThreadPoolExecutor(1) as caller:
+            future = caller.submit(runtime.run_batch, tasks("a"))
+            try:
+                assert f.events["close:a"].wait(3)
+                control.cancel()
+                with pytest.raises(StopRequested) as stopped:
+                    future.result(2)
+                assert stopped.value.native_cleanup_report.unresolved_operation_ids
+                assert f.live == 1
+            finally:
+                f.release()
+            until(lambda: runtime.cleanup_report.closed)
+            assert f.live == 0
+
+
+def test_full_generation_queue_retries_only_the_unadmitted_request(monkeypatch):
+    from alphacore.execution.concurrency import AdmissionQueueFull
+
+    f = Fixture()
+    f.turns = 1
+    gate = threading.Event()
+    f.gates = {f"generation:{name}:0": gate for name in "abc"}
+    saturated = threading.Event()
+    with rig(f, window=3, limit=1, pending=1) as (_, runtime, *rest):
+        dispatcher = runtime._generation_dispatcher
+        submit = dispatcher.submit
+
+        def observing_submit(*args, **kwargs):
+            try:
+                return submit(*args, **kwargs)
+            except AdmissionQueueFull:
+                saturated.set()
+                raise
+
+        monkeypatch.setattr(dispatcher, "submit", observing_submit)
+        with concurrent.futures.ThreadPoolExecutor(1) as caller:
+            future = caller.submit(runtime.run_batch, tasks("a", "b", "c"))
+            try:
+                assert saturated.wait(3)
+            finally:
+                gate.set()
+            assert [result.task_id for result in future.result(3)] == list("abc")
+        assert sorted(r.request_id for r in f.requests) == ["a:0", "b:0", "c:0"]
+
+
+def test_independent_episode_schemas_use_slot_worker_and_grants():
+    from alphaapollo.tool_execution.tools import ToolSpec
+
+    class EpisodeEnvironment(Environment):
+        def tool_specs(self):
+            self.touch("schemas")
+            return [
+                ToolSpec(name, self.task.task_id, {"type": "object"}) for name in ("echo", "extra")
+            ]
+
+    f = Fixture()
+    f.turns = 1
+    schemas = ({"type": "function", "function": {"name": "echo"}},)
+    with rig(f, tools=schemas, environment_type=EpisodeEnvironment) as (_, runtime, *rest):
+        runtime.run_batch(
+            [
+                AgentTask(
+                    name,
+                    "system",
+                    name,
+                    tools=("echo",),
+                    metadata={"agent_tool_schemas_from_environment": True},
+                )
+                for name in ("a", "b")
+            ]
+        )
+        for request in f.requests:
+            (tool,) = request.tools
+            assert tool["function"]["name"] == "echo"
+            assert tool["function"]["description"] == request.request_id.split(":")[0]

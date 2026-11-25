@@ -926,28 +926,26 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         return _require_projector(environment_batch.projector(slot_index))
 
     def _request_for(
-        self, slot: _TrajectorySlot, *, answer_only=False, environment_batch=None
+        self,
+        slot: _TrajectorySlot,
+        *,
+        answer_only=False,
+        environment_batch=None,
+        episode_schemas=None,
     ) -> Any:
         task_model = slot.task.model or self._model
         turn_index = slot.next_turn_index
         schemas_by_name = self._tool_schemas_by_name
         # An opt-in caller can bind public parameter values after episode init.
         # Task tool names still come from the prevalidated Runtime role grants.
-        if (
-            not answer_only
-            and slot.task.tools
-            and slot.task.metadata.get("agent_tool_schemas_from_environment") is True
-        ):
-            if environment_batch is None:
-                raise ValueError("episode tool schemas require an initialized Environment batch")
-            environment = self._projector_for(environment_batch, slot.position)
-            describe = getattr(environment, "tool_specs", None)
-            specs = describe() if callable(describe) else None
-            if specs is None:
-                raise ValueError("episode tool schemas require Environment.tool_specs()")
-            schemas_by_name = _index_tool_schemas(
-                tuple(spec.to_openai_tool() for spec in specs if spec.model_visible)
-            )
+        if not answer_only and _uses_episode_schemas(slot.task):
+            if episode_schemas is None:
+                if environment_batch is None:
+                    raise ValueError("episode tool schemas require an initialized Environment")
+                episode_schemas = _episode_schemas(
+                    self._projector_for(environment_batch, slot.position)
+                )
+            schemas_by_name = episode_schemas
             missing = set(slot.task.tools) - schemas_by_name.keys()
             if missing:
                 raise ValueError(f"Environment is missing granted tool schemas: {sorted(missing)}")
@@ -1017,6 +1015,18 @@ def _terminate_slots_once(
     ]
     if any(termination_mask):
         environment_batch.terminate(termination_mask, reason)
+
+
+def _uses_episode_schemas(task: AgentTask) -> bool:
+    return bool(task.tools) and task.metadata.get("agent_tool_schemas_from_environment") is True
+
+
+def _episode_schemas(environment):
+    describe = getattr(environment, "tool_specs", None)
+    specs = describe() if callable(describe) else None
+    if specs is None:
+        raise ValueError("episode tool schemas require Environment.tool_specs()")
+    return _index_tool_schemas(tuple(spec.to_openai_tool() for spec in specs if spec.model_visible))
 
 
 def _index_tool_schemas(

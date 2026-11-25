@@ -115,6 +115,15 @@ class SlotEnvironmentDriver:
 
         return self._submit(position, initialize, control)
 
+    def submit_episode_schemas(self, position, control):
+        from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import _episode_schemas
+
+        def describe(child):
+            child.check()
+            return _episode_schemas(self.slots[position].environment)
+
+        return self._submit(position, describe, control)
+
     def submit_step(self, slot, response, control):
         from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import (
             _normalize_messages,
