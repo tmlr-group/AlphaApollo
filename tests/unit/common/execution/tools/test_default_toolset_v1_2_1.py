@@ -38,7 +38,11 @@ def rig(request, tmp_path):
 
 
 def test_v1_2_1_ids_grants_and_behaviour():
-    assert dt.V1_2_1_TOOLSET_IDS == ("robodojo_default_v1_2_1", "robodojo_default_v1_2_2")
+    assert dt.V1_2_1_TOOLSET_IDS == (
+        "robodojo_default_v1_2_1",
+        "robodojo_default_v1_2_2",
+        "robodojo_default_v1_2_3",
+    )
     assert V1_2_1 in dt.TOOLSET_IDS
     assert V1_2_1 in dt.V1_FAMILY_TOOLSET_IDS
     assert V1_2_1 in dt.PROGRAM_STOP_TOOLSET_IDS
@@ -396,3 +400,90 @@ def test_release_waits_and_grasp_needs_two_steady_steps(tmp_path):
         assert (receipt["stop_reason"], receipt["steps_used"]) == ("settled", dt.RELEASE_MIN_STEPS)
     finally:
         episode.close()
+
+
+# ---------------------------------------------------------------------------
+# v1.2.3: straight departure after a release
+# ---------------------------------------------------------------------------
+
+V1_2_3 = dt.TOOLSET_V1_2_3_ID
+
+
+def test_v1_2_3_changes_only_the_move_contract():
+    assert dt.toolset_behavior(V1_2_3) == dt.replace(
+        dt.toolset_behavior(V1_2_2), move_depart_after_release=True
+    )
+    v122, v123 = dt.SPECS_BY_TOOLSET[V1_2_2], dt.SPECS_BY_TOOLSET[V1_2_3]
+    assert {tool for tool in v122 if v122[tool] != v123[tool]} == {"move"}
+    assert "departed_m" in v123["move"].description
+    assert "at_reach_limit" in v123["move"].description
+    assert dt.system_prompt(V1_2_3) == dt.system_prompt(V1_2_2)
+    assert dt.toolset_identity(V1_2_3)["version"] == "v1.2.3"
+
+
+class TrackRPC(GripperRPC):
+    """Records the left link position after every control step."""
+
+    def __init__(self):
+        super().__init__()
+        self.track = []
+
+    def request(self, op, **kwargs):
+        reply = super().request(op, **kwargs)
+        if op == "chunk_step":
+            self.track.append(list(self.positions[0]))
+        return reply
+
+
+def _depart_case(tmp_path, toolset, *, release, side_m):
+    rpc = TrackRPC()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "a"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    try:
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(toolset))
+        if release:
+            call(tools, "release", arms=["left"])
+        _, start = call(tools, "observe")
+        pose = start["arms"]["left"]["pose"]
+        axis = dt.site_rotation(pose).apply([1.0, 0.0, 0.0])
+        side = np.cross(axis, [0.0, 0.0, 1.0] if abs(axis[2]) < 0.9 else [1.0, 0.0, 0.0])
+        side /= np.linalg.norm(side)
+        goal_xyz = np.asarray(pose[:3]) - 0.10 * axis + side_m * side
+        rpc.track.clear()
+        origin = np.asarray(rpc.positions[0])
+        _, receipt = call(
+            tools, "move", targets=[{"arm": "left", "pose": [*goal_xyz.tolist(), *pose[3:]]}]
+        )
+        return receipt, [np.asarray(p) - origin for p in rpc.track], axis, side
+    finally:
+        episode.close()
+
+
+def test_move_after_release_backs_out_before_going_sideways(tmp_path):
+    receipt, track, axis, side = _depart_case(tmp_path, V1_2_3, release=True, side_m=0.10)
+    left = receipt["arms"]["left"]
+    assert receipt["stop_reason"] == "reached" and left["pose_reached"]
+    assert left["departed_m"] == pytest.approx(dt.DEPART_M, abs=0.01)
+    # The back-out (one 4 cm approach step and the last centimetre) stays on the gripper
+    # axis; only then does the arm go sideways.
+    on_axis = [abs(float(d @ side)) < 2e-3 for d in track]
+    n = on_axis.index(False)
+    assert n >= 2 and not any(on_axis[n:])
+    assert float(-track[n - 1] @ axis) == pytest.approx(dt.DEPART_M, abs=5e-3)
+
+
+@pytest.mark.parametrize(
+    ("toolset", "release", "side_m"),
+    [(V1_2_2, True, 0.10), (V1_2_3, False, 0.10), (V1_2_3, True, 0.0)],
+    ids=["v1.2.2", "no-release", "straight-back"],
+)
+def test_no_departure_otherwise(tmp_path, toolset, release, side_m):
+    receipt, track, axis, side = _depart_case(tmp_path, toolset, release=release, side_m=side_m)
+    assert "departed_m" not in receipt["arms"]["left"]
+    if side_m:
+        # A straight line: the sideways share grows from the first step.
+        first = track[0]
+        assert abs(float(first @ side)) > 1e-3

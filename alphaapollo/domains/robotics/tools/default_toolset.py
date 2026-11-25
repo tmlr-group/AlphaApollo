@@ -93,8 +93,12 @@ TOOLSET_V1_2_1_ID = "robodojo_default_v1_2_1"
 # within the arm's predicted reach limit is reached, not stalled; release waits for a
 # released object to land; a grasp settles only after two steady steps.
 TOOLSET_V1_2_2_ID = "robodojo_default_v1_2_2"
+# v1.2.3: v1.2.2 plus a straight departure after a release: the next move of that arm that
+# goes back and sideways first backs out along the gripper axis, so the open fingers do
+# not sweep the object just let go (r003/r006/r010 T10 sweeps, G-4 and M-6).
+TOOLSET_V1_2_3_ID = "robodojo_default_v1_2_3"
 V1_2_TOOLSET_IDS = (TOOLSET_V1_2_ID,)
-V1_2_1_TOOLSET_IDS = (TOOLSET_V1_2_1_ID, TOOLSET_V1_2_2_ID)
+V1_2_1_TOOLSET_IDS = (TOOLSET_V1_2_1_ID, TOOLSET_V1_2_2_ID, TOOLSET_V1_2_3_ID)
 # Toolsets whose prompt states the relay's stop after a failed grasp or move.
 PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS, *V1_2_1_TOOLSET_IDS)
 # Toolsets whose prompt is built from the grant (general tools, skills).
@@ -137,6 +141,7 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_ID: TOOL_IDS,
     TOOLSET_V1_2_1_ID: TOOL_IDS,
     TOOLSET_V1_2_2_ID: TOOL_IDS,
+    TOOLSET_V1_2_3_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -153,13 +158,18 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_ID: (),
     TOOLSET_V1_2_1_ID: (),
     TOOLSET_V1_2_2_ID: (),
+    TOOLSET_V1_2_3_ID: (),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
 TOOLSET_V1_1_VERSION = "v1.1"
 TOOLSET_V1_2_VERSION = "v1.2"
 TOOLSET_V1_2_1_VERSION = "v1.2.1"
-V1_2_1_VERSION_BY_TOOLSET = {TOOLSET_V1_2_1_ID: "v1.2.1", TOOLSET_V1_2_2_ID: "v1.2.2"}
+V1_2_1_VERSION_BY_TOOLSET = {
+    TOOLSET_V1_2_1_ID: "v1.2.1",
+    TOOLSET_V1_2_2_ID: "v1.2.2",
+    TOOLSET_V1_2_3_ID: "v1.2.3",
+}
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -265,6 +275,12 @@ SINGLE_VIEW_MIN_TIMEOUT_S = 1.0
 SINGLE_VIEW_HEALTH_TIMEOUT_S = 10.0
 # Service faults recorded per episode with their message (the count has no limit).
 SINGLE_VIEW_FAULTS_KEPT = 5
+# v1.2.3: after a release, the next move of that arm backs out along the gripper axis by
+# at most DEPART_M first when the target lies at least DEPART_MIN_M behind the fingertips
+# and DEPART_MIN_M to the side (the open fingers reach about 4.4 cm to each side and a few
+# centimetres below the top of what they just held).
+DEPART_M = 0.05
+DEPART_MIN_M = 0.02
 
 
 def _fmt(value: float) -> str:
@@ -978,6 +994,10 @@ _RELEASE_SETTLED_V1_2_1 = (
 )
 _RELEASE_SETTLED_V1_2_2 = f"""moving (stop_reason "settled", at least {RELEASE_MIN_STEPS} control steps, the time a
 released object needs to land)."""
+_DEPART_V1_2_3 = f"""- "reached": every listed arm arrived. After a release, a move of that arm whose target is
+  behind the fingertips and to the side first backs straight out along the gripper axis
+  (at most {_fmt(DEPART_M)} m, departed_m in the result) so the open fingers do not sweep what
+  they let go; then it moves to the target."""
 SPECS_BY_TOOLSET[TOOLSET_V1_2_2_ID] = {
     **SPECS_BY_TOOLSET[TOOLSET_V1_2_1_ID],
     "move": _v1_spec(
@@ -992,6 +1012,19 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_2_ID] = {
         SPECS_BY_ID["release"],
         _v1_2_1_text(
             RELEASE_V1_2_1_DESCRIPTION, (_RELEASE_SETTLED_V1_2_1, _RELEASE_SETTLED_V1_2_2)
+        ),
+    ),
+}
+SPECS_BY_TOOLSET[TOOLSET_V1_2_3_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_2_ID],
+    "move": _v1_spec(
+        SPECS_BY_ID["move"],
+        _v1_2_1_text(
+            MOVE_V1_2_1_DESCRIPTION,
+            (
+                _REACHED_V1,
+                _REACHED_V1_2_2.replace('- "reached": every listed arm arrived.', _DEPART_V1_2_3),
+            ),
         ),
     ),
 }
@@ -1744,6 +1777,8 @@ class ToolBehavior:
     release_fall_wait: bool = False
     # v1.2.2: grasp settles only after two consecutive steady steps.
     grasp_two_steady: bool = False
+    # v1.2.3: after a release, a move that goes back and sideways backs out first.
+    move_depart_after_release: bool = False
 
 
 V1_2_1_BEHAVIOR = ToolBehavior(
@@ -1755,7 +1790,12 @@ V1_2_1_BEHAVIOR = ToolBehavior(
 V1_2_2_BEHAVIOR = replace(
     V1_2_1_BEHAVIOR, move_reach_limit=True, release_fall_wait=True, grasp_two_steady=True
 )
-BEHAVIOR_BY_TOOLSET = {TOOLSET_V1_2_1_ID: V1_2_1_BEHAVIOR, TOOLSET_V1_2_2_ID: V1_2_2_BEHAVIOR}
+V1_2_3_BEHAVIOR = replace(V1_2_2_BEHAVIOR, move_depart_after_release=True)
+BEHAVIOR_BY_TOOLSET = {
+    TOOLSET_V1_2_1_ID: V1_2_1_BEHAVIOR,
+    TOOLSET_V1_2_2_ID: V1_2_2_BEHAVIOR,
+    TOOLSET_V1_2_3_ID: V1_2_3_BEHAVIOR,
+}
 
 
 def toolset_behavior(toolset: str) -> ToolBehavior:
@@ -1826,6 +1866,8 @@ class DefaultToolset:
         self._closed_flag = False
         # v1.2.2: predicted residual (m) of each arm at the current move target.
         self._reach_residual: dict[str, float] = {}
+        # v1.2.3: arms whose last action was a release and that have not moved since.
+        self._released: set[str] = set()
 
     def _start(self) -> None:
         """Record home poses and gripper intent at the first post-reset use."""
@@ -2386,7 +2428,96 @@ class DefaultToolset:
                 failed=True,
                 cameras=self._action_cameras(goals),
             )
-        hold = self._hold_targets(start)
+        used = 0
+        departed: dict[str, float] = {}
+        if self.behavior.move_depart_after_release:
+            departure = self._departure(start, goals)
+            if departure:
+                stop_reason, used = self._drive(
+                    departure,
+                    {arm: site_rotation(pose) for arm, pose in departure.items()},
+                    PROFILES["approach"],
+                    PROFILES["precision"],
+                    budget=budget,
+                    deadline=deadline,
+                )
+                after = self.episode.observe()
+                for arm in departure:
+                    departed[arm] = round(
+                        float(
+                            np.linalg.norm(
+                                np.asarray(self._arm_pose(after, arm)[:3])
+                                - np.asarray(self._arm_pose(start, arm)[:3])
+                            )
+                        ),
+                        3,
+                    )
+        self._released -= set(goals)
+        if not departed or stop_reason == "reached":
+            stop_reason, more = self._drive(
+                goals,
+                goal_rotations,
+                profile,
+                tolerance,
+                budget=budget - used,
+                deadline=deadline,
+                slowdown=slowdown,
+            )
+            used += more
+        final = self.episode.observe()
+        errors = self._errors(final, goals, goal_rotations)
+        per_arm = {
+            arm: {
+                "pose_reached": errors[arm][0] <= tolerance["tol_m"]
+                and errors[arm][1] <= tolerance["tol_rad"],
+                "position_error_m": round(errors[arm][0], 4),
+                "orientation_error_rad": round(errors[arm][1], 3),
+            }
+            for arm in goals
+        }
+        if stop_reason == "reached" and self.behavior.move_reach_limit:
+            for values in per_arm.values():
+                if not values["pose_reached"]:
+                    values.update(pose_reached=True, at_reach_limit=True)
+        for arm, distance in departed.items():
+            per_arm[arm]["departed_m"] = distance
+        receipt = self._action_receipt(
+            final, executed=used > 0, stop_reason=stop_reason, steps_used=used
+        )
+        for arm, values in per_arm.items():
+            receipt["arms"][arm].update(values)
+        return ToolsetResponse(request, receipt, cameras=self._action_cameras(goals))
+
+    def _departure(self, observation, goals) -> dict[str, list[float]]:
+        """v1.2.3: straight back-out poses for just-released arms whose target needs one.
+
+        The back-out runs along the gripper axis (from the fingertips toward the wrist),
+        at most DEPART_M and no further than the target lies in that direction, and only
+        when the target is at least DEPART_MIN_M behind the fingertips and DEPART_MIN_M to
+        the side, the case where a straight line drags the open fingers sideways.
+        """
+
+        poses = {}
+        for arm, goal in goals.items():
+            if arm not in self._released:
+                continue
+            pose = self._arm_pose(observation, arm)
+            axis = site_rotation(pose).apply([1.0, 0.0, 0.0])
+            offset = np.asarray(goal[:3]) - np.asarray(pose[:3])
+            back = float(-offset @ axis)
+            side = float(np.linalg.norm(offset + back * axis))
+            if back < DEPART_MIN_M or side < DEPART_MIN_M:
+                continue
+            point = np.asarray(pose[:3]) - axis * min(back, DEPART_M)
+            poses[arm] = [*point.tolist(), *pose[3:6]]
+        return poses
+
+    def _drive(
+        self, goals, goal_rotations, profile, tolerance, *, budget, deadline, slowdown=False
+    ) -> tuple[str, int]:
+        """Step every arm in ``goals`` toward its pose; the others hold. (stop_reason, steps)."""
+
+        hold = self._hold_targets(self.episode.observe())
         used = 0
         stop_reason = "max_steps"
         best: dict[str, tuple[float, float]] = {}
@@ -2436,27 +2567,7 @@ class DefaultToolset:
             if transition.done:
                 stop_reason = "episode_ended"
                 break
-        final = self.episode.observe()
-        errors = self._errors(final, goals, goal_rotations)
-        per_arm = {
-            arm: {
-                "pose_reached": errors[arm][0] <= tolerance["tol_m"]
-                and errors[arm][1] <= tolerance["tol_rad"],
-                "position_error_m": round(errors[arm][0], 4),
-                "orientation_error_rad": round(errors[arm][1], 3),
-            }
-            for arm in goals
-        }
-        if stop_reason == "reached" and self.behavior.move_reach_limit:
-            for values in per_arm.values():
-                if not values["pose_reached"]:
-                    values.update(pose_reached=True, at_reach_limit=True)
-        receipt = self._action_receipt(
-            final, executed=used > 0, stop_reason=stop_reason, steps_used=used
-        )
-        for arm, values in per_arm.items():
-            receipt["arms"][arm].update(values)
-        return ToolsetResponse(request, receipt, cameras=self._action_cameras(goals))
+        return stop_reason, used
 
     @staticmethod
     def _action_cameras(arms: Sequence[str]) -> list[str]:
@@ -2627,6 +2738,7 @@ class DefaultToolset:
         for arm in arms:
             self._closed[arm] = True
             self._partial.pop(arm, None)
+            self._released.discard(arm)
         settle = dict.fromkeys(arms) if self.behavior.gripper_settle else None
         used, stop_reason = self._hold_steps(
             steps,
@@ -2668,6 +2780,7 @@ class DefaultToolset:
                 )
         for arm in arms:
             self._closed[arm] = False
+            self._released.add(arm)
             if opening is None:
                 self._partial.pop(arm, None)
             else:
