@@ -24,11 +24,14 @@ const imagesOf = (messages) =>
     Array.isArray(message.content) && message.content.some((block) => block.type === "image") ? [index] : [],
   );
 
-// The conversation after n tool calls, as Pi passes it to the context hook (every
-// image restored; the window decides which keep them).
-function conversation(n) {
+// The conversation after n tool calls, as the context hook sees it after restoring:
+// the initial observation and the newest `restored` tool results carry their images,
+// older results are already pixel-free in Pi's canonical state.
+function conversation(n, restored = Infinity) {
   const messages = [{ role: "user", content: [{ type: "text", text: "task" }] }, initial];
-  for (let i = 1; i <= n; i += 1) messages.push(call(`c${i}`), result(`c${i}`));
+  for (let i = 1; i <= n; i += 1) {
+    messages.push(call(`c${i}`), n - i < restored ? result(`c${i}`) : stripped(result(`c${i}`)));
+  }
   return messages;
 }
 
@@ -48,7 +51,7 @@ function conversation(n) {
 // slack 3: append-only between drops; drops back to `keep` once it holds more than keep + slack.
 {
   const window = new ImageWindow(2, 3);
-  assert.equal(window.capacity, 5);
+  assert.equal(window.capacity, 6);
   const counts = [];
   let previous;
   let drops = 0;
@@ -70,6 +73,37 @@ function conversation(n) {
   const out = window.apply(conversation(14));
   assert.deepEqual(imagesOf(out).map((index) => out[index].toolCallId), ["c12", "c13", "c14"]);
   assert.deepEqual(out[1], stripped(initial));
+}
+
+// The same with Pi's real restore: only the newest `capacity` results still have their
+// images. The window must keep dropping back to `keep` (not slide by one per call), and
+// stripping a result that later leaves the buffer must not change the request.
+{
+  const window = new ImageWindow(2, 6);
+  assert.equal(window.capacity, 9);
+  let previous;
+  const counts = [];
+  const misses = [];
+  for (let n = 0; n <= 40; n += 1) {
+    const out = window.apply(conversation(n, window.capacity));
+    counts.push(imagesOf(out).length);
+    if (previous !== undefined && !previous.every((m, i) => JSON.stringify(m) === JSON.stringify(out[i]))) {
+      misses.push(n);
+    }
+    previous = out;
+  }
+  assert.deepEqual(misses, [8, 15, 22, 29, 36]);
+  assert.ok(counts.slice(8).every((count) => count >= 2 && count <= 8));
+  assert.equal(Math.max(...counts), 8);
+}
+// slack 0 keeps its old buffer size and still gives the newest `keep` on every call.
+{
+  const window = new ImageWindow(2, 0);
+  assert.equal(window.capacity, 2);
+  for (let n = 0; n <= 10; n += 1) {
+    const messages = conversation(n, window.capacity);
+    assert.deepEqual(imagesOf(window.apply(messages)), imagesOf(messages).slice(-2));
+  }
 }
 
 // Messages that disappear (compaction) leave the window; the rest keep their places.

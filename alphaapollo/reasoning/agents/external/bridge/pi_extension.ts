@@ -654,9 +654,13 @@ export class ImageWindow {
     private readonly slack: number = 0,
   ) {}
 
-  /** How many of the most recent buffered tool results must keep their images. */
+  /**
+   * How many of the most recent buffered tool results must keep their images. With a
+   * slack the oldest kept message must still have its images when the next one arrives,
+   * or it would leave the window early and the window would only ever slide.
+   */
   get capacity(): number {
-    return this.keep + this.slack;
+    return this.slack > 0 ? this.keep + this.slack + 1 : this.keep;
   }
 
   apply(messages: AgentMessage[]): AgentMessage[] {
