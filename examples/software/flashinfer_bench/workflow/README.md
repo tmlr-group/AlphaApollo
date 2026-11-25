@@ -9,8 +9,57 @@ The model, prompts, two pinned skills, NCU tools, evaluator, timing protocol,
 round count and per-round turn cap come from the operator's KDA configuration.
 Jev cannot change them. This first menu does not introduce reviewer roles,
 additional generation branches, adaptive round counts or history-window changes.
-Its decision is made once before the first solver round. There is no implicit
+The default decision is made once before the first solver round. There is no implicit
 fallback, retry or repeated sampling until a preferred option appears.
+
+## Adaptive revision control
+
+Add `--adaptive` to let Jev decide at each round boundary. This opt-in protocol
+uses the same finite-menu bridge and native admission. The shared pipeline
+applies each admitted choice:
+
+| Decision | Effect |
+| --- | --- |
+| Continue or stop | Spend a remaining candidate round, or stop with an already officially correct candidate. |
+| Parent | Use the latest frozen source, or restore the best correct source after a regression. Ties retain the earliest source. |
+| Focus | Build a correctness baseline, repair, profile/optimize, or redesign. The chosen instruction enters the actual Pi prompt. |
+| Context | Supply all attempts, or the latest two plus the best correct attempt. Raw history is always retained. |
+| Conversation | Keep the same Pi session or close it and start fresh. Older parents and reduced context require fresh sessions. |
+
+Jev receives the public task and aggregate correctness, status counts and search
+rewards, not workload inputs, raw errors, evaluator paths or source files.
+Solver model, thinking, sampling, turn cap, tools, pinned skills and evaluation
+protocol stay fixed. `rounds` is a maximum; stopping records the actual count
+and best producing source hash without resampling or rescoring. Infrastructure
+errors abort rather than becoming failed candidates or automatic retries.
+
+Remove `history_window` in adaptive mode: Jev owns context selection. Use a new
+run ID and workspace. Without `--execute`, only the initial decision is made;
+later decisions require real scored feedback. Exported YAML describes a control
+slice and is not a standalone adaptive launcher.
+
+`decisions/round-NN/` retains menus, requests, raw responses, traces and receipts.
+`policy/round-NN/decision.json` binds parent source and context IDs to execution;
+`input.json` contains the applied prompt. There are at most five decision calls
+per round, separately accounted from solver calls; singleton choices cost none.
+
+### OpenAI-compatible decision service
+
+Qwen chat completions are not System One. Use the explicit transport:
+
+```sh
+python examples/software/flashinfer_bench/workflow/jev.py /private/kda.json \
+  --adaptive --execute --protocol openai --model qwen3.8-27b-fp8 \
+  --endpoint http://127.0.0.1:19400/v1/chat/completions \
+  --output /private/runs/jev-adaptive-001
+```
+
+This uses deployed Qwen as the decision model, not separately trained Jev weights.
+Controller calls use strict JSON menus, temperature 0, a 1,024-token cap and
+`enable_thinking: false`; Pi's solver settings remain unchanged. Admission
+requires normal stop, matching model and in-menu bound answers. Raw wire and
+normalized System One responses are both saved. No implicit transport fallback
+or retries occur. Supply `JEV_API_KEY` outside agent sandboxes and Git.
 
 ## Select without starting the experiment
 
