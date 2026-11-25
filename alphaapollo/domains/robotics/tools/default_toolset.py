@@ -98,6 +98,9 @@ TOOLSET_V1_2_3_ID = "robodojo_default_v1_2_3"
 # v1.2.4: v1.2.3 plus several points per locate call (L3) and, on request, the outline of
 # one object's top face from them (L7 without a grasp suggestion; geo ablation r007).
 TOOLSET_V1_2_4_ID = "robodojo_default_v1_2_4"
+# Ablation on v1.2.4: the state block says when, at the episode's own pace, the time left
+# ends before the steps left (ToolBehavior.time_pace). Tools and prompt as in v1.2.4.
+TOOLSET_V1_2_4_TIME_PACE_ID = "robodojo_default_v1_2_4_time_pace"
 # Canonical default RoboDojo toolset ID: v1.2.4, the toolset of both default recipes
 # (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml).
 DEFAULT_TOOLSET_ID = TOOLSET_V1_2_4_ID
@@ -107,6 +110,7 @@ V1_2_1_TOOLSET_IDS = (
     TOOLSET_V1_2_2_ID,
     TOOLSET_V1_2_3_ID,
     TOOLSET_V1_2_4_ID,
+    TOOLSET_V1_2_4_TIME_PACE_ID,
 )
 # Toolsets whose prompt states the relay's stop after a failed grasp or move.
 PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS, *V1_2_1_TOOLSET_IDS)
@@ -152,6 +156,7 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_2_ID: TOOL_IDS,
     TOOLSET_V1_2_3_ID: TOOL_IDS,
     TOOLSET_V1_2_4_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_TIME_PACE_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -170,6 +175,7 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_2_ID: (),
     TOOLSET_V1_2_3_ID: (),
     TOOLSET_V1_2_4_ID: (),
+    TOOLSET_V1_2_4_TIME_PACE_ID: (),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
@@ -181,6 +187,7 @@ V1_2_1_VERSION_BY_TOOLSET = {
     TOOLSET_V1_2_2_ID: "v1.2.2",
     TOOLSET_V1_2_3_ID: "v1.2.3",
     TOOLSET_V1_2_4_ID: "v1.2.4",
+    TOOLSET_V1_2_4_TIME_PACE_ID: "v1.2.4",
 }
 
 # Public camera names and the environment views they read.
@@ -1095,6 +1102,8 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
     ),
 }
 
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_TIME_PACE_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
+
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
 # ---------------------------------------------------------------------------
@@ -1848,6 +1857,10 @@ class ToolBehavior:
     # v1.2.4: locate takes up to LOCATE_MAX_PAIRS mark pairs and, with outline, returns the
     # outline of one object's top face.
     locate_several: bool = False
+    # Ablation on v1.2.4: the state block carries time_pace when, at the episode's own
+    # pace (steps used against seconds used since the first state), the seconds left
+    # hold fewer steps than are left (see DefaultToolset._pace).
+    time_pace: bool = False
 
 
 V1_2_1_BEHAVIOR = ToolBehavior(
@@ -1866,6 +1879,7 @@ BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_2_ID: V1_2_2_BEHAVIOR,
     TOOLSET_V1_2_3_ID: V1_2_3_BEHAVIOR,
     TOOLSET_V1_2_4_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_TIME_PACE_ID: replace(V1_2_4_BEHAVIOR, time_pace=True),
 }
 
 
@@ -1927,6 +1941,8 @@ class DefaultToolset:
         self._partial: dict[str, float] = {}
         # Episode step at which each camera's image last reached the model.
         self._delivered: dict[str, int] = {}
+        # (seconds, steps) remaining at the first projected state: the base of time_pace.
+        self._budget_start: tuple[float, float] | None = None
         # (step, marks) of the last locate call and how often it was repeated unchanged.
         self._last_locate: tuple[Any, int] | None = None
         # Single-view calls of this episode. A service fault (no answer, or an answer
@@ -3360,6 +3376,8 @@ class DefaultToolset:
         """The first state the model reads: the result of a full observe."""
 
         self._start()
+        if self.behavior.time_pace:
+            self._pace(payload)  # records the budget at the start; never a note here
         return {
             "arms": self._arms_block(observation, home=True),
             "steps_remaining": payload.get("remaining_steps"),
@@ -3395,9 +3413,46 @@ class DefaultToolset:
                 text["error"] = "the call failed; nothing is known to have moved"
         text["steps_remaining"] = payload.get("remaining_steps")
         text["seconds_remaining"] = payload.get("remaining_time_s")
+        if self.behavior.time_pace:
+            pace = self._pace(payload)
+            if pace is not None:
+                text["time_pace"] = pace
         if payload.get("environment_terminated"):
             text["episode_ended"] = True
         return text
+
+    def _pace(self, payload: Mapping[str, Any]) -> str | None:
+        """A note when, at the pace so far, the time left ends before the steps left.
+
+        The pace is the episode's own: steps used against seconds used since the first
+        projected state, the model's turns included. seconds_remaining alone is in every
+        state block, but nothing sets it against the steps; on #817's toolset a Qwen
+        build_tower episode ran out of wall time at 868 of 1050 steps, with 80 of its 96
+        minutes spent in model turns.
+        """
+
+        seconds, steps = payload.get("remaining_time_s"), payload.get("remaining_steps")
+        if not all(
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+            for value in (seconds, steps)
+        ):
+            return None
+        if self._budget_start is None:
+            self._budget_start = (float(seconds), float(steps))
+            return None
+        elapsed = self._budget_start[0] - float(seconds)
+        used = self._budget_start[1] - float(steps)
+        if elapsed <= 0 or used <= 0 or steps <= 0:
+            return None
+        fit = float(seconds) * used / elapsed
+        if fit >= steps:
+            return None
+        return (
+            f"time runs out before steps: {used:.0f} steps took {elapsed / 60:.0f} minutes "
+            f"(your turns and the tools together), so at this pace about {fit:.0f} of the "
+            f"{steps:.0f} steps left fit in the {float(seconds) / 60:.0f} minutes left. "
+            "Each turn costs time whatever it does"
+        )
 
     def image_blocks(self, observation: Any, outcome: Any, load_artifact) -> tuple:
         """Images for this turn: tool-drawn images, or the named current cameras."""
