@@ -51,8 +51,8 @@ def test_v1_2_1_ids_grants_and_behaviour():
     assert V1_2_1 not in dt.SINGLE_VIEW_TOOLSET_IDS
     assert dt.TOOL_IDS_BY_TOOLSET[V1_2_1] == dt.TOOL_IDS
     assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[V1_2_1] == ()
-    # The default stays v1.1; every other toolset keeps v1.1's execution.
-    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_1_ID
+    # The default is v1.2.4; every toolset outside v1.2.1's family keeps v1.1's execution.
+    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_2_4_ID
     assert dt.toolset_behavior(V1_2_1) == dt.ToolBehavior(True, True, True, True)
     for toolset in dt.TOOLSET_IDS:
         if toolset not in dt.V1_2_1_TOOLSET_IDS:

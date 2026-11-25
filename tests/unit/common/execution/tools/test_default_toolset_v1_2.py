@@ -17,8 +17,8 @@ def test_v1_2_ids_and_grants():
     assert V1_2 not in dt.SINGLE_VIEW_TOOLSET_IDS
     assert dt.TOOL_IDS_BY_TOOLSET[V1_2] == dt.TOOL_IDS
     assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[V1_2] == ()
-    # The default stays v1.1 until v1.2 is evaluated.
-    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_1_ID
+    # v1.2 itself never became the default (v1.2.4 did).
+    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_2_4_ID
 
 
 def test_v1_2_changes_only_move_and_grasp_and_one_paragraph_each():

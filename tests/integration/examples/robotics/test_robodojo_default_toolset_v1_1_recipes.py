@@ -357,56 +357,43 @@ def test_v1_1_vla_run_checks_the_shared_service_before_any_episode(prepared, mon
             pass
 
 
+# The keys both default recipes add to their v1.2.4 base: JPEG images and the image window.
+LEAN_CONTEXT = {
+    "driver.options.model_image_format",
+    f"{_SESSION}.image_history_messages",
+    f"{_SESSION}.image_history_slack",
+}
+
+
 @pytest.mark.parametrize(
-    ("alias", "target", "run_id"),
-    [("robodojo_default_toolset.yaml", V1_1, "robodojo-default-toolset")],
+    ("alias", "base", "run_id"),
+    [
+        (
+            "robodojo_default_toolset.yaml",
+            "robodojo_default_toolset_v1_2_4.yaml",
+            "robodojo-default-toolset",
+        ),
+        (
+            "robodojo_default_toolset_gpt.yaml",
+            "robodojo_default_toolset_v1_2_4_gpt.yaml",
+            "robodojo-default-toolset-gpt",
+        ),
+    ],
 )
-def test_default_robodojo_recipes_point_to_v1_1(
-    prepared, monkeypatch, tmp_path, integrated, alias, target, run_id
+def test_default_recipes_are_v1_2_4_with_the_lean_image_context(
+    prepared, monkeypatch, tmp_path, integrated, alias, base, run_id
 ):
     from alphaapollo.workflows.setup.robotics import methods
 
-    assert default_toolset.DEFAULT_TOOLSET_ID == default_toolset.TOOLSET_V1_1_ID
-    expected = _compose_v1(monkeypatch, tmp_path, target)
+    expected = _compose_v1(monkeypatch, tmp_path, base)
     actual = _compose_v1(monkeypatch, tmp_path, alias)
-    assert _changed(expected, actual) == {"execution.run_id"}
+    assert _changed(expected, actual) == {"execution.run_id", *LEAN_CONTEXT}
     assert actual["execution"]["run_id"] == run_id
-    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
-    expected_identity = methods._agent_method_identity(
-        parse_robotics_run_config(expected),
-        spec=_validate(expected),
-        pi_configured_default=False,
-        pi_runner_version=None,
-    )
-    actual_identity = methods._agent_method_identity(
-        parse_robotics_run_config(actual),
-        spec=_validate(actual),
-        pi_configured_default=False,
-        pi_runner_version=None,
-    )
-    assert actual_identity == expected_identity
-
-
-def test_gpt_default_is_v1_2_4_with_the_lean_image_context(
-    prepared, monkeypatch, tmp_path, integrated
-):
-    from alphaapollo.workflows.setup.robotics import methods
-
-    expected = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_gpt.yaml")
-    actual = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
-    assert _changed(expected, actual) == {
-        "execution.run_id",
-        "driver.options.model_image_format",
-        "runtimes.robot_agent.options.session.image_history_messages",
-        "runtimes.robot_agent.options.session.image_history_slack",
-    }
-    assert actual["execution"]["run_id"] == "robodojo-default-toolset-gpt"
-    assert actual["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
+    assert actual["driver"]["options"]["toolset"] == default_toolset.DEFAULT_TOOLSET_ID
+    assert default_toolset.DEFAULT_TOOLSET_ID == default_toolset.TOOLSET_V1_2_4_ID
     assert actual["driver"]["options"]["model_image_format"] == "jpeg"
     session = actual["runtimes"]["robot_agent"]["options"]["session"]
     assert (session["image_history_messages"], session["image_history_slack"]) == (2, 6)
-    # The Qwen default and the toolset default stay v1.1.
-    assert default_toolset.DEFAULT_TOOLSET_ID == default_toolset.TOOLSET_V1_1_ID
     monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
     identity = methods._agent_method_identity(
         parse_robotics_run_config(actual),
@@ -433,6 +420,18 @@ def test_gpt_default_is_v1_2_4_with_the_lean_image_context(
     session_sha = identity["generation_backend"]["config"]["session_config_sha256"]
     assert session_sha != expected_identity["generation_backend"]["config"]["session_config_sha256"]
     assert session_sha != no_slack_identity["generation_backend"]["config"]["session_config_sha256"]
+
+
+def test_qwen_default_follows_the_gpt_default(prepared, monkeypatch, tmp_path, integrated):
+    # Until the Qwen default is tuned on its own, the two defaults differ only where their
+    # v1.2.4 base recipes differ (the model settings), and in run id.
+    qwen = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset.yaml")
+    gpt = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
+    qwen_base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4.yaml")
+    gpt_base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_gpt.yaml")
+    assert _changed(qwen, gpt) - {"execution.run_id"} == _changed(qwen_base, gpt_base) - {
+        "execution.run_id"
+    }
 
 
 def test_model_image_format_is_a_validated_part_of_the_method(

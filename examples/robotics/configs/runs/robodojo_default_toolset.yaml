@@ -1,14 +1,26 @@
-# Default RoboDojo Agent recipe (v1.1, Qwen via Pi).
-# Points to robodojo_default_toolset_v1_1.yaml: 7 robot tools + Pi's read/bash/edit/write
-# in a per-episode rootless Podman container with the robot module, all images kept in
-# context (131,072-token limit with Pi compaction), Qwen thinking_token_budget=1536, and
-# relay stop_after_failure (2 recovery moves after the first failed grasp/move; max 16
-# robot actions per bash call).
+# Default RoboDojo Agent recipe (Qwen via Pi). It follows the GPT default
+# (robodojo_default_toolset_gpt.yaml) until it is tuned on Qwen separately: v1.2.4
+# (robodojo_default_toolset_v1_2_4.yaml, the pool model with thinking_token_budget) with
+# the same lean image context:
+# - images sent to the model as JPEG (driver.options.model_image_format);
+# - an image window that keeps the 2 newest image-bearing tool results and may grow to
+#   8 before it drops back to 2 (session.image_history_messages / image_history_slack),
+#   so requests only append between drops and prefix caching keeps hitting.
+# The two defaults differ only in the model settings of their v1.2.4 base recipes.
 # For faster debugging with GPT via Pi Coding Agent login, use
 # robodojo_default_toolset_gpt.yaml.
 defaults:
-  - robodojo_default_toolset_v1_1
+  - robodojo_default_toolset_v1_2_4
   - _self_
 
+driver:
+  options:
+    model_image_format: jpeg
+runtimes:
+  robot_agent:
+    options:
+      session:
+        image_history_messages: 2
+        image_history_slack: 6
 execution:
   run_id: robodojo-default-toolset

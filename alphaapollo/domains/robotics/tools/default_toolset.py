@@ -67,8 +67,6 @@ V1_TOOLSET_IDS = (TOOLSET_V1_ID, TOOLSET_V1_SINGLE_VIEW_ID)
 # on measured targets, says that a program is stopped at its first failed grasp or
 # move (the relay's robot_cli.stop_after_failure), and drops the notes/ line.
 TOOLSET_V1_1_ID = "robodojo_default_v1_1"
-# Canonical default RoboDojo toolset ID (v1.1).
-DEFAULT_TOOLSET_ID = TOOLSET_V1_1_ID
 TOOLSET_V1_1_SINGLE_VIEW_ID = "robodojo_default_v1_1_single_view"
 V1_1_TOOLSET_IDS = (TOOLSET_V1_1_ID, TOOLSET_V1_1_SINGLE_VIEW_ID)
 # v1.1 + vla_act: the deployed RoboDojo VLA policy (Pi0.5) drives both arms for a bounded
@@ -100,6 +98,9 @@ TOOLSET_V1_2_3_ID = "robodojo_default_v1_2_3"
 # v1.2.4: v1.2.3 plus several points per locate call (L3) and, on request, the outline of
 # one object's top face from them (L7 without a grasp suggestion; geo ablation r007).
 TOOLSET_V1_2_4_ID = "robodojo_default_v1_2_4"
+# Canonical default RoboDojo toolset ID: v1.2.4, the toolset of both default recipes
+# (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml).
+DEFAULT_TOOLSET_ID = TOOLSET_V1_2_4_ID
 V1_2_TOOLSET_IDS = (TOOLSET_V1_2_ID,)
 V1_2_1_TOOLSET_IDS = (
     TOOLSET_V1_2_1_ID,
