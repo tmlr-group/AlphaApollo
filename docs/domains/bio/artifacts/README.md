@@ -14,15 +14,16 @@ Stage large data and model files here in the operator's working copy. Only this 
 
 Freeze the artifact manifest and mapper preflight evidence before execution. Keep TEST effects, hit labels and replicate outcomes in the isolated grader; the model receives only permitted public inputs. Dataset preparation is not a completed runtime qualification.
 
-The official archive and gene sets have public URLs. The K562 archive below
-supplies the frozen inputs for the retained run. For a different run, obtain
-its matching frozen features and fitted artifacts from the run owner.
+The [checkout-first K562 workflow](../../../../examples/bio/README.md#prepare-public-k562-inputs)
+downloads the public model and benchmark, captures STATE and database features,
+and fits the split-specific heads using TRAIN effects. Each new database capture
+has its own provenance because provider records change over time.
 
-## Frozen K562 ranking
+## Historical frozen K562 replay
 
-Use `k562-frozen-ranking.tar.gz` with the
-[Linux Bio validation bundle](../../../../examples/bio/README.md#install-the-linux-bio-validation-bundle).
-The replay archive contains the original November 21, 2026 STATE/database bank,
+If you have access to the retained `k562-frozen-ranking.tar.gz`, use the
+[source installation instructions](../../../../examples/bio/README.md#install-from-source)
+to run it. The replay archive contains the original November 21, 2026 STATE/database bank,
 three fitted mappers, split membership, candidate indexes, TRAIN manifest and
 launcher YAML. Its `historical-provenance.json` records the comparison of
 training membership, feature order, masks, coefficients and all 150 ranking

@@ -1,0 +1,4 @@
+splits:
+  split-1: {target: upper_tail, alpha: 1000}
+  split-2: {target: upper_tail, alpha: 1000}
+  split-3: {target: effect, alpha: 1000}

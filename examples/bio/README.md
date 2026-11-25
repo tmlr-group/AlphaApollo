@@ -15,41 +15,29 @@ separate private DEV/TEST tables without making model calls.
 
 ## Run the current demo
 
-### Install the Linux Bio validation bundle
+### Install from source
 
-Use the Linux x86-64 Bio bundle with CPython 3.11. It includes the tested Apollo,
-Core, Diana and Bio wheels, their Python dependencies, Node.js and Pi. Copy
-`bio-linux-x86_64.tar.gz` and `bio-linux-x86_64.tar.gz.sha256` from the Bio
-artifact distribution directory into your Apollo checkout. The person who
-provides the checkout can supply that directory. Verify and extract the
-archive, then create a new environment.
-
-```bash
-sha256sum -c bio-linux-x86_64.tar.gz.sha256
-tar -xzf bio-linux-x86_64.tar.gz
-bash install/bio/install_bundle.sh bio-linux-x86_64 .venv-bio
-source .venv-bio/bin/activate
-```
-
-If `python3.11` is outside `PATH`, set `BIO_BUILD_PYTHON` to its absolute path
-before installing. Keep the extracted bundle in place because the environment
-links to its Node and Pi executables. Run the examples from the Apollo revision
-recorded in `bio-linux-x86_64/source-revisions.txt`.
-
-To build the bundle from source, provide authenticated checkouts of AlphaCore,
-AlphaDiana and AlphaApollo. The builder takes the full Apollo and Diana commit
-IDs, selects the pinned Core revision and records all three. A clean build
-shell needs Git, CPython 3.11, npm and access to the Python and npm indexes.
-The inference preset requires the Diana and Bio wheels built from
-[Diana revision `0b19b65b`](https://github.com/tmlr-group/AlphaDiana/commit/0b19b65b12320e737237f1f51c11ac39b116fec4).
+Start with the Apollo checkout on Linux x86-64. You need Git, GNU Bash, tar,
+Node.js with npm, and CPython 3.11 with venv support. Use your GitHub access
+to clone the Core and Diana source repositories. Ordinary dependencies come
+from PyPI and npm. If you use [uv](https://docs.astral.sh/uv/getting-started/installation/)
+to install Python, run `uv python install 3.11` and set
+`export BIO_BUILD_PYTHON="$(uv python find 3.11)"`.
 
 ```bash
-bash install/bio/build_bundle.sh \
-  "$CORE_CHECKOUT" "$DIANA_CHECKOUT" "$APOLLO_REVISION" "$DIANA_REVISION" bio-linux-x86_64
+export BIO_WORK="$PWD/runs/bio/source-reproduction"
+mkdir -p "$BIO_WORK"
+git clone https://github.com/tmlr-group/AlphaCore.git "$BIO_WORK/AlphaCore-dev"
+git clone https://github.com/tmlr-group/AlphaDiana.git "$BIO_WORK/AlphaDiana-dev"
+bash install/bio/install_from_source.sh \
+  "$BIO_WORK/AlphaCore-dev" "$BIO_WORK/AlphaDiana-dev" "$BIO_WORK/venv"
+source "$BIO_WORK/venv/bin/activate"
 ```
 
-This source bundle targets the Bio validation environment. Production
-installations use the [approved package combination](../../docs/guides/environments/package-combinations.md).
+The installer builds the current Apollo commit and the pinned Core and
+Diana revisions. It installs the locked Node.js and Pi releases and records
+the source revisions in `$VIRTUAL_ENV/share/alphaapollo-bio/source-revisions.txt`.
+Production installations use the [approved package combination](../../docs/guides/environments/package-combinations.md).
 
 ### First run without experiment data
 
@@ -65,8 +53,7 @@ To generate a solution for the two sample candidates, put Pi 1.5.0 on `PATH`
 and set `BIO_PI_BASE_URL` and `POOL_API_KEY` for a gateway serving the
 configured model, and omit `--validate-config`. The launcher writes
 `solution.json` under `runs/bio/agent-only-qwen`. This exercise uses
-constructed inputs. The frozen K562 benchmark requires the released run
-assets described below.
+constructed inputs. Use the released assets below to run the K562 benchmark.
 
 The following smoke test uses a local simulated gateway and synthetic inputs.
 It runs all 150 prediction tasks with Pi, then grades the sealed results.
@@ -98,35 +85,63 @@ bundle contains the launcher YAML and the Pi `settings.json` and `models.json`
 that it references. Keep the files together. The target-host validation command
 checks the bindings and loads the same profile the launcher will use.
 
-### Run the frozen K562 ranking
+### Prepare public K562 inputs
 
-The editor opens **K562 frozen ranking** by default. Bind the official
-candidate index and TRAIN-only mapper for each split, and the shared evidence
-bank. The example database weights are 0, 0.10 and 0.025 for splits 1, 2 and 3.
-A zero weight skips the database readout and tool. Evo2 is disabled.
-
-Copy `k562-frozen-ranking.tar.gz` and `k562-frozen-ranking.tar.gz.sha256` from
-the same directory as the Linux Bio bundle. This archive contains the retained
-experiment's three splits with their original fitted projections and candidate
-orders. From your Apollo checkout, verify and extract it.
+Download the PerturbHD analysis archive from Figshare and generate split
+membership from its published assignments. Keep the archive on the
+preparation or grading side. The split JSON files contain no outcomes.
 
 ```bash
-sha256sum -c k562-frozen-ranking.tar.gz.sha256
-tar -xzf k562-frozen-ranking.tar.gz
+python -m examples.bio.agent_state_comparison.prepare_public_splits \
+  --cache-root "$BIO_WORK/cache" --output-root "$BIO_WORK/splits"
+export BIO_SPLIT_DIR="$BIO_WORK/splits/split-build/splits"
+export BIO_ARCHIVE="$BIO_WORK/cache/downloads/analysis-data/analysis_data.zip"
 ```
 
-The [bundle builder](../../docs/domains/bio/artifacts/README.md#build-a-versioned-launcher-bundle)
-exports a ready config and its assets from the original frozen feature exports,
-fitted heads and Diana split files.
-
-The Linux Bio bundle includes Pi. If your environment lacks Pi, install
-the version in the [launcher YAML](configs/frozen_ranking_k562.yaml).
+For live STATE, install uv, rootless Podman 5.8 or later, and NVIDIA container
+support. Allow at least 10 GiB for the temporary image build, plus space for
+the container store and model files. Select an available GPU for inference.
+The script downloads the pinned public K562 model and real H5AD from
+Hugging Face, installs the pinned STATE release, and builds a local image
+and binding. Run it with the Bio environment active.
+The public checkpoint and control-cell file are listed in the
+[Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md).
 
 ```bash
-PI_INSTALL_ROOT="$(mktemp -d)"
-npm install --prefix "$PI_INSTALL_ROOT" @earendil-works/pi-coding-agent@1.5.0
-export PATH="$PI_INSTALL_ROOT/node_modules/.bin:$PATH"
+bash examples/bio/prepare_public_state.sh "$BIO_WORK/state"
+export BIO_STATE_MODEL_DIR="$BIO_WORK/state/model/fewshot/k562"
+export BIO_STATE_MODEL_BINDING="$BIO_WORK/state/state-model-binding.yaml"
+export BIO_GPU=0
 ```
+
+### Generate and run the frozen K562 ranking
+
+Generate the STATE expression deltas and acquire the database features from
+the seven public services in the recipe. Capture uses the benchmark gene IDs.
+It records provider failures and excludes records that reference the benchmark
+outcomes. Database collection can take hours. If interrupted, rerun
+`capture_database` with `--resume` and the same output directory.
+
+```bash
+python -m examples.bio.frozen_ranking.capture_state \
+  --split-dir "$BIO_SPLIT_DIR" --model-dir "$BIO_STATE_MODEL_DIR" \
+  --binding "$BIO_STATE_MODEL_BINDING" --gpu "$BIO_GPU" \
+  --out "$BIO_WORK/state-features.npz"
+python -m examples.bio.frozen_ranking.capture_database \
+  --split-dir "$BIO_SPLIT_DIR" --out "$BIO_WORK/database"
+python -m examples.bio.frozen_ranking.fit_public \
+  --archive "$BIO_ARCHIVE" --split-dir "$BIO_SPLIT_DIR" \
+  --state-features "$BIO_WORK/state-features.npz" \
+  --database-features "$BIO_WORK/database/database-features.npz" \
+  --out "$BIO_WORK/frozen-k562"
+```
+
+Fitting uses only each split's TRAIN effects. It writes a launcher, evidence
+bank, three fitted mappers, a TRAIN manifest and candidate indexes. The launcher
+binds these files. It uses database weights of 0, 0.10 and 0.025 for splits 1,
+2 and 3. Zero weight skips the database tool, and Evo2 is disabled.
+Keep the STATE and database capture receipts with the generated bundle. Public
+databases change over time, so each capture creates a new version of the input bank.
 
 Set `POOL_API_KEY` and bind `BIO_PI_BASE_URL` to your Qwen gateway URL, or fill
 in `baseUrl` in a copy of the Pi models file. Copy the launcher YAML and both
@@ -141,8 +156,8 @@ The predictor checks TEST membership for the declared source, ordered feature
 IDs, and reported fit-row membership in TRAIN. Digests identify artifact bytes.
 
 ```bash
-python -m examples.bio.frozen_ranking --config k562-frozen-ranking/frozen-ranking.yaml --validate-config
-python -m examples.bio.frozen_ranking --config k562-frozen-ranking/frozen-ranking.yaml --predict-only
+python -m examples.bio.frozen_ranking --config "$BIO_WORK/frozen-k562/frozen-ranking.yaml" --validate-config
+python -m examples.bio.frozen_ranking --config "$BIO_WORK/frozen-k562/frozen-ranking.yaml" --predict-only
 ```
 
 The default command also runs prediction only. It projects the bound evidence
@@ -264,6 +279,18 @@ fill in `baseUrl` in a copy of the models file. AlphaCore gateway URLs end in
 through `/v1/models` before requesting generation. Both launchers also support
 using an existing native Pi directory when both profile paths are absent.
 Pi sends a stable `X-Conversation-ID` for the lifetime of each invocation.
+
+To serve the published Qwen checkpoint yourself, install vLLM in a separate
+environment and use a GPU configuration that supports the model. Set
+`POOL_API_KEY` to a key you choose before starting the local server. Point the
+Bio shell's `BIO_PI_BASE_URL` to `http://127.0.0.1:8000/v1` and set the
+same key there. [Qwen model and serving instructions](https://huggingface.co/Qwen/Qwen3.8-27B-FP8/blob/017b9c7af6b5689d5dd426a76e0bc077eb5ca20a/README.md)
+
+```bash
+vllm serve Qwen/Qwen3.8-27B-FP8 \
+  --revision 017b9c7af6b5689d5dd426a76e0bc077eb5ca20a \
+  --served-model-name qwen3.8-27b-fp8 --host 127.0.0.1 --api-key "$POOL_API_KEY"
+```
 
 ### Public database retrieval
 
@@ -512,21 +539,13 @@ alpha and training-fit R²; that R² is not held-out performance.
 
 #### Run Gene Discovery from split membership
 
-The inference preset reads validation candidate IDs from the split-3 membership
-JSON and intersects them with the bound STATE model's perturbation axis. Use
-the copy in the K562 archive or another Diana manifest for the same dataset
-and split. The STATE model directory still needs `checkpoints/best.ckpt` and
-`eval_best.ckpt/adata_real.h5ad`. The binding must reference the installed,
-digest-pinned STATE runtime. Use an available GPU for a live run.
-The matching public K562 files are listed in the pinned
-[STATE model release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/tree/bb6a9562cbbf1fd152df14cc53b4cc7517c77175/fewshot/k562).
-Keep the release's relative paths under `BIO_STATE_MODEL_DIR`.
+Use the split-3 membership, model directory and binding from
+[Prepare public K562 inputs](#prepare-public-k562-inputs). The launcher
+intersects validation candidate IDs with the bound STATE perturbation axis.
+Its inputs are the split JSON, checkpoint, and real H5AD for the control cells.
 
 ```bash
-export BIO_SPLIT_MANIFEST="$PWD/k562-frozen-ranking/split-3-membership.json"
-export BIO_STATE_MODEL_DIR=/path/to/state-checkpoint
-export BIO_STATE_MODEL_BINDING=/path/to/state-runtime-binding.yaml
-export BIO_GPU=0
+export BIO_SPLIT_MANIFEST="$BIO_SPLIT_DIR/replogle_k562_essential_full-seed3.json"
 python -m examples.bio.run_gene_discovery \
   --config examples/bio/configs/gene_discovery_inference.yaml --validate-config
 ```
