@@ -385,3 +385,77 @@ def test_candidate_type_error_remains_repair_feedback(tmp_path):
     result = summarize(dict(correct=None, score=None, metadata=dict(flashinfer=report)), tmp_path)
     assert result["official_score"] is None and result["official_valid"] is False
     assert result["feedback"]["error_summaries"] == ["TypeError: unsupported operand"]
+
+
+@pytest.mark.parametrize("empty_response", [True, False])
+def test_truncated_revision_does_not_rescore_unsubmitted_parent(
+    config, task, tmp_path, monkeypatch, empty_response
+):
+    from alphaapollo.reasoning.agents.agent_runtime import AgentResult
+
+    config["rounds"] = 2
+    requests, evaluated = [], []
+
+    def chooser(c, t, records, folder, **kwargs):
+        server(monkeypatch, {"action": "continue", **({"session": "retained"} if records else {})})
+        return choose(c, t, records, folder, **kwargs)
+
+    class Runtime:
+        closed = False
+
+        def run_batch(self, batch):
+            requests.append(batch[0])
+            if len(requests) == 1:
+                return [AgentResult(task_id=batch[0].task_id, final_text="parent-source")]
+            assert (adapter.workspace / "main.py").read_text() == "parent-source"
+            return [
+                AgentResult(
+                    task_id=batch[0].task_id,
+                    final_text="parent-source" if empty_response else "new-submitted-source",
+                    termination_reason="truncated",
+                    metadata={"external": {"empty_response": empty_response}},
+                )
+            ]
+
+        def close(self):
+            self.closed = True
+
+    runtime = Runtime()
+
+    def evaluate(c, t, source, folder, generation):
+        evaluated.append(source)
+        return dict(
+            correct=True,
+            score=1.0,
+            metadata={
+                "flashinfer": {
+                    "scorable": True,
+                    "category": "scored",
+                    "counts": {"passed": 1},
+                    "workloads": [{"status": "PASSED", "speedup_factor": 1.0}],
+                }
+            },
+        )
+
+    adapter = JevAdapter(
+        config,
+        task,
+        decision_directory=tmp_path / "decisions",
+        decision_options=dict(model=config["model"], endpoint="http://host/v1/systemone"),
+        chooser=chooser,
+        runtime_factory=lambda c: runtime,
+        evaluate_fn=evaluate,
+    )
+    policy = tmp_path / "policy"
+    if empty_response:
+        with pytest.raises(RuntimeError, match="output budget exhausted without a candidate"):
+            run_chain(adapter, policy)
+        assert evaluated == ["parent-source"]
+        assert not (policy / "round-02/candidate.py").exists()
+        assert not (policy / "round-02/result.json").exists()
+    else:
+        run_chain(adapter, policy)
+        assert evaluated == ["parent-source", "new-submitted-source"]
+        assert (policy / "round-02/result.json").exists()
+    assert len(requests) == 2 and runtime.closed
+    assert (policy / "round-02/trajectory.json").exists()

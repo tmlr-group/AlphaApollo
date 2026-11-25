@@ -86,6 +86,13 @@ class ApolloAdapter(AgentAdapter):
         atomic(folder / "trajectory.json", plain(result))
         if result.termination_reason not in {"final", "truncated", "max_turns"}:
             raise RuntimeError(f"Agent failed: {result.termination_reason}")
+        if (
+            result.termination_reason == "truncated"
+            and result.metadata.get("external", {}).get("empty_response") is True
+        ):
+            # A retained workspace still holds its restored parent. Reasoning-only
+            # token exhaustion is not a new submission of that inherited file.
+            raise RuntimeError("Agent output budget exhausted without a candidate submission")
         return result.final_text, {}
 
     def evaluate(self, source, folder, generation):

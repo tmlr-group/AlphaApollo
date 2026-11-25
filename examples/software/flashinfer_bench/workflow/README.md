@@ -138,6 +138,14 @@ model-mismatched responses and uncertain timeouts preserve available evidence an
 stop before KDA execution. Failed policy/evaluator work is retained and propagated;
 it does not trigger another decision or a successful-looking fallback.
 
+A settled native Pi reply with `stopReason=length` is recorded as `truncated`,
+including reasoning-only output; it is not a provider rejection. This does not
+establish a candidate submission. If the invocation produced neither visible
+text nor tool calls, the KDA loop preserves its trajectory and stops before
+evaluation. The previous source restored in a retained workspace must not be
+scored again merely because a reasoning-only request exhausted its output budget.
+Explicit provider errors, incomplete streams and extension failures remain errors.
+
 ## Controller regression checks
 
 Before model work, verify CUDA **and Triton compilation/execution inside the
