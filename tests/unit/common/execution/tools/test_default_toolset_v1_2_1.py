@@ -1,6 +1,7 @@
 """robodojo_default_v1_2_1: v1.1 with execution changes M1, M2, G1, L1 and v1.2's text B."""
 
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -43,6 +44,7 @@ def test_v1_2_1_ids_grants_and_behaviour():
         "robodojo_default_v1_2_2",
         "robodojo_default_v1_2_3",
         "robodojo_default_v1_2_4",
+        "robodojo_default_v1_2_4_time_pace",
     )
     assert V1_2_1 in dt.TOOLSET_IDS
     assert V1_2_1 in dt.V1_FAMILY_TOOLSET_IDS
@@ -811,3 +813,62 @@ def test_locate_pairs_rejects_same_camera_in_first_pair_and_accepts_four_pairs(
         assert len(response.annotated) == 2
     finally:
         episode.close()
+
+
+# ---------------------------------------------------------------------------
+# Ablation on v1.2.4: time_pace
+# ---------------------------------------------------------------------------
+
+V1_2_4_PACE = dt.TOOLSET_V1_2_4_TIME_PACE_ID
+
+
+def test_v1_2_4_time_pace_changes_only_the_pace_flag():
+    assert V1_2_4_PACE in dt.V1_2_1_TOOLSET_IDS and V1_2_4_PACE in dt.TOOLSET_IDS
+    assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[V1_2_4_PACE] == ()
+    assert dt.TOOL_IDS_BY_TOOLSET[V1_2_4_PACE] == dt.TOOL_IDS
+    assert dt.toolset_behavior(V1_2_4_PACE) == replace(dt.toolset_behavior(V1_2_4), time_pace=True)
+    assert not dt.toolset_behavior(V1_2_4).time_pace
+    assert dt.SPECS_BY_TOOLSET[V1_2_4_PACE] == dt.SPECS_BY_TOOLSET[V1_2_4]
+    assert dt.system_prompt(V1_2_4_PACE) == dt.system_prompt(V1_2_4)
+    identity = dt.toolset_identity(V1_2_4_PACE)
+    assert identity["version"] == "v1.2.4" and identity["toolset"] == V1_2_4_PACE
+
+
+def _pace_tools(toolset):
+    from alphaapollo.tool_execution.tools import ToolResponse as Plain
+
+    tools = dt.DefaultToolset(object(), behavior=dt.toolset_behavior(toolset))
+
+    def state(steps, seconds):
+        return tools.project(
+            {
+                "tool": {"call_id": "c", "tool_id": "bash", "result": {"text": "ok"}},
+                "remaining_steps": steps,
+                "remaining_time_s": seconds,
+            },
+            Plain(call_id="c", tool_id="bash", stdout="ok", exit_code=0),
+        )
+
+    return state
+
+
+def test_time_pace_says_when_the_time_left_ends_before_the_steps_left():
+    state = _pace_tools(V1_2_4_PACE)
+    # The first state is the base; planning without a step says nothing.
+    assert "time_pace" not in state(1000, 6000)
+    assert "time_pace" not in state(1000, 5400)
+    # 100 steps in 20 minutes: the 80 minutes left hold about 400 of the 900 steps.
+    note = state(900, 4800)["time_pace"]
+    assert note.startswith("time runs out before steps: 100 steps took 20 minutes")
+    assert "about 400 of the 900 steps left fit in the 80 minutes left" in note
+    assert "then" not in note.split()
+    # A pace that leaves time for every step left is not mentioned.
+    assert "time_pace" not in state(300, 4000)
+    # Missing budgets give no note.
+    assert "time_pace" not in state(None, 3000)
+
+
+def test_v1_2_4_has_no_time_pace():
+    state = _pace_tools(V1_2_4)
+    for steps, seconds in ((1000, 6000), (900, 4800), (850, 1000)):
+        assert "time_pace" not in state(steps, seconds)
