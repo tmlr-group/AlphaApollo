@@ -546,6 +546,22 @@ def test_serialized_siblings_each_receive_their_own_timeout_result():
         assert bridge.cleanup_report().closed
 
 
+def test_serialized_sibling_retains_settlement_grace_after_slow_predecessor():
+    gates = {"a": threading.Event(), "b": threading.Event()}
+    release_a = threading.Timer(0.65, gates["a"].set)
+    release_a.start()
+    try:
+        with timeout_fixture(gates) as bridge:
+            result = bridge.dispatch(
+                action("a", "b"), ExecutionContext(session_id="s", actor="solver", timeout_s=1.0)
+            )
+            exits = {r.request.call_id: r.response.exit_code for r in result.invocations}
+            assert exits == {"a": 0, "b": 124}
+            assert bridge.cleanup_report().closed
+    finally:
+        release_a.cancel()
+
+
 @pytest.mark.parametrize("error", [OperationCancelled("cancelled"), RuntimeError("boom")])
 def test_factory_failure_retains_exclusive_claim_until_work_is_confirmed_done(error):
     with fixture() as (template, starts, _, _), concurrent.futures.ThreadPoolExecutor(2) as pool:
