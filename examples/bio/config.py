@@ -270,17 +270,30 @@ class GeneDiscoveryRunConfig:
 
         inputs = _mapping(raw["inputs"], "Gene Discovery inputs")
         _exact_keys(
-            inputs,
+            {
+                key: item
+                for key, item in inputs.items()
+                if key not in {"perturbhd_parquet", "split_manifest"}
+            },
             {
                 "state_model_dir",
                 "state_model_binding",
                 "dataset_id",
-                "perturbhd_parquet",
                 "gpu",
                 "cells_per_perturbation",
             },
             "Gene Discovery inputs",
         )
+        split_manifest = _optional_path(
+            inputs.get("split_manifest"), source=source_path, where="inputs.split_manifest"
+        )
+        parquet = _optional_path(
+            inputs.get("perturbhd_parquet"), source=source_path, where="inputs.perturbhd_parquet"
+        )
+        if (split_manifest is None) == (parquet is None):
+            raise ValueError("inputs must bind exactly one of perturbhd_parquet or split_manifest")
+        if split_manifest is not None and raw.get("target_scoring") is not None:
+            raise ValueError("inputs.split_manifest requires target_scoring: null")
         output = _mapping(raw["output"], "Gene Discovery output")
         _exact_keys(output, {"directory"}, "Gene Discovery output")
         gpu = inputs["gpu"]
@@ -302,14 +315,11 @@ class GeneDiscoveryRunConfig:
                 source=source_path,
                 where="inputs.state_model_binding",
             ),
-            perturbhd_parquet=_path(
-                inputs["perturbhd_parquet"],
-                source=source_path,
-                where="inputs.perturbhd_parquet",
-            ),
+            perturbhd_parquet=parquet,
             run_dir=_path(output["directory"], source=source_path, where="output.directory"),
             gpu=gpu,
             cells_per_perturbation=cells,
+            **({"split_manifest": split_manifest} if split_manifest is not None else {}),
         )
         inference_budget = _mapping(raw["inference_budget"], "Gene Discovery inference_budget")
         _exact_keys(
@@ -447,17 +457,24 @@ class GeneDiscoveryRunConfig:
         for path, kind in (
             (self.inputs.state_model_dir, "directory"),
             (self.inputs.state_model_binding, "file"),
-            (self.inputs.perturbhd_parquet, "file"),
         ):
             valid = path.is_dir() if kind == "directory" else path.is_file()
             if not valid:
                 raise FileNotFoundError(f"required Gene Discovery {kind} is missing: {path}")
         binding = load_state_model_binding(self.inputs.state_model_binding)
         validate_gene_discovery_binding(binding, self.inputs.dataset_id)
-        validate_gene_discovery_dataset(
-            self.inputs.dataset_id,
-            self.inputs.perturbhd_parquet,
-        )
+        if (parquet := self.inputs.perturbhd_parquet) is not None:
+            if not parquet.is_file():
+                raise FileNotFoundError(f"required Gene Discovery file is missing: {parquet}")
+            validate_gene_discovery_dataset(self.inputs.dataset_id, parquet)
+        else:
+            from alphadiana.data_preprocess.bio.prepare_gene_discovery import (
+                load_gene_discovery_candidate_split,
+            )
+
+            load_gene_discovery_candidate_split(
+                self.inputs.split_manifest, self.inputs.dataset_id, binding
+            )
         checkpoint = self.inputs.state_model_dir / "checkpoints" / "best.ckpt"
         evaluation_dir = self.inputs.state_model_dir / "eval_best.ckpt"
         h5ad_files = []
@@ -519,7 +536,11 @@ class GeneDiscoveryRunConfig:
                 "state_model_dir": str(self.inputs.state_model_dir),
                 "state_model_binding": str(self.inputs.state_model_binding),
                 "dataset_id": self.inputs.dataset_id,
-                "perturbhd_parquet": str(self.inputs.perturbhd_parquet),
+                **(
+                    {"perturbhd_parquet": str(self.inputs.perturbhd_parquet)}
+                    if self.inputs.perturbhd_parquet is not None
+                    else {"split_manifest": str(self.inputs.split_manifest)}
+                ),
                 "gpu": self.inputs.gpu,
                 "cells_per_perturbation": self.inputs.cells_per_perturbation,
             },

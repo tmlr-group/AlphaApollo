@@ -1,15 +1,20 @@
 """Exercise the frozen bundle producer and the public prediction configuration path."""
 
 import json
+import os
+import shutil
 
 import numpy as np
+import pandas as pd
 import pytest
 import yaml
 
 from examples.bio.frozen_ranking import build_bundle
 from examples.bio.frozen_ranking.__main__ import main as launch
-from examples.bio.frozen_ranking.config import SPLITS, load_config
+from examples.bio.frozen_ranking.config import SPLITS, load_config, sha256
 from examples.bio.frozen_ranking.evidence import prepare
+from examples.bio.frozen_ranking.runtime import METHOD, task_id
+from tests.integration.examples.bio.frozen_ranking_gateway import MODEL, start_gateway
 
 
 def _write_json(path, payload):
@@ -76,7 +81,7 @@ def bundle_sources(tmp_path):
                 "dataset_id": "replogle_k562_essential_full",
                 "seed": number,
                 "evidence_source": "official",
-                "generator_revision": "fixture",
+                "generator_revision": "synthetic-test-fixture",
                 "environment_digest": f"sha256:{'a' * 64}",
                 "members": [
                     *({"perturbation": gene, "split": "test"} for gene in genes),
@@ -188,3 +193,107 @@ def test_bundle_rejects_non_train_fit_and_leaves_destination_absent(tmp_path, bu
         build_bundle.build_bundle(inputs, output)
     assert not output.exists()
     assert not list(tmp_path.glob(".bundle-*"))
+
+
+def test_historical_bundle_requires_declared_membership_source(tmp_path, bundle_sources):
+    inputs, _, _ = bundle_sources
+    sources = yaml.safe_load(inputs.read_text(encoding="utf-8"))
+    for split in sources["splits"].values():
+        path = tmp_path / split["split_manifest"]
+        membership = json.loads(path.read_text(encoding="utf-8"))
+        membership["evidence_source"] = "artifact-derived"
+        _write_json(path, membership)
+    bundle = tmp_path / "bundle"
+    with pytest.raises(ValueError, match="must contain official split membership"):
+        build_bundle.build_bundle(inputs, bundle)
+
+    sources["membership_source"] = "artifact-derived"
+    inputs.write_text(yaml.safe_dump(sources), encoding="utf-8")
+    launcher = build_bundle.build_bundle(inputs, bundle)
+    config = load_config(launcher)
+    assert config.membership_source == "artifact-derived"
+    assert launch(["--config", str(launcher), "--validate-config"]) == 0
+    wrong_source = config.model_copy(update={"membership_source": "official"})
+    with pytest.raises(ValueError, match="needs the official split manifest"):
+        prepare(wrong_source, bundle)
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_FROZEN_SMOKE") != "1",
+    reason="set ALPHAAPOLLO_FROZEN_SMOKE=1 to run all tasks with real Pi and a loopback gateway",
+)
+def test_generated_bundle_predicts_and_grades_with_pi(tmp_path, bundle_sources, monkeypatch):
+    """Build and grade a synthetic bundle through the same entry points as the real run."""
+    assert shutil.which("pi"), "install Pi 1.5.0 on PATH"
+    sources, genes, hallmarks = bundle_sources
+    bundle = tmp_path / "synthetic-bundle"
+    build_bundle.main(["--inputs", str(sources), "--out", str(bundle)])
+    generated = bundle / "frozen-ranking.yaml"
+    settings = yaml.safe_load(generated.read_text())
+    original_models = bundle / settings["runtime"]["pi_models"]
+    (profile,) = json.loads(original_models.read_text())["providers"].values()
+    profile["apiKey"] = "$FROZEN_SMOKE_KEY"
+    profile["models"][0]["id"] = MODEL
+    monkeypatch.setenv("FROZEN_SMOKE_KEY", "synthetic-credential")
+    monkeypatch.setenv("PI_OFFLINE", "1")
+    for variable in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(variable, "localhost,127.0.0.1")
+
+    settings["runtime"].update(
+        model=f"fixture/{MODEL}", pi_models="synthetic-models.json", audit=False, concurrency=8
+    )
+    settings["output_directory"] = "synthetic-predictions"
+    settings["evaluation"]["diana_results_dir"] = None
+    prediction_config = bundle / "synthetic-predict.yaml"
+    output = bundle / settings["output_directory"]
+    effects = tmp_path / "synthetic-effects.parquet"
+    with start_gateway() as base_url:
+        profile["baseUrl"] = base_url
+        _write_json(bundle / "synthetic-models.json", {"providers": {"fixture": profile}})
+        prediction_config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+        assert launch(["--config", str(prediction_config), "--validate-config"]) == 0
+        assert not effects.exists()
+        assert launch(["--config", str(prediction_config), "--predict-only"]) == 0
+
+    assert (output / "prediction-seal.json").is_file()
+    assert not (output / "diana-results.json").exists()
+    for split in SPLITS:
+        candidate_order = tuple(sorted(genes)) if split == "split-1" else genes
+        with np.load(output / f"{split}-predictions.npz", allow_pickle=False) as scores:
+            assert tuple(scores["ids"]) == candidate_order
+            assert tuple(scores["hallmarks"]) == hallmarks
+            assert scores[METHOD].shape == (len(genes), len(hallmarks))
+        expected = ["query_state"]
+        if settings["splits"][split]["database_weight"] > 0:
+            expected.append("query_database")
+        for hallmark in hallmarks:
+            receipts = output / "episodes" / task_id(split, hallmark) / "tool-receipts.jsonl"
+            assert [json.loads(row)["action"] for row in receipts.read_text().splitlines()] == [
+                *expected,
+                "finalize",
+            ]
+
+    # Only the grading phase can access outcomes. The gateway has already shut down.
+    pd.DataFrame(
+        {
+            "pert": np.repeat(genes, len(hallmarks)),
+            "pheno": np.tile(hallmarks, len(genes)),
+            "mean_diff": np.repeat([int(gene[1:]) for gene in genes], len(hallmarks)),
+            **dict.fromkeys(SPLITS, "test"),
+        }
+    ).to_parquet(effects)
+    settings["evaluation"]["effects"] = {
+        "path": str(effects),
+        "sha256": sha256(effects),
+    }
+    grading_config = bundle / "synthetic-grade.yaml"
+    grading_config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    assert launch(["--config", str(grading_config), "--grade-only"]) == 0
+    report = json.loads((output / "diana-results.json").read_text())
+    assert report["pi"]["model_id"] == MODEL
+    assert report["scorer"]["metric_entrypoint"] == (
+        "alphadiana.scorer.bio.metrics.evaluate_perturb_hd_details"
+    )
+    for method in (METHOD, "state_refit"):
+        assert report["summary"]["all"][method]["tasks"] == len(SPLITS) * len(hallmarks)
+    assert report["summary"]["all"]["state_refit"]["recall_at_budget"] == 1.0

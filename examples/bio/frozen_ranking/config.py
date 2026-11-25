@@ -15,6 +15,7 @@ Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 SPLITS = ("split-1", "split-2", "split-3")
 ReasoningEffort = Literal["off", "minimal", "low", "medium", "high", "xhigh"]
+MembershipSource = Literal["official", "artifact-derived"]
 
 
 def sha256(path: Path) -> str:
@@ -88,6 +89,7 @@ class FrozenRankingConfig(Settings):
     version: Literal[1] = 1
     workflow: Literal["frozen_ranking"] = "frozen_ranking"
     dataset: Literal["replogle_k562_essential_full"] = "replogle_k562_essential_full"
+    membership_source: MembershipSource = "official"
     evidence: Artifact
     training_manifest: PinnedArtifact
     evo2_enabled: Literal[False] = False

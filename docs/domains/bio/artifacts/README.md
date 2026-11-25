@@ -18,26 +18,35 @@ The official archive and gene sets have public URLs. Frozen database/STATE/Evo2 
 
 ## Frozen K562 ranking
 
-Ask the experiment artifact owner for one versioned bundle with the bank,
-three fitted mappers, three official split manifests, candidate indexes,
-TRAIN manifest and a populated launcher YAML from the same frozen run.
-The repository supplies the launcher and schemas. This bundle has no published
-download location. The [pinned official archive](../references/weighted-workflow.yaml)
-provides the effects for the grader and reference split membership.
+Use `k562-frozen-ranking.tar.gz` with the
+[Linux Bio validation bundle](../../../../examples/bio/README.md#install-the-linux-bio-validation-bundle).
+The replay archive contains the original November 21, 2026 STATE/database bank,
+three fitted mappers, split membership, candidate indexes, TRAIN manifest and
+launcher YAML. Its `historical-provenance.json` records the comparison of
+training membership, feature order, masks, coefficients and all 150 ranking
+columns against the retained experiment. The archive's SHA-256 is
+`eeac7ec190ab5bd4ddae1aedc39535684ec8b562e8e9dcd582ecf6847988e1a9`.
 
-Obtain the official split manifests from the data coordinator. The coordinator
-can generate them using `build owned-splits` in the
+This experiment used split membership from the pinned published analysis archive.
+Its manifests declare `artifact-derived`, and the launcher records that source.
+The raw GEARS reconstruction has its own [admission checks](../../../guides/bio/perturbhd.md#current-limitation).
+The [pinned official archive](../references/weighted-workflow.yaml) provides
+effects for the independent grader. The replay archive contains prediction inputs.
+
+For new runs that use owned GEARS membership, obtain the official split manifests
+from the data coordinator. The coordinator can generate them using `build owned-splits` in the
 [canonical GEARS workflow](../../../guides/bio/perturbhd.md#commands). That command
 uses the reviewed Linux environment and reads the verified benchmark inputs.
 The comparison guide's `prepare_splits.sh` imports archive membership with
-`evidence_source: artifact-derived`. This launcher requires the GEARS output
-with `evidence_source: official`.
+`evidence_source: artifact-derived`.
 
 ### Build a versioned launcher bundle
 
 Create a `sources.yaml` beside the frozen exports. The example paths are
-relative to that file. Each split supplies an official Diana split manifest
-and its original fitted heads. By default, the builder generates candidate
+relative to that file. Each split supplies a Diana split manifest and its original
+fitted heads. The builder requires `official` split manifests by default. Set
+`membership_source: artifact-derived` to bind released archive membership for
+a historical replay. By default, the builder generates candidate
 indexes from the manifest's TEST IDs and the original STATE head's sorted
 Hallmark IDs. To keep an existing candidate order, add `candidate_index`
 with the path to the corresponding Diana JSON file containing ordered `rows`.
@@ -97,7 +106,7 @@ python -m pytest -q tests/integration/examples/bio/test_frozen_ranking_bundle.py
 | Candidate index JSON | `split` (integer 1, 2 or 3), `candidate_ids` (502 unique TEST perturbations in the intended submission order), and `hallmarks` (50 unique `HALLMARK_*` IDs). The runner sorts the Hallmark axis and preserves candidate order. |
 | Evidence bank NPZ | `genes`, `state_feature_ids`, `state_features` (genes × features) and boolean `state_available` (genes). Include `database_feature_ids`, `database_features` and boolean `database_available` for any split with a nonzero database weight. Export each feature ID in the exact order of its numeric column. |
 | Split mapper NPZ | Sorted `hallmarks`, `state_feature_ids` in coefficient-column order, `state_train_candidate_ids` containing the actual fit rows, `state_coefficients` (Hallmarks × features), and `state_intercept` (Hallmarks). For nonzero database weight, include the corresponding four `database_*` members. |
-| TRAIN manifest JSON | `schema_version: 2`, `test_outcomes_read: false`, `source_sha256`, and `splits` with keys `"1"`, `"2"` and `"3"`. Each entry contains its integer `split`, `heads_sha256`, and `split_manifest` with `path` and `sha256`. The referenced split membership uses the Diana `PerturbHDSplitManifest` contract with the K562 dataset, matching seed, and `evidence_source: official`. |
+| TRAIN manifest JSON | `schema_version: 2`, `test_outcomes_read: false`, `source_sha256`, and `splits` with keys `"1"`, `"2"` and `"3"`. Each entry contains its integer `split`, `heads_sha256`, and `split_manifest` with `path` and `sha256`. The referenced Diana `PerturbHDSplitManifest` identifies K562, the matching seed, and the configured `membership_source`. |
 | Protected effects | The official effects Parquet or its ZIP archive and exact Parquet member. Store it on the grading host and bind it in the grading YAML after prediction. |
 
 Export feature IDs and fit rows from the original fitted models and feature

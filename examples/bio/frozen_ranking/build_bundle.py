@@ -20,7 +20,7 @@ from pydantic import AliasChoices, Field, StrictBool, model_validator
 
 from examples.bio.pi_profile import load_pi_profile
 
-from .config import SPLITS, FrozenRankingConfig, PinnedArtifact, Settings, sha256
+from .config import SPLITS, FrozenRankingConfig, MembershipSource, PinnedArtifact, Settings, sha256
 from .evidence import SOURCE_FIELDS, _ids, prepare
 
 _DEFAULT_TEMPLATE = Path(__file__).resolve().parents[1] / "configs" / "frozen_ranking_k562.yaml"
@@ -40,6 +40,7 @@ class _SplitInput(Settings):
 
 class _BundleInputs(Settings):
     test_outcomes_read: StrictBool
+    membership_source: MembershipSource = "official"
     state_features: Path
     database_features: Path | None = None
     splits: dict[str, _SplitInput]
@@ -110,11 +111,16 @@ def _load_fit_axes(path: Path) -> _FitAxes:
     return axes
 
 
-def _candidate_axes(root: Path, binding: _SplitInput, state_axes: _FitAxes) -> _CandidateAxes:
+def _candidate_axes(
+    root: Path,
+    binding: _SplitInput,
+    state_axes: _FitAxes,
+    membership_source: MembershipSource,
+) -> _CandidateAxes:
     membership_path = _resolve(root, binding.split_manifest)
     membership = load_contract(membership_path, PerturbHDSplitManifest)
-    if membership.evidence_source != "official":
-        raise ValueError(f"{membership_path} must contain official split membership")
+    if membership.evidence_source != membership_source:
+        raise ValueError(f"{membership_path} must contain {membership_source} split membership")
     train_ids = frozenset(
         member.perturbation for member in membership.members if member.split == "train"
     )
@@ -221,9 +227,10 @@ def _write_bundle(staging: Path, inputs: _BundleInputs, root: Path, template: Pa
         for split, binding in inputs.splits.items()
     }
     candidates = {
-        split: _candidate_axes(root, binding, state_axes[split])
+        split: _candidate_axes(root, binding, state_axes[split], inputs.membership_source)
         for split, binding in inputs.splits.items()
     }
+    settings["membership_source"] = inputs.membership_source
     source_bank = staging / "feature-bank.npz"
     _build_bank(source_bank, features, candidates)
     settings["evidence"] = _pinned(source_bank)

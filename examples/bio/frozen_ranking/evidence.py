@@ -153,12 +153,18 @@ def prepare(config: FrozenRankingConfig, root: Path) -> dict[str, SplitEvidence]
             if (
                 membership.dataset_id != config.dataset
                 or membership.seed != binding.split
-                or membership.evidence_source != "official"
+                or membership.evidence_source != config.membership_source
             ):
-                raise ValueError(f"{split} needs the official split manifest for {config.dataset}")
+                raise ValueError(
+                    f"{split} needs the {config.membership_source} split manifest for "
+                    f"{config.dataset}"
+                )
             ids, hallmarks = load_candidate_axes(settings, root, split)
             if set(ids) != set(membership.test_perturbations):
-                raise ValueError(f"{split} candidate index does not match official TEST membership")
+                raise ValueError(
+                    f"{split} candidate index does not match {config.membership_source} "
+                    "TEST membership"
+                )
             train_ids = {
                 member.perturbation for member in membership.members if member.split == "train"
             }

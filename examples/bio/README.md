@@ -15,23 +15,64 @@ separate private DEV/TEST tables without making model calls.
 
 ## Run the current demo
 
+### Install the Linux Bio validation bundle
+
+Use the Linux x86-64 Bio bundle with CPython 3.11. It includes the tested Apollo,
+Core, Diana and Bio wheels, their Python dependencies, Node.js and Pi. Obtain
+the archive and its checksum from the same artifact location. From your Apollo
+source checkout, verify and extract the archive, then create a new environment.
+
+```bash
+sha256sum -c bio-linux-x86_64.tar.gz.sha256
+tar -xzf bio-linux-x86_64.tar.gz
+bash install/bio/install_bundle.sh bio-linux-x86_64 .venv-bio
+source .venv-bio/bin/activate
+```
+
+If `python3.11` is outside `PATH`, set `BIO_BUILD_PYTHON` to its absolute path
+before installing. Keep the extracted bundle in place because the environment
+links to its Node and Pi executables. Run the examples from the Apollo revision
+recorded in `bio-linux-x86_64/source-revisions.txt`.
+
+To build the bundle from source, provide authenticated checkouts of AlphaCore,
+AlphaDiana and AlphaApollo. The builder takes the full Apollo and Diana commit
+IDs, selects the pinned Core revision and records all three. A clean build
+shell needs Git, CPython 3.11, npm and access to the Python and npm indexes.
+The inference preset requires the Diana and Bio wheels built from
+[Diana revision `35aab422`](https://github.com/tmlr-group/AlphaDiana/commit/35aab42288afc2e09500443b813c2eec6a0e78c5).
+
+```bash
+bash install/bio/build_bundle.sh \
+  "$CORE_CHECKOUT" "$DIANA_CHECKOUT" "$APOLLO_REVISION" "$DIANA_REVISION" bio-linux-x86_64
+```
+
+This source bundle targets the Bio validation environment. Production
+installations use the [approved package combination](../../docs/guides/environments/package-combinations.md).
+
 ### First run without experiment data
 
-Start with a source checkout and the [approved Core and Diana provider environment](../../docs/guides/environments/package-combinations.md#explicit-source-development).
-The provider guide requires access to the selected wheel bundle. With those
-providers installed, you can generate the offline editor and validate the
+With the Bio environment active, generate the offline editor and validate the
 checked-in Agent-only example without a dataset, STATE checkpoint or model key.
 
 ```bash
 python -m examples.bio.run_agent_only --config examples/bio/configs/agent_only_qwen.yaml --validate-config
 ```
 
-To generate a solution for the two sample candidates, install Pi as shown
-below, set `BIO_PI_BASE_URL` and `POOL_API_KEY` for a gateway serving the
+To generate a solution for the two sample candidates, put Pi 1.5.0 on `PATH`
+and set `BIO_PI_BASE_URL` and `POOL_API_KEY` for a gateway serving the
 configured model, and omit `--validate-config`. The launcher writes
 `solution.json` under `runs/bio/agent-only-qwen`. This exercise uses
 constructed inputs. The frozen K562 benchmark requires the released run
 assets described below.
+
+The following smoke test uses a local simulated gateway and synthetic inputs.
+It runs all 150 prediction tasks with Pi, then grades the sealed results.
+It needs no gateway credentials, model checkpoint or experimental data.
+
+```bash
+ALPHAAPOLLO_FROZEN_SMOKE=1 python -m pytest -q -s \
+  tests/integration/examples/bio/test_frozen_ranking_bundle.py::test_generated_bundle_predicts_and_grades_with_pi
+```
 
 ### Workflow settings editor
 
@@ -61,16 +102,22 @@ candidate index and TRAIN-only mapper for each split, and the shared evidence
 bank. The example database weights are 0, 0.10 and 0.025 for splits 1, 2 and 3.
 A zero weight skips the database readout and tool. Evo2 is disabled.
 
-The repository provides the runner and config template. Ask the experiment
-artifact owner for the versioned K562 bundle before attempting validation.
+Obtain `k562-frozen-ranking.tar.gz` and its checksum from the same artifact
+location as the Linux Bio bundle. This archive contains the retained experiment's
+three splits with their original fitted projections and candidate orders.
+From your Apollo checkout, verify and extract it.
+
+```bash
+sha256sum -c k562-frozen-ranking.tar.gz.sha256
+tar -xzf k562-frozen-ranking.tar.gz
+```
+
 The [bundle builder](../../docs/domains/bio/artifacts/README.md#build-a-versioned-launcher-bundle)
 exports a ready config and its assets from the original frozen feature exports,
 fitted heads and Diana split files.
 
-Use a source checkout with the [approved provider environment](../../docs/guides/environments/package-combinations.md#explicit-source-development).
-With that environment active, install this checkout with
-`python -m pip install -e '.[evaluation,mcp,data-parquet]'`. Put Node.js on
-`PATH` and install the Pi version in the [launcher YAML](configs/frozen_ranking_k562.yaml).
+The Linux Bio bundle includes Pi. If your environment lacks Pi, install
+the version in the [launcher YAML](configs/frozen_ranking_k562.yaml).
 
 ```bash
 PI_INSTALL_ROOT="$(mktemp -d)"
@@ -85,16 +132,14 @@ uses disabled automatic compaction, one retry, medium reasoning, and 32 workers.
 Record the deployment's checkpoint revision in `runtime.served_checkpoint_revision`
 if available. This value comes from the operator. Use a fresh output directory.
 
-Stage the public artifacts described in the [artifact guide](../../docs/domains/bio/artifacts/README.md#frozen-k562-ranking).
-Paths resolve from the launcher YAML, except the official split manifests, whose
-paths resolve from the TRAIN manifest. Supply the expected SHA-256 for each
-candidate index and the TRAIN manifest. The predictor checks official TEST
-membership, ordered feature IDs, and reported fit-row membership in TRAIN. The
-digests identify artifact bytes.
+Paths resolve from the launcher YAML. Each split manifest path resolves from
+the TRAIN manifest. The prepared bundle binds the artifacts automatically.
+The predictor checks TEST membership for the declared source, ordered feature
+IDs, and reported fit-row membership in TRAIN. Digests identify artifact bytes.
 
 ```bash
-python -m examples.bio.frozen_ranking --config frozen-ranking.yaml --validate-config
-python -m examples.bio.frozen_ranking --config frozen-ranking.yaml --predict-only
+python -m examples.bio.frozen_ranking --config k562-frozen-ranking/frozen-ranking.yaml --validate-config
+python -m examples.bio.frozen_ranking --config k562-frozen-ranking/frozen-ranking.yaml --predict-only
 ```
 
 The default command also runs prediction only. It projects the bound evidence
@@ -461,6 +506,40 @@ or test targets enter fitting or Agent input. `effects` then means signed target
 prediction (higher is better); `global_abs_effects` retains the original magnitude.
 The run saves `frozen-target-mapping.json` with its digest, feature axis, TRAIN IDs,
 alpha and training-fit R²; that R² is not held-out performance.
+
+#### Run Gene Discovery from split membership
+
+The inference preset reads validation candidate IDs from the split-3 membership
+JSON and intersects them with the bound STATE model's perturbation axis. Use
+the copy in the K562 archive or another Diana manifest for the same dataset
+and split. The STATE model directory still needs `checkpoints/best.ckpt` and
+`eval_best.ckpt/adata_real.h5ad`. The binding must reference the installed,
+digest-pinned STATE runtime. Use an available GPU for a live run.
+The matching public K562 files are listed in the pinned
+[STATE model release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/tree/bb6a9562cbbf1fd152df14cc53b4cc7517c77175/fewshot/k562).
+Keep the release's relative paths under `BIO_STATE_MODEL_DIR`.
+
+```bash
+export BIO_SPLIT_MANIFEST="$PWD/k562-frozen-ranking/split-3-membership.json"
+export BIO_STATE_MODEL_DIR=/path/to/state-checkpoint
+export BIO_STATE_MODEL_BINDING=/path/to/state-runtime-binding.yaml
+export BIO_GPU=0
+python -m examples.bio.run_gene_discovery \
+  --config examples/bio/configs/gene_discovery_inference.yaml --validate-config
+```
+
+Set the Pi gateway URL and credential as above, then omit `--validate-config`
+to produce a ranking. The preset runs the same adaptive STATE budget and writes
+`demo_run.json` with the final ranking, split manifest digest, and call ledger.
+It skips calibration, external database lookup, and scoring.
+
+You can check the CLI, split preparation, and adaptive control flow without
+model files, GPU, or a gateway by running the integration fixture. The fixture
+uses synthetic STATE responses and a scripted Agent to execute all four calls.
+
+```bash
+python -m pytest -q tests/integration/examples/bio/test_adaptive_vc.py -k inference_only
+```
 
 Each STATE manifest includes cumulative means, variation and observation counts.
 `effect_to_hit_rank.score_scope` accepts `auto` (default), `cumulative`, or `latest`.
