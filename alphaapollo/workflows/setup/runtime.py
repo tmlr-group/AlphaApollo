@@ -1294,7 +1294,7 @@ def _build_backend(
         return backend
     return _OwnedGenerationBackend(
         backend,
-        transient_retries=options["transient_retries"],
+        transient_retries=options.get("transient_retries", 0),
         execution_control=execution_control,
     )
 

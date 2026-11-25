@@ -55,7 +55,7 @@ def test_public_execution_uses_binding_and_persists_resource_evidence(tmp_path):
         assert owner.close(3).closed
 
 
-@pytest.mark.parametrize("bad", ["coverage", "retry", "resource", "type"])
+@pytest.mark.parametrize("bad", ["coverage", "retry", "transient_retry", "resource", "type"])
 def test_binding_rejected_before_backend_construction(tmp_path, monkeypatch, bad):
     import alphaapollo.workflows.setup.runtime as runtime
 
@@ -68,12 +68,16 @@ def test_binding_rejected_before_backend_construction(tmp_path, monkeypatch, bad
             with pytest.raises(ConfigError, match="Unknown resource"):
                 WorkflowGenerationBinding(owner, {"solver": "missing"})
             return
-        if bad == "retry":
+        if bad in {"retry", "transient_retry"}:
             raw = _run_mapping(tmp_path)
             raw["runtimes"]["solver"]["options"]["backend"] = {
                 "type": "openai_compatible",
                 "options": {"base_url": "http://example.invalid"},
             }
+            if bad == "transient_retry":
+                raw["runtimes"]["solver"]["options"]["backend"]["options"].update(
+                    max_retries=0, transient_retries=2
+                )
             cfg = parse_run_config(raw, base_dir=tmp_path)
         binding = (
             object()
