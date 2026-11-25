@@ -1,5 +1,7 @@
 """Search-loop rewards; never rewrite the official FlashInfer evidence."""
 
+import re
+
 INFRASTRUCTURE_MARKERS = (
     "cuda out of memory",
     "cuda error: out of memory",
@@ -12,9 +14,45 @@ INFRASTRUCTURE_MARKERS = (
     "reference execution failed",
     "reference failed",
     "baseline failed",
+    # Triton discovers libcuda through this host tool before candidate execution.
+    # A missing sandbox mount must not become model-facing repair feedback.
+    "no such file or directory: '/sbin/ldconfig'",
 )
 EXECUTION_FAILURES = {"COMPILE_ERROR", "RUNTIME_ERROR", "TIMEOUT"}
 NORMAL_STATUSES = {"PASSED", "INCORRECT_NUMERICAL", "INCORRECT_SHAPE", "INCORRECT_DTYPE"}
+
+
+def compiler_locations(traces, source):
+    """Project only caret-marked expressions verified against the frozen candidate.
+
+    Triton's `at N:M` is relative to a JIT function, not the submitted file. Do
+    not relabel it as a file line or expose surrounding evaluator stack/inputs.
+    """
+    source_lines = source.splitlines()
+    locations = []
+    for trace in traces:
+        evaluation = trace.get("evaluation") or {}
+        if evaluation.get("status") not in {"COMPILE_ERROR", "RUNTIME_ERROR"}:
+            continue
+        log = str(evaluation.get("log", ""))
+        marker = "triton.compiler.errors.CompilationError:"
+        if marker not in log:
+            continue
+        lines = log.rsplit(marker, 1)[1].splitlines()
+        for index, line in enumerate(lines):
+            if index == 0 or not re.fullmatch(r"\s*\^+\s*", line):
+                continue
+            expression = lines[index - 1].strip()
+            if not expression or len(expression) > 500:
+                continue
+            matched = [n for n, text in enumerate(source_lines, 1) if text.strip() == expression]
+            if matched:
+                location = {"source_lines": matched[:6], "expression": expression}
+                if location not in locations:
+                    locations.append(location)
+                    if len(locations) == 6:
+                        return locations
+    return locations
 
 
 def failure_feedback(report, traces):

@@ -86,6 +86,13 @@ class ApolloAdapter(AgentAdapter):
         atomic(folder / "trajectory.json", plain(result))
         if result.termination_reason not in {"final", "truncated", "max_turns"}:
             raise RuntimeError(f"Agent failed: {result.termination_reason}")
+        if (
+            result.termination_reason == "truncated"
+            and result.metadata.get("external", {}).get("empty_response") is True
+        ):
+            # A retained workspace still holds its restored parent. Reasoning-only
+            # token exhaustion is not a new submission of that inherited file.
+            raise RuntimeError("Agent output budget exhausted without a candidate submission")
         return result.final_text, {}
 
     def evaluate(self, source, folder, generation):
@@ -96,15 +103,16 @@ class ApolloAdapter(AgentAdapter):
     def record(self, source, generation, result, folder):
         return summarize(result, folder)
 
+    def feedback_text(self, record):
+        return json.dumps(record["feedback"], ensure_ascii=False)
+
     def accept(self, number, source, record):
         self.previous = source
         self.records.append(record)
-        self.feedback = "Official feedback from the previous candidate:\n" + json.dumps(
-            record["feedback"], ensure_ascii=False
-        )
+        text = self.feedback_text(record)
+        self.feedback = "Official feedback from the previous candidate:\n" + text
         self.history.append(
-            f"### {number}-th attempt:\n```python\n{source}\n```\n"
-            f"### Runtime Metrics:\n{json.dumps(record['feedback'])}"
+            f"### {number}-th attempt:\n```python\n{source}\n```\n### Runtime Metrics:\n{text}"
         )
         self.feedback += "\nImprove the existing main.py, retaining correctness."
 

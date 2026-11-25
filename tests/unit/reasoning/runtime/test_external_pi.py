@@ -684,6 +684,54 @@ class TestRecordedProviderRejection:
         assert outcome.final_text == ""
         assert outcome.events == ()
 
+    @pytest.mark.parametrize("visible_text", ["", "partial answer"])
+    def test_length_limited_reply_preserves_budget_outcome(self, visible_text: str) -> None:
+        content = [{"type": "thinking", "thinking": "unfinished reasoning"}]
+        if visible_text:
+            content.append({"type": "text", "text": visible_text})
+        outcome = parse_mode_json(
+            _stream(
+                _assistant_message(
+                    content,
+                    stopReason="length",
+                    provider="fixture",
+                    model="fixture",
+                    usage={"input": 9243, "output": 7141, "totalTokens": 16384},
+                )
+            )
+        )
+        assert outcome.termination_reason == "truncated"
+        assert outcome.final_text == visible_text
+        assert outcome.provider_metadata["assistant_stop_reason"] == "length"
+        assert bool(outcome.provider_metadata.get("empty_response")) is (not visible_text)
+        assert outcome.usage["output"] == 7141
+
+    def test_length_only_reasoning_does_not_reuse_previous_text(self) -> None:
+        outcome = parse_mode_json(
+            _stream(
+                _assistant_message([{"type": "text", "text": "earlier turn"}]),
+                _assistant_message(
+                    [{"type": "thinking", "thinking": "unfinished reasoning"}],
+                    stopReason="length",
+                ),
+            )
+        )
+        assert outcome.termination_reason == "truncated"
+        assert outcome.final_text == ""
+
+    @pytest.mark.parametrize("failure", ["unsettled", "extension"])
+    def test_length_does_not_hide_incomplete_stream_or_extension_failure(
+        self, failure: str
+    ) -> None:
+        records = [_assistant_message([{"type": "text", "text": "partial"}], stopReason="length")]
+        if failure == "extension":
+            records += [
+                {"type": "extension_error", "message": "fixture failure"},
+                {"type": "agent_settled"},
+            ]
+        outcome = parse_mode_json("\n".join(json.dumps(record) for record in records))
+        assert outcome.termination_reason == "external_error"
+
     def test_session_and_model_identity_survive_the_failure(
         self, recorded_empty_stream: str
     ) -> None:

@@ -19,7 +19,10 @@ from flashinfer_bench.pipeline.prompts.profile import (
     render,
     validate_history_window,
 )
-from flashinfer_bench.tools.evaluation.failure_policy import failure_feedback  # noqa: E402
+from flashinfer_bench.tools.evaluation.failure_policy import (  # noqa: E402
+    compiler_locations,
+    failure_feedback,
+)
 from flashinfer_bench.tools.evaluation.queue_state import atomic, digest  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -207,8 +210,37 @@ def summarize(result, folder):
         "statuses": [row["status"] for row in report.get("workloads", [])],
         "workload_metrics": report.get("workloads", []),
     }
+    numerical = [
+        trace["evaluation"].get("correctness") or {}
+        for trace in traces
+        if (trace.get("evaluation") or {}).get("status") == "INCORRECT_NUMERICAL"
+    ]
+    if numerical:
+        # Preserve measured error magnitudes without exposing workload inputs or
+        # replacing the unchanged official traces with model-facing summaries.
+        errors = {"workloads": len(numerical)}
+        for field in ("max_absolute_error", "max_relative_error"):
+            values = [
+                row[field]
+                for row in numerical
+                if type(row.get(field)) in (int, float) and math.isfinite(row[field])
+            ]
+            if values:
+                errors[field] = max(values)
+        feedback["numerical_errors"] = errors
+        resolved = report.get("resolved_eval_config", {})
+        feedback["numerical_tolerance"] = {
+            field: resolved[field]
+            for field in ("atol", "rtol", "required_matched_ratio")
+            if resolved.get(field) is not None
+        }
     if failure:
         feedback.update(failure)
+        candidate = folder / "candidate.py"
+        if candidate.is_file():
+            locations = compiler_locations(traces, candidate.read_text(encoding="utf-8"))
+            if locations:
+                feedback["candidate_error_locations"] = locations
         feedback["next_action"] = "Fix the reported candidate error in the next revision."
     return {
         "official_valid": valid,

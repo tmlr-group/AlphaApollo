@@ -29,6 +29,9 @@ def run_chain(adapter, root):
                 adapter.check_stop(root)
                 folder = adapter.folder(root, number)
                 folder.mkdir(parents=True, exist_ok=adapter.resume)
+                if not adapter.continue_round(number, folder):
+                    break
+                adapter.check_stop(root)
                 request = adapter.prepare(number, folder)
                 result_path = folder / "result.json"
                 if not result_path.exists():
@@ -64,6 +67,9 @@ def run_chain(adapter, root):
 
 class AgentAdapter:
     resume = False
+
+    def continue_round(self, number, folder):
+        return True
 
     def manifest(self):
         task = vars(self.task) if not isinstance(self.task, dict) else self.task

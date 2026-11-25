@@ -33,7 +33,8 @@ own beside ours -- so a bridged run must choose ``no_builtin`` or ``allowlist``.
 
 pi exits zero even when a provider rejects the request, emitting an assistant
 message with empty content.  That silence is reported as ``external_error``
-rather than an empty successful answer.
+rather than an empty successful answer. An explicitly length-limited settled
+reply is ``truncated``, including a reply containing only reasoning.
 """
 
 from __future__ import annotations
@@ -1369,7 +1370,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                     # that holds nothing but a `finish` call must not erase the
                     # rationale the agent gave in an earlier turn.
                     text = _project_assistant(message, events, seen_call_ids)
-                    if text:
+                    if text or last_assistant_stop_reason == "length":
                         final_text = text
                     last_provider_error = None
                 usage_by_message.append(message.get("usage"))
@@ -1454,6 +1455,17 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         metadata["assistant_stop_reason"] = last_assistant_stop_reason
     if last_provider_error is not None:
         metadata["provider_error"] = last_provider_error
+    length_limited = settled and last_assistant_stop_reason == "length"
+    if length_limited and not (extension_errors or image_isolation_errors):
+        if not has_content:
+            metadata["empty_response"] = True
+        return ExternalRunOutcome(
+            final_text=final_text,
+            events=tuple(events),
+            termination_reason="truncated",
+            usage=usage,
+            provider_metadata=metadata,
+        )
     if not has_content:
         # pi exits zero on provider rejection with an empty assistant message;
         # reporting that as a successful empty answer would hide the failure.
@@ -1470,7 +1482,10 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         events=tuple(events),
         termination_reason=(
             "final"
-            if settled and last_assistant_stop_reason != "error" and not image_isolation_errors
+            if settled
+            and last_assistant_stop_reason != "error"
+            and not image_isolation_errors
+            and not (length_limited and extension_errors)
             else "external_error"
         ),
         usage=usage,
