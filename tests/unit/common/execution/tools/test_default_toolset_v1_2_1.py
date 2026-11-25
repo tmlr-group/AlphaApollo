@@ -581,3 +581,26 @@ def test_no_departure_otherwise(tmp_path, toolset, release, side_m):
         # A straight line: the sideways share grows from the first step.
         first = track[0]
         assert abs(float(first @ side)) > 1e-3
+
+
+def test_within_reach_handles_missing_and_erroring_reach_check():
+    pose = [-0.3, -0.1, 0.9, 0.0, 1.5708, 0.0]
+
+    # Without a reach_check method the back-out is allowed optimistically.
+    assert dt.DefaultToolset(SimpleNamespace(), behavior=dt.toolset_behavior(V1_2_3))._within_reach(
+        "left", pose
+    )
+
+    def raise_runtime(**kwargs):
+        raise RuntimeError("no reach check on backend")
+
+    assert dt.DefaultToolset(
+        SimpleNamespace(reach_check=raise_runtime), behavior=dt.toolset_behavior(V1_2_3)
+    )._within_reach("left", pose)
+
+    def raise_value(**kwargs):
+        raise ValueError("ik_plan error")
+
+    assert not dt.DefaultToolset(
+        SimpleNamespace(reach_check=raise_value), behavior=dt.toolset_behavior(V1_2_3)
+    )._within_reach("left", pose)
