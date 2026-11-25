@@ -1,0 +1,269 @@
+"""Actual Jev compiler and revision loop; model/GPU execution are controlled fixtures."""
+
+import hashlib
+import io
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("fcntl", reason="FlashInfer revision loop requires Linux file locking")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/software"))
+
+from flashinfer_bench.pipeline import run_chain
+from flashinfer_bench.pipeline.jev import JevAdapter
+from flashinfer_bench.workflow.round_decisions import best_index, choose, round_manifest
+
+from alphaapollo.workflows import decisions
+from alphaapollo.workflows.config import ConfigError
+
+sys.path.pop(0)
+
+
+@pytest.fixture
+def config(tmp_path):
+    return dict(
+        run_id="adaptive-test",
+        rounds=4,
+        model="qwen3.8-27b-fp8",
+        provider="test",
+        thinking="medium",
+        context_limit=131072,
+        max_turns=3,
+        sampling={"temperature": 1, "seed": 0},
+        system="Implement a GPU kernel.",
+        workspace_root=str(tmp_path / "work"),
+        reuse_session=False,
+    )
+
+
+@pytest.fixture
+def task():
+    return SimpleNamespace(
+        task_id="private-id",
+        problem="Add two arrays.",
+        metadata={"flashinfer": {"secret": "private-workloads"}},
+    )
+
+
+def record(n, source, reward, correct=True):
+    return dict(
+        round=n,
+        source_sha256=hashlib.sha256(source.encode()).hexdigest(),
+        official_valid=correct,
+        search_reward=reward,
+        feedback=dict(
+            all_workloads_correct=correct,
+            category="scored",
+            error_summaries=["private-stack"],
+            workload_metrics=["private-input"],
+        ),
+    )
+
+
+def server(monkeypatch, selected=None, invalid=False):
+    calls = []
+
+    def request(req, timeout):
+        p = json.loads(req.data)
+        calls.append(p)
+        key, q = next(iter(p["questions"].items()))
+        node = key.rsplit("_", 1)[0]
+        answer = (selected or {}).get(node, next(iter(q["criteria"])))
+        if invalid:
+            answer = "not_allowed"
+        return io.BytesIO(
+            json.dumps(
+                dict(model=p["model"], answers={key: dict(type="choice", choice=answer)})
+            ).encode()
+        )
+
+    monkeypatch.setattr(decisions, "urlopen", request)
+    return calls
+
+
+@pytest.mark.parametrize("focus", ["baseline", "redesign"])
+def test_initial_menu_and_redaction(config, task, tmp_path, monkeypatch, focus):
+    calls = server(monkeypatch, {"focus": focus})
+    c = choose(
+        config,
+        task,
+        [],
+        tmp_path / "decision",
+        model=config["model"],
+        endpoint="http://host/v1/systemone",
+    )
+    assert c["choices"]["focus"] == focus
+    assert c["choices"]["session"] == "fresh"
+    assert c["history_rounds"] == [] and c["parent_round"] is None
+    assert len(calls) == 1
+    assert "private-id" not in json.dumps(calls)
+    assert "private-workloads" not in json.dumps(calls)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"parent": "best", "context": "recent_best", "focus": "optimize"},
+        {"parent": "latest", "context": "full", "session": "retained"},
+        {"action": "stop"},
+    ],
+)
+def test_feedback_bound_choices(config, task, tmp_path, monkeypatch, selection):
+    calls = server(monkeypatch, selection)
+    records = [record(1, "a", 2), record(2, "b", 1), record(3, "c", 0, False)]
+    c = choose(
+        config,
+        task,
+        records,
+        tmp_path / "decision",
+        model=config["model"],
+        endpoint="http://host/v1/systemone",
+    )
+    if selection.get("action") == "stop":
+        assert len(calls) == 1 and set(c["choices"]) == {"solver", "action"}
+    elif selection.get("parent") == "best":
+        assert c["parent_round"] == 1 and c["choices"]["session"] == "fresh"
+    else:
+        assert c["choices"]["session"] == "retained"
+    assert "private-stack" not in json.dumps(calls)
+    assert "private-input" not in json.dumps(calls)
+    assert '"round": 3' in calls[0]["state"]["constraints"][-1]
+
+
+def test_failure_no_retry(config, task, tmp_path, monkeypatch):
+    calls = server(monkeypatch, invalid=True)
+    with pytest.raises(ConfigError):
+        choose(
+            config,
+            task,
+            [],
+            tmp_path / "decision",
+            model=config["model"],
+            endpoint="http://host/v1/systemone",
+        )
+    assert len(calls) == 1
+    assert (tmp_path / "decision/selection/response-000.json").exists()
+
+
+def test_menu_removes_inapplicable_actions(config, tmp_path):
+    records = [record(1, "a", 0, False), record(2, "b", 0, False)]
+    m = round_manifest(config, config["model"], tmp_path / "public", tmp_path / "out", records)
+    nodes = {n["id"]: n for n in m["nodes"]}
+    assert [o["id"] for o in nodes["action"]["options"]] == ["continue"]
+    assert [o["id"] for o in nodes["parent"]["options"]] == ["latest"]
+    assert best_index([record(1, "a", 2), record(2, "b", 2)]) == 0
+    with pytest.raises(ValueError, match="No generation"):
+        round_manifest(config, config["model"], "p", "o", records * 2)
+
+
+def test_controlled_chain_restores_parent_resets_session_and_stops(
+    config, task, tmp_path, monkeypatch
+):
+    selections = {
+        1: {"focus": "baseline"},
+        2: {"action": "continue", "session": "retained"},
+        3: {"action": "continue", "parent": "best", "focus": "optimize"},
+        4: {"action": "stop"},
+    }
+
+    def chooser(c, t, records, folder, **kwargs):
+        server(monkeypatch, selections[len(records) + 1])
+        return choose(c, t, records, folder, **kwargs)
+
+    runtimes, requests, restored = [], [], []
+
+    class Runtime:
+        def __init__(self, config):
+            self.closed = False
+            runtimes.append(self)
+
+        def run_batch(self, batch):
+            request = batch[0]
+            requests.append(request)
+            path = adapter.workspace / "main.py"
+            restored.append(path.read_text() if path.exists() else None)
+            return [
+                SimpleNamespace(termination_reason="final", final_text=f"source-{len(requests)}")
+            ]
+
+        def close(self):
+            self.closed = True
+
+    adapter = JevAdapter(
+        config,
+        task,
+        decision_directory=tmp_path / "decisions",
+        decision_options=dict(model=config["model"], endpoint="http://host/v1/systemone"),
+        runtime_factory=Runtime,
+        chooser=chooser,
+        evaluate_fn=lambda c, t, s, f, g: {},
+    )
+    adapter.generate = lambda request, folder: (
+        Runtime.run_batch(adapter.runtime, [request])[0].final_text,
+        {},
+    )
+    adapter.evaluate = lambda source, folder, gen: {}
+    adapter.record = lambda source, gen, result, folder: {
+        k: v
+        for k, v in record(
+            len(requests), source, [2, 0, 3][len(requests) - 1], len(requests) != 2
+        ).items()
+        if k not in ("round", "source_sha256")
+    }
+    run_chain(adapter, tmp_path / "policy")
+    assert len(requests) == 3 and len(runtimes) == 2
+    assert all(r.closed for r in runtimes)
+    assert restored == [None, "source-1", "source-1"]
+    status = json.loads((tmp_path / "policy/status.json").read_text())
+    assert status["rounds"] == 3 and status["best_round"] == 3 and status["stopped_by_jev"]
+    assert not (tmp_path / "policy/round-04/candidate.py").exists()
+
+
+def test_recent_best_excludes_middle_attempt_without_mutating_records(
+    config, task, tmp_path, monkeypatch
+):
+    config["rounds"] = 5
+    records = [
+        record(1, "best", 4),
+        record(2, "middle", 1),
+        record(3, "recent", 2),
+        record(4, "latest", 0, False),
+    ]
+    frozen = json.dumps(records, sort_keys=True)
+    server(monkeypatch, {"parent": "best", "context": "recent_best", "focus": "optimize"})
+    selected = choose(
+        config,
+        task,
+        records,
+        tmp_path / "decision",
+        model=config["model"],
+        endpoint="http://host/v1/systemone",
+    )
+    assert selected["parent_round"] == 1
+    assert selected["history_rounds"] == [1, 3, 4]
+    assert selected["choices"]["session"] == "fresh"
+    assert json.dumps(records, sort_keys=True) == frozen
+
+
+def test_operator_stop_during_decision_prevents_generation(config, task, tmp_path, monkeypatch):
+    policy = tmp_path / "policy"
+
+    def chooser(c, t, records, folder, **kwargs):
+        server(monkeypatch)
+        result = choose(c, t, records, folder, **kwargs)
+        (policy / "STOP").touch()
+        return result
+
+    adapter = JevAdapter(
+        config,
+        task,
+        decision_directory=tmp_path / "decisions",
+        decision_options=dict(model=config["model"], endpoint="http://host/v1/systemone"),
+        chooser=chooser,
+        runtime_factory=lambda config: pytest.fail("Runtime must not start after STOP"),
+    )
+    with pytest.raises(RuntimeError, match="Operator requested stop"):
+        run_chain(adapter, policy)

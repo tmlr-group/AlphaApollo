@@ -131,3 +131,20 @@ Invalid fixed configurations fail before a model request. Invalid, stale or
 model-mismatched responses and uncertain timeouts preserve available evidence and
 stop before KDA execution. Failed policy/evaluator work is retained and propagated;
 it does not trigger another decision or a successful-looking fallback.
+
+## Controller regression checks
+
+In the documented Linux development environment with Node.js installed:
+
+```sh
+python -m pytest -q tests/integration/workflows/test_flashinfer_revision_decisions.py \
+  tests/unit/workflows/test_decisions.py tests/unit/workflows/test_decision_pi.py \
+  tests/unit/workflows/test_decision_task_binding.py \
+  tests/unit/workflows/test_decision_transport.py
+```
+
+These exercise the actual Jev compiler, response admission and revision loop with
+controlled model/runtime/scoring fixtures. They cover parent restoration, retained
+sessions, reduced history, stop gating, operator cancellation and rejected replies.
+They do not establish GPU correctness, profiling availability or optimization gains;
+those require the separately frozen native Pi and official evaluator run.
