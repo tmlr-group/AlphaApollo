@@ -23,7 +23,6 @@ relay and isolated evaluation queue. Keep credentials and results outside source
 - `skills/`: pinned upstream skill checkout verification and loading.
 - `prompts/`: unchanged official Proposer/Tuner templates and formatting.
 - `evaluation_queue/`: existing qpool allocation, official scoring and reference cache.
-- `analysis/`, `correctness_audit/`: plots, tables and supplemental checks.
 
 Legacy runner imports and CLIs forward to the same pipeline. Existing task-grid
 and deployment helpers remain available. Their old paths are compatibility entry

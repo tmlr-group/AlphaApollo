@@ -85,17 +85,3 @@ it does not trigger another decision or a successful-looking fallback.
 
 ## CPU checks
 
-The [2026-11-25 validation record](JEV_VALIDATION.md) identifies the tested source,
-environment, commands and remaining runtime checks.
-
-```sh
-python -m pytest -q examples/software/flashinfer_bench/apollo_kda/test_jev.py
-```
-
-These checks run the real compiler, native admission, adapter and KDA round loop.
-Model decisions and scorer responses are explicitly constructed fixtures; a local
-HTTP server also exercises the actual CLI transport. The tests cover both choices,
-unchanged policy settings, pinned-skill/NCU argument plumbing, source/feedback
-inheritance, evidence hashes, failure cleanup and rejection paths. They require
-permission to bind a loopback port. They do not establish live model effectiveness,
-Pi execution, GPU correctness, profiling compatibility or kernel performance.

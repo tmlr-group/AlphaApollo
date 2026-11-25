@@ -140,6 +140,3 @@ The option is opt-in and does not change other external-agent recipes.
 
 ## Explicit three-seed experiment tools
 
-See [EXPERIMENT_TOOLS.md](EXPERIMENT_TOOLS.md) for the opt-in official prompt
-profile, independent seeds, single remote evaluator, baseline replay and curves.
-Existing default configuration remains unchanged.
