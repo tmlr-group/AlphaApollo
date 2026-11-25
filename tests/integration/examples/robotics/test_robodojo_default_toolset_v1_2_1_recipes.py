@@ -98,6 +98,8 @@ def test_v1_2_1_prompt_needs_the_relay_rule(prepared, monkeypatch, tmp_path, int
         (V1_2_1_GPT, "robodojo_default_toolset_v1_2_2_gpt.yaml", default_toolset.TOOLSET_V1_2_2_ID),
         (V1_2_1, "robodojo_default_toolset_v1_2_3.yaml", default_toolset.TOOLSET_V1_2_3_ID),
         (V1_2_1_GPT, "robodojo_default_toolset_v1_2_3_gpt.yaml", default_toolset.TOOLSET_V1_2_3_ID),
+        (V1_2_1, "robodojo_default_toolset_v1_2_4.yaml", default_toolset.TOOLSET_V1_2_4_ID),
+        (V1_2_1_GPT, "robodojo_default_toolset_v1_2_4_gpt.yaml", default_toolset.TOOLSET_V1_2_4_ID),
     ],
 )
 def test_v1_2_2_changes_only_the_toolset(
