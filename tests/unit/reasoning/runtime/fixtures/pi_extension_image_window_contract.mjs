@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { ImageWindow } from "../../../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import loadExtension, {
+  ImageWindow,
+} from "../../../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts";
 
 const OMITTED = "[earlier image content omitted]";
 const image = { type: "image", data: "aW1hZ2U=", mimeType: "image/jpeg" };
@@ -113,6 +118,151 @@ function conversation(n, restored = Infinity) {
   const compacted = [{ role: "user", content: [{ type: "text", text: "summary" }] }, call("c3"), result("c3"), call("c4"), result("c4")];
   const out = window.apply(compacted);
   assert.deepEqual(imagesOf(out), [2, 4]);
+}
+
+// slack 0 stays stateless like the original windowImageHistory: duplicate customType,
+// shorter/rolled-back history, and a post-compaction user image at index 0.
+{
+  const window = new ImageWindow(1, 0);
+  const dupCustom = [
+    { role: "custom", customType: "note", content: [{ type: "text", text: "a" }, image] },
+    { role: "custom", customType: "note", content: [{ type: "text", text: "b" }, image] },
+  ];
+  assert.deepEqual(imagesOf(window.apply(dupCustom)), [1]);
+
+  const user0 = { role: "user", content: [{ type: "text", text: "u1" }, image] };
+  assert.deepEqual(imagesOf(window.apply([user0, result("c1")])), [1]);
+  // After compaction a new user image at index 0 is not poisoned by earlier calls.
+  const user0After = { role: "user", content: [{ type: "text", text: "u2" }, image] };
+  assert.deepEqual(imagesOf(window.apply([user0After])), [0]);
+  // A rolled-back/shorter call still keeps the newest `keep`.
+  const window2 = new ImageWindow(2, 0);
+  window2.apply([initial, result("c1"), result("c2")]);
+  assert.deepEqual(imagesOf(window2.apply([initial, result("c1")])), [0, 1]);
+}
+
+// Retries calling context repeatedly on the same turn (both non-drop and drop) are idempotent.
+{
+  const window = new ImageWindow(2, 2);
+  for (let n = 0; n <= 8; n += 1) {
+    const messages = conversation(n, window.capacity);
+    const first = window.apply(messages);
+    const second = window.apply(messages);
+    assert.deepEqual(second, first, `idempotent retry at call ${n}`);
+  }
+}
+
+// End-to-end through loadExtension: env validation and real tool_result + context hooks
+// over a mixed sequence (0-image, 1-image, 2-image, parallel calls, retries, compaction).
+{
+  const load = async ({ keep, slack, initialContentPath } = {}) => {
+    process.env.ALPHAAPOLLO_MCP_SERVERS = JSON.stringify({});
+    if (initialContentPath === undefined) delete process.env.ALPHAAPOLLO_INITIAL_CONTENT_PATH;
+    else process.env.ALPHAAPOLLO_INITIAL_CONTENT_PATH = initialContentPath;
+    if (keep === undefined) delete process.env.ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES;
+    else process.env.ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES = String(keep);
+    if (slack === undefined) delete process.env.ALPHAAPOLLO_PI_IMAGE_HISTORY_SLACK;
+    else process.env.ALPHAAPOLLO_PI_IMAGE_HISTORY_SLACK = String(slack);
+    const handlers = new Map();
+    await loadExtension({
+      registerTool() {},
+      on(event, handler) {
+        handlers.set(event, handler);
+      },
+      setActiveTools() {},
+    });
+    return handlers;
+  };
+
+  for (const bad of ["", "   ", "-1", "1.5", "abc", String(2 ** 53)]) {
+    await assert.rejects(load({ keep: "2", slack: bad }), /non-negative integer/);
+  }
+  await assert.rejects(load({ slack: "0" }), /requires ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES/);
+  await assert.rejects(load({ slack: "6" }), /requires ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES/);
+
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "alphaapollo-pi-img-win-")));
+  try {
+    const img2 = { type: "image", data: "aW1hZ2Uy", mimeType: "image/jpeg" };
+    const sidecar = join(cwd, "initial.json");
+    await writeFile(
+      sidecar,
+      JSON.stringify({ version: 1, content: [{ type: "text", text: "step 0" }, image, img2] }),
+    );
+    const handlers = await load({ keep: 2, slack: 6, initialContentPath: sidecar });
+    const ctx = { cwd, abort: () => assert.fail("normal image window must not abort") };
+    assert.deepEqual(await handlers.get("input")({}, ctx), { action: "continue" });
+    const injected = handlers.get("before_agent_start")({}, ctx);
+    const canonical = [
+      { role: "user", content: [{ type: "text", text: "task" }] },
+      {
+        role: "custom",
+        customType: "alphaapollo-initial-observation",
+        content: injected.message.content,
+        details: injected.message.details,
+      },
+    ];
+    let previous;
+    let drops = 0;
+    for (let turn = 1; turn <= 55; turn += 1) {
+      let compacted = false;
+      if (turn === 30) {
+        const tail = canonical.slice(-6);
+        canonical.length = 0;
+        canonical.push({ role: "user", content: [{ type: "text", text: "summary" }] }, ...tail);
+        compacted = true;
+      }
+      const out = handlers.get("context")({ messages: canonical }, ctx).messages;
+      assert.deepEqual(
+        handlers.get("context")({ messages: canonical }, ctx).messages,
+        out,
+        `context hook retry idempotency at turn ${turn}`,
+      );
+      const count = imagesOf(out).length;
+      assert.ok(count >= 1 && count <= 8, `unexpected image count ${count} at turn ${turn}`);
+      if (previous !== undefined && !compacted) {
+        const appendOnly = previous.every(
+          (message, index) => JSON.stringify(message) === JSON.stringify(out[index]),
+        );
+        if (!appendOnly) {
+          assert.equal(count, 2, `non-drop prefix change at turn ${turn}`);
+          drops += 1;
+        }
+      }
+      previous = structuredClone(out);
+
+      const batch = turn === 20 || turn === 42 ? 2 : 1;
+      const toolCalls = [];
+      for (let k = 0; k < batch; k += 1) {
+        toolCalls.push({ type: "toolCall", id: `t${turn}_${k}`, name: "act", arguments: {} });
+      }
+      canonical.push({ role: "assistant", content: toolCalls });
+      for (let k = 0; k < batch; k += 1) {
+        const id = `t${turn}_${k}`;
+        const rawContent =
+          turn % 5 === 0 && k === 0
+            ? [{ type: "text", text: `text-only ${turn}` }]
+            : turn % 3 === 0
+              ? [{ type: "text", text: `one-img ${turn}` }, image]
+              : [{ type: "text", text: `two-img ${turn}` }, image, img2];
+        const replacement = handlers.get("tool_result")(
+          { toolName: "act", toolCallId: id, content: rawContent, details: {}, isError: false },
+          ctx,
+        );
+        canonical.push({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "act",
+          content: replacement ? replacement.content : rawContent,
+          details: replacement ? replacement.details : {},
+          isError: false,
+        });
+      }
+    }
+    assert.ok(drops >= 4, `expected repeated drops over 55 turns, got ${drops}`);
+    await handlers.get("session_shutdown")?.();
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 }
 
 console.log("image window contract ok");

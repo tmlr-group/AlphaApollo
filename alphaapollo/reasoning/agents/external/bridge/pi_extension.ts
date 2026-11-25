@@ -625,6 +625,24 @@ function imageIsolationFailure(
   };
 }
 
+function windowImageHistory(messages: AgentMessage[], keep: number): AgentMessage[] {
+  let remaining = keep;
+  const windowed: AgentMessage[] = [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!hasImages(message)) {
+      windowed.push(message);
+    } else if (remaining > 0) {
+      remaining -= 1;
+      windowed.push(message);
+    } else {
+      windowed.push(withoutImages(message));
+    }
+  }
+  windowed.reverse();
+  return windowed;
+}
+
 /** Identity of an image-bearing message that stays the same across model calls. */
 function imageMessageKey(message: AgentMessage, index: number): string {
   const record = message as { role?: unknown; toolCallId?: unknown; customType?: unknown };
@@ -646,7 +664,6 @@ function imageMessageKey(message: AgentMessage, index: number): string {
  * cached only the system prompt and tools from the third call on).
  */
 export class ImageWindow {
-  private readonly window: string[] = [];
   private readonly dropped = new Set<string>();
 
   constructor(
@@ -664,24 +681,24 @@ export class ImageWindow {
   }
 
   apply(messages: AgentMessage[]): AgentMessage[] {
+    if (this.slack === 0) return windowImageHistory(messages, this.keep);
     const keys = messages.map((message, index) =>
       hasImages(message) ? imageMessageKey(message, index) : undefined,
     );
-    const present = new Set(keys.filter((key): key is string => key !== undefined));
-    for (let index = this.window.length - 1; index >= 0; index -= 1) {
-      if (!present.has(this.window[index])) this.window.splice(index, 1);
-    }
+    const active: string[] = [];
+    const seen = new Set<string>();
     for (const key of keys) {
-      if (key !== undefined && !this.dropped.has(key) && !this.window.includes(key)) {
-        this.window.push(key);
+      if (key !== undefined && !this.dropped.has(key) && !seen.has(key)) {
+        seen.add(key);
+        active.push(key);
       }
     }
-    if (this.window.length > this.keep + this.slack) {
-      for (const key of this.window.splice(0, this.window.length - this.keep)) {
+    if (active.length > this.keep + this.slack) {
+      for (const key of active.splice(0, active.length - this.keep)) {
         this.dropped.add(key);
       }
     }
-    const kept = new Set(this.window);
+    const kept = new Set(active);
     return messages.map((message, index) => {
       const key = keys[index];
       return key !== undefined && !kept.has(key) ? withoutImages(message) : message;
@@ -1394,14 +1411,17 @@ export default async function (pi: ExtensionAPI) {
   const imageHistoryMessages = imageHistoryRaw === undefined ? undefined : Number(imageHistoryRaw);
   if (
     imageHistoryMessages !== undefined &&
-    (!Number.isInteger(imageHistoryMessages) || imageHistoryMessages < 1)
+    (!Number.isSafeInteger(imageHistoryMessages) || imageHistoryMessages < 1)
   ) {
     throw new Error(`${IMAGE_HISTORY_ENV_KEY} must be a positive integer`);
   }
   const imageHistorySlackRaw = process.env[IMAGE_HISTORY_SLACK_ENV_KEY];
+  if (imageHistorySlackRaw !== undefined && imageHistorySlackRaw.trim() === "") {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} must be a non-negative integer`);
+  }
   const imageHistorySlack =
     imageHistorySlackRaw === undefined ? 0 : Number(imageHistorySlackRaw);
-  if (!Number.isInteger(imageHistorySlack) || imageHistorySlack < 0) {
+  if (!Number.isSafeInteger(imageHistorySlack) || imageHistorySlack < 0) {
     throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} must be a non-negative integer`);
   }
   if (imageHistorySlackRaw !== undefined && imageHistoryMessages === undefined) {

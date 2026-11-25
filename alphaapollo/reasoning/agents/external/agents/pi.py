@@ -531,7 +531,7 @@ class PiSession:
             if (
                 isinstance(image_history_slack, bool)
                 or not isinstance(image_history_slack, int)
-                or image_history_slack < 0
+                or not 0 <= image_history_slack <= 2**53 - 1
             ):
                 raise ValueError("image_history_slack must be a non-negative integer")
             if image_history_messages is None:

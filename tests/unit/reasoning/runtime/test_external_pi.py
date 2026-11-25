@@ -1251,15 +1251,16 @@ def test_pi_continue_limit_absent_leaves_the_environment(
     assert pi_module.CONTINUE_LIMIT_ENV not in (recorder.kwargs["env"] or {})
 
 
-@pytest.mark.parametrize("slack", [True, -1, 1.5, "2"])
+@pytest.mark.parametrize("slack", [True, False, -1, 1.5, "2", 2**53])
 def test_pi_image_history_slack_rejects_invalid_inputs(slack) -> None:
     with pytest.raises(ValueError, match="image_history_slack"):
         PiSession(image_history_messages=2, image_history_slack=slack)
 
 
-def test_pi_image_history_slack_requires_an_image_window() -> None:
+@pytest.mark.parametrize("slack", [0, 4])
+def test_pi_image_history_slack_requires_an_image_window(slack) -> None:
     with pytest.raises(ValueError, match="requires image_history_messages"):
-        PiSession(image_history_slack=4)
+        PiSession(image_history_slack=slack)
 
 
 @pytest.mark.parametrize(("slack", "declared"), [(None, None), (0, None), (6, "6")])
@@ -1275,6 +1276,15 @@ def test_pi_image_history_slack_is_declared_to_the_extension(
     env = recorder.kwargs["env"]
     assert env[IMAGE_HISTORY_ENV] == "2"
     assert env.get(pi_module.IMAGE_HISTORY_SLACK_ENV) == declared
+
+
+def test_pi_image_history_slack_stale_env_is_cleared_without_window(
+    tmp_path, recorded_tool_stream, monkeypatch
+) -> None:
+    monkeypatch.setenv(pi_module.IMAGE_HISTORY_SLACK_ENV, "9")
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    PiSession(runner=recorder).run(_task(), workspace=tmp_path)
+    assert pi_module.IMAGE_HISTORY_SLACK_ENV not in (recorder.kwargs["env"] or {})
 
 
 def test_pi_context_limit_has_one_budget_authority() -> None:
