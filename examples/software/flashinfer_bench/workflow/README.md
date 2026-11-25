@@ -34,6 +34,11 @@ protocol stay fixed. `rounds` is a maximum; stopping records the actual count
 and best producing source hash without resampling or rescoring. Infrastructure
 errors abort rather than becoming failed candidates or automatic retries.
 
+Without an explicit prompt profile, a retained conversation receives the newest
+official feedback and revision objective; prior task/source/history remains in
+that conversation rather than being appended again. A fresh conversation receives
+the selected frozen history. Explicit prompt profiles keep their rendering contract.
+
 Remove `history_window` in adaptive mode: Jev owns context selection. Use a new
 run ID and workspace. Without `--execute`, only the initial decision is made;
 later decisions require real scored feedback. Exported YAML describes a control

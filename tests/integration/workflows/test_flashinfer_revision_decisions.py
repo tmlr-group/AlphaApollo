@@ -159,9 +159,15 @@ def test_menu_removes_inapplicable_actions(config, tmp_path):
         round_manifest(config, config["model"], "p", "o", records * 2)
 
 
+@pytest.mark.parametrize("profile", [False, True])
 def test_controlled_chain_restores_parent_resets_session_and_stops(
-    config, task, tmp_path, monkeypatch
+    config, task, tmp_path, monkeypatch, profile
 ):
+    if profile:
+        from flashinfer_bench.pipeline.prompts.profile import PROFILE, TIMING
+
+        config.update(prompt_profile=PROFILE, timing_protocol=TIMING)
+        task.metadata["flashinfer"]["definition"] = {"inputs": {"x": {"dtype": "float32"}}}
     selections = {
         1: {"focus": "baseline"},
         2: {"action": "continue", "session": "retained"},
@@ -217,6 +223,14 @@ def test_controlled_chain_restores_parent_resets_session_and_stops(
     assert len(requests) == 3 and len(runtimes) == 2
     assert all(r.closed for r in runtimes)
     assert restored == [None, "source-1", "source-1"]
+    if profile:
+        assert "source-1" in requests[1].prompt
+    else:
+        assert "Official feedback" in requests[1].prompt
+        assert task.problem not in requests[1].prompt
+        assert "source-1" not in requests[1].prompt
+        assert task.problem in requests[2].prompt
+    assert all(text in requests[2].prompt for text in ("source-1", "source-2"))
     status = json.loads((tmp_path / "policy/status.json").read_text())
     assert status["rounds"] == 3 and status["best_round"] == 3 and status["stopped_by_jev"]
     assert not (tmp_path / "policy/round-04/candidate.py").exists()

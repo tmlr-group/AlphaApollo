@@ -97,11 +97,15 @@ class JevAdapter(ApolloAdapter):
                 stream.write(source)
         indices = [i - 1 for i in self.current["history_rounds"]]
         history = [self.history[i] for i in indices]
-        prompt = (
-            render(self.config, self.task, number, history)
-            if self.config.get("prompt_profile")
-            else self.task.problem + "\n\n" + "\n".join(history)
-        )
+        if self.config.get("prompt_profile"):
+            # Explicit profiles retain their complete rendering contract.
+            prompt = render(self.config, self.task, number, history)
+        elif fresh:
+            prompt = self.task.problem + "\n\n" + "\n".join(history)
+        else:
+            # The retained conversation already contains the task and previous
+            # attempts. Only the newest official feedback is new information.
+            prompt = self.feedback
         prompt += "\n\nRevision objective: " + FOCUS[choice["focus"]]
         if parent is not None:
             prompt += f"\nmain.py was restored exactly from round {parent}; revise that candidate."
