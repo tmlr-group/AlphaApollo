@@ -25,7 +25,9 @@ Keep credentials, results, plotting scripts and local tests outside this example
 
 - Direct uses Diana's native Direct agent.
 - Pi uses Diana's native Pi bridge. Its provider adapter is
-  `flashinfer_bench.pipeline.pi_transport.prepare`.
+  `flashinfer_bench.pipeline.pi_transport.prepare_for_config(body, path, settings)`,
+  where `settings` is the resolved per-chain configuration. This forwards the
+  configured seed instead of assuming seed zero.
 - Apollo uses Apollo's Pi runtime with the supplied skills and NCU tools.
 
 The templates preserve each backend's existing budgets and feedback format.

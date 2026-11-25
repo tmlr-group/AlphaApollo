@@ -28,3 +28,11 @@ def prepare(body, path, sampling, allowed_seeds=(0,)):
     ):
         raise ValueError("Request does not match the frozen experiment settings")
     return sent
+
+
+def prepare_for_config(body, path, config):
+    """Validate relay requests against this chain's configured Pi seed."""
+    seed = config["pi"]["runtime_settings"]["sampling"]["seed"]
+    if type(seed) is not int or seed < 0:
+        raise ValueError("The configured Pi seed must be a nonnegative integer")
+    return prepare(body, path, config.get("transport_sampling", {}), allowed_seeds=(seed,))
