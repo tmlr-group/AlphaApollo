@@ -392,3 +392,33 @@ def test_default_robodojo_recipes_point_to_v1_1(
         pi_runner_version=None,
     )
     assert actual_identity == expected_identity
+
+
+def test_model_image_format_is_a_validated_part_of_the_method(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    from alphaapollo.workflows.setup.robotics import methods
+
+    raw = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_1_gpt.yaml")
+    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    plain = _validate(raw)
+    assert plain.model_image_format is None
+    lean = deepcopy(raw)
+    lean["driver"]["options"]["model_image_format"] = "jpeg"
+    spec = _validate(lean)
+    assert spec.model_image_format == "jpeg"
+    config = parse_robotics_run_config(lean)
+    identity = methods._agent_method_identity(
+        config, spec=spec, pi_configured_default=False, pi_runner_version=None
+    )
+    assert identity["model_image_format"] == "jpeg"
+    base = methods._agent_method_identity(
+        parse_robotics_run_config(raw),
+        spec=plain,
+        pi_configured_default=False,
+        pi_runner_version=None,
+    )
+    assert "model_image_format" not in base
+    lean["driver"]["options"]["model_image_format"] = "webp"
+    with pytest.raises(ConfigError, match="model_image_format must be one of"):
+        _validate(lean)

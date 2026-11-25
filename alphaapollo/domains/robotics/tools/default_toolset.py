@@ -156,6 +156,11 @@ IMAGE_HEIGHT = 480
 # x = -0.30 / +0.30, y = -0.45, z = 0.765. The grasp site is the pad midpoint,
 # GRASP_SITE_LOCAL_M from the link6 origin (runtime/backends/robodojo/grasp_geometry.py).
 GRIPPER_MAX_OPENING_M = 0.088
+# Encodings of the camera images sent to the model. "png" (the default) is lossless;
+# "jpeg" at MODEL_JPEG_QUALITY carries the same pixels in about a sixth of the bytes, which
+# the model provider bills by image size, not bytes, so only the upload shrinks.
+MODEL_IMAGE_FORMATS = ("png", "jpeg")
+MODEL_JPEG_QUALITY = 90
 ARM_BASE_X_M = {"left": -0.30, "right": 0.30}
 # The arm bases stand on the table top (dual_x5.yml z = 0.765): the table height is a
 # robot-configuration constant. It fixes the scale of single-view depth and gives
@@ -1495,9 +1500,14 @@ class DefaultToolset:
         provider: str = TOOLSET_ID,
         vla: Any | None = None,
         vla_task_instruction: str | None = None,
+        image_format: str = "png",
     ) -> None:
         self.episode = episode
         self.frame = frame
+        if image_format not in MODEL_IMAGE_FORMATS:
+            raise ValueError(f"image_format must be one of {list(MODEL_IMAGE_FORMATS)}")
+        # How camera and marked images are encoded for the model (not for the record).
+        self.image_format = image_format
         # The toolset family recorded as the provenance of every action it sends.
         self.provider = provider
         # Single-view depth client (ablation); None keeps locate two-view only.
@@ -2629,7 +2639,9 @@ class DefaultToolset:
                 if camera in CAMERAS:
                     self._delivered[camera] = step
             return tuple(
-                block for label, data in outcome.annotated for block in _blocks(label, data)
+                block
+                for label, data in outcome.annotated
+                for block in _blocks(label, data, self.image_format)
             )
         if outcome is None:
             cameras = list(CAMERAS)
@@ -2652,18 +2664,36 @@ class DefaultToolset:
                 continue
             data = load_artifact(view.artifact_ref)
             corrected = _upright_png(data, view.orientation)
-            blocks.extend(_blocks(camera.upper(), corrected if corrected is not None else data))
+            blocks.extend(
+                _blocks(
+                    camera.upper(),
+                    corrected if corrected is not None else data,
+                    self.image_format,
+                )
+            )
             self._delivered[camera] = step
         return tuple(blocks)
 
 
-def _blocks(label: str, png: bytes) -> tuple[Mapping[str, Any], ...]:
+def _blocks(label: str, png: bytes, image_format: str = "png") -> tuple[Mapping[str, Any], ...]:
+    if image_format == "jpeg" and png[:8] == b"\x89PNG\r\n\x1a\n":
+        png = _jpeg(png)
     encoded = base64.b64encode(png).decode("ascii")
     media = "image/png" if png[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
     return (
         {"type": "text", "text": label},
         {"type": "image_url", "image_url": {"url": f"data:{media};base64,{encoded}"}},
     )
+
+
+def _jpeg(png: bytes) -> bytes:
+    """The same image as a JPEG at MODEL_JPEG_QUALITY (alpha dropped)."""
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.open(io.BytesIO(png)).convert("RGB").save(out, format="JPEG", quality=MODEL_JPEG_QUALITY)
+    return out.getvalue()
 
 
 def _visible_pixel(

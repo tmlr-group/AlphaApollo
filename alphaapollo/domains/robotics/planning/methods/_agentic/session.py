@@ -173,6 +173,7 @@ class AgentEpisodeSession:
         locate_service: str | None = None,
         locate_service_identity: Mapping[str, str] | None = None,
         vla_service: Mapping[str, Any] | None = None,
+        model_image_format: str | None = None,
     ) -> None:
         # Declared per-task requirement lines (by native task name), appended to the
         # system prompt as their own section. An opt-in observation condition: the
@@ -185,6 +186,8 @@ class AgentEpisodeSession:
         # An opt-in toolset brings its own tools, descriptions and system prompt.
         self._toolset = toolset
         self._locate_service = locate_service
+        # Encoding of the images a toolset sends to the model (None: the toolset's PNG).
+        self._model_image_format = model_image_format
         # What the service reported at run start; every episode start must see the same.
         self._locate_service_identity = (
             dict(locate_service_identity) if locate_service_identity is not None else None
@@ -846,6 +849,7 @@ class AgentEpisode:
                 ),
                 vla=vla,
                 vla_task_instruction=None if vla is None else interaction.task.instruction,
+                image_format=self._session._model_image_format or "png",
             )
             toolset_executors = {
                 tool_id: toolset for tool_id in self._session._tool_ids if tool_id != "finish"

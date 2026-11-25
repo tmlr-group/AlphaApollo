@@ -129,6 +129,7 @@ class _AgentMethodSpec:
     # (name, one-line description) of the skills a v1 toolset lists in its prompt.
     toolset_skills: tuple[tuple[str, str], ...] | None = None
     locate_service: str | None = None
+    model_image_format: str | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -318,6 +319,12 @@ def _resolve_toolset_capabilities(
         not isinstance(service, str) or not service.startswith(("http://", "https://"))
     ):
         raise ConfigError("driver.options.locate_service must be an http(s) URL")
+    image_format = options.get("model_image_format")
+    if image_format is not None and image_format not in default_toolset.MODEL_IMAGE_FORMATS:
+        raise ConfigError(
+            "driver.options.model_image_format must be one of "
+            f"{list(default_toolset.MODEL_IMAGE_FORMATS)}"
+        )
     if config.evaluation_profile.benchmark != "robodojo":
         raise ConfigError(f"{default_toolset.TOOLSET_ID} requires the RoboDojo backend")
     clashing = sorted(
@@ -826,6 +833,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "task_requirements",
             "toolset",
             "locate_service",
+            "model_image_format",
         },
         required=(
             {"runtime"}
@@ -1007,6 +1015,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         toolset=toolset,
         toolset_skills=toolset_skills,
         locate_service=driver_options.get("locate_service"),
+        model_image_format=driver_options.get("model_image_format"),
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -1636,6 +1645,9 @@ def _agent_method_identity(
             general_tools=bool(spec.capabilities.workspace_tool_ids),
             skills=spec.toolset_skills,
         )
+    if spec.model_image_format is not None:
+        # How the toolset's images reach the model: part of what the model sees.
+        method_identity["model_image_format"] = spec.model_image_format
     if spec.locate_service is not None and _checks_locate_service(spec.toolset):
         # The model and code that answer single-view locate, not where they run.
         if locate_service_identity is None:
@@ -1861,6 +1873,7 @@ def _build_robotics_workflow_method(
         task_requirements=single_agent.task_requirements if single_agent else None,
         toolset=single_agent.toolset if single_agent else None,
         locate_service=single_agent.locate_service if single_agent else None,
+        model_image_format=single_agent.model_image_format if single_agent else None,
         locate_service_identity=locate_service_identity,
         **({"vla_service": vla_service} if vla_service is not None else {}),
         action_feedback=single_agent.action_feedback if single_agent else False,

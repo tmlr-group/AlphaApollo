@@ -1651,3 +1651,27 @@ def test_actions_record_the_toolset_family_that_sent_them(rig, monkeypatch):
         _, receipt = call(toolset, "wait", steps=1)
         assert receipt["executed"] is True
     assert seen == [dt.TOOLSET_ID, dt.TOOLSET_V1_ID]
+
+
+def test_images_reach_the_model_as_jpeg_on_request():
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    # A camera-like image: texture, not a flat colour (which PNG stores in a few bytes).
+    pixels = np.random.default_rng(0).integers(0, 255, (480, 640, 3), dtype=np.uint8)
+    buffer = BytesIO()
+    Image.fromarray(pixels).save(buffer, format="PNG")
+    png = buffer.getvalue()
+    (_, plain) = dt._blocks("HEAD", png)
+    assert plain["image_url"]["url"].startswith("data:image/png;base64,")
+    (label, jpeg) = dt._blocks("HEAD", png, "jpeg")
+    assert label == {"type": "text", "text": "HEAD"}
+    head, _, data = jpeg["image_url"]["url"].partition(",")
+    assert head == "data:image/jpeg;base64"
+    raw = base64.b64decode(data)
+    assert raw[:3] == b"\xff\xd8\xff" and len(raw) < len(png)
+    assert Image.open(BytesIO(raw)).size == (640, 480)
+    with pytest.raises(ValueError, match="image_format must be one of"):
+        dt.DefaultToolset(object(), image_format="webp")
