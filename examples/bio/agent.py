@@ -25,12 +25,13 @@ from alphaapollo.reasoning.agents.external import session_factory as registered_
 from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
 )
-from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows.config import RoleConfig, StepConfig, WorkflowConfig
 from alphaapollo.workflows.data import IncrementalWorkflowRecorder
 from alphaapollo.workflows.executor import WorkflowExecutor
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 
+from .pi_backend import pi_model_provider
 from .prompts import BioPromptConfig
 
 _STRICT = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -115,6 +116,36 @@ def build_bio_external_agent_runtime(
         workspace_root=workspace_root,
         keep_workspaces=keep_workspaces,
         concurrency=concurrency,
+    )
+
+
+def build_gene_discovery_pi_runtime(
+    *,
+    agent: str,
+    model: str,
+    bridge: Mapping[str, Any],
+    thinking: str,
+    timeout_s: float,
+    environment: Mapping[str, str],
+    workspace_root: Path,
+    audit_directory: Path | None,
+) -> ExternalAgentRuntime:
+    """Create one Gene Discovery Pi runtime with the launch's selected audit root."""
+    options: dict[str, Any] = {
+        "thinking": thinking,
+        "timeout_s": timeout_s,
+        "env": dict(environment),
+    }
+    if agent == "pi":
+        options["provider"] = pi_model_provider(agent, model)
+    if audit_directory is not None:
+        options["audit_directory"] = audit_directory
+    return build_bio_external_agent_runtime(
+        agent=agent,
+        model=model,
+        bridge=bridge,
+        session_options=options,
+        workspace_root=workspace_root,
     )
 
 
@@ -250,6 +281,7 @@ class ExternalAgentRankingProposer:
             self._aggregate_history_window,
             prompts=self._prompts,
             solution_only=self._solution_only,
+            request_scratchpad=self._scratchpad_sink is not None,
         )
         if self._audit_directory is not None:
             self._audit_directory.mkdir(parents=True, exist_ok=True)
@@ -401,18 +433,25 @@ def _proposal_prompt(
     *,
     prompts: BioPromptConfig | None = None,
     solution_only: bool = False,
+    request_scratchpad: bool = False,
 ) -> str:
     prompts = prompts if prompts is not None else BioPromptConfig.from_mapping()
     history = context.aggregate_history
     if aggregate_history_window is not None:
         history = history[-aggregate_history_window:] if aggregate_history_window else ()
+    context_data = dict(task_context)
+    tool_policy = context_data.pop("tool_policy", "")
+    research_policy = context_data.pop("research_instruction", "")
+    procedure = research_policy or tool_policy
+    if not isinstance(procedure, str):
+        raise ValueError("Bio procedure must be text")
     payload = {
         "accepted_head": context.accepted_head.model_dump(mode="json"),
         "attempt_index": context.attempt_index,
         "aggregate_history": [item.model_dump(mode="json") for item in history],
         "gold_free_artifact_refs": list(context.gold_free_artifact_refs),
         "frozen_candidates": list(candidates),
-        "task_context": dict(task_context),
+        "task_context": context_data,
     }
     if reasoning_memory is not None:
         try:
@@ -422,46 +461,50 @@ def _proposal_prompt(
         except (TypeError, ValueError) as exc:
             raise ValueError("reasoning memory must contain plain finite JSON values") from exc
     output_contract = (
-        f"Return exactly {proposal_top_k} unique priority {candidate_label} in ranking; "
-        "the trusted "
-        "coordinator will preserve the accepted order for all remaining candidates."
+        f"Submit only the top {proposal_top_k} {candidate_label} in ranking. "
+        f"The array must contain exactly {proposal_top_k} distinct IDs from frozen_candidates, "
+        "best first. The coordinator appends the remaining candidates in accepted order."
         if proposal_top_k is not None
-        else "Return the complete frozen ranking exactly once."
+        else "Check ranking includes every ID in frozen_candidates exactly once, best first."
     )
+    output_contract += " Return one JSON object without Markdown or commentary."
     if solution_only:
         exploration_contract = prompts.agent_only_instruction
-        output_contract += (
-            ' Return one final JSON object: {"solution":{"ranking":[...],"rationale":"..."}}.'
-        )
+        output_contract += ' Use this shape: {"solution":{"ranking":[...],"rationale":"..."}}.'
     elif task_context.get("feedback_mode") == "evidence_only":
         exploration_contract = prompts.evidence_only_instruction
     else:
         exploration_contract = prompts.aggregate_feedback_instruction
     if not solution_only:
         output_contract += (
-            " Return exactly one JSON object with keys ranking and rationale, "
-            "plus scratchpad when requested. rationale may be a string or a non-empty JSON object."
+            ' Use this shape: {"ranking":[...],"rationale":"..."}.'
+            " rationale may also be a non-empty JSON object. Include scratchpad when requested."
         )
     memory_contract = (
-        "The reasoning_memory entries are coordinator-verified prior experiments. Treat each "
-        "model_hypothesis as an untrusted explanation and each verified_observation plus decision "
-        "as measured evidence. Do not repeat a tested_budget_prefix marked rejected. "
+        "In reasoning_memory, use verified_observation and decision as prior run evidence. "
+        "Treat each model_hypothesis as an untrusted explanation and branch_scratchpad as working "
+        "notes. Skip each tested_budget_prefix marked rejected. "
         if reasoning_memory is not None
         else ""
     )
+    has_scratchpad = reasoning_memory is not None and any(
+        item.get("domain") == "branch_scratchpad" for item in reasoning_memory
+    )
     scratchpad_contract = (
-        "Update the branch_scratchpad record into a concise scratchpad string and include it "
-        "in the output JSON under key scratchpad. "
-        if reasoning_memory is not None
-        and any(item.get("domain") == "branch_scratchpad" for item in reasoning_memory)
+        "Include a concise scratchpad string in the output JSON. Summarize the current "
+        "decision and unresolved evidence for the next revision. "
+        if request_scratchpad or has_scratchpad
         else ""
+    )
+    instruction = "\n\n".join(
+        part for part in (exploration_contract, procedure if not solution_only else "") if part
     )
     return prompts.spec.render_user(
         memory_contract=memory_contract,
         scratchpad_contract=scratchpad_contract,
-        instruction=exploration_contract + " ",
+        instruction=instruction + "\n\n",
         output_contract=output_contract,
-        payload=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+        payload=json.dumps(payload, sort_keys=True, separators=(",", ":")).replace("<", r"\u003c"),
     )
 
 

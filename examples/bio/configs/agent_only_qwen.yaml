@@ -1,0 +1,10 @@
+defaults:
+  - agent_only
+  - _self_
+
+agent: pi
+model: qwen-gateway/qwen3.8-27b-fp8
+reasoning_effort: "off"
+output_directory: ../../../runs/bio/agent-only-qwen
+pi_settings: ./pi_qwen_settings.json
+pi_models: ./pi_qwen_models.json

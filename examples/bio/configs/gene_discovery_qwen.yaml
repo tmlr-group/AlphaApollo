@@ -1,0 +1,12 @@
+defaults:
+  - gene_discovery
+  - _self_
+
+experiment:
+  model:
+    name: qwen-gateway/qwen3.8-27b-fp8
+    reasoning_effort: "off"
+runtime:
+  agent: pi
+  pi_settings: ./pi_qwen_settings.json
+  pi_models: ./pi_qwen_models.json

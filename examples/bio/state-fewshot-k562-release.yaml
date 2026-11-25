@@ -1,0 +1,13 @@
+# Published model file identities and compatible packages for this release.
+# The reviewed model binding supplies the checkpoint and config identities.
+runtime:
+  python: "3.12"
+  torch_backend: cu126
+  torch_version: "2.7.0+cu126"
+files:
+  var_dims.pkl: e37e133d276aca89ee193356a546a26376cd6757ddb02e068b1f09429918a269
+  pert_onehot_map.pt: f5621cab243a5135014af3867f63f8bf75cff19aee06d0f29a1bdecd2dbf47d0
+  batch_onehot_map.pkl: 3460dc1f8a7795e5316d7210f59662fe45e266e5775b6bf93cf8cb81e11b3938
+  cell_type_onehot_map.pkl: 5ab34fd5d8a121a15f305160bda383158fcc5633b8bcb89fb3595bc65ffc3c85
+  data_module.torch: 7ae1d21dca02b2583afcd44a356eda65db5a717fff0a80902b7a34c0c53da016
+  eval_best.ckpt/adata_real.h5ad: 3d079939c1da1b5addde17d9d8dd816aabe5d287da5b281b26deec3af6bb90f4

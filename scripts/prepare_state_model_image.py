@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 from alphacore.environments.bio.state_model import load_state_model_binding
@@ -21,6 +22,9 @@ def main() -> None:
     parser.add_argument("--mapping-root", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--model-python", type=Path, help="Python from the pinned STATE environment"
+    )
     args = parser.parse_args()
 
     binding = load_state_model_binding(args.binding)
@@ -42,12 +46,34 @@ def main() -> None:
     )
     source_mapping = args.mapping_root / f"sha256-{mapping.digest}.json"
     shutil.copyfile(source_mapping, mapping_path)
-    verify_state_image_identity(
-        identity_path=identity_path,
-        mapping_path=mapping_path,
-        model_dir=args.model_dir,
-        verify_runtime_version=False,
-    )
+    if args.model_python is None:
+        verify_state_image_identity(
+            identity_path=identity_path,
+            mapping_path=mapping_path,
+            model_dir=args.model_dir,
+            verify_runtime_version=False,
+        )
+    else:
+        # The Bio host environment resolves bindings and mappings. STATE's own
+        # Python loads the released Torch and pickle metadata used to verify axes.
+        verifier = Path(__file__).resolve().parents[1] / (
+            "alphaapollo/domains/bio/tools/state_image_identity.py"
+        )
+        subprocess.run(
+            [
+                str(args.model_python),
+                "-I",
+                "-c",
+                "import runpy, sys; "
+                "runpy.run_path(sys.argv[1])['verify_state_image_identity']("
+                "identity_path=sys.argv[2], mapping_path=sys.argv[3], model_dir=sys.argv[4])",
+                str(verifier),
+                str(identity_path),
+                str(mapping_path),
+                str(args.model_dir),
+            ],
+            check=True,
+        )
     print(json.dumps(identity, sort_keys=True))
 
 

@@ -1,8 +1,7 @@
 # Apollo-Bio example
 
-This directory is reserved for local inputs and outputs used by the current
-STATE-backed gene-discovery examples.basic.replay. Generated data and model artifacts must stay
-out of Git.
+This directory contains the STATE-backed Gene Discovery examples. Keep generated
+data and model artifacts outside Git.
 
 For API-backed Agent versus Agent+STATE experiments on complete official tasks,
 use the [comparison operator guide](agent_state_comparison/README.md). Its YAML
@@ -15,6 +14,293 @@ STATE contexts have forty. The entry point exports public TRAIN evidence and
 separate private DEV/TEST tables without making model calls.
 
 ## Run the current demo
+
+### Install from source
+
+Start with the Apollo checkout on Linux x86-64. You need Git, GNU Bash, tar,
+Node.js with npm, and CPython 3.11 with venv support. Use your GitHub access
+to clone the Core and Diana source repositories. Ordinary dependencies come
+from PyPI and npm. If you use [uv](https://docs.astral.sh/uv/getting-started/installation/)
+to install Python, run `uv python install 3.11` and set
+`export BIO_BUILD_PYTHON="$(uv python find 3.11)"`.
+
+```bash
+export BIO_WORK="$PWD/runs/bio/source-reproduction"
+mkdir -p "$BIO_WORK"
+apollo_remote=$(git remote get-url origin)
+apollo_remote=${apollo_remote%/}
+source_namespace=${apollo_remote%/*}
+git clone -- "${BIO_CORE_SOURCE_URL:-$source_namespace/AlphaCore-dev.git}" "$BIO_WORK/AlphaCore-dev"
+git clone -- "${BIO_DIANA_SOURCE_URL:-$source_namespace/AlphaDiana-dev.git}" "$BIO_WORK/AlphaDiana-dev"
+bash install/bio/install_from_source.sh \
+  "$BIO_WORK/AlphaCore-dev" "$BIO_WORK/AlphaDiana-dev" "$BIO_WORK/venv"
+source "$BIO_WORK/venv/bin/activate"
+```
+
+The clone commands use the namespace of the Apollo checkout's `origin`. Set
+`BIO_CORE_SOURCE_URL` and `BIO_DIANA_SOURCE_URL` to the corresponding Git URLs
+if your Apollo remote is a fork or the repositories use different namespaces.
+
+The installer builds the current Apollo commit and the Core and Diana revisions
+from [the source revision lock](../../install/bio/source-revisions.env). It
+installs the locked Node.js and Pi releases and records
+the source revisions in `$VIRTUAL_ENV/share/alphaapollo-bio/source-revisions.txt`.
+Production installations use the [approved package combination](../../docs/guides/environments/package-combinations.md).
+
+### First run without experiment data
+
+With the Bio environment active, generate the offline editor and validate the
+checked-in Agent-only example without a dataset, STATE checkpoint or model key.
+
+```bash
+python -m examples.bio.workflow_settings --html bio-settings.html
+python -m examples.bio.run_agent_only --config examples/bio/configs/agent_only_qwen.yaml --validate-config
+```
+
+To generate a solution for the two sample candidates, put Pi 1.5.0 on `PATH`
+and set `BIO_PI_BASE_URL` and `POOL_API_KEY` for a gateway serving the
+configured model, and omit `--validate-config`. The launcher writes
+`solution.json` under `runs/bio/agent-only-qwen`. This exercise uses
+constructed inputs. Use the released assets below to run the K562 benchmark.
+
+The following smoke test uses a local simulated gateway and synthetic inputs.
+It runs all 150 prediction tasks with Pi, then grades the sealed results.
+It needs no gateway credentials, model checkpoint or experimental data.
+
+```bash
+ALPHAAPOLLO_FROZEN_SMOKE=1 python -m pytest -q -s \
+  tests/integration/examples/bio/test_frozen_ranking_bundle.py::test_generated_bundle_predicts_and_grades_with_pi
+```
+
+### Workflow settings editor
+
+Generate the offline configuration editor for the frozen K562 ranking,
+multi-round Gene Discovery, and Agent-only workflows:
+
+```bash
+python -m examples.bio.workflow_settings --html bio-settings.html
+```
+
+Open the file in a browser and click a workflow node to inspect its inputs,
+outputs, trigger and settings. The diagram follows the selected launcher. Use
+search or the inactive-field toggle to access the full catalog.
+The review panel shows changes against the selected workflow's example. Editing the
+STATE call count also updates the round count. The seed repair requires an explicit
+click. Retrieval presets change the database mode and synchronize the tool grant.
+The editor defaults to native Pi 1.5.0 with the Qwen/vLLM gateway. Enter the
+deployment URL in **Gateway**, or set `BIO_PI_BASE_URL` on the target host. The
+bundle contains the launcher YAML and the Pi `settings.json` and `models.json`
+that it references. Keep the files together. The target-host validation command
+checks the bindings and loads the same profile the launcher will use.
+
+### Prepare public K562 inputs
+
+Download the PerturbHD analysis archive from Figshare and generate split
+membership from its published assignments. Keep the archive on the
+preparation or grading side. The split JSON files contain no outcomes.
+
+```bash
+python -m examples.bio.agent_state_comparison.prepare_public_splits \
+  --cache-root "$BIO_WORK/cache" --output-root "$BIO_WORK/splits"
+export BIO_SPLIT_DIR="$BIO_WORK/splits/split-build/splits"
+export BIO_ARCHIVE="$BIO_WORK/cache/downloads/analysis-data/analysis_data.zip"
+```
+
+For live STATE, install uv, rootless Podman 5.8 or later, and NVIDIA container
+support. Allow at least 10 GiB for the temporary image build, plus space for
+the container store and model files. Set the example's BIO_GPU to an available device.
+The script downloads the pinned public K562 model and real H5AD from
+Hugging Face, installs the pinned STATE release, and builds a local image
+and binding. Run it with the Bio environment active. The
+[STATE release recipe](state-fewshot-k562-release.yaml) records the compatible
+Python and PyTorch versions and CUDA backend.
+The public checkpoint and control-cell file are listed in the
+[Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md).
+
+```bash
+bash examples/bio/prepare_public_state.sh "$BIO_WORK/state"
+export BIO_STATE_MODEL_DIR="$BIO_WORK/state/model/fewshot/k562"
+export BIO_STATE_MODEL_BINDING="$BIO_WORK/state/state-model-binding.yaml"
+export BIO_GPU=0
+```
+
+### Generate and run the frozen K562 ranking
+
+Generate the STATE expression deltas and acquire the database features from
+the seven public services in the recipe. Capture uses the benchmark gene IDs.
+It records provider failures and excludes records that reference the benchmark
+outcomes. Database collection can take hours. If interrupted, rerun
+`capture_database` with `--resume` and the same output directory.
+
+```bash
+python -m examples.bio.frozen_ranking.capture_state \
+  --split-dir "$BIO_SPLIT_DIR" --model-dir "$BIO_STATE_MODEL_DIR" \
+  --binding "$BIO_STATE_MODEL_BINDING" --gpu "$BIO_GPU" \
+  --out "$BIO_WORK/state-features.npz"
+python -m examples.bio.frozen_ranking.capture_database \
+  --split-dir "$BIO_SPLIT_DIR" --out "$BIO_WORK/database"
+python -m examples.bio.frozen_ranking.fit_public \
+  --archive "$BIO_ARCHIVE" --split-dir "$BIO_SPLIT_DIR" \
+  --state-features "$BIO_WORK/state-features.npz" \
+  --database-features "$BIO_WORK/database/database-features.npz" \
+  --out "$BIO_WORK/frozen-k562"
+```
+
+Fitting uses only each split's TRAIN effects. It writes a launcher, evidence
+bank, three fitted mappers, a TRAIN manifest and candidate indexes. The launcher
+binds these files. It uses database weights of 0, 0.10 and 0.025 for splits 1,
+2 and 3. Zero weight skips the database tool, and Evo2 is disabled.
+Keep the STATE and database capture receipts with the generated bundle. Public
+databases change over time, so each capture creates a new version of the input bank.
+
+Set `POOL_API_KEY` and bind `BIO_PI_BASE_URL` to your Qwen gateway URL, or fill
+in `baseUrl` in a copy of the Pi models file. Copy the launcher YAML and both
+referenced Pi files if you need to change the defaults. The packaged profile
+uses disabled automatic compaction, one retry, medium reasoning, and 32 workers.
+Record the deployment's checkpoint revision in `runtime.served_checkpoint_revision`
+if available. This value comes from the operator. Use a fresh output directory.
+
+Paths resolve from the launcher YAML. Each split manifest path resolves from
+the TRAIN manifest. The prepared bundle binds the artifacts automatically.
+The predictor checks TEST membership for the declared source, ordered feature
+IDs, and reported fit-row membership in TRAIN. Digests identify artifact bytes.
+
+```bash
+python -m examples.bio.frozen_ranking --config "$BIO_WORK/frozen-k562/frozen-ranking.yaml" --validate-config
+python -m examples.bio.frozen_ranking --config "$BIO_WORK/frozen-k562/frozen-ranking.yaml" --predict-only
+```
+
+The default command also runs prediction only. It projects the bound evidence
+once per split and runs Pi for each Hallmark. Apollo applies the frozen mapper
+and the configured source weights to produce the scores. The run saves
+`resolved-config.json`, three split prediction NPZs and `prediction-seal.json`
+for the 150 tasks. Keep the candidate indexes with those files. Keep the Pi audit
+directory too if you plan to publish the call traces in Diana Research.
+
+On the protected grader, copy the YAML and point `output_directory` and the
+three candidate index paths to the copied files. Preserve the prediction
+settings and scoring policy. Set `evaluation.effects` to a mapping with `path`
+and `sha256` for the official effects Parquet from the
+[artifact manifest](../../docs/domains/bio/references/weighted-workflow.yaml).
+For a ZIP, use the archive's digest and set `evaluation.parquet_member` to the
+Parquet member's path. Set `evaluation.diana_results_dir: null` to produce the
+metrics report without copying the Pi audits. To publish the sample's audited
+results, copy the run's Pi audit directory along with the prediction files. Run:
+
+```bash
+python -m examples.bio.frozen_ranking --config frozen-ranking-grader.yaml --grade-only
+```
+
+The grader checks candidate and Hallmark order before reading the effects. It
+writes `diana-results.json` with per-Hallmark metrics for Apollo and the STATE
+mapper baseline, the effects binding, and the Diana scoring entry points and
+source file identities. You can correct the effects path or binding before the
+first successful grade without rerunning prediction. Set `evaluation.diana_results_dir`
+to publish to Diana Research. If index publication fails, rerun `--grade-only`
+with the same scoring inputs to publish the saved report.
+
+### Configure the Diana evaluation protocol
+
+Open **Diana evaluation** in the workbench to edit the PerturbHD budget fraction, FDR
+target, validation-call cap and evaluator sandbox limits. The workbench
+synchronizes the task's proposal budget with the evaluator's budget. The
+default proposal size is computed as `ceil(candidate_count * budget_fraction)`.
+An explicit `proposal_top_k` takes precedence.
+
+Exports with the packaged defaults retain `experiment.grading: bio_perturb_hd`.
+Overrides export the complete Diana `type` and `options` recipe in that field.
+The launcher validates the recipe with Diana's typed grader contract, builds
+the evaluator image, and records the effective grading digest in the result.
+The adaptive launcher runs one final aggregate evaluation after successful
+STATE rounds. The protected evaluator entrypoint is fixed.
+
+When an edit affects another component, the workbench offers links to related
+fields. Broken dependencies surface on the affected workflow node. A repair
+that changes seed choices or budget caps requires a click. The audit node is
+where the launcher configures Diana's results directory. Diana administrators
+configure service workspaces, evaluator scheduling and Langfuse targets.
+
+### Inspect Gene Discovery runs in Diana
+
+Open **Pi audit and Diana export** in the editor to enable `pi_audit`. It records
+provider requests and responses, reported token usage, raw tool responses, the
+tool messages delivered to the model, and Pi compaction events. These records
+support debugging and evidence inspection. Ranking and scoring use the same
+logic with the audit enabled or disabled.
+
+The optional Gene Discovery YAML block uses the existing Qwen/vLLM route.
+
+```yaml
+runtime:
+  agent: pi
+  session:
+    timeout_s: 600
+  audit:
+    enabled: true
+    directory: null
+    diana_results_dir: ./diana-results
+```
+
+Relative paths are resolved from the YAML file. A null `directory` stores raw
+session files under the run directory's `pi-audit/`. A custom audit directory
+must be owned by the launcher user and have mode `0700`. A null
+`diana_results_dir` keeps the raw audit locally. Auditing requires Pi's
+`openai-completions` API, as used by the Qwen preset.
+
+A successful launcher prints the exported Diana results file. Open that results
+directory in Diana Research (verified with Diana 0.2.3), select the run, and open
+**Workflow & information flow**. In the call tree, each request shows its saved
+messages and its request kind. Its response shows Pi's provider-reported usage.
+The report compares the produced tool output with the tool-role messages
+actually supplied to the model. A compact request can also contain a serialized
+excerpt in a user message. Inspect that request's messages to check the excerpt.
+The evidence files and their digests stay local. An interrupted launcher retains
+its Pi audit. A completed run writes a completion marker before attempting
+export. If export fails, use the `gene-discovery-*` audit directory printed
+by the launcher to retry it:
+
+```bash
+python -m examples.bio.run_gene_discovery \
+  --export-audit "$AUDIT_RUN_DIR" --diana-results-dir "$DIANA_RESULTS_DIR"
+```
+
+Call counts represent logical Pi requests. Pi can retry a provider transport
+attempt within one logical request.
+
+To index an exported run, use the Diana server's configured Langfuse project.
+Select **Remote indexing**, create the index stream, collect a source batch,
+and publish or reconcile it. The run index uses the saved source identity.
+Diana retains the per-call messages and tool payloads.
+
+Invoke the command without `--html` to print the field catalog. It includes the
+optional analysis, retrieval, research protocol, and target-scoring blocks.
+Gene Discovery requires the model directory, model binding, and data path on
+the target host. Set those environment variables or enter the paths in the editor.
+
+### Native Pi with Qwen/vLLM
+
+The [Gene Discovery Qwen](configs/gene_discovery_qwen.yaml) and
+[Agent-only Qwen](configs/agent_only_qwen.yaml) examples select `agent: pi` and
+`qwen-gateway/qwen3.8-27b-fp8`. Their launcher YAMLs reference
+[`pi_qwen_settings.json`](configs/pi_qwen_settings.json) and
+[`pi_qwen_models.json`](configs/pi_qwen_models.json). Set `BIO_PI_BASE_URL` or
+fill in `baseUrl` in a copy of the models file. AlphaCore gateway URLs end in
+`/v1`. Set `POOL_API_KEY` in the execution environment and check the model
+through `/v1/models` before requesting generation. Both launchers also support
+using an existing native Pi directory when both profile paths are absent.
+Pi sends a stable `X-Conversation-ID` for the lifetime of each invocation.
+
+To serve the published Qwen checkpoint yourself, install vLLM in a separate
+environment and use a GPU configuration that supports the model. Set
+`POOL_API_KEY` to a key you choose before starting the local server. Point the
+Bio shell's `BIO_PI_BASE_URL` to `http://127.0.0.1:8000/v1` and set the
+same key there. [Qwen model and serving instructions](https://huggingface.co/Qwen/Qwen3.8-27B-FP8/blob/017b9c7af6b5689d5dd426a76e0bc077eb5ca20a/README.md)
+
+```bash
+vllm serve Qwen/Qwen3.8-27B-FP8 \
+  --revision 017b9c7af6b5689d5dd426a76e0bc077eb5ca20a \
+  --served-model-name qwen3.8-27b-fp8 --host 127.0.0.1 --api-key "$POOL_API_KEY"
+```
 
 ### Public database retrieval
 
@@ -137,12 +423,9 @@ PODMAN_BIN=/path/to/podman \
 bash examples/bio/build_vc_image.sh
 ```
 
-On the canonical A100-2 server, `examples/bio/build_vc_image_a100.sh` is the
-reviewed path: it starts from `localhost/alphaapollo-state-apollo:v3`, which
-already contains the pinned runtime and all eight Replogle checkpoints, and
-keeps exactly the model selected by `STATE_BINDING` at `/models/state-model`.
-`STATE_MODEL_DIR` supplies only the asset location; every model identity is
-derived from and checked against that binding.
+For a fresh K562 setup, [prepare the public K562 inputs](#prepare-public-k562-inputs).
+`STATE_MODEL_DIR` supplies the asset location. The builder checks the model
+against `STATE_BINDING`.
 
 Set `PODMAN_ROOT`, `PODMAN_RUNROOT`, and `PODMAN_RUNTIME` when the upgraded
 rootless Podman uses dedicated storage or an explicit OCI runtime.
@@ -181,10 +464,8 @@ python -m examples.bio.state_sandbox_smoke \
   --gpu 0
 ```
 
-The binding shape is shown in `state-fewshot-k562.example.yaml`; a real binding
-must use the immutable digest printed by the build script. On A100-2, the
-reviewed K562 runtime is rebuilt with `build_vc_image_a100.sh` and
-`PODMAN5_BIN` set to the installed Podman 5 binary.
+The binding shape is shown in `state-fewshot-k562.example.yaml`. Use the
+generated binding or supply the immutable image digest printed by the builder.
 
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
@@ -199,18 +480,26 @@ it is not run.
 The Gene and Drug experiment profiles live in `alphaapollo/configs/bio/`; both
 reference the protected grading recipe in `alphaapollo/configs/grader/`. The
 Gene launcher composes its complete run config from
-`examples/bio/configs/gene_discovery.yaml`:
+`examples/bio/configs/gene_discovery.yaml`. Use the exported model directory,
+binding and GPU from [public K562 preparation](#prepare-public-k562-inputs).
 
 ```bash
-BIO_STATE_MODEL_DIR=/path/to/state-checkpoint \
-BIO_STATE_MODEL_BINDING=alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml \
 BIO_PERTURBHD_DATASET_ID=replogle_k562_essential_full \
-BIO_PERTURBHD_PARQUET=/path/to/perturbhd.parquet \
-BIO_GPU=6 \
+BIO_PERTURBHD_PARQUET=/path/to/replogle_k562_essential_full-h.all-all.pq \
 python examples/bio/run_gene_discovery.py \
   --config examples/bio/configs/gene_discovery.yaml \
   --validate-config
 ```
+
+Use the original Parquet member name from the
+[official archive manifest](../../docs/domains/bio/references/dev10/dataset.yaml).
+The STATE directory must contain the bound `checkpoints/best.ckpt` and the
+release's `eval_best.ckpt/adata_real.h5ad` for basal controls. For default
+`train_ridge` scoring, place the release's prediction file in the model
+directory at `eval_best.ckpt/adata_pred.h5ad`.
+When launching an editor export outside the checkout, use the absolute path to
+your generated binding. To run the Qwen preset, select `gene_discovery_qwen.yaml` and
+provide the Pi gateway environment described earlier.
 
 Remove `--validate-config` to run. Config mode writes `resolved-config.yaml`
 and `config-digest.txt`; `demo_run.json` retains the same digest. Its
@@ -238,14 +527,45 @@ experiment:
 ```
 
 The packaged Gene Discovery run enables TRAIN-only calibration. Set
-`target_scoring: null` to reproduce raw global response magnitude. The calibrated
-mode fits the existing StandardScaler/RidgeCV recipe on released TRAIN predictions
-and TRAIN phenotype values, freezes numeric coefficients before the scout, and
+`target_scoring: null` in the budgeted launcher to score raw global response
+magnitude. Configuration validation and input preparation can then skip
+`eval_best.ckpt/adata_pred.h5ad`. Running without that file requires an AlphaDiana
+build that supports `require_released_prediction` in `prepare_gene_discovery_inputs`.
+The legacy argument-based runner still requires both H5AD files.
+
+The calibrated mode fits the existing StandardScaler/RidgeCV recipe on released
+TRAIN predictions and TRAIN phenotype values, freezes coefficients before the scout, and
 applies them to each live STATE matrix with a verified feature axis. No validation
 or test targets enter fitting or Agent input. `effects` then means signed target
 prediction (higher is better); `global_abs_effects` retains the original magnitude.
 The run saves `frozen-target-mapping.json` with its digest, feature axis, TRAIN IDs,
 alpha and training-fit R²; that R² is not held-out performance.
+
+#### Run Gene Discovery from split membership
+
+Use the split-3 membership, model directory and binding from
+[Prepare public K562 inputs](#prepare-public-k562-inputs). The launcher
+intersects validation candidate IDs with the bound STATE perturbation axis.
+Its inputs are the split JSON, checkpoint, and real H5AD for the control cells.
+
+```bash
+export BIO_SPLIT_MANIFEST="$BIO_SPLIT_DIR/replogle_k562_essential_full-seed3.json"
+python -m examples.bio.run_gene_discovery \
+  --config examples/bio/configs/gene_discovery_inference.yaml --validate-config
+```
+
+Set the Pi gateway URL and credential as above, then omit `--validate-config`
+to produce a ranking. The preset runs the same adaptive STATE budget and writes
+`demo_run.json` with the final ranking, split manifest digest, and call ledger.
+It skips calibration, external database lookup, and scoring.
+
+You can check the CLI, split preparation, and adaptive control flow without
+model files, GPU, or a gateway by running the integration fixture. The fixture
+uses synthetic STATE responses and a scripted Agent to execute all four calls.
+
+```bash
+python -m pytest -q tests/integration/examples/bio/test_adaptive_vc.py -k inference_only
+```
 
 Each STATE manifest includes cumulative means, variation and observation counts.
 `effect_to_hit_rank.score_scope` accepts `auto` (default), `cumulative`, or `latest`.
@@ -447,10 +767,9 @@ The model receives only the ID of a preceding differential-expression artifact
 and `top_n`; gene sets and analysis policy remain task-bound and are staged into
 the canonical network-disabled analysis sandbox.
 The command writes `model_result.json`, including the exact tool-call arguments
-and final interpretation. Its input is a deliberately constructed gene-level DE
-fixture, so this validates model/MCP/tool callability but is not captured VC
-evidence and does not replace Ruiqiu's sandbox receipt or the full BIO-PR-21
-acceptance trace.
+and final interpretation.
+The constructed gene-level DE fixture exercises the model and MCP tool calls.
+Full Bio VC acceptance requires captured VC evidence and its sandbox receipt.
 
 ## Drug perturbation reliability smoke
 

@@ -1180,6 +1180,9 @@ export default async function (pi: ExtensionAPI) {
     process.exitCode = 1;
     process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
   };
+  let requestSequence = 0;
+  let generationRequestId: number | undefined;
+  let compactionRequestId: number | undefined;
   if (requestOptionsConfigured) {
     const applySampling = (payload: unknown, model?: { baseUrl?: string }): Record<string, unknown> => {
       if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
@@ -1204,7 +1207,12 @@ export default async function (pi: ExtensionAPI) {
       reportModelCall("begin");
       const result = applySampling(payload, context.model);
       const finish = (ready: Record<string, unknown>, budget?: Record<string, unknown>) => {
-        recordAudit({ type: "provider_request", kind, payload: ready, ...(budget ? { budget } : {}) }, context);
+        if (audit !== undefined) {
+          const requestId = ++requestSequence;
+          if (kind === "generation") generationRequestId = requestId;
+          else compactionRequestId = requestId;
+          recordAudit({ type: "provider_request", kind, requestId, payload: ready, ...(budget ? { budget } : {}) }, context);
+        }
         recordTiming("request_sent", context, { kind });
         if (budget !== undefined) process.stderr.write(`${CONTEXT_BUDGET_PREFIX}${JSON.stringify(budget)}\n`);
         return ready;
@@ -1271,6 +1279,7 @@ export default async function (pi: ExtensionAPI) {
           inputs.preparation as any, context.model, auth.apiKey, headers,
           inputs.customInstructions, event.signal, pi.getThinkingLevel(),
           async (model, messages, options) => {
+            compactionRequestId = undefined;
             const stream = streamSimple(model, messages, {
               ...options, maxRetries: 0,
               onPayload: (payload) => preparePayload(payload, context, "compaction", event.signal),
@@ -1280,6 +1289,10 @@ export default async function (pi: ExtensionAPI) {
               response = await stream.result();
             } finally {
               reportModelCall("end");
+            }
+            if (compactionRequestId !== undefined) {
+              recordAudit({ type: "compaction_response", requestId: compactionRequestId, message: response }, context);
+              compactionRequestId = undefined;
             }
             process.stderr.write(`${COMPACTION_USAGE_PREFIX}${JSON.stringify({
               provider: response.provider, model: response.model, usage: response.usage,
@@ -1346,8 +1359,13 @@ export default async function (pi: ExtensionAPI) {
     name: string; args: unknown; entered: boolean; owner: McpStdioClient;
   }>();
   pi.on("message_end", async (event, context) => {
-    recordAudit(event, context);
     const message = event.message;
+    if (message.role === "assistant" && generationRequestId !== undefined) {
+      recordAudit({ ...event, requestId: generationRequestId }, context);
+      generationRequestId = undefined;
+    } else {
+      recordAudit(event, context);
+    }
     if (message.role === "assistant") {
       for (const block of message.content) {
         if (block.type !== "toolCall") continue;

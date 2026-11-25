@@ -17,6 +17,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Mapping, Sequence
+from inspect import signature
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from alphadiana.data_preprocess.bio import (
     prepare_gene_discovery_inputs,
 )
 from alphadiana.scorer.bio import (
+    AggregateMetrics,
     AggregateRunner,
     BioGradingConfig,
     EvaluationKey,
@@ -80,6 +82,8 @@ from .adaptive_vc import (
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
 from .config import load_bio_experiment_config
 from .gene_loci import load_gene_locus_view
+from .pi_backend import pi_model_provider, validate_pi_audit_route
+from .pi_backend import pi_network_environment as _pi_network_environment
 from .prompts import BioPromptConfig
 from .tool_config import (
     AnalysisToolConfig,
@@ -96,6 +100,18 @@ DEFAULT_FDR = _DEFAULT_GRADING.metrics.fdr_target
 DEFAULT_MODEL = _GENE_EXPERIMENT.model
 DEFAULT_ROUNDS = _GENE_EXPERIMENT.rounds
 DEFAULT_THINKING = _GENE_EXPERIMENT.reasoning_effort
+
+
+def _metric_labels(grading: BioGradingConfig) -> list[str]:
+    return [
+        f"Recall@Budget={100 * grading.metrics.budget_fraction:.12g}%",
+        f"Recall@FDR={100 * grading.metrics.fdr_target:.12g}%",
+    ]
+
+
+def _metric_instruction(grading: BioGradingConfig) -> str:
+    primary, guardrail = _metric_labels(grading)
+    return f"{primary}, with {guardrail} as guardrail"
 
 
 class SandboxedRankingClient:
@@ -236,6 +252,8 @@ def build_evaluator_image(
 ) -> PodmanEvaluationSandbox:
     """Seal hidden labels into a local image and return its digest-pinned runner."""
 
+    if prepared.labels is None:
+        raise ValueError("evaluation requires the PerturbHD benchmark Parquet")
     protected = {
         "phenotype": PHENOTYPE,
         "budget": grading.metrics.budget_fraction,
@@ -316,9 +334,13 @@ def run_gene_discovery(
     prompts: BioPromptConfig | None = None,
     retrieval: DatabaseRetrievalConfig | None = None,
     research_protocol: ResearchProtocolConfig | None = None,
+    pi_audit_directory: Path | None = None,
+    pi_environment: Mapping[str, str] | None = None,
 ) -> Path:
-    """Prepare and execute a real codex-via-pi, STATE-only evolution run."""
+    """Prepare and execute a STATE-backed evolution run with Pi."""
 
+    if paths.perturbhd_parquet is None and (inference_budget is None or target_scoring is not None):
+        raise ValueError("a split manifest requires budgeted inference with target_scoring: null")
     grading = grading_config or _DEFAULT_GRADING
     prompts = prompts if prompts is not None else _GENE_EXPERIMENT.prompts
     if inference_budget is None and (
@@ -337,8 +359,13 @@ def run_gene_discovery(
         raise ValueError("configured Bio validation budget cannot cover the requested rounds")
     if not thinking.strip():
         raise ValueError("thinking must be non-empty")
-    if agent != "codex_via_pi":
-        raise ValueError("agent must be 'codex_via_pi'")
+    pi_model_provider(agent, model)
+    if pi_environment is None:
+        pi_environment = _pi_network_environment()
+        if pi_audit_directory is not None:
+            validate_pi_audit_route(agent, model, environment=pi_environment)
+    elif pi_audit_directory is not None:
+        validate_pi_audit_route(agent, model)
     if session_timeout_s <= 0:
         raise ValueError("session_timeout_s must be positive")
     if inference_budget is not None:
@@ -359,9 +386,20 @@ def run_gene_discovery(
         if not database_report["active_sources"]:
             tool_ids = tuple(tool for tool in tool_ids if tool != "bio_database_retrieve")
             retrieval = None
+    preparation_options = {}
+    if inference_budget is not None and target_scoring is None:
+        if "require_released_prediction" in signature(prepare_gene_discovery_inputs).parameters:
+            preparation_options["require_released_prediction"] = False
+        elif not (paths.state_model_dir / "eval_best.ckpt" / "adata_pred.h5ad").is_file():
+            raise RuntimeError(
+                "Gene Discovery without adata_pred.h5ad requires an AlphaDiana build "
+                "that supports require_released_prediction=False in input preparation. "
+                "Install the AlphaDiana build documented for this recipe."
+            )
     prepared_inputs = prepare_gene_discovery_inputs(
         paths,
         reuse_state_output=False,
+        **preparation_options,
     )
     if inference_budget is not None:
         if precomputed_state_output is not None or precomputed_state_evidence is not None:
@@ -393,6 +431,8 @@ def run_gene_discovery(
             database_report=database_report,
             proposal_top_k=proposal_top_k,
             research_protocol=research_protocol,
+            pi_audit_directory=pi_audit_directory,
+            pi_environment=pi_environment,
         )
     if precomputed_state_evidence is not None:
         prepared = _load_precomputed_state_evidence(
@@ -448,18 +488,17 @@ def run_gene_discovery(
         tool_ids=tool_ids,
         max_tool_calls=8,
     )
-    from .agent import build_bio_external_agent_runtime
+    from .agent import build_gene_discovery_pi_runtime
 
-    runtime = build_bio_external_agent_runtime(
+    runtime = build_gene_discovery_pi_runtime(
         agent=agent,
         model=model,
         bridge=bridge,
-        session_options={
-            "thinking": thinking,
-            "timeout_s": session_timeout_s,
-            "env": _pi_network_environment(),
-        },
+        thinking=thinking,
+        timeout_s=session_timeout_s,
+        environment=pi_environment,
         workspace_root=paths.run_dir / "agent-workspaces",
+        audit_directory=pi_audit_directory,
     )
     evaluator = build_evaluator_image(prepared, grading)
     try:
@@ -470,6 +509,7 @@ def run_gene_discovery(
             evaluator=evaluator,
             rounds=rounds,
             model=model,
+            agent=agent,
             thinking=thinking,
             memory_mode=memory_mode,
             memory_profile=memory_profile,
@@ -500,6 +540,7 @@ def _run_adaptive_gene_discovery(
     session_timeout_s: float,
     tool_ids: tuple[str, ...],
     config_digest: str | None,
+    pi_environment: Mapping[str, str],
     prompts: BioPromptConfig | None = None,
     analysis: AnalysisToolConfig | None = None,
     target_scoring: TargetScoringConfig | None = None,
@@ -507,6 +548,7 @@ def _run_adaptive_gene_discovery(
     retrieval: DatabaseRetrievalConfig | None = None,
     database_report: Mapping[str, Any] | None = None,
     research_protocol: ResearchProtocolConfig | None = None,
+    pi_audit_directory: Path | None = None,
 ) -> Path:
     """Run scout, Agent-directed batches, then one hidden evaluation."""
 
@@ -638,6 +680,9 @@ def _run_adaptive_gene_discovery(
         state_output=state_output,
         dataset_id=prepared_inputs.dataset_id,
     )
+    split_manifest_digest = (
+        prepared_inputs.split_manifest_digest if prepared_inputs.labels is None else None
+    )
 
     bridge_payload["granted_artifacts"] = [
         ref.model_dump(mode="json") for ref in scout_response.artifacts
@@ -662,12 +707,18 @@ def _run_adaptive_gene_discovery(
             model=model,
             thinking=thinking,
             session_timeout_s=session_timeout_s,
-            network_environment=_pi_network_environment(),
+            network_environment=pi_environment,
+            pi_audit_directory=pi_audit_directory,
             prompts=prompts or _GENE_EXPERIMENT.prompts,
             task_context={
                 "dataset": prepared.dataset_id,
                 "phenotype": PHENOTYPE,
                 "objective": "rank genes likely to be PerturbHD hits",
+                **(
+                    {"metric": _metric_instruction(grading)}
+                    if prepared.labels is not None and grading.metrics != _DEFAULT_GRADING.metrics
+                    else {}
+                ),
                 "scout_response_manifest_artifact_id": scout_body["artifact"]["id"],
                 "effect_semantics": "TRAIN-only signed target phenotype prediction"
                 if target_scoring is not None
@@ -680,16 +731,20 @@ def _run_adaptive_gene_discovery(
             prepared,
             run_dir=paths.run_dir,
             runtime=None,
-            evaluator=build_evaluator_image(prepared, grading),
+            evaluator=(
+                build_evaluator_image(prepared, grading) if prepared.labels is not None else None
+            ),
             ledger=ledger,
             rounds=rounds,
             model=model,
+            agent=agent,
             thinking=thinking,
             grading=grading,
             config_digest=config_digest,
             tool_ids=effective_tools,
             research_result=research_result,
             research_run_id=run_id,
+            split_manifest_digest=split_manifest_digest,
         )
         return paths.run_dir / "demo_run.json"
     bridge = bio_external_bridge(
@@ -698,20 +753,19 @@ def _run_adaptive_gene_discovery(
         tool_ids=tool_ids,
         max_tool_calls=None,
     )
-    from .agent import build_bio_external_agent_runtime
+    from .agent import build_gene_discovery_pi_runtime
 
-    runtime = build_bio_external_agent_runtime(
+    runtime = build_gene_discovery_pi_runtime(
         agent=agent,
         model=model,
         bridge=bridge,
-        session_options={
-            "thinking": thinking,
-            "timeout_s": session_timeout_s,
-            "env": _pi_network_environment(),
-        },
+        thinking=thinking,
+        timeout_s=session_timeout_s,
+        environment=pi_environment,
         workspace_root=paths.run_dir / "agent-workspaces",
+        audit_directory=pi_audit_directory,
     )
-    evaluator = build_evaluator_image(prepared, grading)
+    evaluator = build_evaluator_image(prepared, grading) if prepared.labels is not None else None
     try:
         _run_adaptive_prepared_demo(
             prepared,
@@ -721,6 +775,7 @@ def _run_adaptive_gene_discovery(
             ledger=ledger,
             rounds=rounds,
             model=model,
+            agent=agent,
             thinking=thinking,
             grading=grading,
             config_digest=config_digest,
@@ -730,6 +785,7 @@ def _run_adaptive_gene_discovery(
             proposal_top_k=proposal_top_k,
             target_scoring_active=target_scoring is not None,
             database_sources=tuple(database_report["active_sources"]) if database_report else (),
+            split_manifest_digest=split_manifest_digest,
         )
     finally:
         runtime.close()
@@ -755,7 +811,7 @@ def _run_adaptive_prepared_demo(
     *,
     run_dir: Path,
     runtime: ExternalAgentRuntime | None,
-    evaluator: AggregateRunner,
+    evaluator: AggregateRunner | None,
     ledger: AdaptiveVCBudgetLedger,
     rounds: int,
     model: str,
@@ -771,6 +827,8 @@ def _run_adaptive_prepared_demo(
     research_result: tuple[RankingStrategy, tuple[AgentProposalTrace, ...], list[dict[str, Any]]]
     | None = None,
     research_run_id: str | None = None,
+    agent: str = "codex_via_pi",
+    split_manifest_digest: str | None = None,
 ) -> dict[str, Any]:
     """Accept evidence-driven rankings without exposing evaluation during the episode."""
 
@@ -794,10 +852,12 @@ def _run_adaptive_prepared_demo(
                 "dataset": prepared.dataset_id,
                 "phenotype": PHENOTYPE,
                 "objective": "rank genes likely to be PerturbHD hits",
-                "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
+                **({"metric": _metric_instruction(grading)} if evaluator is not None else {}),
                 "discovery_budget_count": budget_count,
                 "tool_policy": prompts.adaptive_tool_instruction,
-                "hidden_evaluation_policy": "No metric is returned until the episode ends.",
+                "hidden_evaluation_policy": "No metric is returned until the episode ends."
+                if evaluator is not None
+                else "This run ends with a prediction and does not perform evaluation.",
                 "feedback_mode": "evidence_only",
                 "effect_semantics": "TRAIN-only signed target phenotype prediction"
                 if target_scoring_active
@@ -840,11 +900,6 @@ def _run_adaptive_prepared_demo(
         raise RuntimeError("STATE forward rounds did not complete; no evaluation is released")
     strategies.append(head)
 
-    evaluation_index = tuple(
-        EvaluationKey(candidate, PHENOTYPE) for candidate in prepared.candidates
-    )
-    evaluation_budget = grading.validation_budget()
-    evaluation_budget.claim()
     automatic = RankingStrategy(
         strategy_id="state-accumulated-auto",
         revision=0,
@@ -853,16 +908,11 @@ def _run_adaptive_prepared_demo(
             {gene: row["effect_mean"] for gene, row in snapshot["evidence"].items()},
         ).ranking,
     )
-    compared = run_aggregate(
-        evaluator,
-        {
-            "state_accumulated_auto": _ranking_submission(automatic, evaluation_index),
-            "vc_scout": _ranking_submission(strategies[0], evaluation_index),
-            "agent_adaptive": _ranking_submission(head, evaluation_index),
-        },
-    )
-    final_evaluation = compared["agent_adaptive"]
-    initial_evaluation = compared["vc_scout"]
+    final_evaluation = comparison = None
+    if evaluator is not None:
+        final_evaluation, comparison = _evaluate_adaptive_rankings(
+            evaluator, grading, prepared.candidates, automatic, strategies[0], head
+        )
     payload = {
         "schema_version": 3,
         "kind": "state_gene_discovery_demo",
@@ -876,12 +926,14 @@ def _run_adaptive_prepared_demo(
             "name": "gene discovery",
             "dataset": prepared.dataset_id,
             "phenotype": PHENOTYPE,
-            "split": "validation; hidden until episode end",
+            "split": (
+                "validation; hidden until episode end" if evaluator is not None else "validation"
+            ),
             "candidate_count": len(prepared.candidates),
-            "metrics": ["Recall@Budget=5%", "Recall@FDR=20%"],
+            "metrics": _metric_labels(grading) if evaluator is not None else [],
         },
         "runtime": {
-            "agent": "codex-via-pi",
+            "agent": agent.replace("_", "-"),
             "model": model,
             "thinking": thinking,
             "allowed_tools": list(tool_ids),
@@ -896,11 +948,18 @@ def _run_adaptive_prepared_demo(
             "state_checkpoint_sha256": prepared.checkpoint_sha256,
             "state_image_reference": prepared.state_image_reference,
             "state_image_digest": prepared.state_image_digest,
-            "perturbhd_revision": PERTURBHD_REVISION,
             "hidden_labels_visible_to_agent": False,
             "evaluation_calls_during_episode": 0,
-            "final_evaluation_calls": 1,
-            "evaluation_sandbox": "rootless Podman, network=none, read-only, digest-pinned",
+            "final_evaluation_calls": int(evaluator is not None),
+            **(
+                {
+                    "perturbhd_revision": PERTURBHD_REVISION,
+                    "grading_config_digest": grading.digest,
+                    "evaluation_sandbox": "rootless Podman, network=none, read-only, digest-pinned",
+                }
+                if evaluator is not None
+                else {"candidate_split_manifest_digest": split_manifest_digest}
+            ),
             "config_digest": config_digest,
         },
         "inference_budget": ledger.snapshot(),
@@ -910,46 +969,72 @@ def _run_adaptive_prepared_demo(
             "candidate_ids": list(head.ranking),
             "rationale": head.rationale,
         },
-        "comparison": {
-            "agent_minus_automatic": {
-                "recall_at_budget": final_evaluation.recall_at_budget
-                - compared["state_accumulated_auto"].recall_at_budget,
-                "recall_at_fdr": final_evaluation.recall_at_fdr
-                - compared["state_accumulated_auto"].recall_at_fdr,
-            },
-            "state_accumulated_auto": {
-                "recall_at_budget": compared["state_accumulated_auto"].recall_at_budget,
-                "recall_at_fdr": compared["state_accumulated_auto"].recall_at_fdr,
-            },
-            "vc_scout": {
-                "recall_at_budget": initial_evaluation.recall_at_budget,
-                "recall_at_fdr": initial_evaluation.recall_at_fdr,
-            },
-            "agent_adaptive": {
-                "recall_at_budget": final_evaluation.recall_at_budget,
-                "recall_at_fdr": final_evaluation.recall_at_fdr,
-            },
-            "delta": {
-                "recall_at_budget": (
-                    final_evaluation.recall_at_budget - initial_evaluation.recall_at_budget
-                ),
-                "recall_at_fdr": (
-                    final_evaluation.recall_at_fdr - initial_evaluation.recall_at_fdr
-                ),
-            },
-            "evaluator_invocations": 1,
-            "resource_note": (
-                "state_accumulated_auto and agent_adaptive use the identical accumulated STATE "
-                "evidence; vc_scout uses only the first forward. With unequal candidate "
-                "allocations the automatic comparator is conditional on Agent allocation."
-            ),
-        },
+        **(
+            {"comparison": comparison}
+            if comparison is not None
+            else {"evaluation_status": "skipped"}
+        ),
         "state_forward_calls": snapshot["calls"],
         "round_records_kind": "scout_and_final_rankings",
         "rounds": _adaptive_round_records(strategies, traces, final_evaluation),
         "updated_at": time.time(),
     }
     return _write_payload(run_dir, payload)
+
+
+def _evaluate_adaptive_rankings(
+    evaluator: AggregateRunner,
+    grading: BioGradingConfig,
+    candidates: Sequence[str],
+    automatic: RankingStrategy,
+    scout: RankingStrategy,
+    head: RankingStrategy,
+) -> tuple[AggregateMetrics, dict[str, Any]]:
+    evaluation_index = tuple(EvaluationKey(candidate, PHENOTYPE) for candidate in candidates)
+    evaluation_budget = grading.validation_budget()
+    evaluation_budget.claim()
+    compared = run_aggregate(
+        evaluator,
+        {
+            "state_accumulated_auto": _ranking_submission(automatic, evaluation_index),
+            "vc_scout": _ranking_submission(scout, evaluation_index),
+            "agent_adaptive": _ranking_submission(head, evaluation_index),
+        },
+    )
+    final_evaluation = compared["agent_adaptive"]
+    initial_evaluation = compared["vc_scout"]
+    return final_evaluation, {
+        "agent_minus_automatic": {
+            "recall_at_budget": final_evaluation.recall_at_budget
+            - compared["state_accumulated_auto"].recall_at_budget,
+            "recall_at_fdr": final_evaluation.recall_at_fdr
+            - compared["state_accumulated_auto"].recall_at_fdr,
+        },
+        "state_accumulated_auto": {
+            "recall_at_budget": compared["state_accumulated_auto"].recall_at_budget,
+            "recall_at_fdr": compared["state_accumulated_auto"].recall_at_fdr,
+        },
+        "vc_scout": {
+            "recall_at_budget": initial_evaluation.recall_at_budget,
+            "recall_at_fdr": initial_evaluation.recall_at_fdr,
+        },
+        "agent_adaptive": {
+            "recall_at_budget": final_evaluation.recall_at_budget,
+            "recall_at_fdr": final_evaluation.recall_at_fdr,
+        },
+        "delta": {
+            "recall_at_budget": (
+                final_evaluation.recall_at_budget - initial_evaluation.recall_at_budget
+            ),
+            "recall_at_fdr": final_evaluation.recall_at_fdr - initial_evaluation.recall_at_fdr,
+        },
+        "evaluator_invocations": 1,
+        "resource_note": (
+            "state_accumulated_auto and agent_adaptive use the identical accumulated STATE "
+            "evidence; vc_scout uses only the first forward. With unequal candidate "
+            "allocations the automatic comparator is conditional on Agent allocation."
+        ),
+    }
 
 
 def _ranking_submission(
@@ -969,14 +1054,17 @@ def _ranking_submission(
 def _adaptive_round_records(
     strategies: Sequence[RankingStrategy],
     traces: Sequence[AgentProposalTrace],
-    final_evaluation: Any,
+    final_evaluation: AggregateMetrics | RevisionEvaluation | None,
 ) -> list[dict[str, Any]]:
     trace_by_strategy = {trace.strategy_id: trace for trace in traces}
     records = []
     for index, strategy in enumerate(strategies):
         trace = trace_by_strategy.get(strategy.strategy_id)
         metrics = {}
-        if index == len(strategies) - 1:
+        reason = "prediction only" if final_evaluation is None else "evaluation withheld"
+        is_final = index == len(strategies) - 1
+        if is_final and final_evaluation is not None:
+            reason = "hidden evaluation"
             metrics = {
                 "recall_at_budget": final_evaluation.recall_at_budget,
                 "recall_at_fdr": final_evaluation.recall_at_fdr,
@@ -986,8 +1074,8 @@ def _adaptive_round_records(
                 "round": index,
                 "strategy_id": strategy.strategy_id,
                 "parent_id": strategy.parent_id,
-                "status": "final" if metrics else "proposed",
-                "reason": "hidden evaluation" if metrics else "evaluation withheld",
+                "status": "final" if is_final else "proposed",
+                "reason": reason,
                 "rationale": strategy.rationale,
                 "ranking_top10": list(strategy.ranking[:10]),
                 "metrics": metrics,
@@ -1100,6 +1188,7 @@ def _run_prepared_demo(
     tool_ids: tuple[str, ...] = _GENE_EXPERIMENT.tool_ids,
     config_digest: str | None = None,
     prompts: BioPromptConfig | None = None,
+    agent: str = "codex_via_pi",
 ) -> dict[str, Any]:
     prompts = prompts if prompts is not None else _GENE_EXPERIMENT.prompts
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1151,7 +1240,7 @@ def _run_prepared_demo(
                 "dataset": prepared.dataset_id,
                 "phenotype": PHENOTYPE,
                 "objective": "rank genes likely to be PerturbHD hits",
-                "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
+                "metric": _metric_instruction(grading),
                 "discovery_budget_count": budget_count,
                 "only_tool": "state_predict",
                 "tool_policy": prompts.fixed_tool_instruction,
@@ -1216,8 +1305,10 @@ def _run_prepared_demo(
             traces,
             model,
             thinking,
+            agent=agent,
             tool_ids=tool_ids,
             config_digest=config_digest,
+            grading=grading,
         )
         for _ in range(rounds):
             results.append(evolution.evolve())
@@ -1229,8 +1320,10 @@ def _run_prepared_demo(
                 traces,
                 model,
                 thinking,
+                agent=agent,
                 tool_ids=tool_ids,
                 config_digest=config_digest,
+                grading=grading,
             )
         if not any(result.candidate is not None for result in results[1:]):
             raise RuntimeError(
@@ -1246,8 +1339,10 @@ def _run_prepared_demo(
             traces,
             model,
             thinking,
+            agent=agent,
             tool_ids=tool_ids,
             config_digest=config_digest,
+            grading=grading,
         )
 
 
@@ -1277,8 +1372,10 @@ def _write_demo_view(
     model: str,
     thinking: str,
     *,
+    agent: str = "codex_via_pi",
     tool_ids: tuple[str, ...] = _GENE_EXPERIMENT.tool_ids,
     config_digest: str | None = None,
+    grading: BioGradingConfig = _DEFAULT_GRADING,
 ) -> dict[str, Any]:
     trace_by_strategy = {trace.strategy_id: trace for trace in traces}
     rounds: list[dict[str, Any]] = []
@@ -1344,10 +1441,10 @@ def _write_demo_view(
             "split": "validation",
             "candidate_count": len(prepared.candidates),
             "scope_note": "PerturbHD-derived STATE-compatible slice; not leaderboard-comparable",
-            "metrics": ["Recall@Budget=5%", "Recall@FDR=20%"],
+            "metrics": _metric_labels(grading),
         },
         "runtime": {
-            "agent": "codex-via-pi",
+            "agent": agent.replace("_", "-"),
             "model": model,
             "thinking": thinking,
             "allowed_tools": list(tool_ids),
@@ -1365,6 +1462,7 @@ def _write_demo_view(
             "calibration_examples": prepared.train_count,
             "calibration_r2": prepared.calibration_r2,
             "hidden_labels_visible_to_agent": False,
+            "grading_config_digest": grading.digest,
             "evaluation_sandbox": "rootless Podman, network=none, read-only, digest-pinned",
             "config_digest": config_digest,
         },
@@ -1502,27 +1600,6 @@ def _write_payload(run_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
     temporary.write_bytes(_json_bytes(payload))
     os.replace(temporary, destination)
     return payload
-
-
-def _pi_network_environment() -> dict[str, str]:
-    """Preserve auth/network state and make the MCP child import this worktree."""
-
-    env = dict(os.environ)
-    env.setdefault("NODE_USE_ENV_PROXY", "1")
-    repository = str(Path(__file__).resolve().parents[2])
-    existing_pythonpath = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = (
-        f"{repository}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else repository
-    )
-    for uppercase, lowercase in (
-        ("HTTP_PROXY", "http_proxy"),
-        ("HTTPS_PROXY", "https_proxy"),
-        ("ALL_PROXY", "all_proxy"),
-        ("NO_PROXY", "no_proxy"),
-    ):
-        if uppercase not in env and lowercase in env:
-            env[uppercase] = env[lowercase]
-    return env
 
 
 def _top_effects(observation: str) -> list[dict[str, Any]]:
