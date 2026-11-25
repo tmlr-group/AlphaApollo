@@ -15,6 +15,24 @@ separate private DEV/TEST tables without making model calls.
 
 ## Run the current demo
 
+### First run without experiment data
+
+Start with a source checkout and the [approved Core and Diana provider environment](../../docs/guides/environments/package-combinations.md#explicit-source-development).
+The provider guide requires access to the selected wheel bundle. With those
+providers installed, you can generate the offline editor and validate the
+checked-in Agent-only example without a dataset, STATE checkpoint or model key.
+
+```bash
+python -m examples.bio.run_agent_only --config examples/bio/configs/agent_only_qwen.yaml --validate-config
+```
+
+To generate a solution for the two sample candidates, install Pi as shown
+below, set `BIO_PI_BASE_URL` and `POOL_API_KEY` for a gateway serving the
+configured model, and omit `--validate-config`. The launcher writes
+`solution.json` under `runs/bio/agent-only-qwen`. This exercise uses
+constructed inputs. The frozen K562 benchmark requires the released run
+assets described below.
+
 ### Workflow settings editor
 
 Generate the offline configuration editor for the frozen K562 ranking,
@@ -43,12 +61,18 @@ candidate index and TRAIN-only mapper for each split, and the shared evidence
 bank. The example database weights are 0, 0.10 and 0.025 for splits 1, 2 and 3.
 A zero weight skips the database readout and tool. Evo2 is disabled.
 
+The repository provides the runner and config template. Ask the experiment
+artifact owner for the versioned K562 bundle before attempting validation.
+The [artifact guide](../../docs/domains/bio/artifacts/README.md#frozen-k562-ranking)
+lists the required files and the available upstream sources.
+
 Use a source checkout with the [approved provider environment](../../docs/guides/environments/package-combinations.md#explicit-source-development).
 With that environment active, install this checkout with
 `python -m pip install -e '.[evaluation,mcp,data-parquet]'`. Put Node.js on
 `PATH` and install the Pi version in the [launcher YAML](configs/frozen_ranking_k562.yaml).
 
 ```bash
+PI_INSTALL_ROOT="$(mktemp -d)"
 npm install --prefix "$PI_INSTALL_ROOT" @earendil-works/pi-coding-agent@1.5.0
 export PATH="$PI_INSTALL_ROOT/node_modules/.bin:$PATH"
 ```
@@ -82,8 +106,12 @@ directory too if you plan to publish the call traces in Diana Research.
 On the protected grader, copy the YAML and point `output_directory` and the
 three candidate index paths to the copied files. Preserve the prediction
 settings and scoring policy. Set `evaluation.effects` to a mapping with `path`
-and `sha256` for the official effects Parquet. For a ZIP, use the archive's
-digest and set `evaluation.parquet_member` to the Parquet member's path. Run:
+and `sha256` for the official effects Parquet from the
+[artifact manifest](../../docs/domains/bio/references/weighted-workflow.yaml).
+For a ZIP, use the archive's digest and set `evaluation.parquet_member` to the
+Parquet member's path. Set `evaluation.diana_results_dir: null` to produce the
+metrics report without copying the Pi audits. To publish the sample's audited
+results, copy the run's Pi audit directory along with the prediction files. Run:
 
 ```bash
 python -m examples.bio.frozen_ranking --config frozen-ranking-grader.yaml --grade-only
@@ -375,14 +403,22 @@ Gene launcher composes its complete run config from
 
 ```bash
 BIO_STATE_MODEL_DIR=/path/to/state-checkpoint \
-BIO_STATE_MODEL_BINDING=alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml \
+BIO_STATE_MODEL_BINDING="$PWD/alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml" \
 BIO_PERTURBHD_DATASET_ID=replogle_k562_essential_full \
-BIO_PERTURBHD_PARQUET=/path/to/perturbhd.parquet \
+BIO_PERTURBHD_PARQUET=/path/to/replogle_k562_essential_full-h.all-all.pq \
 BIO_GPU=6 \
 python examples/bio/run_gene_discovery.py \
   --config examples/bio/configs/gene_discovery.yaml \
   --validate-config
 ```
+
+Use the original Parquet member name from the
+[official archive manifest](../../docs/domains/bio/references/dev10/dataset.yaml).
+The STATE directory must contain the bound `checkpoints/best.ckpt` and the
+release's `eval_best.ckpt/adata_real.h5ad` and `eval_best.ckpt/adata_pred.h5ad`.
+When launching an editor export outside the checkout, use an absolute binding
+path as above. To run the Qwen preset, select `gene_discovery_qwen.yaml` and
+provide the Pi gateway environment described earlier.
 
 Remove `--validate-config` to run. Config mode writes `resolved-config.yaml`
 and `config-digest.txt`; `demo_run.json` retains the same digest. Its

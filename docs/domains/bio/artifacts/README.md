@@ -18,14 +18,21 @@ The official archive and gene sets have public URLs. Frozen database/STATE/Evo2 
 
 ## Frozen K562 ranking
 
-Ask the experiment artifact owner for the bank, mapper exports and provenance
-from the same frozen run. The repository supplies the launcher and schemas.
-The exact bank and mapper bundle still needs a published location. To prepare
-the public membership independently, use the official split importer in the
-[comparison guide](../../../../examples/bio/agent_state_comparison/README.md)
-with the [pinned official archive](../references/dev10/dataset.yaml). Retain each
-K562 `split_manifest.json`. Use the [canonical freeze guide](../../../guides/bio/perturbhd.md)
-for the public candidate axes and protected grading data.
+Ask the experiment artifact owner for one versioned bundle with the bank,
+three fitted mappers, three official split manifests, candidate indexes,
+TRAIN manifest and a populated launcher YAML from the same frozen run.
+The repository supplies the launcher and schemas. This bundle has no published
+download location. The [pinned official archive](../references/weighted-workflow.yaml)
+provides the effects for the grader and reference split membership.
+
+The bundle producer can generate official split manifests using `build owned-splits`
+in the [canonical GEARS workflow](../../../guides/bio/perturbhd.md#commands).
+This command uses the reviewed Linux environment and verified raw inputs. The
+comparison guide's `prepare_splits.sh` imports reference membership from the archive
+and sets `evidence_source: artifact-derived`. This launcher requires the separate
+GEARS output with `evidence_source: official`. A Diana candidate index contains
+ordered perturbation–Hallmark rows. The bundle producer must export the same axes
+in the launcher JSON shape below.
 
 | Artifact | Required contents |
 |---|---|
