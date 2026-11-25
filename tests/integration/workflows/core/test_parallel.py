@@ -683,3 +683,106 @@ def test_role_refuses_tool_turn_requiring_its_own_permit(monkeypatch):
         with pytest.raises(ToolTurnExecutionError, match="enclosing role"):
             executor.run(WorkflowInput("input", "task"))
         assert not started and not bridge.handles
+
+
+def test_run_workflow_drains_parallel_executor_before_returning_on_failure(tmp_path):
+    from alphaapollo.tool_execution.environments.base import BaseEnvironment
+    from alphaapollo.workflows.config import parse_run_config
+    from alphaapollo.workflows.environment_binding import WorkflowEnvironmentBinding
+    from alphaapollo.workflows.executor import WorkflowExecutionError
+    from alphaapollo.workflows.run import run_workflow
+
+    slow_started = threading.Event()
+
+    class SlowSiblingEnv(BaseEnvironment):
+        def __init__(self, name):
+            self.name = name
+
+        def init(self, context):
+            return EnvironmentInitResult(observation="go")
+
+        def step(self, action):
+            if self.name == "code":
+                slow_started.set()
+                time.sleep(0.25)
+                return EnvironmentTransition(
+                    observation="code done", reward=0.0, done=True, termination_reason="final"
+                )
+            slow_started.wait(2)
+            return EnvironmentTransition(
+                observation="", reward=0.0, done=True, termination_reason="final"
+            )
+
+        def project_response(self, response):
+            return response.content
+
+        def continuation_messages(self, response, transition):
+            return ()
+
+        def close(self):
+            pass
+
+    names = ("research", "code", "synthesis")
+    config = parse_run_config(
+        {
+            "version": 1,
+            "workflow": {
+                "version": 1,
+                "name": "parallel_drain_on_fail",
+                "roles": [{"id": n, "target": n, "system_prompt": n} for n in names],
+                "steps": [
+                    {"id": n, "kind": "agent", "role": n, "output": n == "synthesis"} for n in names
+                ],
+                "parallel": {
+                    "max_parallel_roles": 2,
+                    "inputs": {
+                        "research": {},
+                        "code": {},
+                        "synthesis": {"research": "research", "code": "code"},
+                    },
+                },
+            },
+            "dataset": {"path": "unused.jsonl", "format": "jsonl", "input_key": "problem"},
+            "runtimes": {
+                n: {
+                    "type": "alphaapollo",
+                    "options": {
+                        "backend": {
+                            "type": "fake",
+                            "options": {"text": "" if n == "research" else n + " result"},
+                        },
+                        "model": "demo",
+                        "max_turns": 1,
+                    },
+                }
+                for n in names
+            },
+            "verifiers": {},
+            "environment": {"type": "provided", "options": {"identity": {"name": "slow-sibling"}}},
+            "output": {"directory": str(tmp_path / "run"), "format": "jsonl"},
+        }
+    )
+    owner = ResourceOwner({"roles": ResourceLimits(2, 4), "model": ResourceLimits(2, 8)})
+    binding = WorkflowGenerationBinding(
+        owner,
+        {n: "model" for n in names},
+        {n: NativeSchedulingOptions("independent", 1) for n in names},
+        role_resource="roles",
+    )
+    env_binding = WorkflowEnvironmentBinding(
+        lambda task: SlowSiblingEnv(task.metadata.get("workflow_step", task.system)),
+        (),
+        {"name": "slow-sibling"},
+    )
+    try:
+        with pytest.raises(WorkflowExecutionError, match="research"):
+            run_workflow(
+                config,
+                inputs=[WorkflowInput("i1", "task")],
+                environment_binding=env_binding,
+                generation_binding=binding,
+            )
+        # Parallel session drained before run_workflow returned.
+        assert owner.snapshot()[0].running_operation_ids == ()
+    finally:
+        assert owner.close(5).closed

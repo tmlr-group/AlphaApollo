@@ -303,7 +303,11 @@ def run_workflow(
                 else {}
             ),
         )
-        results = executor.run_batch(materialized_inputs)
+        try:
+            results = executor.run_batch(materialized_inputs)
+        finally:
+            if config.workflow.parallel is not None:
+                executor.close()
         persist_results(config, results)
         return results
 
