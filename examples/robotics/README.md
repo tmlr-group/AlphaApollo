@@ -1,10 +1,10 @@
 # Robotics demo
 
-Use **RoboDojo default toolset v1.1** as the default RoboDojo Agent setup:
-`configs/runs/robodojo_default_toolset.yaml` (Qwen via Pi, pointing to
+Use the RoboDojo default toolset as the default RoboDojo Agent setup:
+`configs/runs/robodojo_default_toolset.yaml` (Qwen via Pi, v1.1, pointing to
 `robodojo_default_toolset_v1_1.yaml`) and
-`configs/runs/robodojo_default_toolset_gpt.yaml` (GPT via Pi, pointing to
-`robodojo_default_toolset_v1_1_gpt.yaml`). For faster debugging, start with the
+`configs/runs/robodojo_default_toolset_gpt.yaml` (GPT via Pi, v1.2.4 with a lean image
+context, pointing to `robodojo_default_toolset_v1_2_4_gpt.yaml`). For faster debugging, start with the
 GPT recipe by signing in to OpenAI inside Pi Coding Agent (`/login openai`).
 See [RoboDojo default toolset (v1.1)](ROBODOJO.md#default-toolset-v11) for the
 configuration summary and optional add-on recipes (`skills`, `single_view`,

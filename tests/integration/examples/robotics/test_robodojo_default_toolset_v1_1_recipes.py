@@ -359,14 +359,7 @@ def test_v1_1_vla_run_checks_the_shared_service_before_any_episode(prepared, mon
 
 @pytest.mark.parametrize(
     ("alias", "target", "run_id"),
-    [
-        ("robodojo_default_toolset.yaml", V1_1, "robodojo-default-toolset"),
-        (
-            "robodojo_default_toolset_gpt.yaml",
-            "robodojo_default_toolset_v1_1_gpt.yaml",
-            "robodojo-default-toolset-gpt",
-        ),
-    ],
+    [("robodojo_default_toolset.yaml", V1_1, "robodojo-default-toolset")],
 )
 def test_default_robodojo_recipes_point_to_v1_1(
     prepared, monkeypatch, tmp_path, integrated, alias, target, run_id
@@ -392,6 +385,36 @@ def test_default_robodojo_recipes_point_to_v1_1(
         pi_runner_version=None,
     )
     assert actual_identity == expected_identity
+
+
+def test_gpt_default_is_v1_2_4_with_the_lean_image_context(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    from alphaapollo.workflows.setup.robotics import methods
+
+    expected = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_gpt.yaml")
+    actual = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
+    assert _changed(expected, actual) == {
+        "execution.run_id",
+        "driver.options.model_image_format",
+        "runtimes.robot_agent.options.session.image_history_messages",
+        "runtimes.robot_agent.options.session.image_history_slack",
+    }
+    assert actual["execution"]["run_id"] == "robodojo-default-toolset-gpt"
+    assert actual["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
+    assert actual["driver"]["options"]["model_image_format"] == "jpeg"
+    session = actual["runtimes"]["robot_agent"]["options"]["session"]
+    assert (session["image_history_messages"], session["image_history_slack"]) == (2, 6)
+    # The Qwen default and the toolset default stay v1.1.
+    assert default_toolset.DEFAULT_TOOLSET_ID == default_toolset.TOOLSET_V1_1_ID
+    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    identity = methods._agent_method_identity(
+        parse_robotics_run_config(actual),
+        spec=_validate(actual),
+        pi_configured_default=False,
+        pi_runner_version=None,
+    )
+    assert identity["model_image_format"] == "jpeg"
 
 
 def test_model_image_format_is_a_validated_part_of_the_method(

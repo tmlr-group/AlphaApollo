@@ -105,12 +105,15 @@ model inputs.
 
 ## Default toolset (v1.1)
 
-The default RoboDojo Agent configuration is **v1.1**:
+The default RoboDojo Agent configurations:
 
 - **Default (Qwen via Pi)**: `configs/runs/robodojo_default_toolset.yaml`
   (points to `robodojo_default_toolset_v1_1.yaml`, `toolset: robodojo_default_v1_1`).
-- **Default for GPT debugging (GPT via Pi)**: `configs/runs/robodojo_default_toolset_gpt.yaml`
-  (points to `robodojo_default_toolset_v1_1_gpt.yaml`).
+  Qwen stays on v1.1 until v1.2.4 has been checked on Qwen.
+- **Default for GPT (GPT via Pi)**: `configs/runs/robodojo_default_toolset_gpt.yaml`
+  is **v1.2.4 with a lean image context** (see [GPT default](#gpt-default-v124-with-a-lean-image-context)).
+
+The rest of this section describes v1.1.
 
 ### What v1.1 configures by default
 
@@ -177,6 +180,29 @@ fast10 it did worse than v1.1 (2/10 vs 4/10), so it stays a recorded variant; it
 - v1.2's `contact: false` text for thin objects is kept; v1.2's profile advice is not.
   The pick steps name no profile.
 - `session.continue_limit: 2`.
+
+### GPT default: v1.2.4 with a lean image context
+
+`configs/runs/robodojo_default_toolset_gpt.yaml` points to
+`robodojo_default_toolset_v1_2_4_gpt.yaml` (toolset `robodojo_default_v1_2_4`: v1.2.1's
+distance-based move budget, approach slowdown, settled gripper stop, corrected locate
+marks and follow-up after a text-only reply; v1.2.2's reach-limit arrival, 7-step release
+and two-step grasp settle; v1.2.3's straight back-out after a release; up to four locate
+mark pairs per call with an outline on request) and adds:
+
+- `driver.options.model_image_format: jpeg`: camera and marked images reach the model as
+  JPEG (quality 90); saved observations stay PNG.
+- `session.image_history_messages: 2` and `session.image_history_slack: 6`: the newest 2
+  image-bearing tool results keep their images; the window may grow to 8 and then drops
+  back to the newest 2 at once, so between drops each request only appends to the last
+  one and the OpenAI prompt cache keeps hitting.
+
+On fast10 with GPT-6.1 Terra low (iterated on the evaluation layouts, one sample per
+scene) v1.2.4 against v1.1: locate valid marks 66% -> 85%, moves reaching their target on
+the first call 76% -> 85%, success 4/10 (v1.1) against 3/10 (full context) and 4/10 (this
+context), within noise. The lean context costs the same per episode as the full PNG
+context (about $0.37), uploads about 70 MB instead of about 2.7 GB and takes 18 instead
+of 30 minutes. Removing either setting gives the full context back.
 
 ### Debug with GPT first (Pi Coding Agent login)
 
