@@ -236,36 +236,40 @@ def run(request):
         env=environment(request.get("env", {}), request.get("threads", 1)),
         start_new_session=True,
     )
-    poller = select.poll()
-    poller.register(0, select.POLLIN | select.POLLHUP | select.POLLERR)
-    poller.register(wake_read, select.POLLIN)
-    code, stopped, exceeded = None, False, None
-    watched = {
-        key: int(value)
-        for key, value in request.get("limits", {}).items()
-        if key in ("processes", "memory") and value is not None
-    }
-    watching = bool(watched) and in_episode_container()
-    while code is None and not stopped:
-        if watching:
-            tasks, resident = container_usage()
-            if tasks > watched.get("processes", tasks):
-                exceeded, stopped = {"processes": tasks}, True
-                break
-            if resident > watched.get("memory", resident):
-                exceeded, stopped = {"memory_bytes": resident}, True
-                break
-        for descriptor, _ in poller.poll(int(_WATCH_SECONDS * 1000) if watching else 1000):
-            if descriptor == 0:
-                stopped = True  # The host closed stdin: stop the command.
-            else:
-                os.read(wake_read, 4096)
-        while code is None:
-            pid, status = os.waitpid(-1, os.WNOHANG)
-            if pid == 0:
-                break
-            if pid == child.pid:
-                code = exit_code(status)
+    try:
+        poller = select.poll()
+        poller.register(0, select.POLLIN | select.POLLHUP | select.POLLERR)
+        poller.register(wake_read, select.POLLIN)
+        code, stopped, exceeded = None, False, None
+        watched = {
+            key: int(value)
+            for key, value in request.get("limits", {}).items()
+            if key in ("processes", "memory") and value is not None
+        }
+        watching = bool(watched) and in_episode_container()
+        while code is None and not stopped:
+            if watching:
+                tasks, resident = container_usage()
+                if tasks > watched.get("processes", tasks):
+                    exceeded, stopped = {"processes": tasks}, True
+                    break
+                if resident > watched.get("memory", resident):
+                    exceeded, stopped = {"memory_bytes": resident}, True
+                    break
+            for descriptor, _ in poller.poll(int(_WATCH_SECONDS * 1000) if watching else 1000):
+                if descriptor == 0:
+                    stopped = True  # The host closed stdin: stop the command.
+                else:
+                    os.read(wake_read, 4096)
+            while code is None:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+                if pid == 0:
+                    break
+                if pid == child.pid:
+                    code = exit_code(status)
+    except BaseException:
+        kill_everything_else(child.pid)
+        raise
     # The command is done or must stop; nothing it started may outlive the call.
     kill_everything_else(child.pid)
     deadline = time.monotonic() + _REAP_SECONDS
