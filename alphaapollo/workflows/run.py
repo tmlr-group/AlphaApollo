@@ -231,13 +231,14 @@ def run_workflow(
         raise TypeError("event_observer must be callable")
     with (
         local_run_evidence(
-            config, **({"execution_control": execution_control} if execution_control else {})
+            config,
+            **({"execution_control": execution_control} if execution_control is not None else {}),
         ),
         compose_resources(
             config,
             **binding_options,
-            **({"event_observer": event_observer} if event_observer else {}),
-            **({"execution_control": execution_control} if execution_control else {}),
+            **({"event_observer": event_observer} if event_observer is not None else {}),
+            **({"execution_control": execution_control} if execution_control is not None else {}),
         ) as resources,
     ):
         for verifier in resources.verifiers.values():

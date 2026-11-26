@@ -437,8 +437,12 @@ def compose_resources(
                 tools=_runtime_tool_schemas(
                     config, verifier_specs, name, environment_binding=environment_binding
                 ),
-                **({"event_observer": event_observer} if event_observer else {}),
-                **({"execution_control": execution_control} if execution_control else {}),
+                **({"event_observer": event_observer} if event_observer is not None else {}),
+                **(
+                    {"execution_control": execution_control}
+                    if execution_control is not None
+                    else {}
+                ),
                 **(
                     {"scheduling": generation_binding.scheduling[name]}
                     if generation_binding is not None and name in generation_binding.scheduling
@@ -512,7 +516,7 @@ def _environment_factory(resource: ResourceConfig, execution_control=None) -> An
             resource.type,
             options,
             task,
-            **({"execution_control": execution_control} if execution_control else {}),
+            **({"execution_control": execution_control} if execution_control is not None else {}),
         )
         if resource.type == "circle_packing":
             environment = math_resources.adapt_environment(environment, task)
