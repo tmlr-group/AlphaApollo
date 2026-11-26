@@ -48,7 +48,10 @@ class KnowledgeGraphQuery:
         graphrag: Mapping | None = None,
     ):
         # Keep Diana optional for Apollo users who do not enable KG tools.
-        from alphadiana.bio.knowledge_graph import KGFileReference, KnowledgeGraphSnapshot
+        from alphadiana.benchmarks.bio.knowledge_graph import (
+            KGFileReference,
+            KnowledgeGraphSnapshot,
+        )
 
         if not isinstance(candidate_nodes, Mapping) or not candidate_nodes:
             raise ValueError("KG access requires task candidate bindings")
