@@ -1,9 +1,11 @@
 """The optional KG backend uses the same executor, artifacts and MCP serving path."""
 
+import builtins
 import json
 import os
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -62,6 +64,34 @@ def call(executor, arguments):
         ExecutionContext(session_id="kg-test"),
     )
     return response, json.loads(response.stdout) if response.stdout else None
+
+
+def test_missing_canonical_kg_module_uses_legacy_provider(monkeypatch, tmp_path):
+    legacy = ModuleType("alphadiana.bio.knowledge_graph")
+    legacy.KGFileReference = object()
+    legacy.KnowledgeGraphSnapshot = object()
+    monkeypatch.setitem(sys.modules, legacy.__name__, legacy)
+    monkeypatch.setitem(sys.modules, "alphadiana.benchmarks.bio.knowledge_graph", None)
+
+    with pytest.raises(ValueError, match="requires task candidate bindings"):
+        KnowledgeGraphQuery(None, base=tmp_path, candidate_nodes={})
+
+
+def test_kg_provider_import_does_not_hide_missing_dependency(monkeypatch, tmp_path):
+    original_import = builtins.__import__
+    missing = ModuleNotFoundError("missing provider dependency", name="kg_provider_dependency")
+
+    def import_module(name, *args, **kwargs):
+        if name == "alphadiana.benchmarks.bio.knowledge_graph":
+            raise missing
+        if name == "alphadiana.bio.knowledge_graph":
+            pytest.fail("missing provider dependency must reach the caller")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_module)
+    with pytest.raises(ModuleNotFoundError) as error:
+        KnowledgeGraphQuery(None, base=tmp_path, candidate_nodes={})
+    assert error.value is missing
 
 
 @pytest.mark.parametrize("legacy_export", [False, True])
