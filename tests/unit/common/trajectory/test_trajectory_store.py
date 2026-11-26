@@ -296,11 +296,12 @@ def test_reattach_rejects_sequence_that_disagrees_with_file_order(tmp_path: Path
         _store(tmp_path)
 
 
-def test_reattach_repairs_one_incomplete_trailing_line(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tail", [b'{"type":"Hypothesis', b'{"text":"\xe2\x82'])
+def test_reattach_repairs_one_incomplete_trailing_line(tmp_path: Path, tail: bytes) -> None:
     store = _store(tmp_path)
     first = store.append(_event("e1", TrajectoryEventType.PROBLEM_UNDERSTOOD))
     with store.jsonl_path.open("ab") as handle:
-        handle.write(b'{"type":"Hypothesis')
+        handle.write(tail)
 
     store.close()
     recovered = _store(tmp_path)
@@ -308,6 +309,24 @@ def test_reattach_repairs_one_incomplete_trailing_line(tmp_path: Path) -> None:
 
     assert recovered.read_events() == [first, second]
     assert second.sequence == 1
+
+
+@pytest.mark.parametrize("line", [b'{"text":"\xe2\x82\n', b'{"text":"\xff'])
+def test_reattach_preserves_invalid_utf8_that_is_not_a_torn_character(
+    tmp_path: Path, line: bytes
+) -> None:
+    store = _store(tmp_path)
+    store.append(_event("e1", TrajectoryEventType.PROBLEM_UNDERSTOOD))
+    path = store.jsonl_path
+    with path.open("ab") as handle:
+        handle.write(line)
+    before = path.read_bytes()
+    store.close()
+
+    with pytest.raises(TrajectoryStoreError, match="line 2"):
+        _store(tmp_path)
+
+    assert path.read_bytes() == before
 
 
 def test_reattach_terminates_complete_json_without_newline_before_append(tmp_path: Path) -> None:
