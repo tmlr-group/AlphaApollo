@@ -12,9 +12,13 @@ from flashinfer_bench.pipeline import run_chain
 
 
 def read_config(path):
-    import yaml
+    from alphaapollo.workflows.config import compose_config_mapping
 
-    config = yaml.safe_load(Path(path).read_text())
+    config = compose_config_mapping(path)
+    if "backend" in config:
+        if "agent" in config and config["agent"] != config["backend"]:
+            raise ValueError("backend and agent disagree")
+        config["agent"] = config.pop("backend")
     if not isinstance(config, dict) or config.get("agent") not in {"direct", "pi", "apollo"}:
         raise ValueError("Choose agent: direct, pi, or apollo")
     if not isinstance(config.get("settings"), dict):

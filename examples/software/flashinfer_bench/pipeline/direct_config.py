@@ -49,7 +49,7 @@ def native_config(config, prompt_tokens):
         "max_retries": 0,
         "stream": True,
         "capture_logprobs": False,
-        "system_prompt": SYSTEM,
+        "system_prompt": config.get("system", SYSTEM),
         "extra_body": {
             "seed": config["seed"],
             "top_k": config["top_k"],
