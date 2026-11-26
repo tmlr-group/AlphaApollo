@@ -91,9 +91,15 @@ def test_gripwatch_prompt_adds_one_sentence_to_work_from_evidence(skills, genera
     assert not dt.is_system_prompt(GRIPWATCH, base)
     assert not dt.is_system_prompt(V1_2_4, new)
     for toolset in dt.V1_FAMILY_TOOLSET_IDS:
-        if toolset != GRIPWATCH:
-            text = dt.system_prompt(toolset, general_tools=general_tools, skills=skills)
-            assert "slip_suspected" not in text and "position_residual_m" not in text
+        if toolset == GRIPWATCH:
+            continue
+        toolset_skills = skills
+        if toolset == dt.TOOLSET_GENERAL_V1_2_4_ID and skills:
+            with pytest.raises(ValueError, match="has no skills"):
+                dt.system_prompt(toolset, general_tools=general_tools, skills=skills)
+            toolset_skills = None
+        text = dt.system_prompt(toolset, general_tools=general_tools, skills=toolset_skills)
+        assert "slip_suspected" not in text and "position_residual_m" not in text
 
 
 def _session(tmp_path, toolset):
