@@ -43,6 +43,7 @@ installation, configuration, domain contracts, and validation records.
 
 | Topic | Reference |
 | --- | --- |
+| Use Apollo with AlphaCore applications, Diana evaluation or Hebe training | [Cross-repository interfaces](architecture/interfaces.md) |
 | Trace the public execution and native API boundaries | [Implementation ownership](architecture/layout.md), [single-task API](../alphaapollo/execution.py), [native runtime API](../alphaapollo/native_runtime.py) |
 | Configure a workflow and choose solver/verifier presets | [Workflow configuration and execution](../alphaapollo/workflows/README.md), [packaged Hydra groups](../alphaapollo/configs/) |
 | Prepare AIME data, run a scored matrix and interpret output | [AIME workflow guide](../alphaapollo/workflows/README.md#aime-2026-scored-runs), [Math information flow](guides/reasoning/math-information-flow.md) |
