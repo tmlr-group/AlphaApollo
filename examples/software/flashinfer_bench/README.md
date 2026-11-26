@@ -1,15 +1,15 @@
 # FlashInfer: one pipeline, three configurations
 
-Direct, Pi and Apollo share the round loop: generate a candidate, freeze its
-source, submit it to the evaluator, then use the feedback for the next round.
-Each chain advances independently.
+Direct, Pi and Apollo declare their round transitions in YAML and execute them
+with Apollo’s generic `WorkflowExecutor`: generate, evaluate, revise, and finish.
+Each chain advances independently; generation still uses its original backend.
 
 ```text
 configs/     Direct, Pi and Apollo settings; pinned Pi installation
-pipeline/    Shared loop, backend adapters and official prompt templates
+pipeline/    Backend adapters, official prompts and legacy loop compatibility
 tools/       NCU profiling and isolated evaluation workers
 skills/      Pinned upstream skills
-workflow/    Optional Jev selection and Apollo Workflow integration
+workflow/    Shared Workflow binding and optional Jev selection
 ```
 
 ```sh
@@ -17,6 +17,15 @@ python run.py configs/direct.yaml --deployment /path/to/settings.json --task /pa
 python run.py configs/pi.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
 python run.py configs/apollo.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
 ```
+
+The `workflow` section uses Apollo's Workflow DSL; `run.py` binds its solver and
+verifier to the selected domain adapter. The adapter keeps the native system
+prompt, full-history prompt rendering, candidate snapshots and evaluation queue
+protocol. YAML role/template text does not replace these backend prompts.
+`finish` records the final judgment without another GPU evaluation; each backend
+retains its existing summary/selection behavior. For N rounds, configure N - 1
+`evaluate → revise` transitions. A budget mismatch is rejected before execution.
+Direct retains recovery of completed rounds; Pi and Apollo require new outputs.
 
 Deployment settings override the template and are recorded in the manifest.
 Supply the frozen task's `task_id`, `problem` and `metadata`. The operator supplies
@@ -42,7 +51,8 @@ for the operator's relay; the solver sandbox must not receive upstream credentia
 An empty Pi home does not inherit provider definitions from the host.
 
 Optional [Jev selection](workflow/README.md) calls the same Apollo adapter.
-The [Workflow integration](workflow/DEPLOYMENT.md) uses `configs/iterative.yaml`.
+The separate [in-process verifier example](workflow/DEPLOYMENT.md) uses
+`configs/iterative.yaml`; it is not the external-queue experiment entry point.
 See [evaluation workers](tools/evaluation/README.md) for queue deployment.
 
 The previous `direct_pipeline`, `diana_pipeline` and `apollo_kda` entry points
