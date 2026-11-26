@@ -323,15 +323,15 @@ def test_pr887_deformable_cloth_never_triggers_empty_grasp_or_grip_slip() -> Non
 
 
 # ---------------------------------------------------------------------------
-# 5. Repeat-unreachable zero-step block & consecutive unreachable pause
+# 5. Exact 6-DOF repeat fault zero-step block (yaw/Z/home exempt) & consecutive pushes
 # ---------------------------------------------------------------------------
 
 
-def test_repeat_unreachable_zero_step_block_and_consecutive_pause() -> None:
+def test_repeat_fault_6dof_zero_step_block_and_home_exemption() -> None:
     ctrl = _make_controller()
-    target = [0.35, -0.25, 0.15, 0.0, 0.0, 0.0]
+    target = [0.35, -0.25, 0.15, 0.0, 1.5708, 1.1]
 
-    # 1st unreachable move -> no pause yet, records last unreachable xyz.
+    # 1st single-arm unreachable move -> no pause yet, records exact 6-DOF fault pose.
     pause, push = ctrl.after_tool(
         "move",
         _move_args("right", target),
@@ -341,54 +341,75 @@ def test_repeat_unreachable_zero_step_block_and_consecutive_pause() -> None:
     )
     assert pause is None and push is None
 
-    # Same arm within 3cm -> zero-step block!
-    near_target = [0.36, -0.24, 0.15, 0.0, 0.0, 0.0]
+    # Identical 6-DOF target (<= 1.5cm and <= 10 deg) -> zero-step block!
+    near_target = [0.355, -0.245, 0.15, 0.0, 1.5708, 1.12]
     pre_pause = ctrl.before_tool("move", _move_args("right", near_target))
     assert pre_pause is not None
     assert pre_pause["event"] == "repeat_unreachable"
     assert pre_pause["arm"] == "right"
     assert pre_pause["zero_step"] is True
-    assert ctrl.snapshot()["counts"]["repeat_unreachable_blocks"] == 1
+    assert ctrl.snapshot()["counts"]["repeat_fault_blocks"] == 1
+
+    # Adjusting yaw (1.1 -> 0.0) or Z (+2cm) at same XY MUST be allowed!
+    yaw_adjusted = [0.35, -0.25, 0.15, 0.0, 1.5708, 0.0]
+    assert ctrl.before_tool("move", _move_args("right", yaw_adjusted)) is None
+    z_adjusted = [0.35, -0.25, 0.17, 0.0, 1.5708, 1.1]
+    assert ctrl.before_tool("move", _move_args("right", z_adjusted)) is None
 
     # Different arm at exact same target -> allowed!
     assert ctrl.before_tool("move", _move_args("left", target)) is None
 
-    # Same arm > 3cm away -> allowed!
-    far_target = [0.42, -0.25, 0.15, 0.0, 0.0, 0.0]
-    assert ctrl.before_tool("move", _move_args("right", far_target)) is None
-
-    # If that second move ALSO ends unreachable -> consecutive_unreachable (>= 2) pause!
-    pause, _ = ctrl.after_tool(
+    # Second unreachable -> non-blocking consecutive_unreachable Push (does NOT preempt bash).
+    far_target = [0.42, -0.25, 0.15, 0.0, 1.5708, 0.0]
+    pause, push = ctrl.after_tool(
         "move",
         _move_args("right", far_target),
         {"stop_reason": "unreachable", "arms": {"right": {"pose": _HOME_RIGHT}}},
         steps_used=10,
         remaining_steps=395,
     )
-    assert pause is not None
-    assert pause["event"] == "consecutive_unreachable"
-    assert pause["arm"] == "right"
-    assert ctrl.snapshot()["counts"]["consecutive_unreachable_pauses"] == 1
+    assert pause is None
+    assert push is not None
+    assert push["event"] == "consecutive_unreachable"
+    assert push["arm"] == "right"
+    assert ctrl.snapshot()["counts"]["consecutive_unreachable_pushes"] == 1
+
+    # Bimanual unreachable MUST NOT poison single-arm return-to-home!
+    ctrl_bi = _make_controller()
+    ctrl_bi.after_tool(
+        "move",
+        {
+            "targets": [
+                {"arm": "left", "pose": _HOME_LEFT},
+                {"arm": "right", "pose": _HOME_RIGHT},
+            ]
+        },
+        {"stop_reason": "unreachable", "arms": {"left": {"pose": _HOME_LEFT}}},
+        steps_used=50,
+        remaining_steps=200,
+    )
+    assert ctrl_bi.before_tool("move", _move_args("right", _HOME_RIGHT)) is None
 
 
 # ---------------------------------------------------------------------------
-# 6. Downward stall pause
+# 6. Non-preemptive stalls + exact 6-DOF repeat-stall zero-step block
 # ---------------------------------------------------------------------------
 
 
-def test_downward_stall_pause_threshold() -> None:
-    start_pose = [0.20, -0.15, 0.30, 0.0, 0.0, 0.0]
+def test_non_preemptive_stalls_and_repeat_severe_stall_block() -> None:
+    start_pose = [0.20, -0.15, 0.30, 0.0, 1.5708, 0.0]
     ctrl = _make_controller(right_pose=start_pose)
 
-    # Small stall (<= 1.5cm position error) -> NO pause.
+    # Small stall (<= 1.5cm position error) -> no pause, no push, no repeat block.
+    stall_target = [0.20, -0.15, 0.20, 0.0, 1.5708, 0.0]
     pause, push = ctrl.after_tool(
         "move",
-        _move_args("right", [0.20, -0.15, 0.20, 0.0, 0.0, 0.0]),
+        _move_args("right", stall_target),
         {
             "stop_reason": "stalled",
             "arms": {
                 "right": {
-                    "pose": [0.20, -0.15, 0.212, 0.0, 0.0, 0.0],
+                    "pose": [0.20, -0.15, 0.212, 0.0, 1.5708, 0.0],
                     "position_error_m": 0.012,
                 }
             },
@@ -398,36 +419,43 @@ def test_downward_stall_pause_threshold() -> None:
     )
     assert pause is None and push is None
 
-    # Upward stall (> 1.5cm error, dz > 0) -> NO downward_stall pause.
-    pause, _ = ctrl.after_tool(
+    # Single severe stall (> 3cm): NEVER preempts bash (pause=None), records 6-DOF pose!
+    bad_target = [0.20, -0.15, 0.16, 0.0, 1.5708, 0.0]
+    pause, push = ctrl.after_tool(
         "move",
-        _move_args("right", [0.20, -0.15, 0.32, 0.0, 0.0, 0.0]),
+        _move_args("right", bad_target),
         {
             "stop_reason": "stalled",
-            "arms": {"right": {"pose": start_pose, "position_error_m": 0.03}},
+            "arms": {
+                "right": {"pose": [0.20, -0.15, 0.22, 0.0, 1.5708, 0.0], "position_error_m": 0.06}
+            },
         },
         steps_used=20,
         remaining_steps=390,
     )
-    assert pause is None
+    assert pause is None and push is None
 
-    # Severe downward stall (dz <= -1.5cm AND position_error_m > 1.5cm) -> downward_stall pause!
-    pause, _ = ctrl.after_tool(
+    # Repeating identical colliding 6-DOF pose is zero-step blocked!
+    pre = ctrl.before_tool("move", _move_args("right", bad_target))
+    assert pre is not None and pre["event"] == "repeat_stalled" and pre["zero_step"] is True
+
+    # Second consecutive stall at a different pose emits non-blocking consecutive_stall Push.
+    bad_target2 = [0.25, -0.15, 0.16, 0.0, 1.5708, 0.0]
+    pause, push = ctrl.after_tool(
         "move",
-        _move_args("right", [0.20, -0.15, 0.18, 0.0, 0.0, 0.0]),
+        _move_args("right", bad_target2),
         {
             "stop_reason": "stalled",
             "arms": {
-                "right": {"pose": [0.20, -0.15, 0.22, 0.0, 0.0, 0.0], "position_error_m": 0.04}
+                "right": {"pose": [0.25, -0.15, 0.21, 0.0, 1.5708, 0.0], "position_error_m": 0.05}
             },
         },
         steps_used=30,
         remaining_steps=380,
     )
-    assert pause is not None
-    assert pause["event"] == "downward_stall"
-    assert pause["arm"] == "right"
-    assert ctrl.snapshot()["counts"]["downward_stall_pauses"] == 1
+    assert pause is None
+    assert push is not None and push["event"] == "consecutive_stall"
+    assert ctrl.snapshot()["counts"]["consecutive_stall_pushes"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -461,7 +489,8 @@ def test_defer_spatial_clustering_and_cooldown_gating() -> None:
         assert pause is None
         pushes.append(push)
         step += 5
-    assert pushes[0] is None and pushes[1] is None
+    assert pushes[0] is None
+    assert pushes[1] is not None and pushes[1]["event"] == "consecutive_stall"
     assert pushes[2] is not None and pushes[2]["event"] == "defer_target"
     assert ctrl.snapshot()["counts"]["defer_pushes"] == 1
 
@@ -585,11 +614,11 @@ def test_post_release_empty_parking_push_and_noop_empty_move_block() -> None:
     )
     assert pause is None and push is None  # 1st hop only -> suppressed.
 
-    # Now test 2nd-hop parking push (retreat away from home, then park near home):
-    # Max 2 hints per episode; 3rd attempt after cooldown is suppressed.
+    # Now test 2nd-hop empty-transit push (fires on ANY >=6cm 2nd empty move, not just home):
+    # Max 3 hints per episode; 4th attempt after cooldown is suppressed.
     steps = 40
     emitted = 0
-    for _ in range(3):
+    for idx in range(4):
         ctrl.after_tool(
             "grasp",
             {"arms": ["right"]},
@@ -613,10 +642,16 @@ def test_post_release_empty_parking_push_and_noop_empty_move_block() -> None:
             remaining_steps=900 - (steps + 10),
         )
         assert p1 is None and h1 is None
+        # Non-home camera-clear park pose >= 6cm away from retreat.
+        side_park = [0.35, -0.22, 0.35, 0.0, 0.0, 0.0] if idx % 2 == 0 else _HOME_RIGHT
         p2, h2 = ctrl.after_tool(
             "move",
-            _move_args("right", _HOME_RIGHT),
-            {"stop_reason": "reached", "arms": {"right": {"pose": _HOME_RIGHT, "opening_m": 0.08}}},
+            _move_args("right", side_park),
+            {
+                "stop_reason": "reached",
+                "steps_used": 18,
+                "arms": {"right": {"pose": side_park, "opening_m": 0.08}},
+            },
             steps_used=steps + 20,
             remaining_steps=900 - (steps + 20),
         )
@@ -624,9 +659,9 @@ def test_post_release_empty_parking_push_and_noop_empty_move_block() -> None:
         if h2 is not None:
             assert h2["event"] == "empty_transit_overhead"
             emitted += 1
-        steps += 180  # Exceeds 150-step cooldown.
-    assert emitted == 2
-    assert ctrl.snapshot()["counts"]["empty_transit_pushes"] == 2
+        steps += 130  # Exceeds 100-step cooldown.
+    assert emitted == 3
+    assert ctrl.snapshot()["counts"]["empty_transit_pushes"] == 3
 
     # Suppressed when remaining_steps <= 150.
     ctrl_low = _make_controller(right_pose=work_pose)
@@ -753,7 +788,7 @@ def test_strict_token_budget_on_normal_and_fault_events() -> None:
     ev_rep = c.before_tool("move", _move_args("right", [0.35, -0.25, 0.15, 0, 0, 0]))
     assert ev_rep is not None
     collected[ev_rep["event"]] = ev_rep
-    ev_consec, _ = c.after_tool(
+    _, ev_consec = c.after_tool(
         "move",
         _move_args("right", [0.45, -0.25, 0.15, 0, 0, 0]),
         {"stop_reason": "unreachable", "arms": {"right": {"pose": p0}}},
@@ -763,9 +798,9 @@ def test_strict_token_budget_on_normal_and_fault_events() -> None:
     assert ev_consec is not None
     collected[ev_consec["event"]] = ev_consec
 
-    # downward_stall
+    # repeat_stalled + consecutive_stall
     c = _make_controller(right_pose=[0.20, -0.15, 0.30, 0, 0, 0])
-    ev_stall, _ = c.after_tool(
+    c.after_tool(
         "move",
         _move_args("right", [0.20, -0.15, 0.18, 0, 0, 0]),
         {
@@ -774,6 +809,19 @@ def test_strict_token_budget_on_normal_and_fault_events() -> None:
         },
         steps_used=10,
         remaining_steps=400,
+    )
+    ev_rep_stall = c.before_tool("move", _move_args("right", [0.20, -0.15, 0.18, 0, 0, 0]))
+    assert ev_rep_stall is not None
+    collected[ev_rep_stall["event"]] = ev_rep_stall
+    _, ev_stall = c.after_tool(
+        "move",
+        _move_args("right", [0.25, -0.15, 0.18, 0, 0, 0]),
+        {
+            "stop_reason": "stalled",
+            "arms": {"right": {"pose": [0.25, -0.15, 0.22, 0, 0, 0], "position_error_m": 0.04}},
+        },
+        steps_used=20,
+        remaining_steps=390,
     )
     assert ev_stall is not None
     collected[ev_stall["event"]] = ev_stall
@@ -845,7 +893,8 @@ def test_strict_token_budget_on_normal_and_fault_events() -> None:
         "grip_slip_carry",
         "repeat_unreachable",
         "consecutive_unreachable",
-        "downward_stall",
+        "repeat_stalled",
+        "consecutive_stall",
         "defer_target",
         "noop_empty_move",
         "empty_transit_overhead",
