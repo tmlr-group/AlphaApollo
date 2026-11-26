@@ -214,6 +214,14 @@ def test_tool_projection_does_not_join_mismatched_tools_or_leak_sensitive_fields
     call = tool_projection(response, {"metadata": {"tool_error": error}})[0]
     assert call["status"] == "rejected" and call["error"]["code"] == "multiple_tool_calls"
 
+    metadata_v2 = {
+        "tool_invocations_schema_version": 2,
+        "tool_invocations": [],
+        "tool_error": error,
+    }
+    call = tool_projection(response, {"metadata": metadata_v2})[0]
+    assert call["status"] == "not executed" and call["error"] is None
+
 
 @pytest.mark.parametrize("recipe", ["readonly_stream.yaml", "conversation.yaml"])
 def test_fake_model_uses_real_tool_and_canonical_observation(

@@ -181,6 +181,16 @@ def tool_arguments(value):
 def tool_projection(response, transition):
     """Project only call arguments and the matching canonical tool outcome."""
     metadata = transition.get("metadata", {})
+    legacy_rejection = {}
+    if (
+        isinstance(metadata, dict)
+        and "tool_request" not in metadata
+        and "tool_invocations_schema_version" not in metadata
+    ):
+        error = metadata.get("tool_error")
+        if isinstance(error, dict) and error.get("stage") == "parse":
+            if error.get("attempted") is False:
+                legacy_rejection = error
     rows = {}
     for row in tool_call_metadata_rows(metadata):
         request = row.get("tool_request", {})
@@ -196,7 +206,7 @@ def tool_projection(response, transition):
         row = rows.get(call_id) if isinstance(call_id, str) else None
         request = row.get("tool_request", {}) if row is not None else {}
         executed = row.get("tool_response", {}) if row is not None else {}
-        error = row.get("tool_error", {}) if row is not None else {}
+        error = row.get("tool_error", {}) if row is not None else legacy_rejection
         matching = (
             isinstance(call_id, str)
             and request.get("call_id") == call_id
