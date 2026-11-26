@@ -274,8 +274,6 @@ def test_inference_only_launcher_has_no_parquet_or_evaluator(
     ad = pytest.importorskip("anndata")
     np = pytest.importorskip("numpy")
     pd = pytest.importorskip("pandas")
-    if hasattr(ad.settings, "allow_write_nullable_strings"):
-        monkeypatch.setattr(ad.settings, "allow_write_nullable_strings", True)
     root = Path(__file__).resolve().parents[4]
     release = tmp_path / "model"
     checkpoint = release / "checkpoints" / "best.ckpt"
@@ -283,7 +281,13 @@ def test_inference_only_launcher_has_no_parquet_or_evaluator(
     checkpoint.write_bytes(b"test checkpoint identity")
     real = release / "eval_best.ckpt" / "adata_real.h5ad"
     real.parent.mkdir()
-    ad.AnnData(X=np.zeros((8, 1)), obs={"gene": [CONTROL] * 8}).write_h5ad(real)
+    write_options = (
+        ad.settings.override(allow_write_nullable_strings=True)
+        if hasattr(ad.settings, "allow_write_nullable_strings")
+        else nullcontext()
+    )
+    with write_options:
+        ad.AnnData(X=np.zeros((8, 1)), obs={"gene": [CONTROL] * 8}).write_h5ad(real)
     binding = adaptive_vc.load_state_model_binding(
         root / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
     )
