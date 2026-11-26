@@ -543,6 +543,7 @@ def test_a_command_that_floods_notes_is_stopped_while_it_runs(area, tmp_path, mo
         w._closed = True
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="workspace permission repair uses Linux O_PATH")
 def test_agent_area_usage_counts_without_following_links(tmp_path):
     from alphaapollo.tool_execution.tools.episode_workspace import agent_area_usage
 
