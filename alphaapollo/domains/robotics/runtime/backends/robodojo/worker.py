@@ -640,7 +640,12 @@ def main():
     parser.add_argument("--enable-depth", action="store_true")
     parser.add_argument("--enable-calibration", action="store_true")
     parser.add_argument("--depth-audit", action="store_true")
-    parser.add_argument("--kit-args", default="")
+    parser.add_argument(
+        "--kit-args",
+        default="",
+        help="host-only Kit arguments appended to the benchmark's own; pass them as "
+        "--kit-args=--/setting=value (the value starts with '-', so the '=' form is needed)",
+    )
     parser.add_argument("--monocular-depth-code")
     parser.add_argument("--monocular-depth-weights")
     parser.add_argument("--monocular-depth-encoder", default="vits")
