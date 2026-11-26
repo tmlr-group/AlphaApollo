@@ -128,6 +128,44 @@ GPU. Existing fake providers supply deterministic responses. This is separate
 from the full CPU suite, Learning/Robotics/Bio integration suites, and real model
 validation below; those requirements have not been weakened.
 
+## Robotics CPU checks on Mac
+
+Use the [CPU development environment](../../INSTALL.md#cpu-development-and-validation)
+with the pinned VLA harness and a verified Core wheel that provides process-group
+API v3. Run these checks from the Apollo checkout with the environment active.
+The selected fixtures exercise owned Python processes and constructed RoboDojo
+peers without a simulator, checkpoint, or remote policy service.
+
+```bash
+python -c 'from alphacore.execution import owned_process; assert owned_process.PROCESS_GROUP_API_VERSION >= 3'
+python -m pytest -q -ra \
+  tests/unit/common/execution/robotics/test_managed_processes.py \
+  tests/unit/common/execution/robotics/test_robodojo_backend.py \
+  tests/unit/common/generation/vla/test_robodojo_policy_lifecycle.py
+```
+
+The native scheduler and Managed OpenPI startup fixtures additionally require
+POSIX process groups and `os.waitid` with `os.WNOWAIT`. Check the installed
+interpreter. For example, Apple Silicon CPython 3.10.22 lacked `os.waitid`, while
+3.13.18 exposed it. The OpenPI startup tests below use local fixtures.
+
+```bash
+if python -c 'import os; raise SystemExit(not (os.name == "posix" and callable(getattr(os, "waitid", None)) and hasattr(os, "WNOWAIT")))'; then
+  python -m pytest -q -ra \
+    tests/unit/common/execution/robotics/test_native_setup.py \
+    tests/integration/workflows/test_robotics_parallel.py \
+    tests/integration/workflows/test_robotics_episode_parallel.py
+else
+  printf '%s\n' 'This interpreter lacks the native parallel process capability.'
+fi
+```
+
+Run `test_rdsim_launcher.py` and `test_rdsync.py` with Linux GNU tools. Record
+results from Docker Desktop as Linux guest evidence. The `rd-sim` supervisor
+checks also depend on Linux process behavior. The
+[RoboDojo simulator guide](../../domains/robotics/robodojo-sim-env.md) covers
+production launcher, simulator, and NVIDIA qualification.
+
 ## Pinned small model and server
 
 Official documentation checked on 2026-10-29:
