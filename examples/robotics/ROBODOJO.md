@@ -150,6 +150,15 @@ The rest of this section describes v1.1, which v1.2.x builds on.
     `robodojo_default_toolset_v1_2_4_time_pace.yaml` (toolset
     `robodojo_default_v1_2_4_time_pace`: tools and prompt as in v1.2.4; the state block
     says when, at the episode's own pace, the time left ends before the steps left)
+  - Programs experiments (skills and programs goal, GPT default with
+    `max_actions_per_call: 32` set in the recipes; pairing the toolset IDs directly with
+    the base recipe keeps `16`): `robodojo_default_toolset_programs_gpt.yaml` (toolset
+    `robodojo_default_v1_2_4_programs`: v1.2.4 with a "Workspace and programs" section
+    that runs fixed sequences on measured points as one program, the robot interface
+    inline, and one line splitting the pick steps into two programs) and
+    `robodojo_default_toolset_programs_forced_gpt.yaml` (toolset
+    `robodojo_default_v1_2_4_programs_forced`, diagnostic only: the prompt asks for every
+    move, grasp, release and wait in a program; the tools stay granted)
 
 ### v1.2 (recorded, not the default)
 

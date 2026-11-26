@@ -101,6 +101,15 @@ TOOLSET_V1_2_4_ID = "robodojo_default_v1_2_4"
 # Ablation on v1.2.4: the state block says when, at the episode's own pace, the time left
 # ends before the steps left (ToolBehavior.time_pace). Tools and prompt as in v1.2.4.
 TOOLSET_V1_2_4_TIME_PACE_ID = "robodojo_default_v1_2_4_time_pace"
+# Experiments on v1.2.4 (skills and programs goal), never defaults: tools, descriptions and
+# execution as in v1.2.4; only the prompt's "Workspace and programs" section and one line of
+# "Pick, carry, place" change. "programs" (P1) runs fixed sequences of three or more
+# operations on measured points as one program, with the robot interface inline and short
+# programs as heredocs; "programs_forced" (P3, diagnostic only) runs every move, grasp,
+# release and wait in a program (prompt-forced; the tools stay granted).
+TOOLSET_V1_2_4_PROGRAMS_ID = "robodojo_default_v1_2_4_programs"
+TOOLSET_V1_2_4_PROGRAMS_FORCED_ID = "robodojo_default_v1_2_4_programs_forced"
+V1_2_4_PROGRAMS_TOOLSET_IDS = (TOOLSET_V1_2_4_PROGRAMS_ID, TOOLSET_V1_2_4_PROGRAMS_FORCED_ID)
 # Canonical default RoboDojo toolset ID: v1.2.4, the toolset of both default recipes
 # (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml).
 DEFAULT_TOOLSET_ID = TOOLSET_V1_2_4_ID
@@ -111,6 +120,7 @@ V1_2_1_TOOLSET_IDS = (
     TOOLSET_V1_2_3_ID,
     TOOLSET_V1_2_4_ID,
     TOOLSET_V1_2_4_TIME_PACE_ID,
+    *V1_2_4_PROGRAMS_TOOLSET_IDS,
 )
 # Toolsets whose prompt states the relay's stop after a failed grasp or move.
 PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS, *V1_2_1_TOOLSET_IDS)
@@ -157,6 +167,8 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_3_ID: TOOL_IDS,
     TOOLSET_V1_2_4_ID: TOOL_IDS,
     TOOLSET_V1_2_4_TIME_PACE_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_PROGRAMS_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -176,6 +188,8 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_3_ID: (),
     TOOLSET_V1_2_4_ID: (),
     TOOLSET_V1_2_4_TIME_PACE_ID: (),
+    TOOLSET_V1_2_4_PROGRAMS_ID: (),
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: (),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
@@ -188,6 +202,8 @@ V1_2_1_VERSION_BY_TOOLSET = {
     TOOLSET_V1_2_3_ID: "v1.2.3",
     TOOLSET_V1_2_4_ID: "v1.2.4",
     TOOLSET_V1_2_4_TIME_PACE_ID: "v1.2.4",
+    TOOLSET_V1_2_4_PROGRAMS_ID: "v1.2.4",
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: "v1.2.4",
 }
 
 # Public camera names and the environment views they read.
@@ -1103,6 +1119,8 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
 }
 
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_TIME_PACE_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
+for _toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
+    SPECS_BY_TOOLSET[_toolset] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
 
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
@@ -1372,6 +1390,75 @@ _V1_2_1_PICK = _v1_2_1_text(
     ),
 )
 
+# Experiments on v1.2.4 (V1_2_4_PROGRAMS_TOOLSET_IDS). P1 replaces the whole "Workspace and
+# programs" section (v1.1's) and adds one line to v1.2.1's "Pick, carry, place"; P3 is P1
+# with two bullets of that section replaced. Every other text is v1.2.4's.
+_V1_2_4_PROGRAMS_WORKSPACE = """## Workspace and programs
+- The working directory is /workspace. You can write only under notes/ and
+  scripts/. There is no network.
+- Use read to examine files instead of cat or sed. Use write only for new files or
+  complete rewrites. Use edit for targeted changes.
+- Use bash for file operations like ls, grep and find, and to run programs. Run a
+  short program in the same call, without a file:
+    python - <<'EOF'
+    from robot import move, grasp
+    ...
+    EOF
+  Save a program under scripts/ only when you will run it again.
+- In a program, `from robot import observe, locate, move, grasp, release, wait`
+  gives functions with the same keyword arguments as the tools of the same names.
+  Each returns the tool's result as a dict, for example r["stop_reason"],
+  r["arms"]["left"]["pose"], r["arms"]["left"]["opening_m"] and, after grasp,
+  r["arms"]["left"]["contact"]. The module also has above(point, height),
+  distance(a, b) and top_down_pose(point, yaw). numpy and scipy are installed.
+  Every call uses control steps and time exactly as the tool does.
+- A program sees numbers, not images. When it returns you get what it printed and
+  the newest camera images, so the end of a program is a point where you look.
+- One of your turns takes far longer than one robot operation. When the next three
+  or more operations are fixed by points you have already measured, run them as
+  one program instead of calling them one by one, also for a single object. End
+  the program where you need to look: for a pick and place, one program for open,
+  approach, descend, grasp and the short lift; after you have seen the object
+  follow, one program for carry, descend, release and lift clear.
+- In a program, check each result the next operation depends on and stop with a
+  printed reason as soon as one is not what you planned. Never put coordinates
+  estimated from an image into a program. A program is stopped after the first
+  grasp without contact or the first move that ends unreachable or stalled more
+  than 1.5 cm from its target; then look at the images and measure again.
+- Call the tools directly when the next step depends on what you will see."""
+_V1_2_4_PROGRAMS_PICK = _v1_2_1_text(
+    _V1_2_1_PICK,
+    (
+        "\nBuild the grasp pose from a located point yourself:",
+        "\nSteps 1 to 4 fit one program and steps 5 and 6 another (see Workspace and programs)."
+        "\nBuild the grasp pose from a located point yourself:",
+    ),
+)
+_V1_2_4_PROGRAMS_FORCED_WORKSPACE = _v1_2_1_text(
+    _V1_2_4_PROGRAMS_WORKSPACE,
+    (
+        """- One of your turns takes far longer than one robot operation. When the next three
+  or more operations are fixed by points you have already measured, run them as
+  one program instead of calling them one by one, also for a single object. End
+  the program where you need to look: for a pick and place, one program for open,
+  approach, descend, grasp and the short lift; after you have seen the object
+  follow, one program for carry, descend, release and lift clear.""",
+        """- Run every move, grasp, release and wait in a program, never as a direct tool
+  call; call observe and locate directly when you need to look or measure. End
+  each program where you need to look: for a pick and place, one program for open,
+  approach, descend, grasp and the short lift; after you have seen the object
+  follow, one program for carry, descend, release and lift clear.""",
+    ),
+    (
+        "- Call the tools directly when the next step depends on what you will see.",
+        "- Look at the images a program returns before you decide the next program.",
+    ),
+)
+_V1_2_4_PROGRAMS_WORKSPACE_BY_TOOLSET = {
+    TOOLSET_V1_2_4_PROGRAMS_ID: _V1_2_4_PROGRAMS_WORKSPACE,
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: _V1_2_4_PROGRAMS_FORCED_WORKSPACE,
+}
+
 # The two lines a vla_act toolset adds, at the end of "## Pick, carry, place" (as in v0).
 _VLA_LINES = """vla_act lets a learned policy attempt the task or one step of it; it reports no
 result, so check the images and measure again before you continue by hand."""
@@ -1482,6 +1569,30 @@ def build_system_prompt_v1_2_1(
     return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, pick=_V1_2_1_PICK)
 
 
+def build_system_prompt_v1_2_4_programs(
+    skills: Sequence[tuple[str, str]] | None = None,
+    *,
+    general_tools: bool = True,
+    forced: bool = False,
+) -> str:
+    """The prompt of an experiment in V1_2_4_PROGRAMS_TOOLSET_IDS (P1, or P3 when ``forced``).
+
+    v1.2.4's prompt with the P1 or P3 "Workspace and programs" section and the line that
+    splits the pick steps into two programs. Without the general tools there are no
+    programs, so the prompt is v1.2.4's.
+    """
+
+    if general_tools is False:
+        return build_system_prompt_v1_2_1(skills, general_tools=False)
+    toolset = TOOLSET_V1_2_4_PROGRAMS_FORCED_ID if forced else TOOLSET_V1_2_4_PROGRAMS_ID
+    return _build_prompt(
+        _V1_2_4_PROGRAMS_WORKSPACE_BY_TOOLSET[toolset],
+        skills,
+        general_tools,
+        pick=_V1_2_4_PROGRAMS_PICK,
+    )
+
+
 def _build_prompt(
     workspace: str,
     skills: Sequence[tuple[str, str]] | None,
@@ -1522,8 +1633,9 @@ def system_prompt(
 
     The v0 prompts are fixed texts: the grant does not change them and they have no
     skills. A v1 prompt is ``build_system_prompt`` for this grant, a v1.1 prompt
-    ``build_system_prompt_v1_1``, a v1.2 prompt ``build_system_prompt_v1_2`` and a v1.2.1
-    prompt ``build_system_prompt_v1_2_1``.
+    ``build_system_prompt_v1_1``, a v1.2 prompt ``build_system_prompt_v1_2``, a v1.2.1
+    prompt ``build_system_prompt_v1_2_1`` and a programs experiment's prompt
+    ``build_system_prompt_v1_2_4_programs``.
     """
 
     if toolset in V1_TOOLSET_IDS:
@@ -1534,6 +1646,12 @@ def system_prompt(
         )
     if toolset in V1_2_TOOLSET_IDS:
         return build_system_prompt_v1_2(skills, general_tools=general_tools)
+    if toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
+        return build_system_prompt_v1_2_4_programs(
+            skills,
+            general_tools=general_tools,
+            forced=toolset == TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+        )
     if toolset in V1_2_1_TOOLSET_IDS:
         return build_system_prompt_v1_2_1(skills, general_tools=general_tools)
     if skills:
@@ -1557,6 +1675,11 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         build = build_system_prompt
     elif toolset in V1_2_TOOLSET_IDS:
         build = build_system_prompt_v1_2
+    elif toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
+        build = partial(
+            build_system_prompt_v1_2_4_programs,
+            forced=toolset == TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+        )
     elif toolset in V1_2_1_TOOLSET_IDS:
         build = build_system_prompt_v1_2_1
     else:
@@ -1880,6 +2003,8 @@ BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_3_ID: V1_2_3_BEHAVIOR,
     TOOLSET_V1_2_4_ID: V1_2_4_BEHAVIOR,
     TOOLSET_V1_2_4_TIME_PACE_ID: replace(V1_2_4_BEHAVIOR, time_pace=True),
+    TOOLSET_V1_2_4_PROGRAMS_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: V1_2_4_BEHAVIOR,
 }
 
 
