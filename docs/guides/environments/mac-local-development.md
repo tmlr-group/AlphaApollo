@@ -6,7 +6,7 @@ browser applications; Diana owns formal evaluation and Hebe owns optimization
 and training. The migration is tracked in
 [#626](https://github.com/tmlr-group/AlphaApollo/issues/626).
 Python support remains `>=3.10`; full CPU CI's 3.10/3.13 matrix and domain
-validation requirements remain in [INSTALL.md](../../../INSTALL.md).
+validation requirements remain in [INSTALL.md](../../INSTALL.md).
 
 ## Development setup
 

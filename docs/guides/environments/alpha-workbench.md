@@ -2,7 +2,7 @@
 
 > Historical acceptance record: commands and measurements below describe the
 > recorded pre-4.0 baseline. For the current installation and task-service entry
-> points, use [INSTALL](../../../INSTALL.md) and the
+> points, use [INSTALL](../../INSTALL.md) and the
 > [canonical-only migration](../../migrations/canonical-only-4.0.md).
 
 

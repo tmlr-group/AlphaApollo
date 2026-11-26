@@ -13,7 +13,7 @@ installation, configuration, domain contracts, and validation records.
 
 | Guide | What it gives you |
 | --- | --- |
-| [Installation](../INSTALL.md), [package combinations](guides/environments/package-combinations.md) | Verified first-party wheels, base/CLI/GUI profiles and separate CPU, Learning and Robotics environments. |
+| [Installation](INSTALL.md), [package combinations](guides/environments/package-combinations.md) | Verified first-party wheels, base/CLI/GUI profiles and separate CPU, Learning and Robotics environments. |
 | [Local development](guides/environments/mac-local-development.md), [local model profiles](guides/environments/mac-local-profiles.md) | A reproducible small local setup, diagnostics and a bounded inference run. |
 | [Offline Quickstart](guides/quickstart.md) | Run a scripted task in a clean CLI environment and inspect the result, trajectory and completed-step checkpoint. |
 | [Small local inference](../examples/basic/local_inference/README.md) | One explicit task and a small batch, plus a script for checking the model output and trajectory evidence. |
@@ -99,15 +99,15 @@ attempt. Workflow resume and task-service recovery have distinct entry points.
 
 | Integration | Start here |
 | --- | --- |
-| AlphaDiana dataset and evaluation providers | [Installation profiles](../INSTALL.md), [workflow data and scoring](../alphaapollo/workflows/README.md) |
+| AlphaDiana dataset and evaluation providers | [Installation profiles](INSTALL.md), [workflow data and scoring](../alphaapollo/workflows/README.md) |
 | AlphaHebe improvement and rollout sampling | [Integration examples](../examples/integrations/README.md), [composition](guides/integrations/hebe/architecture.md), [rollout contract](guides/integrations/hebe/rollout-sequential-contract.md) |
 | GEPA + ComBEE | [Integration guide](guides/integrations/hebe/gepa_combee.md), [Circle Packing protocol](guides/integrations/hebe/gepa_combee_circle_packing_protocol.md) |
 | Debug AlphaApollo capture → AlphaDiana scoring → AlphaHebe training | [Step-by-step handoff](guides/integrations/hebe/trajectory-to-sft.md), [training export example](../examples/training_export/README.md), [recorded Mac evidence](validation/2026-11-14-authorized-sft-export.md) |
-| Optional pretraining | [Pretraining runbook](guides/runbooks/pretrain-usage.md) and [Learning environment](../INSTALL.md#learning) |
+| Optional pretraining | [Pretraining runbook](guides/runbooks/pretrain-usage.md) and [Learning environment](INSTALL.md#learning) |
 
 ## Develop and migrate
 
-- [Development policy](../DEVELOPMENT.md), [development skills](../SKILLS.md),
+- [Development policy](DEVELOPMENT.md), [development skills](SKILLS.md),
   [test ownership](../tests/README.md) and [validation commands](development/validation.md)
   give the source and installed verification paths.
 - [AlphaApollo 4.0 migration](migrations/canonical-only-4.0.md) lists removed imports

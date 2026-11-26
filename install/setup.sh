@@ -373,7 +373,7 @@ $(log "done")
 
   activate:  source ${VENV_DIR#$REPO_ROOT/}/bin/activate
   fast:      python scripts/check_dev.py  (requires dev-light)
-  full CPU:  see INSTALL.md for the separate dependencies and test command
+  full CPU:  see docs/INSTALL.md for the separate dependencies and test command
   workflow:  python -m alphaapollo.workflows.main --config <your.yaml>
 
   CN hosts: huggingface.co is unreachable. Re-run with --hf-mirror, or export

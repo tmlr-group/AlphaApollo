@@ -125,7 +125,7 @@ flowchart TB
     style WORKLOAD fill:transparent,stroke:#8893a1,stroke-width:1px
 ```
 
-Use the [scored AIME installation profile](INSTALL.md#choose-an-installation),
+Use the [scored AIME installation profile](docs/INSTALL.md#choose-an-installation),
 the prepared dataset, and a compatible model endpoint. Run the
 [one-case check](docs/guides/quickstart.md#run-one-scored-aime-task) first. For the
 full selected split, run the same launcher with a fresh `--workdir` and omit
@@ -322,10 +322,10 @@ when updating an older import or command path.
 
 ## Install
 
-Choose the [installation profile](INSTALL.md#choose-an-installation) for
+Choose the [installation profile](docs/INSTALL.md#choose-an-installation) for
 Python, the CLI, live inference, a scored workload, or the browser. The base
 runtime needs Python 3.10+ and AlphaCore. The offline CLI example uses the approved
-AlphaCore, AlphaCore CLI, and AlphaApollo wheels. Follow the [clean environment recipe](INSTALL.md#create-a-clean-quickstart-environment)
+AlphaCore, AlphaCore CLI, and AlphaApollo wheels. Follow the [clean environment recipe](docs/INSTALL.md#create-a-clean-quickstart-environment)
 to verify that wheel set and activate it.
 
 ## Quickstart
@@ -362,7 +362,7 @@ their prerequisites.
 
 ## Develop and validate
 
-Start with the [development policy](DEVELOPMENT.md), [development skills](SKILLS.md),
+Start with the [development policy](docs/DEVELOPMENT.md), [development skills](docs/SKILLS.md),
 and [test map](tests/README.md). Use the [validation matrix](docs/development/validation.md)
 for the affected interfaces and the [documentation index](docs/README.md) to
 find current guides, measured acceptance records, and historical material.

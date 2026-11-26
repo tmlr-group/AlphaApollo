@@ -5,7 +5,7 @@ inspector, and the local-inference README. The linked live-model, Workbench and
 benchmark guides require a full source checkout with repository access and their
 separate assets; they are not bundled as offline source-distribution examples.
 
-Use the [offline workflow CLI profile](../../INSTALL.md#create-a-clean-quickstart-environment).
+Use the [offline workflow CLI profile](../INSTALL.md#create-a-clean-quickstart-environment).
 It needs only the checked-out example, Python dependencies and three reviewed
 wheels. The recipe replaces the entire model backend with Apollo's built-in
 scripted backend. The workflow, environment, result writer and inspector run
@@ -100,4 +100,4 @@ Use the linked AIME and browser guides for the measured scope of those workloads
 | Inspection reports missing or incomplete execution | Read `workflow-step-*.json` and the trajectory when present, then inspect the original command's exit and diagnostics. |
 | Live provider rejects the request or returns no answer | Verify endpoint reachability, served model ID, key and the request options required by the selected recipe. For a scored run check dataset preparation separately. |
 
-[Installation](../../INSTALL.md) · [Workflow reference](../../alphaapollo/workflows/README.md) · [Documentation index](../README.md)
+[Installation](../INSTALL.md) · [Workflow reference](../../alphaapollo/workflows/README.md) · [Documentation index](../README.md)

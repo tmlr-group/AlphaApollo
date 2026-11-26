@@ -9,7 +9,7 @@ sidebar_position: 1
 
 > Historical reference: This guide records the former grouped training-environment integration. The removed `make_envs` API is not a current Apollo entry point. Commands, paths, environment claims, and test
 > counts below describe that earlier state, not acceptance of the current release.
-> Use [current installation](../../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
+> Use [current installation](../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
 > for the supported package boundaries.
 
 ## Overview
@@ -68,7 +68,7 @@ If AlphaApollo is already installed, activate its environment:
 conda activate alphaapollo
 ```
 
-For a new environment, follow the repository-level `INSTALL.md` first. The pinned verl package must come from `third_party/verl`; do not install the unrelated package with the same name from PyPI.
+For a new environment, follow the [installation guide](../../INSTALL.md) first. The pinned verl package must come from `third_party/verl`; do not install the unrelated package with the same name from PyPI.
 
 ```bash
 git submodule update --init --recursive
