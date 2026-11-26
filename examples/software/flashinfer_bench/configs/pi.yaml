@@ -1,19 +1,11 @@
-# Use run.py; deployment-specific paths can be supplied with --deployment.
+# One Pi chain. Task selection, seed sweeps and concurrency belong to the run manifest.
 defaults:
 - common
 - _self_
 backend: pi
 settings:
   run_id: official-three-seed
-  tasks: 3
-  concurrency: 9
-  output_directory: /output/official-three-seed
   bridge_directory: /opt/diana/alphadiana/harness/_native/deploy
-  data:
-    dataset_root: /dataset
-    manifest_path: /dataset/inventory-three.json
-    stage: full
-    language: triton
   pi:
     model: ${settings.model}
     api_base: http://127.0.0.1:19460/v1
@@ -39,10 +31,6 @@ settings:
   transport_sampling:
     top_k: ${settings.sampling.top_k}
     reasoning_effort: ${settings.thinking}
-  seeds:
-  - 0
-  - 1
-  - 2
   prompt_profile: official-baseline-pi-3x100x5-v1
   evidence_encoding: ieee754_nonfinite_strings_v1
   system: ${prompts.base} ${prompts.file_submission}
