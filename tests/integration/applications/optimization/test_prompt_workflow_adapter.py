@@ -227,6 +227,20 @@ def test_extracts_circle_score_cost_and_complete_trajectory_reference(tmp_path: 
     assert evidence.cost.wall_seconds == 1.25
 
 
+def test_terminal_evidence_accepts_historical_webshop_results(tmp_path: Path) -> None:
+    config = replace(_config(tmp_path), environment=ResourceConfig("webshop"))
+
+    evidence = terminal_transition_evidence(
+        "candidate",
+        WorkflowArtifactAdapter.candidate_digest(config),
+        config,
+        [_result(0.95)],
+        wall_seconds=1.0,
+    )
+
+    assert evidence.score == 0.95
+
+
 def test_workflow_identity_excludes_environment_dataset_and_output(tmp_path: Path) -> None:
     base = _config(tmp_path)
     other_binding = replace(
