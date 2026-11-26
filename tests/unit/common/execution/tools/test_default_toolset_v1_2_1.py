@@ -44,6 +44,7 @@ def test_v1_2_1_ids_grants_and_behaviour():
         "robodojo_default_v1_2_2",
         "robodojo_default_v1_2_3",
         "robodojo_default_v1_2_4",
+        "robodojo_default_v1_2_4_gripwatch",
         "robodojo_default_v1_2_4_time_pace",
         "robodojo_default_v1_2_4_programs",
         "robodojo_default_v1_2_4_programs_forced",

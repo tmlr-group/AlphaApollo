@@ -98,6 +98,12 @@ TOOLSET_V1_2_3_ID = "robodojo_default_v1_2_3"
 # v1.2.4: v1.2.3 plus several points per locate call (L3) and, on request, the outline of
 # one object's top face from them (L7 without a grasp suggestion; geo ablation r007).
 TOOLSET_V1_2_4_ID = "robodojo_default_v1_2_4"
+# Experiment on v1.2.4 (skills and programs goal, C6), never a default: while an arm holds
+# an object its results say how far the fingers closed since the grasp and flag a suspected
+# slip, and a move result gives the signed residual to its target (ToolBehavior.grip_watch),
+# so that a program can check these without images. One sentence in "Work from evidence"
+# names them; tools and descriptions are v1.2.4's.
+TOOLSET_V1_2_4_GRIPWATCH_ID = "robodojo_default_v1_2_4_gripwatch"
 # Ablation on v1.2.4: the state block says when, at the episode's own pace, the time left
 # ends before the steps left (ToolBehavior.time_pace). Tools and prompt as in v1.2.4.
 TOOLSET_V1_2_4_TIME_PACE_ID = "robodojo_default_v1_2_4_time_pace"
@@ -119,6 +125,7 @@ V1_2_1_TOOLSET_IDS = (
     TOOLSET_V1_2_2_ID,
     TOOLSET_V1_2_3_ID,
     TOOLSET_V1_2_4_ID,
+    TOOLSET_V1_2_4_GRIPWATCH_ID,
     TOOLSET_V1_2_4_TIME_PACE_ID,
     *V1_2_4_PROGRAMS_TOOLSET_IDS,
 )
@@ -166,6 +173,7 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_2_ID: TOOL_IDS,
     TOOLSET_V1_2_3_ID: TOOL_IDS,
     TOOLSET_V1_2_4_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_GRIPWATCH_ID: TOOL_IDS,
     TOOLSET_V1_2_4_TIME_PACE_ID: TOOL_IDS,
     TOOLSET_V1_2_4_PROGRAMS_ID: TOOL_IDS,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: TOOL_IDS,
@@ -187,6 +195,7 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_2_ID: (),
     TOOLSET_V1_2_3_ID: (),
     TOOLSET_V1_2_4_ID: (),
+    TOOLSET_V1_2_4_GRIPWATCH_ID: (),
     TOOLSET_V1_2_4_TIME_PACE_ID: (),
     TOOLSET_V1_2_4_PROGRAMS_ID: (),
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: (),
@@ -201,6 +210,7 @@ V1_2_1_VERSION_BY_TOOLSET = {
     TOOLSET_V1_2_2_ID: "v1.2.2",
     TOOLSET_V1_2_3_ID: "v1.2.3",
     TOOLSET_V1_2_4_ID: "v1.2.4",
+    TOOLSET_V1_2_4_GRIPWATCH_ID: "v1.2.4",
     TOOLSET_V1_2_4_TIME_PACE_ID: "v1.2.4",
     TOOLSET_V1_2_4_PROGRAMS_ID: "v1.2.4",
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: "v1.2.4",
@@ -252,6 +262,16 @@ GRIPPER_DEFAULT_STEPS = 10
 GRIPPER_MAX_STEPS = 12
 # A gripper that stops above this measured gap has something between the pads.
 CONTACT_MIN_OPENING_M = 0.004
+# grip_watch (C6): a held object is suspected to slip once the fingers have closed this
+# much since the grasp. A rigid object between the pads holds them where the grasp
+# settled (GRIPPER_SETTLED_M, 0.2 mm per step, at 0.1 mm resolution); when it slides out
+# the fingers close further. Half of CONTACT_MIN_OPENING_M: ten times that settle step,
+# twenty units of the reported opening, and flagged before an empty close. Offline on r015-r027 (GPT, 449 lifted holds,
+# 41 drops in simulator truth) it flagged all 41 drops, 18 of them one to five actions
+# before the drop; 55 of 408 holds without a drop were flagged, 34 of them with the object
+# moved at least 1 cm or turned at least 15 degrees in the hand (1 mm: 82 flagged, 20
+# early; 3 mm: 28 flagged, 13 early).
+SLIP_SUSPECT_CLOSING_M = CONTACT_MIN_OPENING_M / 2
 WAIT_MAX_STEPS = 40
 PICK_CLEARANCE_M = 0.10  # approach and retreat height above the pick and place points
 PICK_DEFAULT_DEPTH_M = 0.02  # grasp site below the measured top surface
@@ -1118,6 +1138,7 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
     ),
 }
 
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_GRIPWATCH_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_TIME_PACE_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
 for _toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
     SPECS_BY_TOOLSET[_toolset] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
@@ -1266,6 +1287,12 @@ _V1_EVIDENCE_RULES = """- Reaching a pose is not contact. Contact is not a secur
 # in the replies, as in v0.
 _V1_RECORD = """- Keep a short record as you go: each object, where it must end up, whether that is
   confirmed, and the last measured positions."""
+# robodojo_default_v1_2_4_gripwatch: the one sentence it adds after _V1_EVIDENCE_RULES.
+# Its "2 mm" is SLIP_SUSPECT_CLOSING_M (checked by the tests).
+_GRIPWATCH_EVIDENCE = """- slip_suspected true for an arm that holds an object means its fingers closed
+  2 mm or more since the grasp (opening_change_since_grasp_m), so the object may
+  be slipping; a move's position_residual_m is where the arm ended minus its target,
+  [dx, dy, dz] in the world frame."""
 
 _V1_LOCATE = {
     True: """## Locate
@@ -1623,6 +1650,20 @@ def _build_prompt(
     return "\n\n".join(sections)
 
 
+def build_system_prompt_v1_2_4_gripwatch(
+    skills: Sequence[tuple[str, str]] | None = None,
+    *,
+    general_tools: bool = True,
+) -> str:
+    """v1.2.4's prompt (``build_system_prompt_v1_2_1``) with _GRIPWATCH_EVIDENCE at the end
+    of the "Work from evidence" rules."""
+
+    prompt = build_system_prompt_v1_2_1(skills, general_tools=general_tools)
+    return _v1_2_1_text(
+        prompt, (_V1_EVIDENCE_RULES, f"{_V1_EVIDENCE_RULES}\n{_GRIPWATCH_EVIDENCE}")
+    )
+
+
 def system_prompt(
     toolset: str,
     *,
@@ -1644,6 +1685,8 @@ def system_prompt(
         return build_system_prompt_v1_1(
             skills, general_tools=general_tools, vla=toolset in VLA_TOOLSET_IDS
         )
+    if toolset == TOOLSET_V1_2_4_GRIPWATCH_ID:
+        return build_system_prompt_v1_2_4_gripwatch(skills, general_tools=general_tools)
     if toolset in V1_2_TOOLSET_IDS:
         return build_system_prompt_v1_2(skills, general_tools=general_tools)
     if toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
@@ -1673,6 +1716,8 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         return text == SYSTEM_PROMPT_BY_TOOLSET[toolset]
     if toolset in V1_TOOLSET_IDS:
         build = build_system_prompt
+    elif toolset == TOOLSET_V1_2_4_GRIPWATCH_ID:
+        build = build_system_prompt_v1_2_4_gripwatch
     elif toolset in V1_2_TOOLSET_IDS:
         build = build_system_prompt_v1_2
     elif toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
@@ -1984,6 +2029,10 @@ class ToolBehavior:
     # pace (steps used against seconds used since the first state), the seconds left
     # hold fewer steps than are left (see DefaultToolset._pace).
     time_pace: bool = False
+    # Experiment on v1.2.4 (C6): every arms block of an arm that holds an object (after a
+    # grasp with contact, until its release) gives opening_change_since_grasp_m and
+    # slip_suspected, and every move result gives position_residual_m per moved arm.
+    grip_watch: bool = False
 
 
 V1_2_1_BEHAVIOR = ToolBehavior(
@@ -2002,6 +2051,7 @@ BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_2_ID: V1_2_2_BEHAVIOR,
     TOOLSET_V1_2_3_ID: V1_2_3_BEHAVIOR,
     TOOLSET_V1_2_4_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_GRIPWATCH_ID: replace(V1_2_4_BEHAVIOR, grip_watch=True),
     TOOLSET_V1_2_4_TIME_PACE_ID: replace(V1_2_4_BEHAVIOR, time_pace=True),
     TOOLSET_V1_2_4_PROGRAMS_ID: V1_2_4_BEHAVIOR,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: V1_2_4_BEHAVIOR,
@@ -2085,6 +2135,9 @@ class DefaultToolset:
         self._reach_residual: dict[str, float] = {}
         # v1.2.3: arms whose last action was a release and that have not moved since.
         self._released: set[str] = set()
+        # grip_watch: the reported opening of each arm right after its last grasp with
+        # contact, until that arm is released or grasped again.
+        self._grip_reference: dict[str, float] = {}
 
     def _start(self) -> None:
         """Record home poses and gripper intent at the first post-reset use."""
@@ -2161,6 +2214,11 @@ class DefaultToolset:
                 "pose": _rounded(self._arm_pose(observation, arm)),
                 "opening_m": round(self._opening(observation, arm), 4),
             }
+            if self.behavior.grip_watch and arm in self._grip_reference:
+                change = round(entry["opening_m"] - self._grip_reference[arm], 4)
+                entry["opening_change_since_grasp_m"] = change
+                # The tolerance keeps a change shown as -0.002 from missing the threshold.
+                entry["slip_suspected"] = change <= -SLIP_SUSPECT_CLOSING_M + 1e-9
             if home:
                 entry["home_pose"] = _rounded(self._home[arm])
             block[arm] = entry
@@ -2842,6 +2900,12 @@ class DefaultToolset:
                     values.update(pose_reached=True, at_reach_limit=True)
         for arm, distance in departed.items():
             per_arm[arm]["departed_m"] = distance
+        if self.behavior.grip_watch:
+            for arm, values in per_arm.items():
+                reached = self._arm_pose(final, arm)
+                values["position_residual_m"] = [
+                    round(reached[axis] - goals[arm][axis], 4) for axis in range(3)
+                ]
         receipt = self._action_receipt(
             final, executed=used > 0, stop_reason=stop_reason, steps_used=used
         )
@@ -3132,6 +3196,7 @@ class DefaultToolset:
     def _grasp(self, request, *, deadline, remaining_steps):
         arms = self._arms_argument(request)
         steps = self._gripper_steps(request)
+        prior = {arm: self._grip_reference.pop(arm) for arm in arms if arm in self._grip_reference}
         for arm in arms:
             self._closed[arm] = True
             self._partial.pop(arm, None)
@@ -3152,6 +3217,14 @@ class DefaultToolset:
             receipt["arms"][arm]["contact"] = (
                 self._opening(observation, arm) > CONTACT_MIN_OPENING_M
             )
+            if (
+                used > 0
+                and stop_reason in ("completed", "settled")
+                and receipt["arms"][arm]["contact"]
+            ):
+                self._grip_reference[arm] = receipt["arms"][arm]["opening_m"]
+        if used == 0:
+            self._grip_reference.update(prior)
         return ToolsetResponse(request, receipt, cameras=self._action_cameras(arms))
 
     def _release(self, request, *, deadline, remaining_steps):
@@ -3175,6 +3248,7 @@ class DefaultToolset:
                     "opening_m is not available in this episode: the gripper can only open "
                     "fully or close. Nothing moved. Omit opening_m to open fully.",
                 )
+        prior = {arm: self._grip_reference.pop(arm) for arm in arms if arm in self._grip_reference}
         for arm in arms:
             self._closed[arm] = False
             self._released.add(arm)
@@ -3193,6 +3267,8 @@ class DefaultToolset:
             settle=settle,
             min_steps=RELEASE_MIN_STEPS if self.behavior.release_fall_wait else None,
         )
+        if used == 0:
+            self._grip_reference.update(prior)
         observation = self.episode.observe()
         receipt = self._action_receipt(
             observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
@@ -3482,6 +3558,7 @@ class DefaultToolset:
             else:
                 self._closed[arm] = float(observation.arms[arm].gripper_opening) < 0.5
             self._partial.pop(arm, None)
+        self._grip_reference.clear()
 
     def _wait(self, request, *, deadline, remaining_steps):
         steps = request.arguments.get("steps")

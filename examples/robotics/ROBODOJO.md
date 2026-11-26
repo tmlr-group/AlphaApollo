@@ -146,6 +146,11 @@ The rest of this section describes v1.1, which v1.2.x builds on.
   - Skills (`pick_and_place`): `robodojo_default_toolset_v1_1_skills.yaml`
   - Single-view `locate` (MoGe-2): `robodojo_default_toolset_v1_1_single_view.yaml`
   - VLA (`vla_act`): `robodojo_default_toolset_v1_1_vla.yaml`
+  - Grip watch experiment (C6, GPT default): `robodojo_default_toolset_gripwatch_gpt.yaml`
+    (toolset `robodojo_default_v1_2_4_gripwatch`: v1.2.4 whose results, while an arm
+    holds an object, add `opening_change_since_grasp_m` and `slip_suspected` (closed
+    2 mm or more since the grasp), whose move results add `position_residual_m`, and
+    whose prompt names these fields in one sentence of "Work from evidence")
   - Pace note for slow models (`time_pace`), on the default (v1.2.4, lean context):
     `robodojo_default_toolset_v1_2_4_time_pace.yaml` (toolset
     `robodojo_default_v1_2_4_time_pace`: tools and prompt as in v1.2.4; the state block
