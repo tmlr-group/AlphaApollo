@@ -460,29 +460,25 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
             },
         }
 
-    # Build 8 control steps:
-    # step 0: reset; Turn 0 = multi-pair locate (0 steps)
-    # Turn 1 = bash heredoc relaying 4 sub-actions across steps 1..8:
+    # Build 38 control steps to test delayed lift (>25 steps after grasp, <=120 window):
+    # step 0: reset; Turn 0 = multi-pair locate with outline_from_points schema (0 steps)
+    # Turn 1 = parallel [read(SKILL.md), bash(heredoc)] relaying 4 sub-actions across steps 1..38:
     #   sub #0 move approach (steps 1..3, cube at [0.0, -0.20, 0.78])
     #   sub #1 grasp left (steps 4..4, gripper opening 0.30 -> 26.4mm > 4mm)
-    #   sub #2 move carry (steps 5..7, cube lifted to 0.86 then moved to [0.16, -0.04, 0.84])
-    #   sub #3 release left (steps 8..8, cube rests at [0.16, -0.04, 0.78], xy disp ~0.226m > 5cm)
-    # Turn 2 = finish (0 steps, sees fresh 3 cameras from Turn 1 bash @ step 8)
-    cube_traj = [
-        [0.00, -0.20, 0.78],  # step 0 (init)
-        [0.00, -0.20, 0.78],  # step 1
-        [0.00, -0.20, 0.78],  # step 2
-        [0.00, -0.20, 0.78],  # step 3 (move pre-grasp done)
-        [0.00, -0.20, 0.78],  # step 4 (grasp done)
-        [0.04, -0.15, 0.85],  # step 5 (lifted +7cm > 2cm)
-        [0.10, -0.10, 0.86],  # step 6
-        [0.16, -0.04, 0.84],  # step 7 (carry end, still held)
-        [0.16, -0.04, 0.78],  # step 8 (released & settled on table > 0.65m)
+    #   sub #2 move carry (steps 5..37: cube stays at z=0.78 through step 34 [step_g + 30],
+    #     then lifts to z=0.86 at step 35..36 and moves to [0.16, -0.04, 0.84] at step 37)
+    #   sub #3 release left (steps 38..38, cube rests at [0.16, -0.04, 0.78], xy disp > 5cm)
+    # Turn 2 = finish (0 steps, sees fresh 3 cameras from Turn 1 parallel read+bash @ step 38)
+    cube_traj = [[0.00, -0.20, 0.78]] * 35 + [
+        [0.04, -0.15, 0.85],
+        [0.10, -0.10, 0.86],
+        [0.16, -0.04, 0.84],
+        [0.16, -0.04, 0.78],
     ]
-    arm_openings = [1.0, 1.0, 1.0, 1.0, 0.30, 0.30, 0.30, 0.30, 1.0]
+    arm_openings = [1.0] * 4 + [0.30] * 34 + [1.0]
     actions_ep = []
     worker_rows = []
-    for s in range(1, 9):
+    for s in range(1, 39):
         c_pos = cube_traj[s]
         op_norm = arm_openings[s]
         eef_x = c_pos[0] - 0.1493
@@ -492,13 +488,13 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
                 "action": {"arguments": {"targets": {}}},
                 "transition": {
                     "observation": obs_s,
-                    "info": {"native_score": 1.0 if s == 8 else 0.0},
+                    "info": {"native_score": 1.0 if s == 38 else 0.0},
                 },
             }
         )
         worker_rows.append(
             {
-                "score": 1.0 if s == 8 else 0.0,
+                "score": 1.0 if s == 38 else 0.0,
                 "observed_state": {
                     "bodies": {"/rigid/red_cube": {"pos": c_pos, "quat_xyzw": [0.0, 0.0, 0.0, 1.0]}}
                 },
@@ -510,7 +506,12 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
             {"valid": True, "point": [-0.02, -0.20, 0.78], "reprojection_error_px": [0.8, 1.1]},
             {"valid": True, "point": [0.02, -0.20, 0.78], "reprojection_error_px": [0.9, 1.2]},
         ],
-        "outline": {"center": [0.0, -0.20, 0.78], "yaw_rad": 0.0, "span_m": 0.04},
+        "outline": {
+            "center": [0.0, -0.20, 0.78],
+            "long_axis_yaw": 0.0,
+            "length_m": 0.04,
+            "width_m": 0.04,
+        },
         "steps_used": 0,
         "steps_remaining": 500,
         "seconds_remaining": 5995,
@@ -583,24 +584,31 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
                 ],
             },
             "generation_response": {
-                "content": "Running pick-and-place program.",
+                "content": "Reading skill doc and running pick-and-place program.",
                 "tool_calls": [
+                    {
+                        "id": "call-read-1",
+                        "function": {
+                            "name": "read",
+                            "arguments": json.dumps({"path": "skills/pick_place/SKILL.md"}),
+                        },
+                    },
                     {
                         "id": "call-bash-1",
                         "function": {
                             "name": "bash",
                             "arguments": json.dumps({"command": heredoc_cmd}),
                         },
-                    }
+                    },
                 ],
             },
             "environment_transition": {
                 "done": False,
                 "observation": bash_obs,
                 "metadata": {
-                    "observation": {"max_episode_steps": 500, "episode_steps_used": 8},
+                    "observation": {"max_episode_steps": 500, "episode_steps_used": 38},
                     "robotics_execution": {
-                        "turn": {"episode_steps_before": 0, "episode_steps_after": 8}
+                        "turn": {"episode_steps_before": 0, "episode_steps_after": 38}
                     },
                 },
             },
@@ -614,7 +622,11 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
                     {"role": "user", "content": "Task prompt"},
                     {"role": "assistant", "content": "", "tool_calls": [{"id": "call-loc"}]},
                     {"role": "tool", "tool_call_id": "call-loc", "content": json.dumps(locate_rc)},
-                    {"role": "assistant", "content": "", "tool_calls": [{"id": "call-bash-1"}]},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{"id": "call-read-1"}, {"id": "call-bash-1"}],
+                    },
                     {"role": "tool", "tool_call_id": "call-bash-1", "content": bash_obs},
                 ],
             },
@@ -634,9 +646,9 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
                 "done": True,
                 "observation": finish_rc,
                 "metadata": {
-                    "observation": {"max_episode_steps": 500, "episode_steps_used": 8},
+                    "observation": {"max_episode_steps": 500, "episode_steps_used": 38},
                     "robotics_execution": {
-                        "turn": {"episode_steps_before": 8, "episode_steps_after": 8}
+                        "turn": {"episode_steps_before": 38, "episode_steps_after": 38}
                     },
                 },
             },
@@ -648,6 +660,14 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
             {
                 "request": {"call_id": "call-loc", "tool_id": "locate", "arguments": {}},
                 "tool_response": locate_rc,
+            },
+            {
+                "request": {
+                    "call_id": "call-read-1",
+                    "tool_id": "read",
+                    "arguments": {"path": "skills/pick_place/SKILL.md"},
+                },
+                "tool_response": {"result": "# Skill doc"},
             },
             {
                 "request": {
@@ -691,7 +711,7 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
             "validity": "valid",
             "outcome": "task_success",
             "terminal_reason": "task_success",
-            "policy_steps": 8,
+            "policy_steps": 38,
         },
         "reset": {"observation": make_obs([-0.1493, -0.20, 0.78], 1.0)},
         "actions": actions_ep,
@@ -805,7 +825,7 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
             "call_id": "call-bash-1.r3",
             "origin": {"via": "bash", "call_id": "call-bash-1"},
             "tool": "move",
-            "sim_step": 7,
+            "sim_step": 37,
             "args": {
                 "profile": "approach",
                 "targets": [{"arm": "left", "pose": [0.16, -0.04, 0.84, 0.0, 1.57, 0.0]}],
@@ -813,7 +833,7 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
             "result": {
                 "executed": True,
                 "stop_reason": "reached",
-                "steps_used": 3,
+                "steps_used": 33,
                 "arms": {
                     "left": {
                         "pose": [0.16, -0.04, 0.84, 0.0, 1.57, 0.0],
@@ -832,7 +852,7 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
             "call_id": "call-bash-1.r4",
             "origin": {"via": "bash", "call_id": "call-bash-1"},
             "tool": "release",
-            "sim_step": 8,
+            "sim_step": 38,
             "args": {"arms": ["left"]},
             "result": {
                 "executed": True,
@@ -854,13 +874,20 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
     t0 = ep_data["turns"][0]
     assert t0["locate_overlay"]["valid"] is True
     assert len(t0["locate_overlay"]["pairs"]) == 2
-    assert t0["locate_overlay"]["outline"]["center"] == [0.0, -0.20, 0.78]
+    assert t0["locate_overlay"]["outline"] == {
+        "center": [0.0, -0.20, 0.78],
+        "long_axis_yaw": 0.0,
+        "length_m": 0.04,
+        "width_m": 0.04,
+    }
     assert len(ep_data["locate_points_3d"]) == 2
 
-    # 2. Heredoc extraction, relayed sub-action step spans, and post-program 3-camera refresh
+    # 2. Parallel [read, bash] turn: relay-active bash call selected, post-program 3-camera refresh
     t1 = ep_data["turns"][1]
+    assert t1["primary_tool"] == "read"
     prog = t1["program"]
     assert prog is not None
+    assert prog["call_id"] == "call-bash-1"
     assert prog["is_heredoc"] is True
     assert prog["code"].startswith("from robot import move, grasp, release")
     assert "EOF" not in prog["code"]
@@ -871,25 +898,19 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
     assert spans == [
         ("move", 0, 3, 3),
         ("grasp", 3, 4, 1),
-        ("move", 4, 7, 3),
-        ("release", 7, 8, 1),
+        ("move", 4, 37, 33),
+        ("release", 37, 38, 1),
     ]
-    assert [ep_data["steps"][s]["sub_action_index"] for s in range(1, 9)] == [
-        0,
-        0,
-        0,
-        1,
-        2,
-        2,
-        2,
-        3,
-    ]
+    assert ep_data["steps"][3]["sub_action_index"] == 0
+    assert ep_data["steps"][4]["sub_action_index"] == 1
+    assert ep_data["steps"][35]["sub_action_index"] == 2
+    assert ep_data["steps"][38]["sub_action_index"] == 3
     assert t1["returned_cameras"] == ["head", "left_wrist", "right_wrist"]
 
-    # Turn 2 sees all 3 cameras fresh at step 8, and turn_context attaches the 3 post-program views
+    # Turn 2 sees all 3 cameras fresh at step 38, and turn_context attaches the 3 post-program views
     t2 = ep_data["turns"][2]
     for cam in ("head", "left_wrist", "right_wrist"):
-        assert t2["planner_input_views"][cam]["step"] == 8
+        assert t2["planner_input_views"][cam]["step"] == 38
         assert t2["planner_input_views"][cam]["is_stale"] is False
     ctx2 = catalog.get_turn_context(ep_id, 2)
     bash_tool_msg = next(m for m in ctx2["messages"] if m.get("tool_call_id") == "call-bash-1")
@@ -897,6 +918,7 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
 
     # 3. Diagnostics & Program Metrics (S-0..S-3, M-5t, P_consistency)
     diag = ep_data["diagnostics"]
+    assert diag["tool_counts"]["read"] == 1
     assert diag["tool_counts"]["bash"] == 1
     assert diag["tool_counts"]["move"] == 0
     assert diag["tool_inventory"]["relayed_total"] == 4
@@ -914,13 +936,15 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
     assert pm["program_actions_recorded"] == 4
     assert pm["s0"]["attempts"] == 1
     assert pm["s0"]["acted_calls"] == 1
+    assert pm["s0"]["read_skill_md"] is True
+    assert pm["s0"]["read_skill_md_via_read_tool"] is True
     assert pm["s0"]["exit_counts"]["exit0"] == 1
     assert pm["s1a"] == {
         "n": 4,
         "program_n": 4,
         "call_share": 1.0,
-        "steps": 8,
-        "program_steps": 8,
+        "steps": 38,
+        "program_steps": 38,
         "step_share": 1.0,
     }
     assert pm["s1b"]["n"] == 5
@@ -1109,3 +1133,72 @@ def test_program_faults_runner_error_refusals_slip_and_inconsistency(inspector_m
     assert "relay_refused_action_limit" in kinds
     assert "program_inconsistent" in kinds
     assert "slip_suspected" in kinds
+
+
+def test_locate_outline_error_and_projected_bash_receipt_fallback(inspector_mod, tmp_path: Path):
+    batch_dir = tmp_path / "r041_fallback"
+    ep_dir, _ = _write_fixture_episode(batch_dir, "T3-arrange_largest_number-l0")
+    ep_file = ep_dir / "run" / "episodes" / "ep001" / "episode.json"
+    payload = json.loads(ep_file.read_text(encoding="utf-8"))
+
+    # No robotics_execution block and no receipts.jsonl: projected receipt.result / receipt.error
+    loc_obs = {
+        "points": [
+            {"valid": True, "point": [0.0, -0.1, 0.78]},
+            {"valid": True, "point": [0.05, -0.1, 0.85]},
+        ],
+        "outline_error": "points are not coplanar",
+    }
+    bash_err_obs = {
+        "error": "Traceback (most recent call last):\n  File '<stdin>', line 1\nZeroDivisionError"
+    }
+    turns = [
+        {
+            "index": 0,
+            "generation_request": {"model": "gpt-6.1-terra", "messages": []},
+            "generation_response": {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-loc-oe",
+                        "function": {"name": "locate", "arguments": json.dumps({"points": []})},
+                    }
+                ],
+            },
+            "environment_transition": {"observation": json.dumps(loc_obs), "metadata": {}},
+        },
+        {
+            "index": 1,
+            "generation_request": {"model": "gpt-6.1-terra", "messages": []},
+            "generation_response": {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-bash-fb",
+                        "function": {
+                            "name": "bash",
+                            "arguments": json.dumps({"command": "python3 -c '1/0'"}),
+                        },
+                    }
+                ],
+            },
+            "environment_transition": {"observation": json.dumps(bash_err_obs), "metadata": {}},
+        },
+    ]
+    payload["driver_attempts"][0]["decision"]["evidence"]["agent"]["trajectory"]["turns"] = turns
+    ep_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    catalog = inspector_mod.TrajectoryCatalog([str(tmp_path)])
+    ep_id = catalog.list_catalog()["batches"][0]["episodes"][0]["id"]
+    ep_data = catalog.get_episode_payload(ep_id)
+
+    assert ep_data["turns"][0]["locate_overlay"]["outline_error"] == "points are not coplanar"
+    prog1 = ep_data["turns"][1]["program"]
+    assert prog1["shell"]["exit_class"] == "nonzero"
+    assert prog1["shell"]["traceback"] is True
+    assert "ZeroDivisionError" in prog1["stderr"]
+
+    diag = ep_data["diagnostics"]
+    assert any(a["kind"] == "outline_error" for a in diag["anomalies"])
+    assert diag["program_metrics"]["s0"]["exit_counts"]["nonzero"] == 1
+    assert diag["program_metrics"]["s0"]["traceback_calls"] == 1

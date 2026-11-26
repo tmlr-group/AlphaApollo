@@ -649,8 +649,13 @@
     if (rc.error) return true;
     if (rc.stop_reason === "unreachable" || rc.stop_reason === "stalled") return true;
     if (t.primary_tool === "locate") {
-      if (rc.valid === false) return true;
-      if (t.locate_overlay && t.locate_overlay.valid === false) return true;
+      if (rc.valid === false || rc.outline_error) return true;
+      if (
+        t.locate_overlay &&
+        (t.locate_overlay.valid === false || t.locate_overlay.outline_error)
+      ) {
+        return true;
+      }
     }
     if (rc.arms && Object.values(rc.arms).some((a) => a && a.slip_suspected === true)) {
       return true;
@@ -1674,11 +1679,27 @@
             return `<div><b>Pair #${idxP + 1} 失败：</b>${esc(pr?.reason || "invalid")}</div>`;
           })
           .join("");
-        const outLine =
-          rc.outline && Array.isArray(rc.outline.center)
-            ? `<div style="margin-top:4px"><b>轮廓中心 (outline)：</b><span class="mono">[${rc.outline.center.map((x) => fmtNum(Number(x), 4)).join(", ")}] m</span>${typeof rc.outline.yaw_rad === "number" ? ` · yaw=${rc.outline.yaw_rad.toFixed(2)} rad` : ""}</div>`
-            : "";
-        resultBlock = `<div class="struct-callout ${overallValid ? "ok" : "bad"}">${pairLines}${outLine}</div>`;
+        let outLine = "";
+        if (rc.outline && Array.isArray(rc.outline.center)) {
+          const yawVal =
+            typeof rc.outline.long_axis_yaw === "number"
+              ? rc.outline.long_axis_yaw
+              : rc.outline.yaw_rad;
+          const dimParts = [];
+          if (typeof yawVal === "number") dimParts.push(`long_axis_yaw=${yawVal.toFixed(2)} rad`);
+          if (typeof rc.outline.length_m === "number") {
+            dimParts.push(`length=${(rc.outline.length_m * 100).toFixed(1)} cm`);
+          }
+          if (typeof rc.outline.width_m === "number") {
+            dimParts.push(`width=${(rc.outline.width_m * 100).toFixed(1)} cm`);
+          }
+          outLine = `<div style="margin-top:4px"><b>轮廓几何 (outline)：</b><span class="mono">[${rc.outline.center.map((x) => fmtNum(Number(x), 4)).join(", ")}] m${dimParts.length ? " · " + dimParts.join(" · ") : ""}</span></div>`;
+        }
+        const outErrLine = rc.outline_error
+          ? `<div style="margin-top:4px;color:#fcd34d"><b>轮廓异常 (outline_error)：</b>${esc(rc.outline_error)}</div>`
+          : "";
+        const boxCls = !overallValid ? "bad" : rc.outline_error ? "warn" : "ok";
+        resultBlock = `<div class="struct-callout ${boxCls}">${pairLines}${outLine}${outErrLine}</div>`;
       } else if (rc.valid && Array.isArray(rc.point) && rc.point.length === 3) {
         resultBlock = `
           <div class="struct-callout ok">
@@ -1704,6 +1725,7 @@
             <span class="struct-tool-tag"><i class="dot" style="background:${dotColor}"></i>locate</span>
             <div style="display:flex;gap:5px;flex-wrap:wrap">
               ${validBadge}
+              ${rc.outline_error ? `<span class="badge warn">⚠ outline_error</span>` : ""}
               ${reprojCls ? `<span class="badge ${reprojCls}">重投影 ${esc(reprojText)}</span>` : ""}
             </div>
           </div>
@@ -1846,7 +1868,10 @@
       `;
     }
 
-    if ((name === "bash" || name === "run_python") && isPrimary && t.program) {
+    const isProgTarget = Boolean(
+      t.program && (tc.id ? tc.id === t.program.call_id : isPrimary)
+    );
+    if ((name === "bash" || name === "run_python") && isProgTarget) {
       const prog = t.program;
       const sh = prog.shell || {};
       const rl = prog.relay || {};
@@ -2036,7 +2061,7 @@
               ? `<div class="struct-kv" style="margin-top:6px"><div class="struct-kv-label">程序标准输出 / 错误 (stdout &amp; stderr)</div><pre class="code-box" style="max-height:150px;margin-top:4px">${esc(outCombined.slice(0, 1600))}</pre></div>`
               : ""
           }
-          ${isPrimary ? renderStructuredFooter(t, rc) : ""}
+          ${isPrimary || isProgTarget ? renderStructuredFooter(t, rc) : ""}
         </div>
       `;
     }

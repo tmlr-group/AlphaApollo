@@ -58,14 +58,12 @@ PROGRAM_TOOLS = ("bash", "run_python")
 MOTION_TOOLS = ("move", "grasp", "release", "wait")
 SENSING_TOOLS = ("observe", "locate")
 CONTACT_MIN_OPENING_M = 0.004
-STALL_TOLERANCE_M = 0.015
 GRASP_LIFT_MIN_DZ_M = 0.02
-GRASP_LIFT_WINDOW_STEPS = 25
-CARRY_DROP_GRIPPER_STATE = CONTACT_MIN_OPENING_M / GRIPPER_MAX_OPENING_M
+GRASP_LIFT_WINDOW_STEPS = 120
 CARRY_DROP_LOCAL_DRIFT_M = 0.04
 RELEASE_SETTLE_WINDOW_STEPS = 20
 TRANSPORT_MIN_XY_DISP_M = 0.05
-TRANSPORT_MIN_REST_Z_M = 0.65
+TRANSPORT_MIN_REST_Z_M = 0.70
 FINAL_REFUSAL_CODES = (
     "episode_ended",
     "action_limit",
@@ -1026,13 +1024,24 @@ class TrajectoryCatalog:
             primary_call_id = parsed_tcs[0]["id"] if parsed_tcs else ""
 
             # Identify program / bash execution and any relayed robot sub-actions
-            prog_tc = next(
+            def _is_relay_active_tc(tc_item: dict[str, Any]) -> bool:
+                cid_i = tc_item.get("id") or ""
+                if not cid_i:
+                    return False
+                return (
+                    cid_i in origin_by_call
+                    or cid_i in relay_by_call
+                    or (
+                        cid_i in exec_turn_by_call
+                        and (exec_turn_by_call[cid_i].get("program_actions") or 0) > 0
+                    )
+                )
+
+            prog_tc = next((tc for tc in parsed_tcs if _is_relay_active_tc(tc)), None) or next(
                 (
                     tc
                     for tc in parsed_tcs
                     if tc["name"] in PROGRAM_TOOLS
-                    or tc["id"] in origin_by_call
-                    or tc["id"] in relay_by_call
                     or (
                         tc["id"] in exec_turn_by_call
                         and exec_turn_by_call[tc["id"]].get("program_actions") is not None
@@ -1045,6 +1054,19 @@ class TrajectoryCatalog:
                 pcid = prog_tc["id"]
                 ptool = prog_tc["name"]
                 pargs = prog_tc["args"] if isinstance(prog_tc["args"], dict) else {}
+                turn_prog_cids = list(
+                    dict.fromkeys(
+                        [
+                            *(
+                                tc["id"]
+                                for tc in parsed_tcs
+                                if tc["id"]
+                                and (tc["name"] in PROGRAM_TOOLS or _is_relay_active_tc(tc))
+                            ),
+                            *([pcid] if pcid else []),
+                        ]
+                    )
+                )
                 et_row = exec_turn_by_call.get(pcid) or {}
                 outer_rc_row = outer_receipt_by_call.get(pcid) or {}
                 shell_info = shell_by_call.get(pcid) or (
@@ -1061,15 +1083,18 @@ class TrajectoryCatalog:
                 t_err = (
                     et_row.get("tool_error") if isinstance(et_row.get("tool_error"), dict) else None
                 )
+                rc_res_str = receipt.get("result") if isinstance(receipt.get("result"), str) else ""
+                rc_err_str = receipt.get("error") if isinstance(receipt.get("error"), str) else ""
                 stdout_txt = str(
                     t_resp.get("stdout")
                     or receipt.get("stdout")
                     or receipt.get("output")
                     or receipt.get("content")
+                    or rc_res_str
                     or receipt.get("_text")
                     or ""
                 )
-                stderr_txt = str(t_resp.get("stderr") or receipt.get("stderr") or "")
+                stderr_txt = str(t_resp.get("stderr") or receipt.get("stderr") or rc_err_str or "")
                 combined_out = f"{stdout_txt}\n{stderr_txt}".strip()
                 if not combined_out and isinstance(obs_str, str) and not receipt:
                     combined_out = obs_str
@@ -1091,6 +1116,12 @@ class TrajectoryCatalog:
                         else receipt.get("exit_code")
                     )
                     exit_class = "exit0" if ec_val == 0 else "nonzero"
+                elif rc_err_str:
+                    ec_val = None
+                    exit_class = "nonzero"
+                elif rc_res_str:
+                    ec_val = 0
+                    exit_class = "exit0"
                 else:
                     ec_val = None
                     exit_class = "unknown"
@@ -1103,7 +1134,14 @@ class TrajectoryCatalog:
                 )
                 shipped_match = SHIPPED_SCRIPT_RE.search(src_text)
 
-                relayed_rows = origin_by_call.get(pcid, [])
+                relayed_rows = sorted(
+                    (
+                        pair
+                        for cid_k in (turn_prog_cids or [pcid])
+                        for pair in origin_by_call.get(cid_k, [])
+                    ),
+                    key=lambda item: item[0],
+                )
                 sub_actions: list[dict[str, Any]] = []
                 for sub_idx, (r_idx, r_row) in enumerate(relayed_rows):
                     sb_raw, sa_raw, su_raw = receipt_spans[r_idx]
@@ -1145,20 +1183,32 @@ class TrajectoryCatalog:
                         }
                     )
 
-                rec_prog_actions = (
-                    int(et_row.get("program_actions") or 0)
-                    if exec_turns_raw is not None
-                    else (
-                        int(relay_row["actions"])
-                        if isinstance(relay_row.get("actions"), int)
-                        else None
+                if exec_turns_raw is not None:
+                    rec_prog_actions: int | None = sum(
+                        int((exec_turn_by_call.get(cid_k) or {}).get("program_actions") or 0)
+                        for cid_k in (turn_prog_cids or [pcid])
                     )
+                else:
+                    relay_act_vals = [
+                        int(relay_by_call[cid_k]["actions"])
+                        for cid_k in (turn_prog_cids or [pcid])
+                        if cid_k in relay_by_call
+                        and isinstance(relay_by_call[cid_k].get("actions"), int)
+                    ]
+                    rec_prog_actions = sum(relay_act_vals) if relay_act_vals else None
+                refused_map: dict[str, int] = {}
+                for cid_k in turn_prog_cids or [pcid]:
+                    for k, v in ((relay_by_call.get(cid_k) or {}).get("refused") or {}).items():
+                        if isinstance(v, (int, float)):
+                            refused_map[str(k)] = refused_map.get(str(k), 0) + int(v)
+                ended_ep_any = any(
+                    bool((relay_by_call.get(cid_k) or {}).get("ended_episode"))
+                    for cid_k in (turn_prog_cids or [pcid])
                 )
-                refused_map = {
-                    str(k): int(v)
-                    for k, v in (relay_row.get("refused") or {}).items()
-                    if isinstance(v, (int, float))
-                }
+                stopped_any = any(
+                    bool((relay_by_call.get(cid_k) or {}).get("program_stopped"))
+                    for cid_k in (turn_prog_cids or [pcid])
+                )
                 program_info = {
                     "call_id": pcid,
                     "tool": ptool,
@@ -1188,8 +1238,8 @@ class TrajectoryCatalog:
                             else rec_prog_actions == len(sub_actions)
                         ),
                         "refused": refused_map,
-                        "ended_episode": bool(relay_row.get("ended_episode")),
-                        "program_stopped": bool(relay_row.get("program_stopped")),
+                        "ended_episode": ended_ep_any,
+                        "program_stopped": stopped_any,
                         "elapsed_s": relay_row.get("elapsed_s"),
                         "primary_outcome": None,
                     },
@@ -1238,7 +1288,8 @@ class TrajectoryCatalog:
                 )
             elif primary_tool == "vla_act":
                 returned_cameras = ["head", "left_wrist", "right_wrist"]
-            elif primary_tool in PROGRAM_TOOLS and program_info is not None:
+
+            if program_info is not None:
                 acted_any = (program_info["relay"]["program_actions_recorded"] or 0) > 0 or bool(
                     program_info["sub_actions"]
                 )
@@ -1432,7 +1483,9 @@ class TrajectoryCatalog:
         sr = res.get("stop_reason")
         if sr in ("unreachable", "stalled"):
             return True
-        if tool == "locate" and not cls._locate_receipt_valid(res):
+        if tool == "locate" and (
+            not cls._locate_receipt_valid(res) or bool(res.get("outline_error"))
+        ):
             return True
         arms_res = res.get("arms") if isinstance(res.get("arms"), dict) else {}
         if tool == "grasp":
@@ -1530,6 +1583,7 @@ class TrajectoryCatalog:
                 "points_3d": valid_3d_pts,
                 "pairs": pairs_out,
                 "outline": outline,
+                "outline_error": receipt.get("outline_error"),
                 "reprojection_error_px": [round(max(max_reproj), 2)] if max_reproj else None,
                 "suggestion": first_sug,
                 "reason": first_reason,
@@ -1561,6 +1615,7 @@ class TrajectoryCatalog:
             "points_3d": [p_pt] if (p_valid and p_pt is not None) else [],
             "pairs": None,
             "outline": None,
+            "outline_error": receipt.get("outline_error"),
             "reprojection_error_px": receipt.get("reprojection_error_px"),
             "suggestion": receipt.get("suggestion"),
             "reason": receipt.get("reason"),
@@ -1627,6 +1682,7 @@ class TrajectoryCatalog:
                 if r.get("tool") in PROGRAM_TOOLS:
                     cid = r.get("call_id")
                     t_match = turn_by_call.get(cid) if isinstance(cid, str) else None
+                    r_res_dict = r.get("result") if isinstance(r.get("result"), dict) else {}
                     outer.append(
                         {
                             "call_id": cid,
@@ -1634,8 +1690,9 @@ class TrajectoryCatalog:
                             "tool": r.get("tool"),
                             "arguments": r.get("args"),
                             "program_actions": None,
-                            "response": {},
-                            "tool_error": False,
+                            "response": r_res_dict
+                            or ((t_match.get("receipt") or {}) if t_match else {}),
+                            "tool_error": bool(r_res_dict.get("error")),
                             "shell": r.get("shell"),
                         }
                     )
@@ -1765,7 +1822,18 @@ class TrajectoryCatalog:
             cid = o["call_id"]
             shell = (shell_by_call.get(cid) if isinstance(cid, str) else None) or o.get("shell")
             resp = o["response"] if isinstance(o["response"], dict) else {}
-            text = f"{resp.get('stdout') or ''}\n{resp.get('stderr') or ''}"
+            res_str = resp.get("result") if isinstance(resp.get("result"), str) else ""
+            err_str = resp.get("error") if isinstance(resp.get("error"), str) else ""
+            text = "\n".join(
+                part
+                for part in (
+                    str(resp.get("stdout") or ""),
+                    str(resp.get("stderr") or ""),
+                    res_str,
+                    err_str,
+                )
+                if part
+            )
             if isinstance(shell, dict) and "exit_code" in shell:
                 ec = shell["exit_code"]
                 cls_name = "no_exit_code" if ec is None else ("exit0" if ec == 0 else "nonzero")
@@ -1773,6 +1841,10 @@ class TrajectoryCatalog:
                 cls_name = "no_exit_code"
             elif resp.get("exit_code") is not None:
                 cls_name = "exit0" if resp["exit_code"] == 0 else "nonzero"
+            elif err_str:
+                cls_name = "nonzero"
+            elif res_str:
+                cls_name = "exit0"
             else:
                 cls_name = "unknown"
             a_dict = o["arguments"] if isinstance(o["arguments"], dict) else {}
@@ -2419,10 +2491,23 @@ class TrajectoryCatalog:
                             "label": f"{prefix}: locate 错误 — {str(act_rc.get('error'))[:60]}",
                         }
                     )
-                elif cls._locate_receipt_valid(act_rc):
-                    locate_valid += 1
                 else:
-                    locate_invalid += 1
+                    if cls._locate_receipt_valid(act_rc):
+                        locate_valid += 1
+                    else:
+                        locate_invalid += 1
+                    if act_rc.get("outline_error"):
+                        anomalies.append(
+                            {
+                                "turn": turn_idx,
+                                "kind": "outline_error",
+                                "severity": "medium",
+                                "label": (
+                                    f"{prefix}: locate 轮廓估算失败 (outline_error) — "
+                                    f"{str(act_rc.get('outline_error'))[:60]}"
+                                ),
+                            }
+                        )
             elif act_tool == "grasp":
                 arms_rc = act_rc.get("arms") or {}
                 for arm in act_args.get("arms") or []:
