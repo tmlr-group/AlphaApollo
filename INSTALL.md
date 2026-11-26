@@ -141,6 +141,12 @@ an edited workflow file is not evidence of a successful CI run.
 
 ## Isolated wheel validation
 
+Run this developer check from a Git checkout. The source distribution includes
+the offline Quickstart recipe and inspector, but does not include the repository's
+development scripts, complete domain guides, or provisioned assets. Links to those
+resources require access to the source repository; unpacking the source archive
+alone does not provide the full development setup.
+
 Use explicit locally approved artifacts from the canonical compatibility manifest,
 checking each SHA256 before execution. Set `CORE_WHEEL`, `CLI_WHEEL` and, for
 `--web`, `GUI_WHEEL` to those exact local wheel paths. The checker builds Apollo, installs its

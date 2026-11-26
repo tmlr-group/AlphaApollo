@@ -78,6 +78,47 @@ def test_terminal_verifier_returns_candidate_and_counts_both_trajectories(tmp_pa
     assert len(result.trajectory_path.read_text().splitlines()) == 2
 
 
+def test_empty_event_collector_receives_events(tmp_path):
+    class EventCollector(list):
+        def __call__(self, event):
+            self.append(event)
+
+    config = parse_run_config(_run_mapping(tmp_path))
+    events = EventCollector()
+    result = execute_problem(
+        config,
+        task_id="public",
+        problem="1+1",
+        output_dir=tmp_path / "completed",
+        event_observer=events,
+    )
+    assert result.status == "completed"
+    assert [event["kind"] for event in events] == ["generation_completed", "turn_completed"]
+
+
+def test_falsey_control_can_stop_dispatch(tmp_path):
+    class FalseyRunControl(RunControl):
+        def __bool__(self):
+            return False
+
+    config = parse_run_config(_run_mapping(tmp_path))
+    control = FalseyRunControl()
+
+    def stop_after_generation(event):
+        if event["kind"] == "generation_completed":
+            control.cancel()
+
+    with pytest.raises(StopRequested):
+        execute_problem(
+            config,
+            task_id="stopped",
+            problem="1+1",
+            output_dir=tmp_path / "stopped",
+            event_observer=stop_after_generation,
+            control=control,
+        )
+
+
 @pytest.mark.parametrize("binding", ["scoring", "task_payload", "samples", "limit"])
 def test_private_or_repeated_bindings_fail_before_dispatch(tmp_path, monkeypatch, binding):
     config = parse_run_config(_run_mapping(tmp_path))
