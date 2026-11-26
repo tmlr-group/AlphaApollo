@@ -1,5 +1,11 @@
 # FlashInfer: one pipeline, three configurations
 
+`configs/common.yaml` holds shared prompts, experiment controls and the loop.
+`direct.yaml`, `pi.yaml` and `apollo.yaml` select `backend: direct`, `pi` and
+`apollo` through Hydra defaults. Pi and Apollo share the base system prompt;
+Apollo adds only the skills/NCU instruction. These aligned prompts define a new
+experiment configuration; do not relabel historical results.
+
 Direct, Pi and Apollo declare their round transitions in YAML and execute them
 with Apollo’s generic `WorkflowExecutor`: generate, evaluate, revise, and finish.
 Each chain advances independently; generation still uses its original backend.

@@ -1,62 +1,18 @@
-# Run through FlashInfer run.py; WorkflowExecutor owns the round transitions.
-# The selected backend preserves its native prompts, history and queue protocol.
-agent: direct
+# Use run.py; deployment-specific paths can be supplied with --deployment.
+defaults:
+- common
+- _self_
+backend: direct
 settings:
   run_id: flashinfer-direct-example
-  rounds: 10
-  seed: 0
-  model: qwen3.8-27b-fp8
+  seed: ${settings.sampling.seed}
   api_base: http://127.0.0.1:19460/v1
   api_key: keyless
-  context_limit: 131072
-  temperature: 1
-  top_p: 0.95
-  top_k: 20
-  thinking: medium
+  temperature: ${settings.sampling.temperature}
+  top_p: ${settings.sampling.top_p}
+  top_k: ${settings.sampling.top_k}
   generation_argv:
   - /path/to/operator-generation-sandbox
   - __ROUND__
   queue_directory: /path/to/owned-scoring-queue
-  timing_protocol:
-    warmup_runs: 3
-    iterations: 100
-    num_trials: 5
-workflow:
-  version: 1
-  name: flashinfer_direct_feedback
-  roles:
-  - id: kernel_engineer
-    target: solver
-    system_prompt: Implement the requested GPU kernel. Return only one complete Python
-      source file.
-  - id: scorer
-    target: benchmark
-  steps:
-  - id: propose
-    kind: agent
-    role: kernel_engineer
-    input_template: '{problem}'
-  - id: evaluate
-    kind: verifier
-    role: scorer
-  - id: revise
-    kind: agent
-    role: kernel_engineer
-    input_template: '{feedback}'
-  - id: finish
-    kind: verifier
-    role: scorer
-    output: true
-  entry_step: propose
-  transitions:
-  - source: propose
-    target: evaluate
-  - source: evaluate
-    target: revise
-    condition: always
-    max_iterations: 9
-  - source: evaluate
-    target: finish
-    condition: always
-  - source: revise
-    target: evaluate
+  system: ${prompts.base} Return only one complete Python source file.

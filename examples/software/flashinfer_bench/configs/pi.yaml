@@ -1,13 +1,13 @@
-# Run through FlashInfer run.py; WorkflowExecutor owns the round transitions.
-# The selected backend preserves its native prompts, history and queue protocol.
-agent: pi
+# Use run.py; deployment-specific paths can be supplied with --deployment.
+defaults:
+- common
+- _self_
+backend: pi
 settings:
   run_id: official-three-seed
   tasks: 3
-  rounds: 10
   concurrency: 9
   output_directory: /output/official-three-seed
-  queue_directory: /scoring-queue
   bridge_directory: /opt/diana/alphadiana/harness/_native/deploy
   data:
     dataset_root: /dataset
@@ -15,91 +15,35 @@ settings:
     stage: full
     language: triton
   pi:
-    model: qwen3.8-27b-fp8
+    model: ${settings.model}
     api_base: http://127.0.0.1:19460/v1
     api_key: keyless
     timeout: null
-    context_window: 131072
-    max_turns: 128
-    reasoning: medium
-    system_prompt: Implement the GPU kernel in main.py. Use your tools to inspect
-      and edit that file. Follow the task interface exactly. Official evaluation consumes
-      a frozen snapshot of main.py, not your final reply. Do not access benchmark
-      files, optimized solutions, evaluator artifacts or run GPU timing yourself.
-      Your file and shell tools run in a CPU-only sandbox. CUDA devices are deliberately
-      unavailable there; do not probe devices, use sudo, install GPU packages, or
-      try to change the sandbox. Write the kernel without local GPU execution and
-      submit it for the external official GPU evaluator; its feedback arrives between
-      revisions. Leave the complete source in main.py and reply with a brief status.
+    context_window: ${settings.context_limit}
+    max_turns: ${settings.max_turns}
+    reasoning: ${settings.thinking}
+    system_prompt: ${settings.system}
     runtime_settings:
-      context_window: 131072
+      context_window: ${settings.context_limit}
       output_budget: remaining_context
       sampling:
-        temperature: 1
-        top_p: 0.95
-        seed: 0
-      reasoning: medium
+        temperature: ${settings.sampling.temperature}
+        top_p: ${settings.sampling.top_p}
+        seed: ${settings.sampling.seed}
+      reasoning: ${settings.thinking}
       compaction:
         enabled: true
         reserve_tokens: 16384
         keep_recent_tokens: 20000
       transient_retries: 2
   transport_sampling:
-    top_k: 20
-    reasoning_effort: medium
+    top_k: ${settings.sampling.top_k}
+    reasoning_effort: ${settings.thinking}
   seeds:
   - 0
   - 1
   - 2
   prompt_profile: official-baseline-pi-3x100x5-v1
-  timing_protocol:
-    warmup_runs: 3
-    iterations: 100
-    num_trials: 5
   evidence_encoding: ieee754_nonfinite_strings_v1
-workflow:
-  version: 1
-  name: flashinfer_pi_feedback
-  roles:
-  - id: kernel_engineer
-    target: solver
-    system_prompt: Implement the GPU kernel in main.py. Use your tools to inspect
-      and edit that file. Follow the task interface exactly. Official evaluation consumes
-      a frozen snapshot of main.py, not your final reply. Do not access benchmark
-      files, optimized solutions, evaluator artifacts or run GPU timing yourself.
-      Your file and shell tools run in a CPU-only sandbox. CUDA devices are deliberately
-      unavailable there; do not probe devices, use sudo, install GPU packages, or
-      try to change the sandbox. Write the kernel without local GPU execution and
-      submit it for the external official GPU evaluator; its feedback arrives between
-      revisions. Leave the complete source in main.py and reply with a brief status.
-  - id: scorer
-    target: benchmark
-  steps:
-  - id: propose
-    kind: agent
-    role: kernel_engineer
-    input_template: '{problem}'
-  - id: evaluate
-    kind: verifier
-    role: scorer
-  - id: revise
-    kind: agent
-    role: kernel_engineer
-    input_template: '{feedback}'
-  - id: finish
-    kind: verifier
-    role: scorer
-    output: true
-  entry_step: propose
-  transitions:
-  - source: propose
-    target: evaluate
-  - source: evaluate
-    target: revise
-    condition: always
-    max_iterations: 9
-  - source: evaluate
-    target: finish
-    condition: always
-  - source: revise
-    target: evaluate
+  system: ${prompts.base} ${prompts.file_submission}
+  submission_instruction: Leave the complete candidate in main.py.
