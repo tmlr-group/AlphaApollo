@@ -14,6 +14,7 @@ def test_only_settings_and_extension_enables_are_accepted():
         "--/app/extensions/fsWatcherEnabled=0"
     )
     assert worker._kit_arguments("--/a/b=1 --enable omni.x.y") == "--/a/b=1 --enable omni.x.y"
+    assert worker._kit_arguments(["--/a/b=1", "--enable omni.x.y"]) == "--/a/b=1 --enable omni.x.y"
     for bad in ("--exec evil.py", "; rm -rf /", "--/a/b=$(id)", "--portable"):
         with pytest.raises(ValueError):
             worker._kit_arguments(bad)
@@ -37,3 +38,10 @@ def test_the_arguments_are_appended_to_the_benchmarks_own(monkeypatch):
     worker._extend_kit_args("--/app/extensions/fsWatcherEnabled=0")  # idempotent
     AppLauncher(headless=True, kit_args="--enable a.b")
     assert seen["kit_args"] == "--enable a.b --/app/extensions/fsWatcherEnabled=0"
+    # Updating or clearing --kit-args replaces the wrapper instead of stacking.
+    worker._extend_kit_args(["--/app/extensions/fsWatcherEnabled=0", "--enable omni.x.y"])
+    AppLauncher(headless=True, kit_args="--enable a.b")
+    assert seen["kit_args"] == "--enable a.b --/app/extensions/fsWatcherEnabled=0 --enable omni.x.y"
+    worker._extend_kit_args("")
+    AppLauncher(headless=True, kit_args="--enable a.b")
+    assert seen["kit_args"] == "--enable a.b"

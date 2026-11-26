@@ -548,13 +548,16 @@ class NativeWorker:
 # --kit-args: host-only Kit arguments appended to the benchmark's own (for example
 # "--/app/extensions/fsWatcherEnabled=0", which stops Kit from watching its extension
 # folders: each simulator otherwise holds about 2000 inotify watches, and a user's
-# limit of 8192 caps a host at four). Not part of the method: the model sees nothing of it.
+# limit of 8192 caps a host at four). Not part of the method: the model sees nothing of it,
+# and host configurations must not pass settings that alter rendering, cameras or physics.
 _KIT_ARG = re.compile(r"--(?:enable [A-Za-z0-9_.]+|/[A-Za-z0-9_/]+=[A-Za-z0-9_.-]+)")
 
 
 def _kit_arguments(text):
     """The validated Kit arguments in ``text``: only ``--/setting=value`` and ``--enable <ext>``."""
 
+    if isinstance(text, (list, tuple)):
+        text = " ".join(text)
     text = " ".join(text.split())
     if not text:
         return ""
@@ -570,18 +573,24 @@ def _extend_kit_args(text):
 
     extra = _kit_arguments(text)
     if not extra:
+        from isaaclab.app import AppLauncher
+
+        original = getattr(AppLauncher.__init__, "_apollo_original_init", None)
+        if original is not None:
+            AppLauncher.__init__ = original
         return
     from isaaclab.app import AppLauncher
 
     if getattr(AppLauncher.__init__, "_apollo_kit_args", None) == extra:
         return
-    original = AppLauncher.__init__
+    original = getattr(AppLauncher.__init__, "_apollo_original_init", AppLauncher.__init__)
 
     def init(self, *args, **kwargs):
         kwargs["kit_args"] = " ".join(filter(None, [kwargs.get("kit_args", ""), extra]))
         return original(self, *args, **kwargs)
 
     init._apollo_kit_args = extra
+    init._apollo_original_init = original
     AppLauncher.__init__ = init
 
 
@@ -642,9 +651,11 @@ def main():
     parser.add_argument("--depth-audit", action="store_true")
     parser.add_argument(
         "--kit-args",
-        default="",
-        help="host-only Kit arguments appended to the benchmark's own; pass them as "
-        "--kit-args=--/setting=value (the value starts with '-', so the '=' form is needed)",
+        action="append",
+        default=[],
+        help="host-only Kit runtime arguments appended to the benchmark's own (must not alter "
+        "rendering, cameras or physics); pass them as --kit-args=--/setting=value (the value "
+        "starts with '-', so the '=' form is needed; repeatable)",
     )
     parser.add_argument("--monocular-depth-code")
     parser.add_argument("--monocular-depth-weights")
