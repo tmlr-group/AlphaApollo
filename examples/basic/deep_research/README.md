@@ -188,7 +188,7 @@ execution, persistent memory, resume, official benchmark grading or training.
 
 ## Data preparation
 
-Use `alphadiana.data_preprocess.prepare_deep_research_datasets` for all three
+Use Diana's `prepare_deep_research_datasets` builder for all three
 benchmarks. It prepares local exports without downloading data or running agents.
 The original `prepare_deep_research` entry point remains compatible with Bench.
 

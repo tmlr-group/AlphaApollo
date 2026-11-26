@@ -7,9 +7,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from alphadiana.data_preprocess.command_api import get_builder
 from alphadiana.data_preprocess.io import read_records
-from alphadiana.data_preprocess.prepare_deep_research import prepare as prepare_bench
-from alphadiana.data_preprocess.prepare_deep_research_datasets import prepare
+
+prepare = get_builder("prepare_deep_research_datasets").prepare
+prepare_bench = get_builder("prepare_deep_research").prepare
 
 
 def write_csv(path, fields, rows):

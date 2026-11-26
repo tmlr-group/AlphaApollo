@@ -327,7 +327,7 @@ ignored `data/`; tests use synthetic fixtures.
 | `examples/basic/react_mcp/web.yaml` | Search prompt, server grants and budgets |
 | `examples/basic/deep_search/run_batch.py` | Batch attempts, timeout, result reuse |
 | `examples/basic/deep_search/run_search.py` | Direct executor example without MCP |
-| `AlphaDiana-dev/alphadiana/data_preprocess/prepare_deep_search.py` | Benchmark data preparation |
+| Diana's `prepare_deep_search` builder | Benchmark data preparation through the versioned dataset-preparation catalog |
 
 For a calculator-only MCP smoke, use the same runner with
 `--config examples/basic/react_mcp/config.yaml --question 'Calculate (2 + 3) * 9.'`
