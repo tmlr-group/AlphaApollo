@@ -1,4 +1,5 @@
-# S1 arm: Inline residual skill cards (centered_grasp + precision_place, <= 400 tokens total) on P1.
+# S1 arm: Pruned inline residual skill card (centered_grasp, <= 400 tokens) on P1.
+# Card B (precision_place) was pruned after E2 ablation (0 calls in S1-v2; 2-card compression hurt adoption).
 # Does not add any new toolset ID.
 defaults:
   - robodojo_default_toolset_gpt
@@ -12,6 +13,5 @@ driver:
         mode: inline
         names:
           - centered_grasp
-          - precision_place
 execution:
   run_id: robodojo-default-toolset-s1-gpt

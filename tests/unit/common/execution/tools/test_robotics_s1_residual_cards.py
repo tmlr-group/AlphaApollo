@@ -34,7 +34,8 @@ from tests.integration.examples.robotics.test_robodojo_default_toolset_recipes i
 from tests.integration.workflows.test_robodojo_evaluation import prepared as prepared
 
 FAKES = Path(__file__).with_name("skill_fakes")
-S1_NAMES = ("centered_grasp", "precision_place")
+S1_ACTIVE_NAMES = ("centered_grasp",)
+S1_ALL_CANDIDATE_NAMES = ("centered_grasp", "precision_place")
 
 
 def _extract_snippet(skill_name: str) -> str:
@@ -160,22 +161,25 @@ def test_helpers_reject_bad_inputs(bad_pts):
 
 
 def test_s1_cards_stay_within_400_tokens_and_contain_no_task_names():
-    entries = inline_skills(names=S1_NAMES)
-    assert [name for name, _, _ in entries] == list(S1_NAMES)
-    combined = "\n\n".join(f"### {name}\n{body}" for name, _, body in entries)
-    # Tight upper bound for BPE tokens (~4 chars/token; also check word count).
-    assert len(combined) <= 1600, f"S1 combined cards too large: {len(combined)} chars"
-    assert len(combined.split()) <= 300, f"S1 combined cards too verbose: {len(combined.split())} w"
-    # Verify no task names from RoboDojo leak into either card.
-    lowered = combined.lower()
+    active = inline_skills(names=S1_ACTIVE_NAMES)
+    assert [name for name, _, _ in active] == list(S1_ACTIVE_NAMES)
+    combined_active = "\n\n".join(f"### {name}\n{body}" for name, _, body in active)
+    # Active S1 inline payload strictly fits <= 400 tokens (~4 chars/token; also check words).
+    assert len(combined_active) <= 1600, f"S1 active card too large: {len(combined_active)} chars"
+    n_words = len(combined_active.split())
+    assert n_words <= 300, f"S1 active card too verbose: {n_words} words"
+    # Verify no task names from RoboDojo leak into any candidate card.
+    all_entries = inline_skills(names=S1_ALL_CANDIDATE_NAMES)
+    lowered = "\n\n".join(f"### {name}\n{body}" for name, _, body in all_entries).lower()
     for task_name in DETAIL_DESCRIPTION_SHA256:
         assert task_name.lower() not in lowered, task_name
         phrase = re.escape(task_name.lower().replace("_", " "))
         assert not re.search(rf"\b{phrase}\b", lowered), task_name
     # Opt-in: default discover_skills() still returns only pick_and_place.
     assert [name for name, _ in discover_skills()] == ["pick_and_place"]
-    assert skills_identity(names=S1_NAMES, mode="inline")["names"] == list(S1_NAMES)
-    assert len(skill_files(names=S1_NAMES)) == 4
+    assert skills_identity(names=S1_ACTIVE_NAMES, mode="inline")["names"] == list(S1_ACTIVE_NAMES)
+    assert len(skill_files(names=S1_ACTIVE_NAMES)) == 2
+    assert len(skill_files(names=S1_ALL_CANDIDATE_NAMES)) == 4
 
 
 # -- mock-robot execution of both card snippets (<= 32 actions, stops on fail) -
@@ -252,7 +256,7 @@ def test_card_b_snippet_runs_on_fake_robot_and_stops_on_failures(tmp_path):
     "recipe,expected_names",
     [
         ("robodojo_default_toolset_s1_card_a_gpt.yaml", ["centered_grasp"]),
-        ("robodojo_default_toolset_s1_gpt.yaml", ["centered_grasp", "precision_place"]),
+        ("robodojo_default_toolset_s1_gpt.yaml", ["centered_grasp"]),
     ],
 )
 def test_s1_recipes_use_p1_toolset_with_inline_cards(

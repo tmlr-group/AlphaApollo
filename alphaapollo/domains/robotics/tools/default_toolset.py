@@ -1372,7 +1372,9 @@ Skills are task-independent procedures with scripts that you can run or adapt.
 Read a skill's SKILL.md before you use it for the first time."""
 
 _V1_SKILLS_INLINE = """## Skills
-Use the skill helpers below in your heredoc programs whenever their trigger applies (already on PYTHONPATH)."""
+Follow each skill below in your bash heredoc programs whenever its trigger applies.
+All skill helper modules are already on PYTHONPATH (import them directly; no sys.path setup needed).
+You may append subsequent carry, place, or park steps to the same heredoc after a pick succeeds."""
 
 _V1_PICK = """## Pick, carry, place
 1. Open the gripper. Move above the object, about 0.10 m higher than the grasp
