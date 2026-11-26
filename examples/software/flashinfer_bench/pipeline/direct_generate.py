@@ -21,7 +21,10 @@ def extract_code(text):
 def count_tokens(config, prompt):
     body = {
         "model": config["model"],
-        "messages": [{"role": "system", "content": config.get("system", SYSTEM)}, {"role": "user", "content": prompt}],
+        "messages": [
+            {"role": "system", "content": config.get("system", SYSTEM)},
+            {"role": "user", "content": prompt},
+        ],
         "add_generation_prompt": True,
     }
     url = config["api_base"].removesuffix("/v1").rstrip("/") + "/tokenize"

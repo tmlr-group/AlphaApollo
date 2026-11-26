@@ -16,3 +16,41 @@ settings:
   - __ROUND__
   queue_directory: /path/to/owned-scoring-queue
   system: ${prompts.base} Return only one complete Python source file.
+workflow:
+  version: 1
+  name: flashinfer_direct_feedback
+  roles:
+  - id: kernel_engineer
+    target: solver
+    system_prompt: ${settings.system}
+  - id: scorer
+    target: benchmark
+  steps:
+  - id: propose
+    kind: agent
+    role: kernel_engineer
+    input_template: '{problem}'
+  - id: evaluate
+    kind: verifier
+    role: scorer
+  - id: revise
+    kind: agent
+    role: kernel_engineer
+    input_template: '{feedback}'
+  - id: finish
+    kind: verifier
+    role: scorer
+    output: true
+  entry_step: propose
+  transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 9
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate
