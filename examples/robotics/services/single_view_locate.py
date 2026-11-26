@@ -49,13 +49,13 @@ def plane_scale(depth, intrinsics, extrinsics, height, stride=8):
     if s.size < 50:
         return None
     ls = np.log(s)
-    # Fixed log-scale bins (width 0.02, ~2% relative depth) over [0.05, 20], so outlier
-    # depth range (near arm or far background) never shrinks bin width.
-    edges = np.arange(math.log(0.05), math.log(20.0) + 0.02, 0.02)
+    # Fixed log-scale bins (300 bins, ~2% relative depth each) over [0.05, 20], so outlier
+    # depth range (near arm or far background) never shrinks bin width and endpoints have no drift.
+    edges = np.linspace(math.log(0.05), math.log(20.0), 301)
     hist, _ = np.histogram(ls, bins=edges)
-    # Sum a 3-bin window (~+-3% relative depth) to capture planar table pixels under
-    # monocular tilt/noise, then return the median of inliers.
-    window = np.convolve(hist, [1, 1, 1], mode="same")
+    # Center-weighted 3-bin window (~+-3% relative depth) captures planar table pixels under
+    # monocular tilt/noise without shifting a narrow single-bin peak to an adjacent empty bin.
+    window = np.convolve(hist, [1, 2, 1], mode="same")
     i = int(np.argmax(window))
     center = 0.5 * (edges[i] + edges[i + 1])
     inliers = np.abs(ls - center) <= 0.03

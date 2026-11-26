@@ -210,25 +210,79 @@ def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
         resp, receipt = call(tools, "locate", points=marks_of(point))
         assert resp.exit_code == 0 and receipt["valid"] is True and receipt["method"] == "two_view"
 
-        # 4 marks + outline=True -> v1.2.4 multi-point outline still works
+        # 4 marks + outline=True -> v1.2.4 multi-point outline still works (and labels two_view)
         ends = [point, point + np.asarray([0.06, 0.0, 0.0])]
         marks = [m for end in ends for m in marks_of(end)]
         resp, receipt = call(tools, "locate", points=marks, outline=True)
-        assert resp.exit_code == 0 and receipt["outline"]["length_m"] == pytest.approx(
-            0.06, abs=0.01
-        )
+        assert resp.exit_code == 0 and receipt["method"] == "two_view"
+        assert receipt["outline"]["length_m"] == pytest.approx(0.06, abs=0.01)
 
-        # Service fault -> reported gracefully without crash and recorded in audit
-        resp, receipt = call(tools, "locate", points=[{"camera": "head", "x": 10, "y": 10}])
-        assert resp.exit_code == 0 and receipt["valid"] is False
-        assert receipt["error"] == "service_fault"
-        assert tools.single_view_audit["service_faults"] == 1
+        # 2 marks in the same camera -> single-view batch on P1_SV
+        resp, receipt = call(
+            tools,
+            "locate",
+            points=[{"camera": "head", "x": 120, "y": 210}, {"camera": "head", "x": 220, "y": 260}],
+        )
+        assert resp.exit_code == 0 and receipt["method"] == "single_view"
+        assert len(receipt["points"]) == 2 and all(p["valid"] for p in receipt["points"])
+
+        # > 2 * LOCATE_MAX_PAIRS (9) marks in the same camera -> bad_argument
+        too_many = [{"camera": "head", "x": 100 + i * 20, "y": 200} for i in range(9)]
+        resp, receipt = call(tools, "locate", points=too_many)
+        assert resp.exit_code == 1
+        assert f"1 to {2 * dt.LOCATE_MAX_PAIRS} marks in one camera" in receipt["error"]
+
+        # Mixed batch: valid + not_measured + service_fault short-circuits remaining marks
+        def mixed_single_view(**kwargs):
+            calls.append(kwargs)
+            px = kwargs["pixel"]
+            if px == [20, 20]:
+                return {"valid": False, "reason": "no_depth"}
+            if px == [10, 10]:
+                raise ConnectionError("moge down")
+            return {"valid": True, "point": [0.12, -0.05, 0.81]}
+
+        tools._single_view = mixed_single_view
+        before_calls = len(calls)
+        before_audit = dict(tools.single_view_audit)
+        resp, receipt = call(
+            tools,
+            "locate",
+            points=[
+                {"camera": "head", "x": 320, "y": 240},
+                {"camera": "head", "x": 20, "y": 20},
+                {"camera": "head", "x": 10, "y": 10},
+                {"camera": "head", "x": 400, "y": 300},
+            ],
+        )
+        assert resp.exit_code == 0 and receipt["method"] == "single_view"
+        pts = receipt["points"]
+        assert len(pts) == 4
+        assert pts[0]["valid"] is True
+        assert pts[1]["valid"] is False and pts[1]["reason"] == "no_depth"
+        assert pts[2]["valid"] is False and pts[2]["error"] == "service_fault"
+        assert pts[3]["valid"] is False and pts[3]["error"] == "service_fault"
+        # Short-circuited after mark 3: only 3 HTTP calls and 1 service_fault recorded
+        assert len(calls) - before_calls == 3
+        assert tools.single_view_audit["calls"] - before_audit["calls"] == 3
+        assert tools.single_view_audit["measured"] - before_audit["measured"] == 1
+        assert tools.single_view_audit["not_measured"] - before_audit["not_measured"] == 1
+        assert tools.single_view_audit["service_faults"] - before_audit["service_faults"] == 1
+        # Legacy v1.1 single-view (locate_several=False) still rejects 2 marks in the same camera
+        tools.behavior = dt.toolset_behavior(dt.TOOLSET_V1_1_SINGLE_VIEW_ID)
+        resp, receipt = call(
+            tools,
+            "locate",
+            points=[{"camera": "head", "x": 120, "y": 210}, {"camera": "head", "x": 220, "y": 260}],
+        )
+        assert resp.exit_code == 1 and "two different cameras" in receipt["error"]
     finally:
         episode.close()
 
 
 def test_b2_single_view_plane_scale_handles_wide_depth_span_and_tilt():
     import importlib.util
+    import math
     from pathlib import Path
 
     import numpy as np
@@ -260,3 +314,25 @@ def test_b2_single_view_plane_scale_handles_wide_depth_span_and_tilt():
     scale = mod.plane_scale(depth, k, e, 0.765)
     assert scale is not None
     assert scale == pytest.approx(true_scale, rel=0.02)
+
+    # Zero-noise flat table near every bin edge must never return None or shift by a bin.
+    edges = np.linspace(math.log(0.05), math.log(20.0), 301)
+    for edge in edges[1:-1]:
+        s_target = math.exp(float(edge) - 1e-6)
+        flat = np.full((80, 80), (1.40 - 0.765) / s_target, dtype=np.float64)
+        got = mod.plane_scale(flat, k, e, 0.765)
+        assert got is not None and got == pytest.approx(s_target, rel=1e-4)
+
+    # < 50 valid samples -> None
+    tiny = np.full((32, 32), (1.40 - 0.765) / 0.5, dtype=np.float64)
+    assert mod.plane_scale(tiny, k, e, 0.765) is None
+
+    # All-NaN or upward-looking camera -> None
+    assert mod.plane_scale(np.full((h, w), np.nan), k, e, 0.765) is None
+    e_up = np.eye(4)
+    e_up[2, 3] = 1.40
+    assert mod.plane_scale(np.full((h, w), 1.0), k, e_up, 0.765) is None
+
+    # Uniformly dispersed depths (< 10% in any 3-bin window) -> None
+    spread = np.exp(rng.uniform(math.log(0.06), math.log(15.0), size=(h, w)))
+    assert mod.plane_scale(spread, k, e, 0.765) is None

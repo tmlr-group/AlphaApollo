@@ -2679,6 +2679,8 @@ class DefaultToolset:
             drawn.setdefault(second.camera, []).append((second.pixel, ring, label))
             results.append(entry)
         receipt: dict[str, Any] = {"points": results}
+        if self._single_view is not None:
+            receipt["method"] = "two_view"
         if outline:
             if len(valid) < len(results):
                 receipt["outline_error"] = "every pair must be valid; mark the invalid ones again"
@@ -2716,6 +2718,10 @@ class DefaultToolset:
         results: list[dict[str, Any]] = []
         drawn: list[tuple[tuple[int, int], tuple[int, int] | None, str]] = []
         audit = self.single_view_audit
+        batch_deadline = time.monotonic() + SINGLE_VIEW_TIMEOUT_S
+        if deadline is not None:
+            batch_deadline = min(deadline, batch_deadline)
+        aborted_fault: str | None = None
         for idx, mark in enumerate(marks, 1):
             stored = transform_stored_visible_pixel(
                 pixel_x=mark.pixel[0],
@@ -2724,50 +2730,61 @@ class DefaultToolset:
                 image_height=meta["height"],
                 orientation=view.orientation,
             )
-            timeout_s = SINGLE_VIEW_TIMEOUT_S
-            if deadline is not None:
-                timeout_s = max(
-                    SINGLE_VIEW_MIN_TIMEOUT_S, min(timeout_s, deadline - time.monotonic())
-                )
-            try:
-                result = self._single_view(
-                    image_png=image_png,
-                    intrinsics=meta["intrinsics"],
-                    extrinsics=meta["extrinsics"],
-                    pixel=[int(stored[0]), int(stored[1])],
-                    table_height_m=TABLE_HEIGHT_M,
-                    cache_key=f"{camera}@{step}",
-                    timeout_s=timeout_s,
-                )
-            except Exception as error:  # noqa: BLE001 - service fault reported per point
-                status = getattr(error, "code", None)
-                point, reason = None, ""
-                fault = (
-                    f"HTTP status {status}"
-                    if isinstance(status, int)
-                    else f"no usable answer ({type(error).__name__})"
-                )
+            remaining = batch_deadline - time.monotonic()
+            timeout_s = max(SINGLE_VIEW_MIN_TIMEOUT_S, min(SINGLE_VIEW_TIMEOUT_S, remaining))
+            if aborted_fault is not None:
+                point, reason, fault = None, "", aborted_fault
+            elif remaining <= 0:
+                point, reason, fault = None, "", "batch timeout exhausted"
+                aborted_fault = fault
             else:
-                point, reason, fault = _single_view_point(result)
-            audit["calls"] += 1
+                try:
+                    result = self._single_view(
+                        image_png=image_png,
+                        intrinsics=meta["intrinsics"],
+                        extrinsics=meta["extrinsics"],
+                        pixel=[int(stored[0]), int(stored[1])],
+                        table_height_m=TABLE_HEIGHT_M,
+                        cache_key=f"{camera}@{step}",
+                        timeout_s=timeout_s,
+                    )
+                except Exception as error:  # noqa: BLE001 - service fault reported per point
+                    if not self._single_view_faults:
+                        raise
+                    status = getattr(error, "code", None)
+                    point, reason = None, ""
+                    fault = (
+                        f"HTTP status {status}"
+                        if isinstance(status, int)
+                        else f"no usable answer ({type(error).__name__})"
+                    )
+                else:
+                    point, reason, fault = _single_view_point(result)
+                    if fault is not None and not self._single_view_faults:
+                        raise RuntimeError(f"single-view depth service failed: {fault}")
+                audit["calls"] += 1
+                if fault is not None:
+                    aborted_fault = fault
+                    audit["service_faults"] += 1
+                    if len(audit["faults"]) < SINGLE_VIEW_FAULTS_KEPT:
+                        audit["faults"].append(
+                            {
+                                "step": step,
+                                "camera": camera,
+                                "fault": fault,
+                                "timeout_s": round(timeout_s, 1),
+                            }
+                        )
+                elif point is not None:
+                    audit["measured"] += 1
+                else:
+                    audit["not_measured"] += 1
             entry: dict[str, Any] = {"valid": point is not None}
             if point is not None:
-                audit["measured"] += 1
                 entry["point"] = _rounded(point, 4)
             elif fault is None:
-                audit["not_measured"] += 1
                 entry["reason"] = reason
             else:
-                audit["service_faults"] += 1
-                if len(audit["faults"]) < SINGLE_VIEW_FAULTS_KEPT:
-                    audit["faults"].append(
-                        {
-                            "step": step,
-                            "camera": camera,
-                            "fault": fault,
-                            "timeout_s": round(timeout_s, 1),
-                        }
-                    )
                 entry["error"] = "service_fault"
                 entry["reason"] = (
                     f"the single-view depth service failed: {fault}. No measurement was made; "
