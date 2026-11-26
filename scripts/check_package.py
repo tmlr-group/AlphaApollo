@@ -56,6 +56,13 @@ def check_origins(expected_source: Path | None) -> dict:
     }
 
 
+def check_pi_tool_assets() -> None:
+    tools = resources.files("alphaapollo") / "tool_execution" / "tools"
+    for name in ("pi_file_tools.mjs", "pi_shell_tools.mjs"):
+        if not (tools / name).is_file():
+            raise RuntimeError(f"Missing packaged Pi tool runner: {name}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, required=True)
@@ -66,6 +73,7 @@ def main() -> int:
     parser.add_argument("--server-manifest", type=Path)
     args = parser.parse_args()
     report = check_origins(args.expect_source)
+    check_pi_tool_assets()
 
     import yaml
 
