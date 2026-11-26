@@ -795,10 +795,10 @@ def test_a_held_object_is_moved_at_the_slower_lead(robot):
     assert result["outcome"] == "placed"
     steps = [
         np.linalg.norm(np.subtract(b["left"]["position"], a["left"]["position"]))
-        for a, b in zip(sent, sent[1:])
+        for a, b in zip(sent, sent[1:], strict=False)
     ]
-    held = [d for a, d in zip(sent, steps) if a["left"]["gripper_closed"]]
-    free = [d for a, d in zip(sent, steps) if not a["left"]["gripper_closed"]]
+    held = [d for a, d in zip(sent, steps, strict=False) if a["left"]["gripper_closed"]]
+    free = [d for a, d in zip(sent, steps, strict=False) if not a["left"]["gripper_closed"]]
     assert max(held) <= 0.02 + 1e-6 < max(free)
 
 
@@ -1827,7 +1827,8 @@ def _pad_with_digit(step):
 
 
 def _watch_with_bumps(step):
-    # A lying watch (f909m T5 l0): 50 x 22 x 18 mm, its face and buckle measured as two items on top.
+    # A lying watch (f909m T5 l0): 50 x 22 x 18 mm, its face and buckle measured as two items on
+    # top.
     return {
         "episode_steps_used": step,
         "support_plane_z_m": 0.765,
