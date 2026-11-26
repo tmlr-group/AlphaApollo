@@ -142,9 +142,10 @@ def test_bundle_preserves_fitted_readouts_and_loads_on_its_own(tmp_path, bundle_
     assert banks["split-1"].database is None
     row = np.array([int(gene[1:]) for gene in genes])
 
-    with np.load(output / config.evidence.path) as features, np.load(
-        output / config.splits["split-2"].mapper.path
-    ) as mapper:
+    with (
+        np.load(output / config.evidence.path) as features,
+        np.load(output / config.splits["split-2"].mapper.path) as mapper,
+    ):
         assert tuple(mapper["state_train_candidate_ids"]) == ("train-fixture",)
         assert tuple(mapper["database_train_candidate_ids"]) == ("train-fixture",)
         bank_rows = {gene: i for i, gene in enumerate(features["genes"])}

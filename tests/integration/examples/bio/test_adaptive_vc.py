@@ -154,6 +154,7 @@ def patch_state_predictor(monkeypatch):
 
     monkeypatch.setattr(adaptive_vc, "SandboxedVCPredictor", FakeSandboxedVCPredictor)
 
+
 @pytest.mark.parametrize("target_scoring", [False, True])
 def test_adaptive_executor_charges_the_real_state_predictor_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_scoring: bool, patch_state_predictor
