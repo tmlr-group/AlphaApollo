@@ -78,13 +78,14 @@
               <span class="legend-warn-wrap" tabindex="0">
                 <i class="dot error"></i>异常/早停 ⓘ
                 <div class="legend-warn-tip">
-                  <b>红点异常触发条件（5 类）</b>
+                  <b>红点异常触发条件（6 类）</b>
                   <ul>
                     <li><code>text_only</code>：无工具调用纯文本输出（直接结束回合）</li>
                     <li><code>receipt.error</code>：工具执行或校验报错（如旧图/非法参数）</li>
                     <li><code>move unreachable / stalled</code>：运动不可达或卡死</li>
                     <li><code>locate valid=false</code>：双视角三角化重投影超差 (&gt; 3.0 px)</li>
-                    <li><code>grasp contact=false</code>：闭合后夹爪开口 ≤ 4.0 mm（空抓）</li>
+                    <li><code>grasp contact=false / slip</code>：闭合空抓 (≤ 4.0 mm) 或疑似滑脱</li>
+                    <li><code>bash 程序/中继异常</code>：沙箱报错、非零退出、relay 拒绝或子动作失败</li>
                   </ul>
                 </div>
               </span>
@@ -237,7 +238,9 @@
                 <option value="observe">observe</option>
                 <option value="wait">wait</option>
                 <option value="finish">finish</option>
+                <option value="programs">程序驱动轮次 (bash 中继)</option>
                 <option value="bash">bash</option>
+                <option value="run_python">run_python</option>
                 <option value="read">read</option>
                 <option value="edit">edit</option>
                 <option value="write">write</option>

@@ -15,6 +15,7 @@
     vla_act: "#22d3ee",
     pick_and_place: "#14b8a6",
     bash: "#f472b6",
+    run_python: "#ec4899",
     read: "#fb923c",
     edit: "#facc15",
     write: "#c084fc",
@@ -39,6 +40,7 @@
     msgForceExpand: null, // null | true | false
     playing: false,
     playLoopTurn: false,
+    playLoopRange: null, // { start, end } | null
     fps: 16,
     playTimer: null,
     playWaitingForImages: false,
@@ -533,14 +535,39 @@
     updateAllViews();
   }
 
+  function getActiveSubAction(turn, stepIdx, ep) {
+    const subs = turn?.program?.sub_actions;
+    if (!Array.isArray(subs) || !subs.length) return null;
+    const stepObj = ep?.steps?.[stepIdx];
+    if (
+      stepObj &&
+      stepIdx > turn.step_before &&
+      stepIdx <= turn.step_after &&
+      typeof stepObj.sub_action_index === "number" &&
+      subs[stepObj.sub_action_index]
+    ) {
+      return subs[stepObj.sub_action_index];
+    }
+    for (let i = subs.length - 1; i >= 0; i--) {
+      if (stepIdx >= subs[i].step_before && stepIdx <= subs[i].step_after) {
+        return subs[i];
+      }
+    }
+    return stepIdx <= turn.step_before ? subs[0] : subs[subs.length - 1];
+  }
+
   function updateAllViews() {
     const ep = state.episode;
     if (!ep) return;
     $("step-slider").value = state.stepIndex;
     const curTurn = ep.turns[state.turnIndex];
     const toolLabel = curTurn ? curTurn.primary_tool : "—";
+    const activeSub = curTurn ? getActiveSubAction(curTurn, state.stepIndex, ep) : null;
+    const subNote = activeSub
+      ? ` · 子动作 #${activeSub.sub_index + 1}/${curTurn.program.sub_actions.length} ${activeSub.tool}`
+      : "";
     $("step-readout").textContent =
-      `Step ${state.stepIndex} / ${ep.steps.length - 1} · Turn ${state.turnIndex}/${ep.turns.length - 1} (${toolLabel})`;
+      `Step ${state.stepIndex} / ${ep.steps.length - 1} · Turn ${state.turnIndex}/${ep.turns.length - 1} (${toolLabel}${subNote})`;
 
     // Highlight active turn in tape & stream
     document.querySelectorAll(".tape-cell").forEach((el, i) => {
@@ -580,11 +607,27 @@
     const u = m.usage_totals || {};
     const cachePct = u.cache_hit_ratio ? `${(u.cache_hit_ratio * 100).toFixed(1)}%` : "—";
     const totM = u.totalTokens ? `${(u.totalTokens / 1e6).toFixed(2)}M` : "—";
+    const pm = ep.diagnostics && ep.diagnostics.program_metrics;
+    let progKpis = "";
+    if (pm && pm.has_programs) {
+      const s1aPct =
+        typeof pm.s1a?.call_share === "number"
+          ? `${(pm.s1a.call_share * 100).toFixed(0)}% (${pm.s1a.program_n}/${pm.s1a.n})`
+          : `${pm.s1a?.program_n || 0}/${pm.s1a?.n || 0}`;
+      progKpis += `<span title="S-1a: 通过程序(bash/run_python)中继执行的物理动作占比">程序比 S-1a<b>${esc(s1aPct)}</b></span>`;
+      if (typeof pm.s3?.mean_actions === "number") {
+        progKpis += `<span title="S-3: 每次驱动机器人的程序平均中继动作数">S-3<b>${pm.s3.mean_actions.toFixed(2)}</b></span>`;
+      }
+      if (typeof pm.m5t?.mean_turns === "number") {
+        progKpis += `<span title="M-5t: 每次成功刚体搬运耗费的模型轮数">M-5t<b>${pm.m5t.mean_turns.toFixed(2)}轮</b></span>`;
+      }
+    }
     $("ep-kpis").innerHTML = `
       <span>模型<b>${esc(m.model || "—")}</b></span>
       <span>Agent<b>${esc(m.agent)}</b></span>
       <span>轮数<b>${m.turn_count}</b></span>
       <span>控制步<b>${m.policy_steps}/${m.max_episode_steps}</b></span>
+      ${progKpis}
       <span>墙钟<b>${m.wall_s !== null ? m.wall_s + "s" : "—"}</b></span>
       <span>Tokens<b>${totM} (缓存 ${cachePct})</b></span>
       <span>Credits<b>${u.est_credits || "—"} ($${u.cost_usd ? u.cost_usd.toFixed(2) : "—"})</b></span>
@@ -605,10 +648,30 @@
     const rc = t.receipt || {};
     if (rc.error) return true;
     if (rc.stop_reason === "unreachable" || rc.stop_reason === "stalled") return true;
-    if (t.primary_tool === "locate" && rc.valid === false) return true;
+    if (t.primary_tool === "locate") {
+      if (rc.valid === false) return true;
+      if (t.locate_overlay && t.locate_overlay.valid === false) return true;
+    }
+    if (rc.arms && Object.values(rc.arms).some((a) => a && a.slip_suspected === true)) {
+      return true;
+    }
     if (t.primary_tool === "grasp") {
       const arms = rc.arms || {};
-      return Object.values(arms).some((a) => a && a.contact === false);
+      if (Object.values(arms).some((a) => a && a.contact === false)) return true;
+    }
+    if (t.program) {
+      const sh = t.program.shell || {};
+      const rl = t.program.relay || {};
+      if (sh.runner_error || sh.traceback || t.program.tool_error) return true;
+      if (sh.exit_class === "nonzero" || sh.exit_class === "no_exit_code") return true;
+      if (rl.consistent === false) return true;
+      if (rl.refused && Object.keys(rl.refused).length > 0) return true;
+      if (rl.primary_outcome && !["completed", "ended_episode"].includes(rl.primary_outcome)) {
+        return true;
+      }
+      if (Array.isArray(t.program.sub_actions) && t.program.sub_actions.some((s) => s.warn)) {
+        return true;
+      }
     }
     return false;
   }
@@ -620,16 +683,27 @@
       .map((t) => {
         const bg = getTurnColor(t);
         const warn = isTurnWarn(t) ? "warn" : "";
+        const subs = t.program?.sub_actions || [];
+        const hasSubs = subs.length > 0 ? "has-subactions" : "";
         const sum = t.tool_calls[0] ? t.tool_calls[0].summary : "纯文本输出 (无工具调用)";
-        const sr = t.receipt && t.receipt.stop_reason ? ` → ${t.receipt.stop_reason}` : "";
-        return `<div class="tape-cell ${warn}" data-turn="${t.index}" style="background:${bg}" title="Turn ${t.index} [Step ${t.step_before}→${t.step_after}]: ${esc(sum)}${esc(sr)}"></div>`;
+        let sr = t.receipt && t.receipt.stop_reason ? ` → ${t.receipt.stop_reason}` : "";
+        if (t.program) {
+          const out = t.program.relay?.primary_outcome || t.program.shell?.exit_class || "";
+          const subTools = subs.map((s) => s.tool).join("→");
+          sr = subs.length
+            ? ` · 中继 ${subs.length} 动作 [${subTools}] (${out})`
+            : out
+            ? ` (${out})`
+            : "";
+        }
+        return `<div class="tape-cell ${warn} ${hasSubs}" data-turn="${t.index}" style="background:${bg}" title="Turn ${t.index} [Step ${t.step_before}→${t.step_after}]: ${esc(sum)}${esc(sr)}"></div>`;
       })
       .join("");
     tape.querySelectorAll(".tape-cell").forEach((el) => {
       el.addEventListener("click", () => selectTurn(Number(el.dataset.turn), "end"));
     });
 
-    // Update legend with any extra tools used in this episode + 5-trigger warning tooltip
+    // Update legend with any extra tools used in this episode + 6-trigger warning tooltip
     const legendEl = $("tl-legend");
     if (legendEl) {
       const baseItems = [
@@ -641,7 +715,7 @@
         { cls: "release", label: "release" },
       ];
       const baseSet = new Set(["observe", "locate", "move", "grasp", "release"]);
-      const extraOrder = ["wait", "finish", "vla_act", "bash", "read", "edit", "write", "text_only"];
+      const extraOrder = ["wait", "finish", "vla_act", "bash", "run_python", "read", "edit", "write", "text_only"];
       const usedTools = new Set(ep.turns.map((t) => t.primary_tool));
       const extras = extraOrder.filter((n) => usedTools.has(n));
       for (const n of usedTools) {
@@ -657,13 +731,14 @@
         <span class="legend-warn-wrap" tabindex="0">
           <i class="dot error"></i>异常/早停 ⓘ
           <div class="legend-warn-tip">
-            <b>红点异常触发条件（5 类）</b>
+            <b>红点异常触发条件（6 类）</b>
             <ul>
               <li><code>text_only</code>：无工具调用纯文本输出（直接结束回合）</li>
               <li><code>receipt.error</code>：工具执行或校验报错（如旧图/非法参数）</li>
               <li><code>move unreachable / stalled</code>：运动不可达或卡死</li>
               <li><code>locate valid=false</code>：双视角三角化重投影超差 (&gt; 3.0 px)</li>
-              <li><code>grasp contact=false</code>：闭合后夹爪开口 ≤ 4.0 mm（空抓）</li>
+              <li><code>grasp contact=false / slip</code>：闭合空抓 (≤ 4.0 mm) 或疑似滑脱</li>
+              <li><code>bash 程序/中继异常</code>：沙箱报错、非零退出、relay 拒绝或子动作失败</li>
             </ul>
           </div>
         </span>
@@ -790,53 +865,96 @@
 
     if (!state.showOverlay || !turn) return;
 
-    // 1. Locate marks & epipolar geometry
-    const loc = state.camMode === "planner_in" ? turn.planner_locate_seen : turn.locate_overlay;
+    // 1. Locate marks & epipolar geometry (supports single-pair & v1.2.4 multi-pair + relayed locate)
+    const activeSub = getActiveSubAction(turn, state.stepIndex, ep);
+    const loc =
+      state.camMode === "planner_in"
+        ? turn.planner_locate_seen
+        : (activeSub && activeSub.locate_overlay) || turn.locate_overlay;
     if (loc && Array.isArray(loc.points)) {
       const locStepObj = ep.steps[loc.step] || camStepObj;
-      if (loc.points.length === 2 && loc.points[1].camera === cam && locStepObj.cameras) {
-        const c1 = locStepObj.cameras[loc.points[0].camera];
-        const c2 = locStepObj.cameras[cam];
-        const epi = computeEpipolarPolyline([loc.points[0].x, loc.points[0].y], c1, c2);
-        if (epi.length >= 2) {
-          ctx.save();
-          ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
-          ctx.lineWidth = 1.6;
-          ctx.setLineDash([6, 4]);
-          ctx.beginPath();
-          epi.forEach(([u, v], i) => (i === 0 ? ctx.moveTo(u, v) : ctx.lineTo(u, v)));
-          ctx.stroke();
-          ctx.restore();
-        }
-      }
+      const pairs =
+        Array.isArray(loc.pairs) && loc.pairs.length
+          ? loc.pairs
+          : [
+              {
+                pair_index: 0,
+                marks: loc.points,
+                valid: loc.valid,
+                point_3d: loc.point_3d,
+                suggestion: loc.suggestion,
+              },
+            ];
 
-      loc.points.forEach((pt, idx) => {
-        if (pt.camera === cam) {
+      pairs.forEach((pair, pIdx) => {
+        const pMarks = Array.isArray(pair.marks) ? pair.marks : [];
+        if (pMarks.length === 2 && pMarks[1].camera === cam && locStepObj.cameras) {
+          const c1 = locStepObj.cameras[pMarks[0].camera];
+          const c2 = locStepObj.cameras[cam];
+          const epi = computeEpipolarPolyline([pMarks[0].x, pMarks[0].y], c1, c2);
+          if (epi.length >= 2) {
+            ctx.save();
+            ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            epi.forEach(([u, v], i) => (i === 0 ? ctx.moveTo(u, v) : ctx.lineTo(u, v)));
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        pMarks.forEach((pt, mIdx) => {
+          if (pt.camera === cam) {
+            const tagPrefix = pairs.length > 1 ? `P${pIdx + 1}.${mIdx + 1}` : `mark#${mIdx + 1}`;
+            drawCrosshair(
+              ctx,
+              pt.x,
+              pt.y,
+              mIdx === 0 ? "#38bdf8" : "#fb923c",
+              `${tagPrefix} (${pt.x},${pt.y})`,
+              "cross"
+            );
+          }
+        });
+
+        if (pair.suggestion && pair.suggestion.camera === cam) {
           drawCrosshair(
             ctx,
-            pt.x,
-            pt.y,
-            idx === 0 ? "#38bdf8" : "#fb923c",
-            `mark#${idx + 1} (${pt.x},${pt.y})`,
-            "cross"
+            pair.suggestion.x,
+            pair.suggestion.y,
+            "#fbbf24",
+            `极线建议 (${pair.suggestion.x},${pair.suggestion.y})`,
+            "diamond"
           );
+        }
+        if (pair.valid && Array.isArray(pair.point_3d) && camCalib) {
+          const uv = projectWorldToPixel(pair.point_3d, camCalib);
+          if (uv) {
+            const pTag = pairs.length > 1 ? `3D#${pIdx + 1}` : "3D";
+            drawCrosshair(
+              ctx,
+              uv[0],
+              uv[1],
+              "#34d399",
+              `${pTag} [${pair.point_3d.map((x) => x.toFixed(2)).join(",")}]`,
+              "target"
+            );
+          }
         }
       });
 
-      if (loc.suggestion && loc.suggestion.camera === cam) {
-        drawCrosshair(
-          ctx,
-          loc.suggestion.x,
-          loc.suggestion.y,
-          "#fbbf24",
-          `极线建议 (${loc.suggestion.x},${loc.suggestion.y})`,
-          "diamond"
-        );
-      }
-      if (loc.valid && Array.isArray(loc.point_3d) && camCalib) {
-        const uv = projectWorldToPixel(loc.point_3d, camCalib);
-        if (uv) {
-          drawCrosshair(ctx, uv[0], uv[1], "#34d399", `3D [${loc.point_3d.map((x) => x.toFixed(2)).join(",")}]`, "target");
+      if (loc.outline && Array.isArray(loc.outline.center) && camCalib) {
+        const uvC = projectWorldToPixel(loc.outline.center, camCalib);
+        if (uvC) {
+          drawCrosshair(
+            ctx,
+            uvC[0],
+            uvC[1],
+            "#a78bfa",
+            `中心 [${loc.outline.center.map((x) => x.toFixed(2)).join(",")}]`,
+            "diamond"
+          );
         }
       }
     }
@@ -845,7 +963,6 @@
     if (camCalib && state.camMode === "live") {
       if (turn.primary_tool === "move" && turn.tool_calls[0]) {
         const tgts = turn.tool_calls[0].args.targets || [];
-        // Draw motion trail across [step_before .. step_after]
         for (const t of tgts) {
           const arm = t.arm;
           const color = arm === "left" ? "#38bdf8" : "#fb923c";
@@ -883,6 +1000,84 @@
             }
           }
         }
+      } else if (turn.program && Array.isArray(turn.program.sub_actions) && turn.program.sub_actions.length) {
+        const subs = turn.program.sub_actions;
+        const usedArms = new Set();
+        subs.forEach((sub) => {
+          if (sub.tool === "move") {
+            (sub.args?.targets || []).forEach((tg) => tg?.arm && usedArms.add(tg.arm));
+          } else if (sub.tool === "grasp" || sub.tool === "release") {
+            (sub.args?.arms || []).forEach((a) => a && usedArms.add(a));
+          }
+        });
+        for (const arm of usedArms) {
+          const baseCol = arm === "left" ? "rgba(56, 189, 248, 0.45)" : "rgba(251, 146, 60, 0.45)";
+          const boldCol = arm === "left" ? "#38bdf8" : "#fb923c";
+          // Full program turn trail
+          ctx.save();
+          ctx.strokeStyle = baseCol;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          let started = false;
+          for (let s = turn.step_before; s <= turn.step_after; s++) {
+            const sp = ep.steps[s]?.arms?.[arm]?.site_pos;
+            const uv = projectWorldToPixel(sp, camCalib);
+            if (uv) {
+              if (!started) {
+                ctx.moveTo(uv[0], uv[1]);
+                started = true;
+              } else {
+                ctx.lineTo(uv[0], uv[1]);
+              }
+            }
+          }
+          ctx.stroke();
+          ctx.restore();
+
+          // Highlight active sub-action segment
+          if (activeSub && activeSub.step_after > activeSub.step_before) {
+            ctx.save();
+            ctx.strokeStyle = boldCol;
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            let segStart = false;
+            for (let s = activeSub.step_before; s <= activeSub.step_after; s++) {
+              const sp = ep.steps[s]?.arms?.[arm]?.site_pos;
+              const uv = projectWorldToPixel(sp, camCalib);
+              if (uv) {
+                if (!segStart) {
+                  ctx.moveTo(uv[0], uv[1]);
+                  segStart = true;
+                } else {
+                  ctx.lineTo(uv[0], uv[1]);
+                }
+              }
+            }
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        subs.forEach((sub) => {
+          if (sub.tool !== "move") return;
+          const isCurSub = activeSub && activeSub.sub_index === sub.sub_index;
+          for (const tg of sub.args?.targets || []) {
+            if (Array.isArray(tg.pose) && tg.pose.length >= 3) {
+              const uvGoal = projectWorldToPixel(tg.pose.slice(0, 3), camCalib);
+              if (uvGoal) {
+                drawCrosshair(
+                  ctx,
+                  uvGoal[0],
+                  uvGoal[1],
+                  isCurSub ? "#fbbf24" : "rgba(251, 191, 36, 0.55)",
+                  isCurSub ? `#${sub.sub_index + 1}(${(tg.arm || "?")[0].toUpperCase()})` : `#${sub.sub_index + 1}`,
+                  "target"
+                );
+              }
+            }
+          }
+        });
       }
 
       // Live grasp site dot for both arms (visible primarily in head camera)
@@ -1097,6 +1292,54 @@
           ctx.restore();
         }
       }
+    } else if (turn && turn.program && Array.isArray(turn.program.sub_actions) && turn.program.sub_actions.length) {
+      const subs = turn.program.sub_actions;
+      const activeSub = getActiveSubAction(turn, state.stepIndex, ep);
+      for (const [arm, boldColor] of [
+        ["left", "#38bdf8"],
+        ["right", "#fb923c"],
+      ]) {
+        ctx.save();
+        ctx.strokeStyle = boldColor;
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        let started = false;
+        for (let s = turn.step_before; s <= Math.min(state.stepIndex, turn.step_after); s++) {
+          const sp = ep.steps[s]?.arms?.[arm]?.site_pos;
+          if (!sp) continue;
+          const uv = project3DCanvas(sp, w, h);
+          if (!started) {
+            ctx.moveTo(uv[0], uv[1]);
+            started = true;
+          } else {
+            ctx.lineTo(uv[0], uv[1]);
+          }
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+      subs.forEach((sub) => {
+        if (sub.tool !== "move") return;
+        const isCur = activeSub && activeSub.sub_index === sub.sub_index;
+        for (const tg of sub.args?.targets || []) {
+          if (!Array.isArray(tg.pose) || tg.pose.length < 3) continue;
+          const goal = tg.pose.slice(0, 3);
+          if (isCur) {
+            const curSp = ep.steps[state.stepIndex]?.arms?.[tg.arm]?.site_pos;
+            if (curSp) {
+              drawLine3D(ctx, curSp, goal, w, h, "rgba(251, 191, 36, 0.75)", 1.5, [4, 3]);
+            }
+          }
+          const uvG = project3DCanvas(goal, w, h);
+          ctx.save();
+          ctx.strokeStyle = isCur ? "#fbbf24" : "rgba(251, 191, 36, 0.45)";
+          ctx.lineWidth = isCur ? 2.2 : 1.4;
+          ctx.beginPath();
+          ctx.arc(uvG[0], uvG[1], isCur ? 6.5 : 4.2, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
     }
 
     // 5. Dual-arm multi-link 3D skeleton at current step
@@ -1159,7 +1402,11 @@
     if (!ep) return;
     const stepObj = ep.steps[state.stepIndex] || ep.steps[0];
     const turn = ep.turns[state.turnIndex];
-    const rcArms = (turn && turn.receipt && turn.receipt.arms) || {};
+    const activeSub = turn ? getActiveSubAction(turn, state.stepIndex, ep) : null;
+    const rcArms =
+      (activeSub && activeSub.result && activeSub.result.arms) ||
+      (turn && turn.receipt && turn.receipt.arms) ||
+      {};
 
     $("step-score-pill").textContent = `当前步原生分: ${(stepObj.score ?? 0).toFixed(2)}`;
 
@@ -1176,12 +1423,26 @@
           extraBadges += `<span class="mini-tag ${ra.pose_reached ? "fresh" : "stale"}">${ra.pose_reached ? "到位" : "未到位"}</span> `;
         }
         if (typeof ra.contact === "boolean") {
-          extraBadges += `<span class="mini-tag ${ra.contact ? "fresh" : "stale"}">contact=${ra.contact}</span>`;
+          extraBadges += `<span class="mini-tag ${ra.contact ? "fresh" : "stale"}">contact=${ra.contact}</span> `;
         }
-        const errLine =
-          ra.position_error_m !== undefined
-            ? `<div>本轮误差: Δpos=${(ra.position_error_m * 1000).toFixed(1)} mm · Δori=${fmtNum(ra.orientation_error_rad, 3)} rad</div>`
-            : "";
+        if (ra.slip_suspected === true) {
+          extraBadges += `<span class="mini-tag stale" title="gripwatch: 闭合后夹爪开口下降或疑似滑脱">⚠ 疑似滑脱</span>`;
+        }
+        const errParts = [];
+        if (ra.position_error_m !== undefined) {
+          errParts.push(
+            `Δpos=${(ra.position_error_m * 1000).toFixed(1)} mm · Δori=${fmtNum(ra.orientation_error_rad, 3)} rad`
+          );
+        }
+        if (typeof ra.opening_change_since_grasp_m === "number") {
+          errParts.push(`Δ抓后开口=${(ra.opening_change_since_grasp_m * 1000).toFixed(1)} mm`);
+        }
+        if (Array.isArray(ra.position_residual_m) && ra.position_residual_m.length === 3) {
+          errParts.push(
+            `残差=[${ra.position_residual_m.map((v) => (Number(v) * 1000).toFixed(0)).join(",")}] mm`
+          );
+        }
+        const errLine = errParts.length ? `<div>${esc(errParts.join(" · "))}</div>` : "";
 
         return `
           <div class="arm-card">
@@ -1297,6 +1558,10 @@
             typeof ra.pose_reached === "boolean"
               ? `<span class="badge ${ra.pose_reached ? "ok" : "warn"}">${ra.pose_reached ? "✓ 到位" : "✗ 未到位"}</span>`
               : "";
+          const slipBadge =
+            ra.slip_suspected === true
+              ? `<span class="badge bad" title="gripwatch: 夹爪开口在抓持后异常缩小">⚠ slip_suspected</span>`
+              : "";
           const errPos =
             typeof ra.position_error_m === "number"
               ? `${(ra.position_error_m * 1000).toFixed(1)} mm`
@@ -1305,6 +1570,14 @@
             typeof ra.orientation_error_rad === "number"
               ? `${ra.orientation_error_rad.toFixed(3)} rad`
               : "—";
+          const residStr =
+            Array.isArray(ra.position_residual_m) && ra.position_residual_m.length === 3
+              ? `[${ra.position_residual_m.map((v) => (Number(v) * 1000).toFixed(0)).join(", ")}] mm`
+              : "";
+          const gripDeltaStr =
+            typeof ra.opening_change_since_grasp_m === "number"
+              ? `${(ra.opening_change_since_grasp_m * 1000).toFixed(1)} mm`
+              : "";
           const rpyStr = fmtRPY(pose);
           return `
             <div class="arm-move-box">
@@ -1314,6 +1587,7 @@
                   ${distGoalCm !== null ? `<span class="badge">目标距离 ${distGoalCm.toFixed(1)} cm</span>` : ""}
                   ${distActualCm !== null ? `<span class="badge">实移 ${distActualCm.toFixed(1)} cm</span>` : ""}
                   ${reachedBadge}
+                  ${slipBadge}
                 </div>
               </div>
               <div class="pose-flow">
@@ -1326,11 +1600,13 @@
                 <span>误差 Δpos: <b>${errPos}</b></span>
                 <span>·</span>
                 <span>Δori: <b>${errOri}</b></span>
+                ${residStr ? `<span>·</span><span>残差: ${esc(residStr)}</span>` : ""}
                 ${
                   typeof ra.opening_m === "number"
                     ? `<span>·</span><span>夹爪开口: ${(ra.opening_m * 1000).toFixed(1)} mm</span>`
                     : ""
                 }
+                ${gripDeltaStr ? `<span>·</span><span>Δ抓后: ${esc(gripDeltaStr)}</span>` : ""}
               </div>
             </div>
           `;
@@ -1355,9 +1631,19 @@
 
     if (name === "locate") {
       const pts = Array.isArray(args.points) ? args.points : [];
-      const hasValid = typeof rc.valid === "boolean";
+      const multiPairs = Array.isArray(rc.points) ? rc.points : null;
+      const hasValid = multiPairs
+        ? multiPairs.length > 0
+        : typeof rc.valid === "boolean";
+      const overallValid = multiPairs
+        ? multiPairs.every((p) => p && p.valid === true)
+        : Boolean(rc.valid);
       const validBadge = hasValid
-        ? `<span class="badge ${rc.valid ? "ok" : "bad"}">${rc.valid ? "✓ valid (三角化有效)" : "✗ invalid (三角化失败)"}</span>`
+        ? `<span class="badge ${overallValid ? "ok" : "bad"}">${
+            overallValid
+              ? `✓ valid (${multiPairs ? `${multiPairs.length}对全部有效` : "三角化有效"})`
+              : "✗ invalid (三角化失败)"
+          }</span>`
         : "";
       const reproj = rc.reprojection_error_px;
       let reprojText = "—";
@@ -1374,12 +1660,26 @@
       const ptsHtml = pts
         .map(
           (p, i) =>
-            `<span class="badge ${i === 0 ? "info" : "orange"}">${esc(p.camera || "?")} (${esc(p.x)}, ${esc(p.y)})</span>`
+            `<span class="badge ${i % 2 === 0 ? "info" : "orange"}">${esc(p.camera || "?")} (${esc(p.x)}, ${esc(p.y)})</span>`
         )
         .join(" ");
 
       let resultBlock = "";
-      if (rc.valid && Array.isArray(rc.point) && rc.point.length === 3) {
+      if (multiPairs) {
+        const pairLines = multiPairs
+          .map((pr, idxP) => {
+            if (pr && pr.valid && Array.isArray(pr.point)) {
+              return `<div><b>Pair #${idxP + 1}：</b><span class="mono">[${pr.point.map((x) => fmtNum(Number(x), 4)).join(", ")}] m</span></div>`;
+            }
+            return `<div><b>Pair #${idxP + 1} 失败：</b>${esc(pr?.reason || "invalid")}</div>`;
+          })
+          .join("");
+        const outLine =
+          rc.outline && Array.isArray(rc.outline.center)
+            ? `<div style="margin-top:4px"><b>轮廓中心 (outline)：</b><span class="mono">[${rc.outline.center.map((x) => fmtNum(Number(x), 4)).join(", ")}] m</span>${typeof rc.outline.yaw_rad === "number" ? ` · yaw=${rc.outline.yaw_rad.toFixed(2)} rad` : ""}</div>`
+            : "";
+        resultBlock = `<div class="struct-callout ${overallValid ? "ok" : "bad"}">${pairLines}${outLine}</div>`;
+      } else if (rc.valid && Array.isArray(rc.point) && rc.point.length === 3) {
         resultBlock = `
           <div class="struct-callout ok">
             <b>三角化 3D 世界坐标：</b> <span class="mono">[${rc.point.map((x) => fmtNum(Number(x), 4)).join(", ")}] m</span>
@@ -1438,9 +1738,17 @@
             typeof contact === "boolean"
               ? `<span class="badge ${contact ? "ok" : "bad"}">${contact ? "✓ contact=true (已夹持)" : "✗ contact=false (空抓 ≤4.0mm)"}</span>`
               : "";
+          const slipBadge =
+            ra.slip_suspected === true
+              ? `<span class="badge bad">⚠ slip_suspected</span>`
+              : "";
           const reqOpen =
             name === "release" && typeof args.opening_m === "number"
               ? `<span class="badge">指令目标 ${(args.opening_m * 1000).toFixed(1)} mm</span>`
+              : "";
+          const gripDelta =
+            typeof ra.opening_change_since_grasp_m === "number"
+              ? `<span>· Δ抓后开口 ${(ra.opening_change_since_grasp_m * 1000).toFixed(1)} mm</span>`
               : "";
           return `
             <div class="arm-move-box">
@@ -1448,12 +1756,14 @@
                 <span class="badge ${armCls}">${esc(arm.toUpperCase())} ${arm === "left" ? "左臂" : arm === "right" ? "右臂" : ""}</span>
                 <div style="display:flex;gap:5px;flex-wrap:wrap">
                   ${contactBadge}
+                  ${slipBadge}
                   ${reqOpen}
                 </div>
               </div>
               <div class="pose-flow" style="margin-bottom:0">
                 <span>实测夹爪开口: <b>${opMm !== null ? opMm.toFixed(1) + " mm" : "—"}</b></span>
                 <span class="muted-note">(contact 判定阈值: 4.0 mm)</span>
+                ${gripDelta}
                 ${ra.pose ? `<span>· 位姿 ${esc(fmtXYZ(ra.pose))}</span>` : ""}
               </div>
             </div>
@@ -1536,7 +1846,202 @@
       `;
     }
 
-    if (name === "bash" || name === "read" || name === "edit" || name === "write") {
+    if ((name === "bash" || name === "run_python") && isPrimary && t.program) {
+      const prog = t.program;
+      const sh = prog.shell || {};
+      const rl = prog.relay || {};
+      const subs = Array.isArray(prog.sub_actions) ? prog.sub_actions : [];
+      const activeSub = getActiveSubAction(t, state.stepIndex, ep);
+
+      const exitCls =
+        sh.exit_class === "exit0"
+          ? "ok"
+          : sh.exit_class === "nonzero" || sh.exit_class === "no_exit_code"
+          ? "bad"
+          : "";
+      const exitLabel =
+        sh.exit_class === "no_exit_code"
+          ? "no_exit_code"
+          : sh.exit_code !== null && sh.exit_code !== undefined
+          ? `exit ${sh.exit_code}`
+          : sh.exit_class || "—";
+
+      const pOut = rl.primary_outcome;
+      const pOutCls =
+        pOut === "completed"
+          ? "ok"
+          : pOut === "ended_episode"
+          ? "info"
+          : pOut
+          ? "bad"
+          : "";
+
+      const refusedEntries = Object.entries(rl.refused || {});
+      const runnerCallout = sh.runner_error
+        ? `<div class="struct-callout bad"><b>工作区沙箱故障 (runner_error)：</b><span class="mono">${esc(sh.runner_error)}</span>${sh.container_restarted ? " · 容器已自动重启" : ""}</div>`
+        : "";
+      const toolErrCallout = prog.tool_error
+        ? `<div class="struct-callout bad"><b>工具异常：</b><span class="mono">${esc(JSON.stringify(prog.tool_error))}</span></div>`
+        : "";
+      const refusedCallout = refusedEntries.length
+        ? `<div class="struct-callout warn"><b>robot_relay 拒绝子动作：</b>${refusedEntries
+            .map(([k, v]) => `<span class="badge bad" style="margin-right:4px">${esc(k)} ×${v}</span>`)
+            .join("")}</div>`
+        : "";
+      const inconsCallout =
+        rl.consistent === false
+          ? `<div class="struct-callout bad"><b>中继计数不一致 (INCONSISTENT)：</b>recorded=${rl.program_actions_recorded} vs origin_receipts=${rl.origin_receipts_count}</div>`
+          : "";
+
+      // Sub-action proportional timeline + clickable list
+      let subBlockHtml = "";
+      if (subs.length) {
+        const tapeSegs = subs
+          .map((s) => {
+            const prof = s.tool === "move" ? s.args?.profile || "approach" : "";
+            const segCol =
+              s.tool === "move" && prof === "precision"
+                ? TOOL_COLORS.move_precision
+                : TOOL_COLORS[s.tool] || "#64748b";
+            const wFlex = Math.max(1, Number(s.steps_used) || 1);
+            const isCur = activeSub && activeSub.sub_index === s.sub_index;
+            return `<div class="subtape-seg ${isCur ? "active" : ""} ${s.warn ? "warn" : ""}" data-sub-step="${s.step_after}" style="flex:${wFlex} 0 8px;background:${segCol}" title="#${s.sub_index + 1} ${esc(s.summary)} (Step ${s.step_before}→${s.step_after}, ${s.steps_used}步)"></div>`;
+          })
+          .join("");
+
+        const rowsHtml = subs
+          .map((s) => {
+            const prof = s.tool === "move" ? s.args?.profile || "approach" : "";
+            const dotCol =
+              s.tool === "move" && prof === "precision"
+                ? TOOL_COLORS.move_precision
+                : TOOL_COLORS[s.tool] || "#64748b";
+            const isCur = activeSub && activeSub.sub_index === s.sub_index;
+            const sRes = s.result || {};
+            const metaTags = [];
+            if (sRes.stop_reason) {
+              const srCls =
+                sRes.stop_reason === "reached" || sRes.stop_reason === "completed"
+                  ? "ok"
+                  : sRes.stop_reason === "max_steps"
+                  ? "warn"
+                  : "bad";
+              metaTags.push(`<span class="badge ${srCls}">${esc(sRes.stop_reason)}</span>`);
+            }
+            if (s.tool === "locate") {
+              const lValid = s.locate_overlay ? s.locate_overlay.valid : Boolean(sRes.valid);
+              metaTags.push(`<span class="badge ${lValid ? "ok" : "bad"}">${lValid ? "valid" : "invalid"}</span>`);
+            }
+            if (sRes.arms && typeof sRes.arms === "object") {
+              for (const [aName, ar] of Object.entries(sRes.arms)) {
+                if (!ar || typeof ar !== "object") continue;
+                if (s.tool === "grasp" && typeof ar.contact === "boolean") {
+                  metaTags.push(
+                    `<span class="badge ${ar.contact ? "ok" : "bad"}">${esc(aName[0].toUpperCase())}:${ar.contact ? "夹持" : "空抓"}</span>`
+                  );
+                } else if (s.tool === "move" && typeof ar.position_error_m === "number") {
+                  metaTags.push(
+                    `<span class="badge">${esc(aName[0].toUpperCase())}:${(ar.position_error_m * 1000).toFixed(1)}mm</span>`
+                  );
+                }
+                if (ar.slip_suspected === true) {
+                  metaTags.push(`<span class="badge bad">⚠slip</span>`);
+                }
+              }
+            }
+            if (sRes.error) {
+              metaTags.push(`<span class="badge bad">error</span>`);
+            }
+            const playBtn =
+              s.step_after > s.step_before
+                ? `<button type="button" class="sub-play-btn" data-sub-start="${s.step_before}" data-sub-end="${s.step_after}" title="循环回放该子动作 (Step ${s.step_before}→${s.step_after})">▶</button>`
+                : "";
+            return `
+              <div class="subaction-row ${isCur ? "active" : ""} ${s.warn ? "warn" : ""}" data-sub-step="${s.step_after}">
+                <div class="subaction-main">
+                  <span class="subaction-idx">#${s.sub_index + 1}</span>
+                  <i class="dot" style="background:${dotCol};flex-shrink:0"></i>
+                  <span class="subaction-sum">${esc(s.summary)}</span>
+                </div>
+                <div class="subaction-meta">
+                  ${metaTags.join("")}
+                  <span class="mono muted-note">${s.step_before}→${s.step_after} (${s.steps_used}步)</span>
+                  ${playBtn}
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+
+        subBlockHtml = `
+          <div class="subaction-section">
+            <div class="subaction-head">
+              <span>程序内中继子动作流 (${subs.length} 次调用 · 点击切换仿真步)</span>
+              ${typeof rl.elapsed_s === "number" ? `<span class="mono muted-note">relay ${rl.elapsed_s.toFixed(2)}s</span>` : ""}
+            </div>
+            <div class="subaction-tape">${tapeSegs}</div>
+            <div class="subaction-list">${rowsHtml}</div>
+          </div>
+        `;
+      }
+
+      const codeTitle = prog.is_heredoc
+        ? "内联 Python 程序 (提取自 bash heredoc)"
+        : prog.shipped_script
+        ? `执行技能脚本 (${prog.shipped_script})`
+        : name === "run_python"
+        ? "Python 程序代码"
+        : "Shell 命令 (command)";
+      const codeText = prog.code || prog.raw_command || "";
+      const outCombined = [prog.stdout, prog.stderr ? `[stderr]\n${prog.stderr}` : ""]
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+
+      return `
+        <div class="struct-card prog-card">
+          <div class="struct-card-head">
+            <span class="struct-tool-tag"><i class="dot" style="background:${dotColor}"></i>${esc(name)}</span>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              ${prog.is_heredoc ? `<span class="badge indigo">python heredoc</span>` : ""}
+              ${prog.shipped_script ? `<span class="badge warn" title="${esc(prog.shipped_script)}">技能脚本</span>` : ""}
+              <span class="badge ${exitCls}">${esc(exitLabel)}</span>
+              ${sh.timed_out ? `<span class="badge bad">TIMEOUT</span>` : ""}
+              ${sh.traceback ? `<span class="badge bad">Traceback</span>` : ""}
+              <span class="badge ${subs.length ? "info" : ""}">中继 ${subs.length} 动作</span>
+              ${pOut ? `<span class="badge ${pOutCls}">S-2: ${esc(pOut)}</span>` : ""}
+              ${typeof sh.duration_s === "number" ? `<span class="badge">${sh.duration_s.toFixed(2)}s</span>` : ""}
+            </div>
+          </div>
+          ${errCallout}
+          ${runnerCallout}
+          ${toolErrCallout}
+          ${refusedCallout}
+          ${inconsCallout}
+          ${subBlockHtml}
+          <div class="struct-kv" style="margin-bottom:6px">
+            <div class="struct-kv-label" style="display:flex;justify-content:space-between;align-items:center">
+              <span>${esc(codeTitle)}</span>
+              <button type="button" class="copy-code-btn copy-json-btn">复制代码</button>
+            </div>
+            <pre class="code-box prog-code-box" style="max-height:220px;margin-top:4px">${esc(codeText || "—")}</pre>
+          </div>
+          ${
+            prog.is_heredoc && prog.raw_command && prog.raw_command !== prog.code
+              ? renderRawDetails("完整原始 bash 命令 (含 heredoc 包装)", prog.raw_command)
+              : ""
+          }
+          ${
+            outCombined
+              ? `<div class="struct-kv" style="margin-top:6px"><div class="struct-kv-label">程序标准输出 / 错误 (stdout &amp; stderr)</div><pre class="code-box" style="max-height:150px;margin-top:4px">${esc(outCombined.slice(0, 1600))}</pre></div>`
+              : ""
+          }
+          ${isPrimary ? renderStructuredFooter(t, rc) : ""}
+        </div>
+      `;
+    }
+
+    if (name === "bash" || name === "run_python" || name === "read" || name === "edit" || name === "write") {
       const cmdOrPath =
         name === "bash"
           ? args.command || ""
@@ -1693,8 +2198,30 @@
       btn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        const pre = btn.closest("details")?.querySelector("pre.code-box");
+        const pre =
+          btn.closest("details")?.querySelector("pre.code-box") ||
+          btn.closest(".struct-kv")?.querySelector("pre.code-box");
         copyText(pre ? pre.textContent : "", btn);
+      });
+    });
+
+    box.querySelectorAll("[data-sub-step]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        if (ev.target.closest(".sub-play-btn")) return;
+        stopPlayback();
+        state.camMode = "live";
+        syncCamModeButtons();
+        selectStep(Number(el.dataset.subStep));
+      });
+    });
+
+    box.querySelectorAll(".sub-play-btn").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const sStart = Number(btn.dataset.subStart);
+        const sEnd = Number(btn.dataset.subEnd);
+        startSubActionPlayback(sStart, sEnd);
       });
     });
   }
@@ -1707,9 +2234,19 @@
 
     const rows = ep.turns.filter((t) => {
       if (tf === "issues" && !isTurnWarn(t)) return false;
-      if (tf !== "all" && tf !== "issues" && t.primary_tool !== tf) return false;
+      if (tf === "programs") {
+        const hasRelayed =
+          t.program &&
+          ((t.program.sub_actions && t.program.sub_actions.length > 0) ||
+            (t.program.relay && (t.program.relay.program_actions_recorded || 0) > 0) ||
+            (t.program.relay && Object.keys(t.program.relay.refused || {}).length > 0));
+        if (!hasRelayed) return false;
+      } else if (tf !== "all" && tf !== "issues" && t.primary_tool !== tf) {
+        return false;
+      }
       if (!q) return true;
-      const hay = `${t.index} ${t.primary_tool} ${JSON.stringify(t.tool_calls)} ${t.observation_raw} ${t.assistant_text}`.toLowerCase();
+      const subHay = t.program?.sub_actions ? JSON.stringify(t.program.sub_actions) : "";
+      const hay = `${t.index} ${t.primary_tool} ${JSON.stringify(t.tool_calls)} ${subHay} ${t.observation_raw} ${t.assistant_text}`.toLowerCase();
       return hay.includes(q);
     });
 
@@ -1717,12 +2254,21 @@
       .map((t) => {
         const sum = t.tool_calls[0] ? t.tool_calls[0].summary : "text_only (无工具调用)";
         const rc = t.receipt || {};
+        const subN = t.program?.sub_actions?.length || 0;
+        const pOut = t.program?.relay?.primary_outcome || t.program?.shell?.exit_class || "";
         const tag =
+          (t.program && (subN > 0 || pOut)
+            ? `${subN ? `中继${subN}动作` : ""}${subN && pOut ? "·" : ""}${pOut}`
+            : "") ||
           rc.stop_reason ||
           (rc.valid !== undefined ? `valid=${rc.valid}` : "") ||
           (rc.error ? "error" : "");
         const warnCls = isTurnWarn(t) ? "style='border-left:3px solid var(--red)'" : "";
         const active = t.index === state.turnIndex ? "active" : "";
+        const subToolsHint =
+          subN > 0
+            ? ` · [${t.program.sub_actions.map((s) => s.tool).join("→")}]`
+            : "";
         return `
           <div class="stream-row ${active}" data-turn="${t.index}" ${warnCls}>
             <div class="stream-row-top">
@@ -1730,7 +2276,7 @@
               <span>${esc(tag)} · ${t.steps_used}步</span>
             </div>
             <div class="stream-row-sub">
-              Step ${t.step_before}→${t.step_after} · 剩 ${rc.steps_remaining ?? "—"} 步
+              Step ${t.step_before}→${t.step_after} · 剩 ${rc.steps_remaining ?? "—"} 步${esc(subToolsHint)}
               ${t.assistant_text ? " · 💬 " + esc(t.assistant_text.slice(0, 60)) : ""}
             </div>
           </div>
@@ -1775,7 +2321,13 @@
       }
     }
     let outcome = "";
-    if (rc.error) outcome = " → error";
+    if (turnObj.program) {
+      const subN = turnObj.program.sub_actions?.length || 0;
+      const pOut = turnObj.program.relay?.primary_outcome || turnObj.program.shell?.exit_class || "";
+      if (subN > 0 || pOut) {
+        outcome = ` → ${subN ? `中继${subN}动作` : ""}${subN && pOut ? "·" : ""}${pOut}`;
+      }
+    } else if (rc.error) outcome = " → error";
     else if (rc.stop_reason) outcome = ` → ${rc.stop_reason}`;
     else if (typeof rc.valid === "boolean") outcome = rc.valid ? " → valid" : " → invalid";
     else if (turnObj.primary_tool === "grasp" && rc.arms) {
@@ -2071,17 +2623,21 @@
         const cells = (grp.items || [])
           .map((it) => {
             const c = Number(it.count || 0);
+            const rcCnt = Number(it.relayed_count || 0);
+            const anyUsed = c > 0 || rcCnt > 0;
             const dotColor = TOOL_COLORS[it.name] || "#64748b";
             const extraNote =
               it.name === "move"
-                ? ` title="approach: ${app.calls}次(${app.steps}步) / precision: ${prec.calls}次(${prec.steps}步)"`
-                : c > 0
-                ? ` title="点击在『全部轮次流』中筛选 ${esc(it.name)}"`
+                ? ` title="直调 ${c} 次 + 中继 ${rcCnt} 次 · approach: ${app.calls}次(${app.steps}步) / precision: ${prec.calls}次(${prec.steps}步)"`
+                : anyUsed
+                ? ` title="模型直调 ${c} 次 · 程序内中继 ${rcCnt} 次（点击在『全部轮次流』中筛选）"`
                 : ` title="本回合未调用 ${esc(it.name)}"`;
+            const relayBadge =
+              rcCnt > 0 ? `<small class="relayed-pill">+${rcCnt}中继</small>` : "";
             return `
-              <div class="tool-inv-cell ${c > 0 ? "nonzero" : "zero"}" data-filter-tool="${c > 0 ? esc(it.name) : ""}"${extraNote}>
+              <div class="tool-inv-cell ${anyUsed ? "nonzero" : "zero"}" data-filter-tool="${anyUsed ? esc(it.name) : ""}" data-direct-count="${c}" data-relayed-count="${rcCnt}"${extraNote}>
                 <span class="tool-inv-name"><i class="dot" style="background:${dotColor};flex-shrink:0"></i>${esc(it.name)}</span>
-                <span class="tool-inv-count">${c}</span>
+                <span class="tool-inv-count">${c}${relayBadge}</span>
               </div>
             `;
           })
@@ -2094,6 +2650,127 @@
         `;
       })
       .join("");
+
+    // 1b. Program control & relay metrics (S-0..S-3, M-5t, P_consistency)
+    const pm = d.program_metrics;
+    let progDiagHtml = "";
+    if (pm) {
+      const cons = pm.consistency || "unchecked";
+      const consBadgeCls = cons === "ok" ? "ok" : cons === "INCONSISTENT" ? "bad" : "";
+      const consLabel =
+        cons === "ok"
+          ? `一致性 ok (${pm.origin_receipts} 条中继)`
+          : cons === "INCONSISTENT"
+          ? `INCONSISTENT (recorded=${pm.program_actions_recorded} vs receipts=${pm.origin_receipts})`
+          : "未校验 / 无程序回执";
+      const fmtShare = (sh) =>
+        sh && typeof sh.call_share === "number"
+          ? `${(sh.call_share * 100).toFixed(1)}%`
+          : "—";
+      const s0 = pm.s0 || { attempts: 0, acted_calls: 0, exit_counts: {} };
+      const s1a = pm.s1a || { n: 0, program_n: 0, steps: 0, program_steps: 0 };
+      const s1b = pm.s1b || { n: 0, program_n: 0, steps: 0, program_steps: 0 };
+      const s2 = pm.s2 || { counts: {}, refusal_codes: {}, calls: [] };
+      const s3 = pm.s3 || {};
+      const m5t = pm.m5t || {};
+
+      const s2CountPills = Object.entries(s2.counts || {})
+        .map(([k, v]) => {
+          const cls =
+            k === "completed"
+              ? "ok"
+              : k === "ended_episode"
+              ? ""
+              : "bad";
+          return `<span class="kv-pill ${cls}">${esc(k)}: ${v}</span>`;
+        })
+        .join("");
+      const s2RefusalPills = Object.entries(s2.refusal_codes || {})
+        .map(([k, v]) => `<span class="kv-pill bad">refused:${esc(k)} ×${v}</span>`)
+        .join("");
+      const s2TurnPills = (s2.calls || [])
+        .filter((c) => typeof c.turn === "number")
+        .map((c) => {
+          const cls =
+            c.primary === "completed"
+              ? "ok"
+              : c.primary === "ended_episode"
+              ? ""
+              : "bad";
+          return `<span class="kv-pill ${cls}" style="cursor:pointer" data-turn="${c.turn}" title="点击跳转到 Turn ${c.turn}">T${c.turn}: ${c.actions}动作·${esc(c.primary)}</span>`;
+        })
+        .join("");
+      const m5TransPills = (m5t.transports || [])
+        .map(
+          (tr, idxT) =>
+            `<span class="kv-pill ${tr.used_program ? "ok" : ""}" style="cursor:pointer" data-turn="${tr.turn_end}" title="刚体 ${esc(tr.body)} (Step ${tr.step_start}→${tr.step_end})">搬运#${idxT + 1}(${esc(tr.arm[0].toUpperCase())}): T${tr.turn_start}→T${tr.turn_end} (${tr.turns}轮/${tr.calls}动作${tr.used_program ? "·含程序" : ""})</span>`
+        )
+        .join("");
+
+      progDiagHtml = `
+        <div class="io-block ${cons === "INCONSISTENT" ? "warn" : ""}">
+          <div class="io-head">
+            <span>程序化控制与中继指标 (S-0..S-3, M-5t)</span>
+            <span class="badge ${consBadgeCls}">${esc(consLabel)}</span>
+          </div>
+          <div class="diag-grid" style="margin-bottom:8px">
+            <div class="diag-stat">
+              <b>${fmtShare(s1a)} <small class="muted-note">(${s1a.program_n}/${s1a.n})</small></b>
+              <span>S-1a 物理动作程序比 · 步数比 ${s1a.step_share !== null && s1a.step_share !== undefined ? `${(s1a.step_share * 100).toFixed(1)}%` : "—"}</span>
+            </div>
+            <div class="diag-stat">
+              <b>${fmtShare(s1b)} <small class="muted-note">(${s1b.program_n}/${s1b.n})</small></b>
+              <span>S-1b 含感知总程序比 (move/grasp/release/wait/observe/locate)</span>
+            </div>
+            <div class="diag-stat">
+              <b>${s3.mean_actions !== null && s3.mean_actions !== undefined ? s3.mean_actions.toFixed(2) : "—"} <small class="muted-note">(中位 ${s3.median_actions ?? "—"})</small></b>
+              <span>S-3 单次有效程序动作均值 (物理均值 ${s3.mean_physical_actions ?? "—"} · 最大 ${s3.max_actions ?? "—"})</span>
+            </div>
+            <div class="diag-stat">
+              <b>${
+                m5t.has_rigid_truth
+                  ? `${m5t.mean_turns !== null && m5t.mean_turns !== undefined ? m5t.mean_turns.toFixed(2) + " 轮" : "0 次搬运"}`
+                  : "—"
+              }</b>
+              <span>${
+                m5t.has_rigid_truth
+                  ? `M-5t 每次成功搬运模型轮数 (${m5t.transports_n}次搬运 · 动作均值 ${m5t.mean_calls ?? "—"})`
+                  : "M-5t 刚体搬运轮数 (无刚体真值或 T8 折衣)"
+              }</span>
+            </div>
+          </div>
+          <div class="struct-kv" style="margin-bottom:6px">
+            <div class="struct-kv-label">S-0 程序执行漏斗 (bash / run_python)</div>
+            <div class="kv-pills" style="margin-top:4px;margin-bottom:0">
+              <span class="kv-pill">总调用: ${s0.attempts}</span>
+              <span class="kv-pill ${s0.acted_calls > 0 ? "ok" : ""}">驱动机器人: ${s0.acted_calls}</span>
+              <span class="kv-pill ok">exit0: ${s0.exit_counts?.exit0 || 0}</span>
+              ${s0.exit_counts?.nonzero ? `<span class="kv-pill bad">nonzero: ${s0.exit_counts.nonzero}</span>` : ""}
+              ${s0.exit_counts?.no_exit_code ? `<span class="kv-pill bad">no_exit_code: ${s0.exit_counts.no_exit_code}</span>` : ""}
+              ${s0.traceback_calls ? `<span class="kv-pill bad">Traceback: ${s0.traceback_calls}</span>` : ""}
+              ${s0.runner_error_calls ? `<span class="kv-pill bad">runner_error: ${s0.runner_error_calls}</span>` : ""}
+              ${s0.timed_out_calls ? `<span class="kv-pill warn">超时: ${s0.timed_out_calls}</span>` : ""}
+              <span class="kv-pill">技能脚本执行: ${s0.shipped_script_calls || 0}</span>
+              <span class="kv-pill">读 SKILL.md: ${s0.read_skill_md ? "是" : "否"}</span>
+            </div>
+          </div>
+          ${
+            s2CountPills || s2RefusalPills || s2TurnPills
+              ? `<div class="struct-kv" style="margin-bottom:6px">
+                  <div class="struct-kv-label">S-2 程序结束归因与点击定位 (${s2.total_acting_or_refused || 0} 次触达 Relay)</div>
+                  <div class="kv-pills" style="margin-top:4px;margin-bottom:4px">${s2CountPills}${s2RefusalPills}</div>
+                  ${s2TurnPills ? `<div class="kv-pills" style="margin-bottom:0">${s2TurnPills}</div>` : ""}
+                </div>`
+              : ""
+          }
+          ${
+            m5TransPills
+              ? `<div class="struct-kv"><div class="struct-kv-label">M-5 / M-5t 成功刚体搬运明细 (点击跳转释放轮)</div><div class="kv-pills" style="margin-top:4px;margin-bottom:0">${m5TransPills}</div></div>`
+              : ""
+          }
+        </div>
+      `;
+    }
 
     // 2. Skills mount & invocation statistics
     const sk = d.skill_stats || { enabled: false, mounted_count: 0, mounted: [], calls: [] };
@@ -2181,10 +2858,12 @@
       <div class="io-block">
         <div class="io-head">
           <span>全量 Tool Call 统计（含 0 次）</span>
-          <span class="mono">共 ${inv.total_calls} 次调用 · 纯文本 ${inv.text_only_turns || 0} 轮</span>
+          <span class="mono">直调 ${inv.total_calls} 次${inv.relayed_total ? ` · 程序中继 ${inv.relayed_total} 次` : ""} · 纯文本 ${inv.text_only_turns || 0} 轮</span>
         </div>
         ${toolGroupsHtml}
       </div>
+
+      ${progDiagHtml}
 
       <div class="io-block">
         <div class="io-head">
@@ -2216,9 +2895,15 @@
       el.addEventListener("click", () => {
         const toolName = el.dataset.filterTool;
         if (!toolName) return;
+        const directCnt = Number(el.dataset.directCount || 0);
+        const relayedCnt = Number(el.dataset.relayedCount || 0);
         const sel = $("stream-tool-filter");
-        if (sel && Array.from(sel.options).some((o) => o.value === toolName)) {
+        if (directCnt === 0 && relayedCnt > 0 && sel) {
+          sel.value = "programs";
+          $("stream-search").value = toolName;
+        } else if (sel && Array.from(sel.options).some((o) => o.value === toolName)) {
           sel.value = toolName;
+          $("stream-search").value = "";
         } else if (sel) {
           sel.value = "all";
           $("stream-search").value = toolName;
@@ -2256,7 +2941,13 @@
     if (!state.playing || !state.episode) return stopPlayback();
     state.playWaitingForImages = false;
     state.playTimer = null;
-    if (state.playLoopTurn) {
+    if (state.playLoopRange) {
+      const { start, end } = state.playLoopRange;
+      if (end <= start) return stopPlayback();
+      const next = state.stepIndex + 1 > end ? start : state.stepIndex + 1;
+      state.stepIndex = next;
+      updateAllViews();
+    } else if (state.playLoopTurn) {
       const t = state.episode.turns[state.turnIndex];
       if (!t || t.step_after <= t.step_before) return stopPlayback();
       const next = state.stepIndex + 1 > t.step_after ? t.step_before : state.stepIndex + 1;
@@ -2301,6 +2992,7 @@
   function stopPlayback() {
     state.playing = false;
     state.playLoopTurn = false;
+    state.playLoopRange = null;
     state.playWaitingForImages = false;
     if (state.playTimer) {
       clearTimeout(state.playTimer);
@@ -2308,6 +3000,21 @@
     }
     $("btn-play").textContent = "▶ 播放";
     $("btn-play-turn").classList.remove("primary");
+  }
+
+  function startSubActionPlayback(startStep, endStep) {
+    const ep = state.episode;
+    if (!ep || endStep <= startStep) return;
+    stopPlayback();
+    state.playing = true;
+    state.playLoopRange = { start: startStep, end: endStep };
+    state.camMode = "live";
+    syncCamModeButtons();
+    state.stepIndex = startStep;
+    $("btn-play").textContent = "⏸ 暂停";
+    updateAllViews();
+    state.playLastAdvanceTs = performance.now();
+    scheduleNextPlaybackTick();
   }
 
   function startPlayback(loopCurrentTurn = false) {
