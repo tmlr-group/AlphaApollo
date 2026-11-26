@@ -161,7 +161,7 @@ def evaluate(config, task, source, folder, generation):
         "wall_time_sec": generation["seconds"],
         "metadata": task.metadata,
     }
-    for field in ("timing_protocol", "evidence_encoding"):
+    for field in ("timing_protocol", "evidence_encoding", "numerical_protocol"):
         if field in config:
             payload[field] = config[field]
     key = digest(payload)
