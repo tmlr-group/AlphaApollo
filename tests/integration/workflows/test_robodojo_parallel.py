@@ -25,7 +25,10 @@ prepared = test_robodojo_evaluation.prepared
 def parallel_config(prepared):
     raw = copy.deepcopy(prepared.raw)
     raw["execution"].update(concurrency=2, task_timeout_s=30)
-    raw["deployment"]["options"].update(shared=True, max_batch=4, window_ms=10)
+    # Configuration tests need disjoint numerical ranges. Tests that bind real
+    # sockets reserve a new contiguous worker range and service port.
+    raw["environment"]["options"]["backend"]["options"]["port"] = 18830
+    raw["deployment"]["options"].update(port=18840, shared=True, max_batch=4, window_ms=10)
     return raw
 
 
