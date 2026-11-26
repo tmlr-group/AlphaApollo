@@ -1,11 +1,14 @@
-"""Composed P1 toolsets: programs x {vla, single_view, single_view_vla}."""
+"""Composed P1 toolsets: programs x {vla, single_view, single_view_vla} and B1 VLA flags."""
 
 import hashlib
+from dataclasses import replace
 
 import pytest
 
 from alphaapollo.domains.robotics.tools import default_toolset as dt
 from tests.unit.common.execution.tools.test_default_toolset import SKILLS, call
+from tests.unit.common.execution.tools.test_default_toolset import rig as rig
+from tests.unit.common.execution.tools.test_default_toolset_v1_1_vla import FakePolicy
 
 P1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
 P1_VLA = dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID
@@ -19,9 +22,10 @@ P1_MAIN_IDENTITY_NO_GEN_SHA256 = "127a5ecda6066d68ea6d15213ce8f4aefc43e11a7b3159
 P1_MAIN_PROMPT_SHA256 = "951d30538822991eda56eb9d2e2347ccb083c5b0c6fa5425a4a39b462baca3e3"
 
 PICK_END = "Choose the motion the task asks for."
-VLA_LINES = (
-    "vla_act lets a learned policy attempt the task or one step of it; it reports no\n"
-    "result, so check the images and measure again before you continue by hand."
+VLA_LINES_GATED = (
+    "vla_act lets a learned policy do contact-rich, deformable or two-handed work, or a grasp\n"
+    "the measured tools keep missing; it stops when a hand has lifted something or both hands\n"
+    "stand still. Check the images and measure again before you continue."
 )
 
 
@@ -42,6 +46,14 @@ def test_p1_default_fingerprint_matches_origin_main_byte_for_byte():
     assert dt.toolset_identity(P1, general_tools=False)["sha256"] == P1_MAIN_IDENTITY_NO_GEN_SHA256
     assert dt.SPECS_BY_TOOLSET[P1] == dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_2_4_ID]
     assert dt.toolset_behavior(P1) == dt.V1_2_4_BEHAVIOR
+    # Strict exclusion: no reviewed / grasp_check flags on ToolBehavior.
+    for excluded in (
+        "vla_reviewed",
+        "vla_review_at_release",
+        "vla_release_checks",
+        "vla_grasp_check",
+    ):
+        assert not hasattr(dt.ToolBehavior, excluded)
 
 
 def test_composed_ids_appear_in_every_table_without_duplicates():
@@ -78,8 +90,23 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
         assert locate_spec.parameters["properties"]["points"]["minItems"] == 1
         assert locate_spec.parameters["properties"]["points"]["maxItems"] == 2 * dt.LOCATE_MAX_PAIRS
         assert "outline" in locate_spec.parameters["properties"]
+
+    expected_vla_behavior = replace(
+        dt.V1_2_4_BEHAVIOR,
+        vla_keep_policy_grip=True,
+        vla_native_instruction=True,
+        vla_phase_interrupts=True,
+    )
     for vla in (P1_VLA, P1_SV_VLA):
-        assert "vla_act" in dt.SPECS_BY_TOOLSET[vla]
+        assert dt.toolset_behavior(vla) == expected_vla_behavior
+        spec = dt.SPECS_BY_TOOLSET[vla]["vla_act"]
+        assert spec is dt.VLA_ACT_GATED_SPEC
+        assert set(spec.parameters["properties"]) == {"max_actions"}
+        assert "- instruction:" not in spec.description
+        assert '"holding"' in spec.description
+        assert '"no_motion": both hands stood still for 20 steps' in spec.description
+        assert "soft, deformable things" in spec.description
+        assert "rigid things at measured points" in spec.description
 
 
 @pytest.mark.parametrize("general_tools, skills", [(True, None), (False, None), (True, SKILLS)])
@@ -93,12 +120,12 @@ def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skill
     assert sv_prompt == p1_prompt
     assert dt.is_system_prompt(P1_SV, sv_prompt)
 
-    expected_vla = p1_prompt.replace(PICK_END, f"{PICK_END}\n{VLA_LINES}")
+    expected_vla = p1_prompt.replace(PICK_END, f"{PICK_END}\n{VLA_LINES_GATED}")
     for toolset in (P1_VLA, P1_SV_VLA):
         prompt = dt.system_prompt(toolset, general_tools=general_tools, skills=skills)
         assert prompt == expected_vla
         assert prompt == dt.build_system_prompt_v1_2_4_programs(
-            skills, general_tools=general_tools, vla=True
+            skills, general_tools=general_tools, vla=VLA_LINES_GATED
         )
         assert prompt != v1_1_vla_prompt
         if general_tools:
@@ -336,3 +363,144 @@ def test_b2_single_view_plane_scale_handles_wide_depth_span_and_tilt():
     # Uniformly dispersed depths (< 10% in any 3-bin window) -> None
     spread = np.exp(rng.uniform(math.log(0.06), math.log(15.0), size=(h, w)))
     assert mod.plane_scale(spread, k, e, 0.765) is None
+
+
+class _LiftPolicy(FakePolicy):
+    """Closes the left gripper and raises the left hand 1 cm per action."""
+
+    def predict(self, request):
+        from alphaapollo.domains.robotics.runtime import RobotAction
+        from alphaapollo.domains.robotics.tools.vla import VLAResult
+
+        self.instructions.append(request.instruction)
+        observation = request.observation
+        targets = {}
+        for arm in dt.ARMS:
+            position = list(observation.arms[arm].end_effector_position_m)
+            if arm == "left":
+                position[2] += 0.01
+            targets[arm] = {
+                "position": position,
+                "quaternion_xyzw": list(observation.arms[arm].end_effector_quaternion_xyzw),
+                "gripper_closed": arm == "left",
+            }
+        action = RobotAction(
+            kind="eef_pose", arguments={"targets": targets}, provenance={"provider": "fake-vla"}
+        )
+        return VLAResult(actions=(action,) * min(4, request.max_actions), provider="fake-vla")
+
+
+class _PartialGripPolicy(FakePolicy):
+    """Commands the left gripper to 0.55 of its range (Pi0.5 partial close)."""
+
+    def predict(self, request):
+        from alphaapollo.domains.robotics.runtime import RobotAction
+        from alphaapollo.domains.robotics.runtime.gripper_commands import (
+            NUMERIC_GRIPPER_EEF_KIND,
+        )
+        from alphaapollo.domains.robotics.tools.vla import VLAResult
+
+        self.instructions.append(request.instruction)
+        observation = request.observation
+        targets = {
+            arm: {
+                "position": list(observation.arms[arm].end_effector_position_m),
+                "quaternion_xyzw": list(observation.arms[arm].end_effector_quaternion_xyzw),
+                "gripper_command": 0.55 if arm == "left" else 1.0,
+            }
+            for arm in dt.ARMS
+        }
+        action = RobotAction(
+            kind=NUMERIC_GRIPPER_EEF_KIND,
+            arguments={"targets": targets},
+            provenance={"provider": "fake-vla"},
+        )
+        return VLAResult(actions=(action,) * min(4, request.max_actions), provider="fake-vla")
+
+
+def _gated_tools(rig, policy, behavior=None):
+    from alphaapollo.domains.robotics.tools.vla import VLAActTool
+
+    _, episode, _ = rig
+    vla = VLAActTool(
+        provider=policy,
+        episode=episode,
+        default_max_actions=dt.VLA_DEFAULT_ACTIONS,
+        max_actions_limit=dt.VLA_MAX_ACTIONS,
+        action_receipts=True,
+    )
+    tools = dt.DefaultToolset(
+        episode,
+        vla=vla,
+        vla_task_instruction="native task instruction",
+        provider=dt.TOOLSET_V1_ID,
+        behavior=behavior or dt.toolset_behavior(P1_VLA),
+    )
+    tools._start()
+    return tools
+
+
+def test_vla_native_instruction_rejects_model_instruction_and_uses_task_instruction(rig):
+    policy = FakePolicy()
+    tools = _gated_tools(rig, policy)
+    response, receipt = call(tools, "vla_act", instruction="pick up the cup", max_actions=10)
+    assert response.exit_code == 1
+    assert "takes no instruction" in receipt["error"]
+    assert policy.instructions == []
+
+    response, receipt = call(tools, "vla_act", max_actions=10)
+    assert response.exit_code == 0, receipt
+    assert set(policy.instructions) == {"native task instruction"}
+
+
+def test_vla_phase_interrupts_stops_on_no_motion_after_two_still_segments(rig):
+    policy = FakePolicy()
+    tools = _gated_tools(rig, policy)
+    response, receipt = call(tools, "vla_act", max_actions=60)
+    assert response.exit_code == 0, receipt
+    assert receipt["stop_reason"] == "no_motion"
+    assert receipt["steps_used"] == dt.VLA_STALL_SEGMENTS * dt.VLA_HOLD_CHECK_ACTIONS == 20
+    assert "holding_arm" not in receipt
+
+
+def test_vla_phase_interrupts_stops_on_holding_only_when_object_is_lifted(rig):
+    rpc, episode, _ = rig
+    rpc.object_width_m["left"] = 0.03
+    policy = _LiftPolicy()
+    tools = _gated_tools(rig, policy)
+    before = episode.status().episode_steps_used
+    response, receipt = call(tools, "vla_act", max_actions=100)
+    assert response.exit_code == 0, receipt
+    assert receipt["stop_reason"] == "holding"
+    assert receipt["holding_arm"] == "left"
+    used = receipt["steps_used"]
+    assert used == episode.status().episode_steps_used - before
+    assert used % dt.VLA_HOLD_CHECK_ACTIONS == 0 and 0 < used < 100
+    assert receipt["arms"]["left"]["opening_m"] > dt.CONTACT_MIN_OPENING_M
+    assert tools._closed["left"] is True
+
+
+def test_vla_phase_interrupts_does_not_report_holding_on_empty_close(rig):
+    tools = _gated_tools(rig, _LiftPolicy())
+    _, receipt = call(tools, "vla_act", max_actions=30)
+    assert receipt["stop_reason"] == "max_actions" and receipt["steps_used"] == 30
+    assert "holding_arm" not in receipt
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_vla_keep_policy_grip_preserves_partial_close_across_handoff_to_move(rig, keep):
+    rpc, _, _ = rig
+    behavior = replace(dt.V1_2_4_BEHAVIOR, vla_keep_policy_grip=keep)
+    tools = _gated_tools(rig, _PartialGripPolicy(), behavior=behavior)
+    call(tools, "vla_act", max_actions=10)
+    if keep:
+        assert tools._closed["left"] is True and tools._partial == {"left": 0.55}
+    else:
+        assert tools._closed["left"] is False and tools._partial == {}
+    _, start = call(tools, "observe")
+    left = [{"arm": "left", "pose": start["arms"]["left"]["pose"]}]
+    call(tools, "move", targets=left, max_steps=1)
+    if keep:
+        assert rpc.numeric["left"] == 0.55
+    else:
+        assert rpc.commanded["left"] is False
