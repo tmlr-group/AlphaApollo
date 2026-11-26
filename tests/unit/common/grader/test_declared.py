@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from alphaapollo.reasoning.verification.answers import (
+    answers_equivalent,
     declared_answer_key,
     declared_answers_equivalent,
     extract_declared_answer,
@@ -69,6 +72,28 @@ def test_comparison_semantics_are_unchanged_by_the_span_rules() -> None:
     assert declared_answers_equivalent("204", "\\frac{408}{2}")
     assert not declared_answers_equivalent("204", "205")
     assert declared_answer_key("204") != declared_answer_key("blue")
+
+
+@pytest.mark.parametrize(
+    ("tuple_answer", "scalar"),
+    [("1,2", "12"), ("1, 2", "12"), ("1,2,3", "123"), ("(1,234)", "1234")],
+)
+def test_comma_delimited_declarations_stay_distinct_from_scalars(tuple_answer, scalar) -> None:
+    assert declared_answer_key(tuple_answer) != declared_answer_key(scalar)
+
+
+@pytest.mark.parametrize(
+    ("grouped", "plain"),
+    [("1,234", "1234"), ("-1,234.56", "-1234.56"), ("1,234/2", "617"), (r"\frac{1,234}{2}", "617")],
+)
+def test_thousands_grouping_preserves_exact_scalar_keys(grouped, plain) -> None:
+    assert declared_answer_key(grouped) == declared_answer_key(plain)
+
+
+def test_grouped_scalar_is_not_reinterpreted_as_tuple_members() -> None:
+    assert answers_equivalent("1,2", "2,1")
+    assert not answers_equivalent("1,234", "234,1")
+    assert not answers_equivalent("1,2", "12")
 
 
 def test_voting_and_scoring_agree_on_a_thinking_model_conclusion() -> None:
