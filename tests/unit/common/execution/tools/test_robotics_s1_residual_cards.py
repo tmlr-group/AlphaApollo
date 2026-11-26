@@ -100,6 +100,12 @@ def test_grasp_frame_computes_centroid_narrow_yaw_and_table_floor():
     gy = grasp_frame(pts_y)
     assert abs(abs(gy["yaw"]) - math.pi / 2) < 1e-3
 
+    # Steep negative diagonal (~-74 deg) canonicalizes into wrist-reachable (-pi/4, 3*pi/4].
+    pts_neg = [[0.090, -0.135, 0.788], [0.101, -0.173, 0.788]]
+    gn = grasp_frame(pts_neg)
+    assert -math.pi / 4 < gn["yaw"] <= 3 * math.pi / 4
+    assert gn["yaw"] > 1.5
+
     # Very thin object (0.6 cm above table) clamps grasp_z to table_z + 0.004.
     thin = grasp_frame([0.0, 0.0, TABLE_Z_M + 0.006], yaw=0.5)
     assert thin["grasp"][2] == round(TABLE_Z_M + 0.004, 4)

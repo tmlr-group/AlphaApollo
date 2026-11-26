@@ -74,9 +74,10 @@ def _narrow_side_yaw(pts: list[tuple[float, float, float]]) -> float:
             return 0.0
         # Principal major axis angle in (-pi/2, pi/2].
         yaw = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
-    # Canonicalize to (-pi/2, pi/2] (parallel-jaw gripper is 180-deg symmetric).
-    yaw = math.remainder(yaw, math.pi)
-    if yaw <= -math.pi / 2:
+    # Canonicalize to (-pi/4, 3*pi/4] (parallel-jaw gripper is 180-deg symmetric;
+    # centering around +pi/4 avoids wrist joint limits at large negative or >135-deg yaws).
+    yaw = math.remainder(yaw - math.pi / 4, math.pi) + math.pi / 4
+    if yaw <= -math.pi / 4:
         yaw += math.pi
     return yaw
 

@@ -20,4 +20,4 @@ if not l or l["stop_reason"] != "reached" or l["arms"][arm]["opening_m"] <= 0.00
     release(arms=[arm]); move(targets=[{"arm": arm, "pose": g["approach"]}]); print("grasp_fail"); raise SystemExit(0)
 print("held", g["obj_h"], g["depth"], g["yaw"])
 ```
-Fix: stall -> `grasp_frame(pts, z_margin=0.008)`; grasp_fail -> locate 3-4 corners or `yaw=g["yaw"]+1.57`; unreachable -> other arm.
+Fix: stall -> `grasp_frame(pts, z_margin=0.008)`; grasp_fail -> 3-4 corners or `yaw=g["yaw"]+1.57`; unreachable -> `yaw=g["yaw"]+3.14` or other arm. Chain carry+place+release+retreat in the same bash heredoc when target is known.
