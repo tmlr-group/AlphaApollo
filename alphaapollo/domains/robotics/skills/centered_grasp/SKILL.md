@@ -6,9 +6,9 @@ description: Centered narrow-side top-down rigid grasp with precision descend/li
 Trigger: every rigid top-down pick (not cloth/push). Locate 2 long-axis ends or 3-4 top corners, then run:
 ```python
 from grasp_geom import grasp_frame
-from robot import grasp, move, release
+from robot import grasp, move, observe, release
 g = grasp_frame(pts)
-if release(arms=[arm])["stop_reason"] not in ("completed", "settled"): raise SystemExit(0)
+if observe()["arms"][arm]["opening_m"] < 0.08 and release(arms=[arm])["stop_reason"] not in ("completed", "settled"): raise SystemExit(0)
 for stage, prof in (("approach", "approach"), ("grasp", "precision")):
     r = move(targets=[{"arm": arm, "pose": g[stage]}], profile=prof)
     err = r["arms"][arm].get("position_error_m")
@@ -20,4 +20,4 @@ if not l or l["stop_reason"] != "reached" or l["arms"][arm]["opening_m"] <= 0.00
     release(arms=[arm]); move(targets=[{"arm": arm, "pose": g["approach"]}]); print("grasp_fail"); raise SystemExit(0)
 print("held", g["obj_h"], g["depth"], g["yaw"])
 ```
-Fix: stall -> `grasp_frame(pts, z_margin=0.008)`; grasp_fail -> 3-4 corners or `yaw=g["yaw"]+1.57`; unreachable -> `yaw=g["yaw"]+3.14` or other arm. Chain carry+place+release+retreat in the same bash heredoc when target is known.
+Fix: stall -> `grasp_frame(pts, z_margin=0.008)`; grasp_fail -> 3-4 corners or `yaw=g["yaw"]+1.57`; unreachable -> switch arm first (or `yaw=1.57`). Batch carry+place+release+retreat in bash (avoid single move turns).
