@@ -38,6 +38,10 @@ def execute(config, task, output):
         from flashinfer_bench.pipeline.apollo import ApolloAdapter
 
         adapter = ApolloAdapter(native, SimpleNamespace(**task))
+    if "workflow" in config:
+        from flashinfer_bench.workflow.native import run
+
+        return run(adapter, output, config["workflow"])
     return run_chain(adapter, output)
 
 
