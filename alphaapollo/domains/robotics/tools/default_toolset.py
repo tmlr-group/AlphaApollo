@@ -107,18 +107,18 @@ TOOLSET_V1_2_4_GRIPWATCH_ID = "robodojo_default_v1_2_4_gripwatch"
 # Ablation on v1.2.4: the state block says when, at the episode's own pace, the time left
 # ends before the steps left (ToolBehavior.time_pace). Tools and prompt as in v1.2.4.
 TOOLSET_V1_2_4_TIME_PACE_ID = "robodojo_default_v1_2_4_time_pace"
-# Experiments on v1.2.4 (skills and programs goal), never defaults: tools, descriptions and
-# execution as in v1.2.4; only the prompt's "Workspace and programs" section and one line of
-# "Pick, carry, place" change. "programs" (P1) runs fixed sequences of three or more
-# operations on measured points as one program, with the robot interface inline and short
-# programs as heredocs; "programs_forced" (P3, diagnostic only) runs every move, grasp,
+# Skills and programs goal on v1.2.4: tools, descriptions and execution as in v1.2.4; only the
+# prompt's "Workspace and programs" section and one line of "Pick, carry, place" change.
+# "programs" (P1, the default since 11-26) runs fixed sequences of three or more operations
+# on measured points as one program, with the robot interface inline and short programs as
+# heredocs; "programs_forced" (P3, diagnostic only, never a default) runs every move, grasp,
 # release and wait in a program (prompt-forced; the tools stay granted).
 TOOLSET_V1_2_4_PROGRAMS_ID = "robodojo_default_v1_2_4_programs"
 TOOLSET_V1_2_4_PROGRAMS_FORCED_ID = "robodojo_default_v1_2_4_programs_forced"
 V1_2_4_PROGRAMS_TOOLSET_IDS = (TOOLSET_V1_2_4_PROGRAMS_ID, TOOLSET_V1_2_4_PROGRAMS_FORCED_ID)
-# Canonical default RoboDojo toolset ID: v1.2.4, the toolset of both default recipes
-# (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml).
-DEFAULT_TOOLSET_ID = TOOLSET_V1_2_4_ID
+# Canonical default RoboDojo toolset ID: P1 (programs on v1.2.4), the toolset of both default
+# recipes (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml) since 11-26.
+DEFAULT_TOOLSET_ID = TOOLSET_V1_2_4_PROGRAMS_ID
 V1_2_TOOLSET_IDS = (TOOLSET_V1_2_ID,)
 V1_2_1_TOOLSET_IDS = (
     TOOLSET_V1_2_1_ID,

@@ -1,6 +1,6 @@
 # Experiment recipe for the skills and programs goal (P3), diagnostic only, never a default:
-# robodojo_default_toolset_gpt.yaml (GPT via Pi, v1.2.4 with the lean image context) with
-# two changes:
+# robodojo_default_toolset_v1_2_4_lean_gpt.yaml (GPT via Pi, v1.2.4 with the lean image
+# context; the GPT default before 11-26) with two changes:
 # - toolset robodojo_default_v1_2_4_programs_forced: P1's prompt
 #   (robodojo_default_toolset_programs_gpt.yaml) except that every move, grasp, release and
 #   wait must run in a program and observe and locate are called directly. The robot tools
@@ -8,7 +8,7 @@
 # - robot_cli.max_actions_per_call: 32 robot actions per bash call instead of 16
 #   (stop_after_failure stays true).
 defaults:
-  - robodojo_default_toolset_gpt
+  - robodojo_default_toolset_v1_2_4_lean_gpt
   - _self_
 
 driver:

@@ -1,0 +1,23 @@
+# Qwen via Pi: v1.2.4 (robodojo_default_toolset_v1_2_4.yaml, the pool model with
+# thinking_token_budget) with the lean image context. This was the Qwen default from 11-25
+# (#827) until 11-26, when the default moved to P1 (programs) with the GPT default; it stays
+# as the control for comparisons with the default.
+# - images sent to the model as JPEG (driver.options.model_image_format);
+# - an image window that keeps the 2 newest image-bearing tool results and may grow to
+#   8 before it drops back to 2 (session.image_history_messages / image_history_slack),
+#   so requests only append between drops and prefix caching keeps hitting.
+defaults:
+  - robodojo_default_toolset_v1_2_4
+  - _self_
+
+driver:
+  options:
+    model_image_format: jpeg
+runtimes:
+  robot_agent:
+    options:
+      session:
+        image_history_messages: 2
+        image_history_slack: 6
+execution:
+  run_id: robodojo-default-toolset-v1-2-4-lean

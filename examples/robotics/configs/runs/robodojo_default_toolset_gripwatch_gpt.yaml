@@ -1,12 +1,13 @@
 # Experiment recipe for the skills and programs goal (C6), not a default:
-# robodojo_default_toolset_gpt.yaml (GPT via Pi, v1.2.4 with the lean image context) with
+# robodojo_default_toolset_v1_2_4_lean_gpt.yaml (GPT via Pi, v1.2.4 with the lean image
+# context; the GPT default before 11-26) with
 # toolset robodojo_default_v1_2_4_gripwatch: v1.2.4's tools, descriptions and execution;
 # while an arm holds an object its results give opening_change_since_grasp_m and
 # slip_suspected (closed 2 mm or more since the grasp), a move result gives
 # position_residual_m (reached minus target, world frame), and one sentence in "Work from
 # evidence" names them.
 defaults:
-  - robodojo_default_toolset_gpt
+  - robodojo_default_toolset_v1_2_4_lean_gpt
   - _self_
 
 driver:

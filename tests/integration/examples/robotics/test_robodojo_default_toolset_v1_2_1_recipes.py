@@ -113,10 +113,10 @@ def test_v1_2_2_changes_only_the_toolset(
     assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()
 
 
-def test_v1_2_4_time_pace_is_the_default_with_only_the_toolset_changed(
+def test_v1_2_4_time_pace_is_lean_v1_2_4_with_only_the_toolset_changed(
     prepared, monkeypatch, tmp_path, integrated
 ):
-    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset.yaml")
+    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_lean.yaml")
     raw = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_time_pace.yaml")
     assert _changed(base, raw) == {"execution.run_id", "driver.options.toolset"}
     assert base["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
@@ -126,8 +126,8 @@ def test_v1_2_4_time_pace_is_the_default_with_only_the_toolset_changed(
     assert default_toolset.toolset_identity(spec.toolset)["version"] == "v1.2.4"
 
 
-# Experiment recipes of the skills and programs goal (P1, P3): the GPT default with the
-# toolset and the relay's actions per bash call changed.
+# Recipes of the skills and programs goal (P1, P3): the lean v1.2.4 GPT recipe (the GPT
+# default before 11-26) with the toolset and the relay's actions per bash call changed.
 PROGRAMS_CHANGES = {
     "execution.run_id",
     "driver.options.toolset",
@@ -148,12 +148,12 @@ PROGRAMS_CHANGES = {
         ),
     ],
 )
-def test_programs_recipes_are_the_gpt_default_with_toolset_and_relay_limit(
+def test_programs_recipes_are_lean_v1_2_4_gpt_with_toolset_and_relay_limit(
     prepared, monkeypatch, tmp_path, integrated, name, toolset
 ):
     from alphaapollo.workflows.setup.robotics import methods
 
-    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
+    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_lean_gpt.yaml")
     raw = _compose_v1(monkeypatch, tmp_path, name)
     assert _changed(base, raw) == PROGRAMS_CHANGES
     assert base["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
@@ -179,3 +179,11 @@ def test_programs_recipes_are_the_gpt_default_with_toolset_and_relay_limit(
     )
     assert identity["toolset"] == default_toolset.toolset_identity(toolset)
     assert identity["toolset"]["version"] == "v1.2.4"
+
+
+def test_p1_recipe_is_the_gpt_default_apart_from_its_run_id(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    default = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
+    p1 = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_programs_gpt.yaml")
+    assert _changed(default, p1) == {"execution.run_id"}

@@ -17,12 +17,12 @@ from tests.integration.workflows.test_robodojo_evaluation import prepared as pre
 GRIPWATCH = default_toolset.TOOLSET_V1_2_4_GRIPWATCH_ID
 
 
-def test_gripwatch_recipe_is_the_gpt_default_with_only_the_toolset_changed(
+def test_gripwatch_recipe_is_lean_v1_2_4_gpt_with_only_the_toolset_changed(
     prepared, monkeypatch, tmp_path, integrated
 ):
     from alphaapollo.workflows.setup.robotics import methods
 
-    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
+    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_lean_gpt.yaml")
     raw = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gripwatch_gpt.yaml")
     assert _changed(base, raw) == {"execution.run_id", "driver.options.toolset"}
     assert base["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
