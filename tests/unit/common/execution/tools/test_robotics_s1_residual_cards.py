@@ -48,18 +48,22 @@ def _run_snippet(tmp_path: Path, code: str, *, scenario: dict | None = None):
     log = tmp_path / "calls.jsonl"
     if log.exists():
         log.unlink()
-    rewritten = code.replace('"skills/', f'"{SKILLS_ROOT}/').replace(
-        "/workspace/skills", str(SKILLS_ROOT)
+    skill_paths = os.pathsep.join(
+        [
+            str(FAKES),
+            str(SKILLS_ROOT / "centered_grasp/scripts"),
+            str(SKILLS_ROOT / "precision_place/scripts"),
+        ]
     )
     done = subprocess.run(
-        [sys.executable, "-c", rewritten],
+        [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         timeout=60,
         cwd=tmp_path,
         env={
             "PATH": os.environ.get("PATH", ""),
-            "PYTHONPATH": str(FAKES),
+            "PYTHONPATH": skill_paths,
             "PYTHONDONTWRITEBYTECODE": "1",
             "FAKE_ROBOT_SCENARIO": json.dumps(scenario or {}),
             "FAKE_ROBOT_LOG": str(log),

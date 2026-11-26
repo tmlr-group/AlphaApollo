@@ -3,18 +3,20 @@ name: centered_grasp
 description: Centered narrow-side grasp with height-adaptive depth and post-lift slip check for rigid top-down picks.
 ---
 
-Rigid pick (not cloth/push). Locate 2-4 top pts:
+Rigid pick (!cloth/push); 2-4 top pts:
 ```python
-import sys; sys.path[:0] = ["skills/centered_grasp/scripts"]
-from grasp_geom import DONE, grasp_frame, is_held, mv, ok
-from robot import grasp, move, release
-g, go = grasp_frame(pts), lambda q: move(targets=mv(arm, q))
-if release(arms=[arm])["stop_reason"] not in DONE: sys.exit(1)
-for k, t in (("approach", 0), ("grasp", .015)):
-    if not ok(r := go(g[k]), arm, t): go(g["approach"]); print("stop", k, r["stop_reason"]); sys.exit(1)
-r = grasp(arms=[arm])
-if not r["arms"][arm]["contact"] or not ok(r := go(g["lift"]), arm) or not is_held(r, arm):
-    release(arms=[arm]); go(g["approach"]); print("grasp_fail"); sys.exit(1)
-print("held", g["obj_h"], g["depth"])
+from sys import exit
+from grasp_geom import grasp_frame
+from robot import grasp,move,release
+g,a=grasp_frame(pts),[arm]; up=g["approach"]; go=lambda q:move(targets=[{"arm":arm,"pose":q}])
+if release(arms=a)["stop_reason"] not in ("completed","settled"): exit(1)
+for k in ("approach","grasp"):
+  r=go(g[k]); s=r["stop_reason"]
+  if s!="reached" and not (k=="grasp" and s=="stalled" and r["arms"][arm]["position_error_m"]<=.015):
+    go(up); print("stop",k,s); exit(1)
+l=go(g["lift"]) if grasp(arms=a)["arms"][arm]["contact"] else None
+if not l or l["stop_reason"]!="reached" or l["arms"][arm]["opening_m"]<=.004:
+  release(arms=a); go(up); print("grasp_fail"); exit(1)
+print("held",g["obj_h"],g["depth"])
 ```
-Fix: stall->+z_margin; fail->2+ pts/yaw+=1.57; unreach->arm.
+Fix: stall->+z_margin; fail->2+pts/yaw+=1.57; unreach->arm.

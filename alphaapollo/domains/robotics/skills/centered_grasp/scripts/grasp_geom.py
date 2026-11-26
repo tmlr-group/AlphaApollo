@@ -83,8 +83,8 @@ def _narrow_side_yaw(pts: list[tuple[float, float, float]]) -> float:
 
 def grasp_frame(
     points: Sequence[object],
-    *,
     yaw: float | None = None,
+    *,
     table_z: float = TABLE_Z_M,
     clearance: float = DEFAULT_CLEARANCE_M,
     lift: float = DEFAULT_LIFT_M,

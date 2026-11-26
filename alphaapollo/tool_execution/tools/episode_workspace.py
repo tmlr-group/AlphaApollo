@@ -710,9 +710,24 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         """Variables added to the fixed environment of every command.
 
         With the robot module, ``PYTHONPATH`` lets a program ``import robot``.
+        When skills are mounted under ``/workspace/skills/<name>/scripts``, those
+        read-only script directories are appended to ``PYTHONPATH`` so programs can
+        import skill helpers directly without ``sys.path`` boilerplate.
         """
 
-        return {} if self._robot is None else dict(self._robot.container_environment)
+        env = {} if self._robot is None else dict(self._robot.container_environment)
+        skill_dirs = sorted(
+            {
+                f"/workspace/{path.rsplit('/', 1)[0]}"
+                for path in self._files
+                if path.startswith("skills/") and "/scripts/" in path
+            }
+        )
+        if skill_dirs:
+            existing = env.get("PYTHONPATH", "")
+            parts = ([existing] if existing else []) + skill_dirs
+            env["PYTHONPATH"] = ":".join(parts)
+        return env
 
     def call_timeout_s(self, tool_id):
         """The time one call of ``tool_id`` may take when the tool sets its own limit.

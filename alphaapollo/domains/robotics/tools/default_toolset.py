@@ -1372,7 +1372,7 @@ Skills are task-independent procedures with scripts that you can run or adapt.
 Read a skill's SKILL.md before you use it for the first time."""
 
 _V1_SKILLS_INLINE = """## Skills
-Task-independent residual priors (helpers are mounted read-only under skills/<name>/scripts/)."""
+Use the skill helpers below in your heredoc programs whenever their trigger applies (already on PYTHONPATH)."""
 
 _V1_PICK = """## Pick, carry, place
 1. Open the gripper. Move above the object, about 0.10 m higher than the grasp

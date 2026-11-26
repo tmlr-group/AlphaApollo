@@ -47,9 +47,9 @@ def _centroid(points: Sequence[object]) -> tuple[float, float, float]:
 def place_poses(
     support_pts: Sequence[object],
     obj_h: float,
-    depth: float,
-    yaw: float,
-    xy_offset: Sequence[float] = (0.0, 0.0),
+    depth: float = 0.02,
+    yaw: float = 0.0,
+    xy_offset: Sequence[float] | None = (0.0, 0.0),
     cur_pose: Sequence[float] | None = None,
     park: Sequence[float] | None = None,
     *,
@@ -65,16 +65,18 @@ def place_poses(
         yaw: Target placement yaw in radians.
         xy_offset: ``(dx, dy)`` offset of held object center relative to grasp site, subtracted
             from target XY so the object center lands on the support centroid.
+        cur_pose: Optional current arm 3D point or 6D pose; when given, emits ``carry_up``.
+        park: Optional 3D point or 6D pose to move to immediately after vertical ``depart``.
         clearance: Vertical clearance above support/current height in metres (default 0.08).
         set_margin: Gentle release margin above exact contact height in metres (default 0.004).
-        cur_pose: Optional current arm 6D pose; when given, emits ``carry_up`` straight above it.
-        park: Optional 6D pose to move to immediately after vertical ``depart``.
 
     Returns:
         Dict with ``above``, ``set``, ``depart``, plus optional ``carry_up`` and ``park``.
     """
 
     sx, sy, sz = _centroid(support_pts)
+    if xy_offset is None:
+        xy_offset = (0.0, 0.0)
     if (
         not isinstance(xy_offset, Sequence)
         or isinstance(xy_offset, (str, bytes))
@@ -98,10 +100,15 @@ def place_poses(
     base_z = set_z
     poses: dict[str, list[float]] = {}
 
+    def _to_pose6(vec: Sequence[float], default_yaw: float) -> list[float]:
+        if len(vec) == 3:
+            return [float(vec[0]), float(vec[1]), float(vec[2]), 0.0, DOWN_PITCH, default_yaw]
+        if len(vec) >= 6:
+            return [float(v) for v in vec[:6]]
+        raise ValueError("pose must have 3 or 6 finite numbers")
+
     if cur_pose is not None:
-        if len(cur_pose) < 6:
-            raise ValueError("cur_pose must be a 6D pose [x, y, z, roll, pitch, yaw]")
-        cur = [float(v) for v in cur_pose[:6]]
+        cur = _to_pose6(cur_pose, float(yaw))
         base_z = max(base_z, cur[2])
         carry_z = base_z + float(clearance)
         poses["carry_up"] = [
@@ -129,9 +136,8 @@ def place_poses(
     poses["set"] = _pose(set_z)
     poses["depart"] = _pose(set_z + float(clearance))
     if park is not None:
-        if len(park) < 6:
-            raise ValueError("park must be a 6D pose [x, y, z, roll, pitch, yaw]")
-        poses["park"] = [round(float(v), 4) for v in park[:6]]
+        pk = _to_pose6(park, float(yaw))
+        poses["park"] = [round(v, 4) for v in pk]
     return poses
 
 

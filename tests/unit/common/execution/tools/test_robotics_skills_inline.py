@@ -227,6 +227,28 @@ def test_opt_in_names_validation():
         discover_skills(SKILLS_ROOT, names=["pick_and_place", "pick_and_place"])
 
 
+def test_episode_workspace_shell_env_adds_skill_scripts_only_when_mounted(tmp_path):
+    from types import SimpleNamespace
+
+    from alphaapollo.tool_execution.tools.episode_workspace import PodmanEpisodeWorkspaceExecutor
+
+    ws_off = PodmanEpisodeWorkspaceExecutor.__new__(PodmanEpisodeWorkspaceExecutor)
+    ws_off._files = {"robokit/README.md": "x"}
+    ws_off._robot = SimpleNamespace(container_environment={"PYTHONPATH": "/opt/robot"})
+    assert ws_off._shell_environment() == {"PYTHONPATH": "/opt/robot"}
+
+    ws_on = PodmanEpisodeWorkspaceExecutor.__new__(PodmanEpisodeWorkspaceExecutor)
+    ws_on._files = {
+        "robokit/README.md": "x",
+        "skills/centered_grasp/SKILL.md": "y",
+        "skills/centered_grasp/scripts/grasp_geom.py": "z",
+    }
+    ws_on._robot = SimpleNamespace(container_environment={"PYTHONPATH": "/opt/robot"})
+    assert ws_on._shell_environment() == {
+        "PYTHONPATH": "/opt/robot:/workspace/skills/centered_grasp/scripts"
+    }
+
+
 def test_p1_default_system_prompt_sha256_matches_origin_main():
     """Guardrail: P1 system prompt & toolset_identity stay byte-identical when skills are off."""
     p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
