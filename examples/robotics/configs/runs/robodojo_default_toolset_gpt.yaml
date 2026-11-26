@@ -10,9 +10,9 @@
 #   steps 1 to 4 fit one program and steps 5 and 6 another;
 # - robot_cli.max_actions_per_call: 32 robot actions per bash call instead of 16
 #   (stop_after_failure stays true).
-# On fast10 x4 (GPT-6.1 Terra low) against v1.2.4 with the lean context: about 40% fewer
-# model turns per episode and about half the model turns per successful transport
-# (M-5t about 6.4 -> 2.3-3.0); success and score within noise.
+# On fast10 (GPT-6.1 Terra low, 4 samples, 40 episodes each) against v1.2.4 with the lean
+# context: model turns per episode 91 -> 56 and per successful transport 6.3 -> 2.8;
+# success 12/40 against 13/40 and mean score 0.41 against 0.44, within noise.
 # Sign in directly inside Pi Coding Agent on the run host (`pi` -> `/login openai`,
 # verify with `pi auth check --provider openai --json`). No credentials enter the
 # episode container, and sampling/thinking_token_budget are null for OpenAI.
