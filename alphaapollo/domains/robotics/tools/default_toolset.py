@@ -73,9 +73,8 @@ V1_1_TOOLSET_IDS = (TOOLSET_V1_1_ID, TOOLSET_V1_1_SINGLE_VIEW_ID)
 # number of control steps. The v1.1 prompt gains two lines; everything else, including
 # what programs can call through the robot module (not vla_act), is v1.1.
 TOOLSET_V1_1_VLA_ID = "robodojo_default_v1_1_vla"
-VLA_TOOLSET_IDS = (TOOLSET_V1_1_VLA_ID,)
-# Toolsets whose prompt is the v1.1 one (with the vla_act lines for VLA_TOOLSET_IDS).
-V1_1_PROMPT_TOOLSET_IDS = (*V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
+# Toolsets whose prompt is the v1.1 one (with the vla_act lines for TOOLSET_V1_1_VLA_ID).
+V1_1_PROMPT_TOOLSET_IDS = (*V1_1_TOOLSET_IDS, TOOLSET_V1_1_VLA_ID)
 # v1.2: v1.1 with three task-independent changes from the r001 analysis (GPT, fast10):
 # "precision" only for the last centimetres before contact and the grasp-check lift
 # (move description and the pick steps), and contact = false explained as "nothing, or
@@ -115,7 +114,25 @@ TOOLSET_V1_2_4_TIME_PACE_ID = "robodojo_default_v1_2_4_time_pace"
 # release and wait in a program (prompt-forced; the tools stay granted).
 TOOLSET_V1_2_4_PROGRAMS_ID = "robodojo_default_v1_2_4_programs"
 TOOLSET_V1_2_4_PROGRAMS_FORCED_ID = "robodojo_default_v1_2_4_programs_forced"
-V1_2_4_PROGRAMS_TOOLSET_IDS = (TOOLSET_V1_2_4_PROGRAMS_ID, TOOLSET_V1_2_4_PROGRAMS_FORCED_ID)
+# Composed toolsets on P1 (programs on v1.2.4): opt-in VLA policy and/or single-view locate.
+TOOLSET_V1_2_4_PROGRAMS_VLA_ID = "robodojo_default_v1_2_4_programs_vla"
+TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID = "robodojo_default_v1_2_4_programs_single_view"
+TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID = "robodojo_default_v1_2_4_programs_single_view_vla"
+V1_2_4_PROGRAMS_COMPOSED_TOOLSET_IDS = (
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+)
+V1_2_4_PROGRAMS_TOOLSET_IDS = (
+    TOOLSET_V1_2_4_PROGRAMS_ID,
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+    *V1_2_4_PROGRAMS_COMPOSED_TOOLSET_IDS,
+)
+VLA_TOOLSET_IDS = (
+    TOOLSET_V1_1_VLA_ID,
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+)
 # General baselines on P1 (AlphaDiana's Vanilla model and Pi coding agent arms), never a
 # default: P1's seven robot tools, descriptions and execution, and with the general tools
 # P1's workspace and relay. The prompt keeps the sections any agent needs and leaves out
@@ -149,12 +166,13 @@ SINGLE_VIEW_TOOLSET_IDS = (
     TOOLSET_SINGLE_VIEW_ID,
     TOOLSET_V1_SINGLE_VIEW_ID,
     TOOLSET_V1_1_SINGLE_VIEW_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
 )
 TOOLSET_IDS = (
     *V0_TOOLSET_IDS,
     *V1_TOOLSET_IDS,
-    *V1_1_TOOLSET_IDS,
-    *VLA_TOOLSET_IDS,
+    *V1_1_PROMPT_TOOLSET_IDS,
     *V1_2_TOOLSET_IDS,
     *V1_2_1_TOOLSET_IDS,
 )
@@ -184,6 +202,9 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: TOOL_IDS,
     TOOLSET_V1_2_4_PROGRAMS_ID: TOOL_IDS,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
     TOOLSET_GENERAL_V1_2_4_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
@@ -207,6 +228,9 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: (),
     TOOLSET_V1_2_4_PROGRAMS_ID: (),
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: (),
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: (VLA_TOOL_ID,),
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: ("locate", VLA_TOOL_ID),
     TOOLSET_GENERAL_V1_2_4_ID: (),
 }
 TOOLSET_VERSION = "v0"
@@ -223,6 +247,9 @@ V1_2_1_VERSION_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: "v1.2.4",
     TOOLSET_V1_2_4_PROGRAMS_ID: "v1.2.4",
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: "v1.2.4",
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: "v1.2.4",
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: "v1.2.4",
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: "v1.2.4",
     TOOLSET_GENERAL_V1_2_4_ID: "v1.2.4",
 }
 
@@ -1148,10 +1175,56 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
     ),
 }
 
+
+_LOCATE_ONE_CAMERA_V1_2_4 = f"""One camera (1 to {2 * LOCATE_MAX_PAIRS} points in the same camera, prefer "head"):
+  {{"points": [{{"camera": "head", "x": 430, "y": 290}}, {{"camera": "head", "x": 210, "y": 310}}]}}
+- Depth comes from a monocular depth model on RGB, scaled by the table plane. Always
+  prefer "head" (it sees the table plane; zoomed wrist views often lack table surface
+  and fail). Batch multiple targets or destinations in "head" in one call; returns
+  method: "single_view" (with points: [...] for 2+ marks; a pair of cameras: "two_view").
+- Mark the middle of the visible top surface, not an edge. Typical error is ~1-2 cm
+  (larger on small/thin objects, edges, or near the arm): use one-camera batching for
+  destinations, bins, large targets and approach points; use two cameras (with outline
+  when needed) for tight grasps on small/thin objects or after a missed grasp (contact: false)."""
+
+
+def _locate_v1_2_4_single_view_parameters() -> dict[str, Any]:
+    parameters = _locate_v1_2_4_parameters()
+    parameters["properties"]["points"]["minItems"] = 1
+    return parameters
+
+
+_LOCATE_V1_2_4_SINGLE_VIEW_SPEC = replace(
+    _v1_spec(
+        SPECS_BY_ID["locate"],
+        _v1_2_1_text(
+            LOCATE_V1_2_1_DESCRIPTION,
+            (_LOCATE_TAIL_V1, f"{_LOCATE_ONE_CAMERA_V1_2_4}\n\n{_LOCATE_SEVERAL_V1_2_4}"),
+        ),
+    ),
+    parameters=_locate_v1_2_4_single_view_parameters(),
+)
+
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_GRIPWATCH_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_TIME_PACE_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
-for _toolset in (*V1_2_4_PROGRAMS_TOOLSET_IDS, TOOLSET_GENERAL_V1_2_4_ID):
+for _toolset in (
+    TOOLSET_V1_2_4_PROGRAMS_ID,
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+    TOOLSET_GENERAL_V1_2_4_ID,
+):
     SPECS_BY_TOOLSET[_toolset] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_VLA_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID],
+    VLA_TOOL_ID: VLA_ACT_SPEC,
+}
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID],
+    "locate": _LOCATE_V1_2_4_SINGLE_VIEW_SPEC,
+}
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID],
+    VLA_TOOL_ID: VLA_ACT_SPEC,
+}
 
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
@@ -1637,21 +1710,24 @@ def build_system_prompt_v1_2_4_programs(
     *,
     general_tools: bool = True,
     forced: bool = False,
+    vla: bool = False,
 ) -> str:
     """The prompt of a toolset in V1_2_4_PROGRAMS_TOOLSET_IDS (P1, or P3 when ``forced``).
 
     v1.2.4's prompt with the P1 or P3 "Workspace and programs" section and the line that
-    splits the pick steps into two programs. Without the general tools there are no
-    programs, so the prompt is v1.2.4's.
+    splits the pick steps into two programs. ``vla`` adds the vla_act lines at the end of
+    "## Pick, carry, place". Without the general tools there are no programs, so the
+    prompt is v1.2.4's (plus the vla_act lines when ``vla`` is true).
     """
 
     if general_tools is False:
-        return build_system_prompt_v1_2_1(skills, general_tools=False)
+        return _build_prompt(_V1_1_WORKSPACE, skills, False, vla=vla, pick=_V1_2_1_PICK)
     toolset = TOOLSET_V1_2_4_PROGRAMS_FORCED_ID if forced else TOOLSET_V1_2_4_PROGRAMS_ID
     return _build_prompt(
         _V1_2_4_PROGRAMS_WORKSPACE_BY_TOOLSET[toolset],
         skills,
         general_tools,
+        vla=vla,
         pick=_V1_2_4_PROGRAMS_PICK,
     )
 
@@ -1757,6 +1833,7 @@ def system_prompt(
             skills,
             general_tools=general_tools,
             forced=toolset == TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+            vla=toolset in VLA_TOOLSET_IDS,
         )
     if toolset in V1_2_1_TOOLSET_IDS:
         return build_system_prompt_v1_2_1(skills, general_tools=general_tools)
@@ -1789,6 +1866,7 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         build = partial(
             build_system_prompt_v1_2_4_programs,
             forced=toolset == TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+            vla=toolset in VLA_TOOLSET_IDS,
         )
     elif toolset in V1_2_1_TOOLSET_IDS:
         build = build_system_prompt_v1_2_1
@@ -2122,6 +2200,9 @@ BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: replace(V1_2_4_BEHAVIOR, time_pace=True),
     TOOLSET_V1_2_4_PROGRAMS_ID: V1_2_4_BEHAVIOR,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: V1_2_4_BEHAVIOR,
     TOOLSET_GENERAL_V1_2_4_ID: V1_2_4_BEHAVIOR,
 }
 
@@ -2320,24 +2401,23 @@ class DefaultToolset:
         )
 
         points = request.arguments.get("points")
-        allowed = (1, 2) if self._single_view is not None else (2,)
         several = self.behavior.locate_several
-        if several:
-            allowed = tuple(range(2, 2 * LOCATE_MAX_PAIRS + 1, 2))
-        if not isinstance(points, list) or len(points) not in allowed:
+        max_sv = 2 * LOCATE_MAX_PAIRS if several else 1
+        if not isinstance(points, list) or not points:
             raise _ModelError(
                 "bad_argument",
-                "points must list one or two marks"
-                if self._single_view is not None
+                f"points must list 1 to {max_sv} marks in one camera or one to "
+                f"{LOCATE_MAX_PAIRS} pairs of marks"
+                if several and self._single_view is not None
                 else f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
                 if several
+                else "points must list one or two marks"
+                if self._single_view is not None
                 else "points must list exactly two marks",
             )
         outline = request.arguments.get("outline", False) if several else False
         if type(outline) is not bool:
             raise _ModelError("bad_argument", "outline must be true or false")
-        if outline and len(points) < 4:
-            raise _ModelError("bad_argument", "outline needs two or more pairs of marks")
         marks = []
         for index, point in enumerate(points):
             if not isinstance(point, Mapping):
@@ -2359,15 +2439,40 @@ class DefaultToolset:
                         f"(0 to {size - 1}).",
                     )
             marks.append(_Marked(camera, (point["x"], point["y"])))
-        if len(marks) == 2 and marks[0].camera == marks[1].camera:
-            raise _ModelError("bad_argument", "the two marks must be in two different cameras")
-        if len(marks) > 2:
-            for pair in range(0, len(marks), 2):
-                if marks[pair].camera == marks[pair + 1].camera:
-                    raise _ModelError(
-                        "bad_argument",
-                        f"points[{pair}] and points[{pair + 1}] must be in two different cameras",
-                    )
+        same_camera = len({mark.camera for mark in marks}) == 1
+        single_view_batch = self._single_view is not None and (
+            len(marks) == 1 or (several and same_camera and len(marks) <= max_sv)
+        )
+        if not single_view_batch:
+            allowed = (
+                tuple(range(2, 2 * LOCATE_MAX_PAIRS + 1, 2))
+                if several
+                else ((1, 2) if self._single_view is not None else (2,))
+            )
+            if len(marks) not in allowed:
+                raise _ModelError(
+                    "bad_argument",
+                    f"points must list 1 to {max_sv} marks in one camera or one to "
+                    f"{LOCATE_MAX_PAIRS} pairs of marks"
+                    if several and self._single_view is not None
+                    else f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
+                    if several
+                    else "points must list one or two marks"
+                    if self._single_view is not None
+                    else "points must list exactly two marks",
+                )
+        if outline and (single_view_batch or len(marks) < 4):
+            raise _ModelError("bad_argument", "outline needs two or more pairs of marks")
+        if not single_view_batch:
+            if len(marks) == 2 and marks[0].camera == marks[1].camera:
+                raise _ModelError("bad_argument", "the two marks must be in two different cameras")
+            if len(marks) > 2:
+                for pair in range(0, len(marks), 2):
+                    if marks[pair].camera == marks[pair + 1].camera:
+                        raise _ModelError(
+                            "bad_argument",
+                            f"points[{pair}] and points[{pair + 1}] must be in two different cameras",
+                        )
         step = self._steps_used()
         for mark in marks:
             if self._delivered.get(mark.camera) != step:
@@ -2376,6 +2481,11 @@ class DefaultToolset:
                     f"the {mark.camera} image is from before the last action. Call observe, "
                     "then mark the point in the new image.",
                 )
+        if single_view_batch and len(marks) > 1:
+            observation = self.episode.observe()
+            views = {view.name: view for view in observation.rgb_views}
+            metadata = self.episode.camera_metadata()
+            return self._locate_single_view_many(request, marks, views, metadata, step, deadline)
         if len(marks) > 2:
             return self._locate_pairs(request, marks, outline=outline)
         key = (step, tuple((mark.camera, mark.pixel) for mark in marks))
@@ -2569,6 +2679,8 @@ class DefaultToolset:
             drawn.setdefault(second.camera, []).append((second.pixel, ring, label))
             results.append(entry)
         receipt: dict[str, Any] = {"points": results}
+        if self._single_view is not None:
+            receipt["method"] = "two_view"
         if outline:
             if len(valid) < len(results):
                 receipt["outline_error"] = "every pair must be valid; mark the invalid ones again"
@@ -2589,6 +2701,99 @@ class DefaultToolset:
             )
             for camera, items in drawn.items()
         ]
+        return ToolsetResponse(request, receipt, annotated=annotated)
+
+    def _locate_single_view_many(self, request, marks, views, metadata, step, deadline=None):
+        """Measure 2..2*LOCATE_MAX_PAIRS marks from one camera in a single call."""
+        from alphacore.environments.robotics.orientation import transform_stored_visible_pixel
+
+        camera = marks[0].camera
+        view_name = CAMERAS[camera]
+        if view_name not in views or view_name not in metadata:
+            raise RuntimeError(f"camera {camera} has no current calibrated image")
+        view, meta = views[view_name], metadata[view_name]
+        if self._load_artifact is None:
+            raise RuntimeError("locate needs the episode artifact loader")
+        image_png = self._load_artifact(view.artifact_ref)
+        results: list[dict[str, Any]] = []
+        drawn: list[tuple[tuple[int, int], tuple[int, int] | None, str]] = []
+        audit = self.single_view_audit
+        batch_deadline = time.monotonic() + SINGLE_VIEW_TIMEOUT_S
+        if deadline is not None:
+            batch_deadline = min(deadline, batch_deadline)
+        aborted_fault: str | None = None
+        for idx, mark in enumerate(marks, 1):
+            stored = transform_stored_visible_pixel(
+                pixel_x=mark.pixel[0],
+                pixel_y=mark.pixel[1],
+                image_width=meta["width"],
+                image_height=meta["height"],
+                orientation=view.orientation,
+            )
+            remaining = batch_deadline - time.monotonic()
+            timeout_s = max(SINGLE_VIEW_MIN_TIMEOUT_S, min(SINGLE_VIEW_TIMEOUT_S, remaining))
+            if aborted_fault is not None:
+                point, reason, fault = None, "", aborted_fault
+            elif remaining <= 0:
+                point, reason, fault = None, "", "batch timeout exhausted"
+                aborted_fault = fault
+            else:
+                try:
+                    result = self._single_view(
+                        image_png=image_png,
+                        intrinsics=meta["intrinsics"],
+                        extrinsics=meta["extrinsics"],
+                        pixel=[int(stored[0]), int(stored[1])],
+                        table_height_m=TABLE_HEIGHT_M,
+                        cache_key=f"{camera}@{step}",
+                        timeout_s=timeout_s,
+                    )
+                except Exception as error:  # noqa: BLE001 - service fault reported per point
+                    if not self._single_view_faults:
+                        raise
+                    status = getattr(error, "code", None)
+                    point, reason = None, ""
+                    fault = (
+                        f"HTTP status {status}"
+                        if isinstance(status, int)
+                        else f"no usable answer ({type(error).__name__})"
+                    )
+                else:
+                    point, reason, fault = _single_view_point(result)
+                    if fault is not None and not self._single_view_faults:
+                        raise RuntimeError(f"single-view depth service failed: {fault}")
+                audit["calls"] += 1
+                if fault is not None:
+                    aborted_fault = fault
+                    audit["service_faults"] += 1
+                    if len(audit["faults"]) < SINGLE_VIEW_FAULTS_KEPT:
+                        audit["faults"].append(
+                            {
+                                "step": step,
+                                "camera": camera,
+                                "fault": fault,
+                                "timeout_s": round(timeout_s, 1),
+                            }
+                        )
+                elif point is not None:
+                    audit["measured"] += 1
+                else:
+                    audit["not_measured"] += 1
+            entry: dict[str, Any] = {"valid": point is not None}
+            if point is not None:
+                entry["point"] = _rounded(point, 4)
+            elif fault is None:
+                entry["reason"] = reason
+            else:
+                entry["error"] = "service_fault"
+                entry["reason"] = (
+                    f"the single-view depth service failed: {fault}. No measurement was made; "
+                    "mark the same point in two cameras to locate it now."
+                )
+            results.append(entry)
+            drawn.append((mark.pixel, None, str(idx)))
+        receipt: dict[str, Any] = {"method": "single_view", "points": results}
+        annotated = [(f"{camera.upper()} (MARKED)", _mark_image_many(self._load_view(view), drawn))]
         return ToolsetResponse(request, receipt, annotated=annotated)
 
     def _locate_single_view(self, request, mark, views, metadata, step, repeats, deadline=None):
