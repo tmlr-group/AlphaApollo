@@ -1548,7 +1548,9 @@ def build_system_prompt_v1_2_4_gripwatch(
     of the "Work from evidence" rules."""
 
     prompt = build_system_prompt_v1_2_1(skills, general_tools=general_tools)
-    return prompt.replace(_V1_EVIDENCE_RULES, f"{_V1_EVIDENCE_RULES}\n{_GRIPWATCH_EVIDENCE}", 1)
+    return _v1_2_1_text(
+        prompt, (_V1_EVIDENCE_RULES, f"{_V1_EVIDENCE_RULES}\n{_GRIPWATCH_EVIDENCE}")
+    )
 
 
 def system_prompt(
@@ -3069,11 +3071,11 @@ class DefaultToolset:
     def _grasp(self, request, *, deadline, remaining_steps):
         arms = self._arms_argument(request)
         steps = self._gripper_steps(request)
+        prior = {arm: self._grip_reference.pop(arm) for arm in arms if arm in self._grip_reference}
         for arm in arms:
             self._closed[arm] = True
             self._partial.pop(arm, None)
             self._released.discard(arm)
-            self._grip_reference.pop(arm, None)
         settle = dict.fromkeys(arms) if self.behavior.gripper_settle else None
         used, stop_reason = self._hold_steps(
             steps,
@@ -3090,8 +3092,14 @@ class DefaultToolset:
             receipt["arms"][arm]["contact"] = (
                 self._opening(observation, arm) > CONTACT_MIN_OPENING_M
             )
-            if receipt["arms"][arm]["contact"]:
+            if (
+                used > 0
+                and stop_reason in ("completed", "settled")
+                and receipt["arms"][arm]["contact"]
+            ):
                 self._grip_reference[arm] = receipt["arms"][arm]["opening_m"]
+        if used == 0:
+            self._grip_reference.update(prior)
         return ToolsetResponse(request, receipt, cameras=self._action_cameras(arms))
 
     def _release(self, request, *, deadline, remaining_steps):
@@ -3115,10 +3123,10 @@ class DefaultToolset:
                     "opening_m is not available in this episode: the gripper can only open "
                     "fully or close. Nothing moved. Omit opening_m to open fully.",
                 )
+        prior = {arm: self._grip_reference.pop(arm) for arm in arms if arm in self._grip_reference}
         for arm in arms:
             self._closed[arm] = False
             self._released.add(arm)
-            self._grip_reference.pop(arm, None)
             if opening is None:
                 self._partial.pop(arm, None)
             else:
@@ -3134,6 +3142,8 @@ class DefaultToolset:
             settle=settle,
             min_steps=RELEASE_MIN_STEPS if self.behavior.release_fall_wait else None,
         )
+        if used == 0:
+            self._grip_reference.update(prior)
         observation = self.episode.observe()
         receipt = self._action_receipt(
             observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
@@ -3423,6 +3433,7 @@ class DefaultToolset:
             else:
                 self._closed[arm] = float(observation.arms[arm].gripper_opening) < 0.5
             self._partial.pop(arm, None)
+        self._grip_reference.clear()
 
     def _wait(self, request, *, deadline, remaining_steps):
         steps = request.arguments.get("steps")

@@ -257,3 +257,35 @@ def test_move_reports_the_signed_residual_to_its_target(tmp_path):
         assert "position_residual_m" not in receipt["arms"]["right"]
     finally:
         episode.close()
+
+
+def test_unexecuted_gripper_calls_and_policy_resync_do_not_leave_false_references(rig):
+    rpc, tools = rig
+    # An unexecuted grasp on an open empty hand must not record its 0.088 m gap as a hold.
+    _, timed_out = call(tools, "grasp", timeout_s=1e-12, arms=["left"])
+    assert timed_out["executed"] is False and timed_out["stop_reason"] == "timeout"
+    _, state = call(tools, "observe")
+    assert not _watch(state["arms"]["left"])
+
+    # Once holding, an unexecuted release or grasp keeps the existing hold intact.
+    rpc.object_width_m["left"] = 0.03
+    call(tools, "grasp", arms=["left"])
+    rpc.object_width_m["left"] = 0.027
+    moved = _nudge(tools)
+    assert moved["arms"]["left"]["slip_suspected"] is True
+    _, timed_out = call(tools, "release", timeout_s=1e-12, arms=["left"])
+    assert timed_out["executed"] is False and timed_out["stop_reason"] == "timeout"
+    _, state = call(tools, "observe")
+    assert _watch(state["arms"]["left"]) == {
+        "opening_change_since_grasp_m": -0.003,
+        "slip_suspected": True,
+    }
+    _, timed_out = call(tools, "grasp", timeout_s=1e-12, arms=["left"])
+    assert timed_out["executed"] is False and timed_out["stop_reason"] == "timeout"
+    _, state = call(tools, "observe")
+    assert state["arms"]["left"]["slip_suspected"] is True
+
+    # Policy resync clears pre-policy grasp references so later results do not read stale holds.
+    tools._resync_gripper_intent()
+    _, state = call(tools, "observe")
+    assert not _watch(state["arms"]["left"])
