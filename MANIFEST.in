@@ -3,4 +3,6 @@ include docs/architecture/interfaces.md
 include docs/guides/quickstart.md
 include examples/basic/local_inference/workflow.yaml
 include examples/basic/local_inference/single.jsonl
+include examples/basic/local_inference/batch.jsonl
+include examples/basic/local_inference/README.md
 include examples/basic/local_inference/inspect_results.py
