@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +18,8 @@ from alphadiana.data_preprocess.math.task import metadata_record
 
 from alphaapollo.domains.math.verification.ale_bench import CandidateSourceError
 from alphaapollo.reasoning.verification.base import VerificationResult, Verifier
+
+logger = logging.getLogger(__name__)
 
 
 class PreparedMathVerifier(Verifier):
@@ -77,7 +80,13 @@ class PreparedMathVerifier(Verifier):
                 private_options.pop("n_public_cases", None)
                 self._private = factory(private_options)
         except BaseException:
-            self.close()
+            try:
+                self.close()
+            except Exception as cleanup_error:
+                logger.warning(
+                    "Public Math verifier cleanup after private setup failure raised %s",
+                    type(cleanup_error).__name__,
+                )
             raise
         self._ready = set()
         self._best = {}
