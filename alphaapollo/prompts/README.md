@@ -83,8 +83,6 @@ can supply. Built-in resources and consumers have these contracts:
 | `environments.sokoban` | initial | `current_observation` |
 | `environments.sokoban` | continuation | `step_count`, `history_length`, `action_history`, `current_step`, `current_observation` |
 | `environments.sokoban` | visual | none |
-| `environments.webshop` | initial | `task_description`, `current_observation`, `available_actions` |
-| `environments.webshop` | continuation | `task_description`, `step_count`, `history_length`, `action_history`, `current_observation`, `available_actions` |
 
 A referenced resource is rejected if its placeholders exceed its consumer's
 available variables. Contract tests render every variant of every packaged

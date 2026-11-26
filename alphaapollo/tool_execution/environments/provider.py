@@ -25,6 +25,7 @@ from alphaapollo.tool_execution.environments.base import (
     EnvironmentTransition,
 )
 from alphaapollo.tool_execution.environments.registry import (
+    _WEBSHOP_RETIRED,
     boolean,
     finite_float,
     integer,
@@ -37,16 +38,9 @@ from alphaapollo.tool_execution.environments.sokoban import (
     build_sokoban_envs,
     sokoban_action_text,
 )
-from alphaapollo.tool_execution.environments.webshop import (
-    WebShopEnvironment,
-    adapt_webshop_outcome,
-    build_webshop_envs,
-)
-from alphaapollo.tool_execution.environments.webshop.projection import available_action_strings
 
 _PROMPTS = {
-    name: resolve_prompt(f"environments.{name}")
-    for name in ("alfworld", "search", "sokoban", "webshop")
+    name: resolve_prompt(f"environments.{name}") for name in ("alfworld", "search", "sokoban")
 }
 
 
@@ -159,57 +153,6 @@ class _AlfWorldWorkerProxy(_RayWorkerProxy):
         return observation, self._reward_scale * float(won), done, metadata
 
 
-class _WebShopClientProxy:
-    def __init__(
-        self,
-        resource: Any,
-        *,
-        local: bool,
-        default_goal: int,
-        max_steps: int,
-        reward_scale: float,
-        success_threshold: float,
-        binary_reward: bool,
-    ) -> None:
-        self._resource = resource
-        self._local = local
-        self._default_goal = default_goal
-        self._max_steps = max_steps
-        self._reward_scale = reward_scale
-        self._success_threshold = success_threshold
-        self._binary_reward = binary_reward
-        self._steps = 0
-
-    def reset(self, *, goal_idx: int | None, seed: int, split: str):
-        self._steps = 0
-        resolved_goal = self._default_goal if goal_idx is None else int(goal_idx)
-        if self._local:
-            return self._resource.reset(resolved_goal)
-        return self._resource.reset(goal_idx=resolved_goal, seed=seed, split=split)
-
-    def step(self, action: str):
-        observation, raw_reward, done, info = self._resource.step(action)
-        self._steps += 1
-        metadata = dict(info or {})
-        if self._steps >= self._max_steps and not done:
-            done = True
-            metadata["termination_reason"] = "max_steps"
-        reward, metadata = adapt_webshop_outcome(
-            raw_reward=raw_reward,
-            done=done,
-            info=metadata,
-            success_threshold=self._success_threshold,
-            reward_scale=self._reward_scale,
-            binary_reward=self._binary_reward,
-        )
-        metadata.setdefault("data_source", "webshop")
-        metadata.setdefault("available_actions", {})
-        return observation, reward, done, metadata
-
-    def close(self) -> None:
-        """The provider owns and closes the underlying resource."""
-
-
 class _PresentedEnvironment(BaseEnvironment[str, str]):
     """Add benchmark prompts/history around one canonical task Environment."""
 
@@ -227,8 +170,6 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         metadata["environment_name"] = self._name
         self._observation = str(result.observation)
         self._task = _task_description(self._name, self._observation, metadata)
-        if self._name == "webshop":
-            self._observation = _strip_webshop_task(self._observation, self._task)
         self._history = []
         return EnvironmentInitResult(
             observation=self._prompt(metadata, init=True),
@@ -244,8 +185,6 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         executed_action = transition.executed_action
         self._history.append((previous, self._history_action(executed_action)))
         self._observation = str(transition.observation)
-        if self._name == "webshop":
-            self._observation = _strip_webshop_task(self._observation, self._task)
         return EnvironmentTransition(
             observation=self._prompt(metadata, init=False),
             reward=transition.reward,
@@ -314,56 +253,21 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
                 current_step=len(self._history) + 1,
                 current_observation=self._observation,
             )
-        if self._name == "alfworld":
-            actions = "\n".join(
-                f"- {action}"
-                for action in metadata.get("admissible_commands", [])
-                if action != "help"
-            )
-            if init or not history:
-                return prompt.render_user(
-                    current_observation=self._observation,
-                    admissible_actions=actions,
-                )
-            return prompt.render_continuation(
-                task_description=self._task,
-                step_count=len(self._history),
-                history_length=len(history),
-                action_history=context,
+        actions = "\n".join(
+            f"- {action}" for action in metadata.get("admissible_commands", []) if action != "help"
+        )
+        if init or not history:
+            return prompt.render_user(
                 current_observation=self._observation,
                 admissible_actions=actions,
             )
-        available = "\n".join(
-            f"- {action}"
-            for action in available_action_strings(metadata.get("available_actions", {}))
-        )
-        observation_limit = integer(
-            value_or_default(
-                OmegaConf.select(self._env_config, "webshop.max_observation_chars"),
-                12000,
-            ),
-            name="env.webshop.max_observation_chars",
-            minimum=0,
-        )
-        observation = self._observation[:observation_limit]
-        if init or not history:
-            return prompt.render_user(
-                task_description=self._task,
-                current_observation=observation,
-                available_actions=available,
-            )
-        history_limit = integer(
-            value_or_default(OmegaConf.select(self._env_config, "webshop.max_history_chars"), 8000),
-            name="env.webshop.max_history_chars",
-            minimum=0,
-        )
         return prompt.render_continuation(
             task_description=self._task,
             step_count=len(self._history),
             history_length=len(history),
-            action_history="" if history_limit == 0 else context[-history_limit:],
-            current_observation=observation,
-            available_actions=available,
+            action_history=context,
+            current_observation=self._observation,
+            admissible_actions=actions,
         )
 
 
@@ -493,47 +397,7 @@ def make_environment_provider(
 
         return EnvironmentProvider(pool, build)
     if "webshop" in name:
-        pool = build_webshop_envs(
-            seed=seed,
-            env_num=env_num,
-            group_n=group_n,
-            is_train=is_train,
-            env_config=env_config,
-            resources_per_worker=resources,
-        )
-        goals: list[int] = []
-        local = hasattr(pool, "workers")
-        resources_by_slot = pool.workers if local else pool.clients
-
-        def prepare_batch(active_size: int) -> Sequence[int | None]:
-            goals[:] = pool._sample_group_goals(active_size)
-            next_group_seeds = getattr(pool, "next_group_seeds", None)
-            if callable(next_group_seeds):
-                return next_group_seeds(active_size)
-            return (None,) * active_size
-
-        def build(slot: int, payload: Mapping[str, Any]):
-            del payload
-            resource = resources_by_slot[slot]
-            if local:
-                resource = _RayWorkerProxy(resource, pool._ray)
-            client = _WebShopClientProxy(
-                resource,
-                local=local,
-                default_goal=int(goals[slot]),
-                max_steps=int(pool.max_steps),
-                reward_scale=float(pool.reward_scale),
-                success_threshold=float(pool.success_threshold),
-                binary_reward=bool(pool.binary_reward),
-            )
-            inner = WebShopEnvironment(
-                client,
-                require_think=_require_think(env_config, "webshop"),
-                default_split=("train" if is_train else str(pool.eval_split)),
-            )
-            return _PresentedEnvironment(inner, name="webshop", env_config=env_config)
-
-        return EnvironmentProvider(pool, build, prepare_batch=prepare_batch)
+        raise ValueError(_WEBSHOP_RETIRED)
     raise ValueError(f"Environment {env_config.env_name} not supported")
 
 
@@ -542,10 +406,6 @@ def _task_description(name: str, observation: str, metadata: Mapping[str, Any]) 
         return str(metadata["task"])
     if name == "alfworld" and "Your task is to:" in observation:
         return observation.split("Your task is to:", 1)[1].strip()
-    if name == "webshop":
-        parts = observation.split(" [SEP] ")
-        if len(parts) >= 3 and parts[1].strip() == "Instruction:":
-            return parts[2].strip()
     return observation.strip()
 
 
@@ -554,15 +414,6 @@ def _require_think(env_config: Any, name: str) -> bool:
         value_or_default(OmegaConf.select(env_config, f"{name}.require_think"), True),
         name=f"env.{name}.require_think",
     )
-
-
-def _strip_webshop_task(observation: str, task: str) -> str:
-    parts = observation.split(" [SEP] ")
-    try:
-        task_index = parts.index(task)
-    except ValueError:
-        return observation
-    return " [SEP] ".join(parts[task_index + 1 :]).strip()
 
 
 __all__ = ["EnvironmentProvider", "make_environment_provider"]

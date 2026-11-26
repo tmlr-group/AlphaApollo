@@ -195,7 +195,6 @@ def test_sokoban_config_resolves_against_pinned_verl() -> None:
         ("alfworld", 8, 8, 4),
         ("search", 32, 64, 5),
         ("sokoban", 8, 8, 8),
-        ("webshop", 4, 4, 4),
     ],
 )
 def test_environment_training_recipe_resolves_against_pinned_verl(

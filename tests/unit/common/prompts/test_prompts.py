@@ -95,25 +95,6 @@ _CONSUMER_VARIABLES = (
         },
     ),
     ("environments.sokoban", "visual_template", "render_visual", set()),
-    (
-        "environments.webshop",
-        "user_template",
-        "render_user",
-        {"task_description", "current_observation", "available_actions"},
-    ),
-    (
-        "environments.webshop",
-        "continuation_template",
-        "render_continuation",
-        {
-            "task_description",
-            "step_count",
-            "history_length",
-            "action_history",
-            "current_observation",
-            "available_actions",
-        },
-    ),
 )
 
 

@@ -80,6 +80,14 @@ def test_provider_rejects_slots_outside_the_pool(slot: int) -> None:
         provider.environment_factory(SimpleNamespace(environment_slot=slot, task_payload={}))
 
 
+@pytest.mark.parametrize("name", ["webshop", "WebShop", "webshop_local"])
+def test_provider_refuses_retired_webshop_configs(name: str) -> None:
+    config = OmegaConf.create({"env_name": name, "seed": 7, "resources_per_worker": {}})
+
+    with pytest.raises(ValueError, match="WebShop has been retired"):
+        provider_module.make_environment_provider(config, is_train=True, env_num=1, group_n=1)
+
+
 def test_search_provider_vends_single_episode_environment(monkeypatch) -> None:
     pools = []
 

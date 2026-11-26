@@ -1,12 +1,16 @@
 ---
 id: environment-webshop
 title: WebShop
-description: Install the vendored WebShop runtime, prepare product data and Lucene indexes, and run it through AlphaApollo.
+description: Historical WebShop setup for reproducing archived runs.
 sidebar_position: 2
 ---
 
 # WebShop
 
+> WebShop has been retired from Apollo. Use the
+> [source snapshot with WebShop](https://github.com/tmlr-group/AlphaApollo/tree/5c515f7fa1b5148799c1018273ca7ec92dbf17d3)
+> with the recorded dependencies for historical reproduction.
+>
 > Historical reference: This guide records the former grouped training-environment integration. The removed `make_envs` API is not a current Apollo entry point. Commands, paths, environment claims, and test
 > counts below describe that earlier state, not acceptance of the current release.
 > Use [current installation](../../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
@@ -25,13 +29,14 @@ click[clickable page text]
 
 WebShop is useful for evaluating long-horizon planning, query reformulation, page understanding, constraint satisfaction, and sparse-reward learning.
 
-AlphaApollo vendors the complete WebShop runtime ported from `verl-agent` under:
+The historical checkout vendored the WebShop runtime ported from `verl-agent` under:
 
 ```text
 third_party/webshop/
 ```
 
-The upstream commit, snapshot details, and licensing information are recorded in `alphaapollo/learning/environments/webshop/UPSTREAM.md`.
+The [source provenance record](https://github.com/tmlr-group/AlphaApollo/blob/5c515f7fa1b5148799c1018273ca7ec92dbf17d3/alphaapollo/tool_execution/environments/webshop/UPSTREAM.md)
+records the upstream commit, snapshot details and license.
 
 ## Available backends
 
