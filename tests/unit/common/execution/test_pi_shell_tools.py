@@ -35,6 +35,9 @@ PI_PACKAGE = os.getenv("ALPHAAPOLLO_PI_PACKAGE")
 needs_pi = pytest.mark.skipif(
     NODE is None or not PI_PACKAGE, reason="needs node and ALPHAAPOLLO_PI_PACKAGE (Pi 1.5.x)"
 )
+needs_linux_workspace = pytest.mark.skipif(
+    sys.platform != "linux", reason="runs Linux workspace permissions or shell operations"
+)
 REPO = str(Path(__file__).resolve().parents[4])
 FACTS = {
     "uid": 65532,
@@ -302,6 +305,7 @@ def test_the_model_sees_pi_bash_and_edit_and_the_identity_covers_them(executor):
 
 
 @needs_pi
+@needs_linux_workspace
 def test_bash_runs_in_the_workspace_with_a_fixed_environment(executor, area, monkeypatch):
     monkeypatch.setenv("HOST_SECRET", "do-not-leak")
     assert run(executor, "bash", "b1", command="echo out; echo err >&2; pwd") == (
@@ -355,6 +359,7 @@ def test_bash_runs_in_the_workspace_with_a_fixed_environment(executor, area, mon
 
 
 @needs_pi
+@needs_linux_workspace
 def test_bash_matches_pi_native_bash_except_for_where_it_runs(executor, area, tmp_path):
     for index, command in enumerate(
         ("printf 'a\\nb\\n'", "echo x; exit 7", "ls missing-file", "true")
@@ -365,6 +370,7 @@ def test_bash_matches_pi_native_bash_except_for_where_it_runs(executor, area, tm
 
 
 @needs_pi
+@needs_linux_workspace
 def test_bash_truncates_like_pi_and_records_the_bytes(executor):
     code, text = run(executor, "bash", "t1", command="seq 1 30000")
     assert code == 0
@@ -383,6 +389,7 @@ def test_bash_truncates_like_pi_and_records_the_bytes(executor):
 
 
 @needs_pi
+@needs_linux_workspace
 def test_bash_stops_a_command_at_the_output_limit(executor):
     started = time.monotonic()
     code, text = run(executor, "bash", "o1", command="yes 0123456789abcdef")
@@ -396,6 +403,7 @@ def test_bash_stops_a_command_at_the_output_limit(executor):
 
 
 @needs_pi
+@needs_linux_workspace
 def test_bash_timeout_kills_everything_the_command_started(area, tmp_path):
     w = make_executor(area, tmp_path, timeout_s=2)
     try:
@@ -427,6 +435,7 @@ def test_bash_timeout_kills_everything_the_command_started(area, tmp_path):
 
 
 @needs_pi
+@needs_linux_workspace
 def test_a_command_that_keeps_driving_the_robot_gets_the_longer_limit(area, tmp_path):
     w = make_executor(area, tmp_path, timeout_s=2, robot_timeout_s=6)
     # The fake engine runs the command on this host, so it can mark robot activity
@@ -458,6 +467,7 @@ def test_a_command_that_keeps_driving_the_robot_gets_the_longer_limit(area, tmp_
 
 
 @needs_pi
+@needs_linux_workspace
 def test_a_lost_runner_restarts_the_container_and_the_episode_goes_on(executor, area):
     (area / ".lose-runner").write_text("")
     code, text = run(executor, "bash", "l1", command="echo hi")
@@ -470,6 +480,7 @@ def test_a_lost_runner_restarts_the_container_and_the_episode_goes_on(executor, 
 
 
 @needs_pi
+@needs_linux_workspace
 def test_with_the_shell_a_timed_out_file_call_fails_alone(area, tmp_path):
     w = make_executor(area, tmp_path, timeout_s=20)
     try:
@@ -495,6 +506,7 @@ def test_with_the_shell_a_timed_out_file_call_fails_alone(area, tmp_path):
 
 
 @needs_pi
+@needs_linux_workspace
 def test_the_runner_status_is_trusted_only_for_a_command_that_ended_by_itself(area, tmp_path):
     w = make_executor(area, tmp_path, timeout_s=2)
     try:
@@ -519,6 +531,7 @@ def test_the_runner_status_is_trusted_only_for_a_command_that_ended_by_itself(ar
 
 
 @needs_pi
+@needs_linux_workspace
 def test_a_command_that_floods_notes_is_stopped_while_it_runs(area, tmp_path, monkeypatch):
     from alphaapollo.tool_execution.tools import episode_workspace as ew
 
@@ -543,7 +556,7 @@ def test_a_command_that_floods_notes_is_stopped_while_it_runs(area, tmp_path, mo
         w._closed = True
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="workspace permission repair uses Linux O_PATH")
+@needs_linux_workspace
 def test_agent_area_usage_counts_without_following_links(tmp_path):
     from alphaapollo.tool_execution.tools.episode_workspace import agent_area_usage
 
@@ -561,6 +574,7 @@ def test_agent_area_usage_counts_without_following_links(tmp_path):
 
 
 @needs_pi
+@needs_linux_workspace
 def test_chmod_on_notes_or_scripts_does_not_fail_the_workspace(area, tmp_path):
     w = make_executor(area, tmp_path, timeout_s=20)
     try:
@@ -586,6 +600,7 @@ def test_chmod_on_notes_or_scripts_does_not_fail_the_workspace(area, tmp_path):
 
 
 @needs_pi
+@needs_linux_workspace
 def test_resync_never_reads_or_changes_what_a_racing_entry_points_to(area, tmp_path):
     """A symlink or FIFO swapped in while the host re-reads notes/ is neither read,
     chmodded nor waited on; nested unlistable directories are removed."""
@@ -637,6 +652,7 @@ def test_resync_never_reads_or_changes_what_a_racing_entry_points_to(area, tmp_p
 
 
 @needs_pi
+@needs_linux_workspace
 def test_files_a_command_writes_follow_the_workspace_rules(executor, area):
     command = (
         "echo 'print(6 * 7)' > scripts/answer.py && python3 scripts/answer.py > notes/answer.txt"
