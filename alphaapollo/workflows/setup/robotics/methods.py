@@ -937,9 +937,10 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
+    # workspace: null is no workspace, so a recipe can drop the one it inherits.
     workspace = (
         _workspace_options(driver_options["workspace"], runtime, capabilities.workspace_tool_ids)
-        if "workspace" in driver_options
+        if driver_options.get("workspace") is not None
         else None
     )
     if workspace is not None and "robot_cli" in workspace and tool_timeout is None:
@@ -966,6 +967,12 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
     if toolset is not None:
         from alphaapollo.domains.robotics.tools import default_toolset
 
+        if (
+            toolset == default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+            and workspace is not None
+            and workspace.get("skills")
+        ):
+            raise ConfigError(f"driver.options.toolset: toolset {toolset!r} has no skills")
         toolset_skills = _toolset_skills(workspace)
         try:
             # v0 prompts are fixed; a v1 prompt follows the grant (general tools, skills).
