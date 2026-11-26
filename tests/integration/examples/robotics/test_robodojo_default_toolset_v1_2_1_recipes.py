@@ -187,3 +187,42 @@ def test_p1_recipe_is_the_gpt_default_apart_from_its_run_id(
     default = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
     p1 = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_programs_gpt.yaml")
     assert _changed(default, p1) == {"execution.run_id"}
+
+
+# General baselines (AlphaDiana's method recipes inherit the default and change only the
+# toolset and, for the Vanilla model, the grant): workspace: null drops the inherited
+# workspace, as removing the key does.
+@pytest.mark.parametrize("general_tools", [True, False])
+def test_general_toolset_on_the_default_recipe(
+    prepared, monkeypatch, tmp_path, integrated, general_tools
+):
+    general = default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+    raw = deepcopy(_compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml"))
+    raw["driver"]["options"]["toolset"] = general
+    if not general_tools:
+        raw["driver"]["options"]["workspace"] = None
+        raw["runtimes"]["robot_agent"]["options"]["tools"] = list(default_toolset.TOOL_IDS)
+    config = parse_robotics_run_config(raw)
+    validate_composition_config(config)
+    spec = _validate(raw)
+    assert spec.toolset == general
+    assert spec.capabilities.tool_ids == default_toolset.TOOL_IDS
+    assert spec.system_prompt == default_toolset.system_prompt(general, general_tools=general_tools)
+    if general_tools:
+        assert spec.capabilities.workspace_tool_ids == default_toolset.GENERAL_TOOL_IDS
+        assert spec.workspace["robot_cli"] == {
+            "bash_timeout_s": 600,
+            "max_actions_per_call": 32,
+            "stop_after_failure": True,
+        }
+    else:
+        assert spec.capabilities.workspace_tool_ids == () and spec.workspace is None
+
+
+def test_workspace_null_with_the_general_tools_is_refused(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    raw = deepcopy(_compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml"))
+    raw["driver"]["options"]["workspace"] = None
+    with pytest.raises(ConfigError, match="only together with driver.options.workspace"):
+        _validate(raw)

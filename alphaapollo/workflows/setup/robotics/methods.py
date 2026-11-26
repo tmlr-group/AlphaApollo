@@ -937,9 +937,10 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
+    # workspace: null is no workspace, so a recipe can drop the one it inherits.
     workspace = (
         _workspace_options(driver_options["workspace"], runtime, capabilities.workspace_tool_ids)
-        if "workspace" in driver_options
+        if driver_options.get("workspace") is not None
         else None
     )
     if workspace is not None and "robot_cli" in workspace and tool_timeout is None:

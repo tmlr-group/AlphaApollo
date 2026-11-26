@@ -48,6 +48,7 @@ def test_v1_2_1_ids_grants_and_behaviour():
         "robodojo_default_v1_2_4_time_pace",
         "robodojo_default_v1_2_4_programs",
         "robodojo_default_v1_2_4_programs_forced",
+        "robodojo_general_v1_2_4",
     )
     assert V1_2_1 in dt.TOOLSET_IDS
     assert V1_2_1 in dt.V1_FAMILY_TOOLSET_IDS
@@ -1083,3 +1084,105 @@ def test_programs_prompts_are_checked_against_their_toolset(toolset):
     robot_only = dt.system_prompt(toolset, general_tools=False)
     assert robot_only == dt.system_prompt(V1_2_4, general_tools=False)
     assert dt.is_system_prompt(toolset, robot_only)
+
+
+# ---------------------------------------------------------------------------
+# General baselines on P1 (robodojo_general_v1_2_4)
+# ---------------------------------------------------------------------------
+
+GENERAL = dt.TOOLSET_GENERAL_V1_2_4_ID
+# P1's "Workspace and programs" with only what says how the workspace works.
+GENERAL_WORKSPACE = """## Workspace and programs
+- The working directory is /workspace. You can write only under notes/ and
+  scripts/. There is no network.
+- Use read to examine files instead of cat or sed. Use write only for new files or
+  complete rewrites. Use edit for targeted changes.
+- Use bash for file operations like ls, grep and find, and to run programs. Run a
+  short program in the same call, without a file:
+    python - <<'EOF'
+    from robot import move, grasp
+    ...
+    EOF
+  Save a program under scripts/ only when you will run it again.
+- In a program, `from robot import observe, locate, move, grasp, release, wait`
+  gives functions with the same keyword arguments as the tools of the same names.
+  Each returns the tool's result as a dict, for example r["stop_reason"],
+  r["arms"]["left"]["pose"], r["arms"]["left"]["opening_m"] and, after grasp,
+  r["arms"]["left"]["contact"]. The module also has above(point, height),
+  distance(a, b) and top_down_pose(point, yaw). numpy and scipy are installed.
+  Every call uses control steps and time exactly as the tool does.
+- A program sees numbers, not images. When it returns you get what it printed and
+  the newest camera images.
+- A program is stopped after the first grasp without contact or the first move that
+  ends unreachable or stalled more than 1.5 cm from its target."""
+
+
+def _sections(prompt):
+    return [part.split("\n", 1)[0] for part in prompt.split("\n\n## ")]
+
+
+def test_general_toolset_is_p1_apart_from_the_prompt():
+    assert GENERAL in dt.V1_2_1_TOOLSET_IDS and GENERAL in dt.TOOLSET_IDS
+    assert GENERAL in dt.V1_FAMILY_TOOLSET_IDS and GENERAL in dt.PROGRAM_STOP_TOOLSET_IDS
+    assert GENERAL not in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
+    assert GENERAL not in dt.SINGLE_VIEW_TOOLSET_IDS and GENERAL not in dt.VLA_TOOLSET_IDS
+    assert dt.DEFAULT_TOOLSET_ID == V1_2_4_PROGRAMS
+    assert dt.TOOL_IDS_BY_TOOLSET[GENERAL] == dt.TOOL_IDS_BY_TOOLSET[V1_2_4_PROGRAMS]
+    assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[GENERAL] == ()
+    assert dt.SPECS_BY_TOOLSET[GENERAL] == dt.SPECS_BY_TOOLSET[V1_2_4_PROGRAMS]
+    assert dt.toolset_behavior(GENERAL) == dt.toolset_behavior(V1_2_4_PROGRAMS)
+    identity = dt.toolset_identity(GENERAL)
+    assert identity["toolset"] == GENERAL and identity["version"] == "v1.2.4"
+    assert identity["sha256"] != dt.toolset_identity(V1_2_4_PROGRAMS)["sha256"]
+
+
+def test_general_prompt_is_p1_without_the_workflow():
+    p1 = dt.system_prompt(V1_2_4_PROGRAMS)
+    prompt = dt.system_prompt(GENERAL)
+    assert prompt == dt.build_system_prompt_general()
+    pick = p1[p1.index("\n\n## Pick, carry, place\n") : p1.index("\n\n## Recover\n")]
+    assert PICK_LINE in pick
+    assert prompt == _replace_once(
+        _replace_once(p1, PROGRAMS_WORKSPACE, GENERAL_WORKSPACE), pick, ""
+    )
+    assert _sections(prompt) == [
+        _sections(p1)[0],
+        "Robot and scene",
+        "Work from evidence",
+        "Locate",
+        "Workspace and programs",
+        "Recover",
+        "Finish",
+    ]
+    assert "Pick, carry, place" not in prompt and "Steps 1 to 4" not in prompt
+    assert "One of your turns" not in prompt
+
+
+def test_general_prompt_without_the_general_tools_is_v1_2_4_without_the_pick_steps():
+    v1_2_4 = dt.system_prompt(V1_2_4, general_tools=False)
+    prompt = dt.system_prompt(GENERAL, general_tools=False)
+    pick = v1_2_4[v1_2_4.index("\n\n## Pick, carry, place\n") : v1_2_4.index("\n\n## Recover\n")]
+    assert prompt == _replace_once(v1_2_4, pick, "")
+    assert _sections(prompt)[1:] == [
+        "Robot and scene",
+        "Work from evidence",
+        "Locate",
+        "Recover",
+        "Finish",
+    ]
+    assert "program" not in prompt and "workspace" not in prompt.lower()
+
+
+def test_general_prompts_are_checked_against_their_toolset():
+    for general_tools in (True, False):
+        prompt = dt.system_prompt(GENERAL, general_tools=general_tools)
+        assert dt.is_system_prompt(GENERAL, prompt)
+        assert not dt.is_system_prompt(V1_2_4_PROGRAMS, prompt) and not dt.is_system_prompt(
+            V1_2_4, prompt
+        )
+        assert not dt.is_system_prompt(
+            GENERAL, dt.system_prompt(V1_2_4_PROGRAMS, general_tools=general_tools)
+        )
+    # Skills belong to the method: the general toolset lists none.
+    with pytest.raises(ValueError, match="has no skills"):
+        dt.system_prompt(GENERAL, skills=SKILLS)

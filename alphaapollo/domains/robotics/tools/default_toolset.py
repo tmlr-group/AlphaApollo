@@ -116,6 +116,12 @@ TOOLSET_V1_2_4_TIME_PACE_ID = "robodojo_default_v1_2_4_time_pace"
 TOOLSET_V1_2_4_PROGRAMS_ID = "robodojo_default_v1_2_4_programs"
 TOOLSET_V1_2_4_PROGRAMS_FORCED_ID = "robodojo_default_v1_2_4_programs_forced"
 V1_2_4_PROGRAMS_TOOLSET_IDS = (TOOLSET_V1_2_4_PROGRAMS_ID, TOOLSET_V1_2_4_PROGRAMS_FORCED_ID)
+# General baselines on P1 (AlphaDiana's Vanilla model and Pi coding agent arms), never a
+# default: P1's seven robot tools, descriptions and execution, and with the general tools
+# P1's workspace and relay. The prompt keeps the sections any agent needs and leaves out
+# the method's workflow: no "Pick, carry, place" procedure, and a "Workspace and programs"
+# section that only says how the workspace, programs and the robot module work. No skills.
+TOOLSET_GENERAL_V1_2_4_ID = "robodojo_general_v1_2_4"
 # Canonical default RoboDojo toolset ID: P1 (programs on v1.2.4), the toolset of both default
 # recipes (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml) since 11-26.
 DEFAULT_TOOLSET_ID = TOOLSET_V1_2_4_PROGRAMS_ID
@@ -128,6 +134,7 @@ V1_2_1_TOOLSET_IDS = (
     TOOLSET_V1_2_4_GRIPWATCH_ID,
     TOOLSET_V1_2_4_TIME_PACE_ID,
     *V1_2_4_PROGRAMS_TOOLSET_IDS,
+    TOOLSET_GENERAL_V1_2_4_ID,
 )
 # Toolsets whose prompt states the relay's stop after a failed grasp or move.
 PROGRAM_STOP_TOOLSET_IDS = (*V1_1_PROMPT_TOOLSET_IDS, *V1_2_TOOLSET_IDS, *V1_2_1_TOOLSET_IDS)
@@ -177,6 +184,7 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: TOOL_IDS,
     TOOLSET_V1_2_4_PROGRAMS_ID: TOOL_IDS,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: TOOL_IDS,
+    TOOLSET_GENERAL_V1_2_4_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -199,6 +207,7 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: (),
     TOOLSET_V1_2_4_PROGRAMS_ID: (),
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: (),
+    TOOLSET_GENERAL_V1_2_4_ID: (),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
@@ -214,6 +223,7 @@ V1_2_1_VERSION_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: "v1.2.4",
     TOOLSET_V1_2_4_PROGRAMS_ID: "v1.2.4",
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: "v1.2.4",
+    TOOLSET_GENERAL_V1_2_4_ID: "v1.2.4",
 }
 
 # Public camera names and the environment views they read.
@@ -1140,7 +1150,7 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
 
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_GRIPWATCH_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_TIME_PACE_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
-for _toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
+for _toolset in (*V1_2_4_PROGRAMS_TOOLSET_IDS, TOOLSET_GENERAL_V1_2_4_ID):
     SPECS_BY_TOOLSET[_toolset] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
 
 # ---------------------------------------------------------------------------
@@ -1482,6 +1492,31 @@ _V1_2_4_PROGRAMS_FORCED_WORKSPACE = _v1_2_1_text(
         "- Look at the images a program returns before you decide the next program.",
     ),
 )
+# The general baselines' "Workspace and programs" (TOOLSET_GENERAL_V1_2_4_ID): P1's section
+# without its advice on when to run operations as one program, where to end a program and
+# what to check in it (the method's workflow). It keeps how the workspace, heredoc
+# programs, the robot module and the relay's stop after a failed grasp or move work.
+_GENERAL_WORKSPACE = _v1_2_1_text(
+    _V1_2_4_PROGRAMS_WORKSPACE,
+    (
+        """  the newest camera images, so the end of a program is a point where you look.
+- One of your turns takes far longer than one robot operation. When the next three
+  or more operations are fixed by points you have already measured, run them as
+  one program instead of calling them one by one, also for a single object. End
+  the program where you need to look: for a pick and place, one program for open,
+  approach, descend, grasp and the short lift; after you have seen the object
+  follow, one program for carry, descend, release and lift clear.
+- In a program, check each result the next operation depends on and stop with a
+  printed reason as soon as one is not what you planned. Never put coordinates
+  estimated from an image into a program. A program is stopped after the first
+  grasp without contact or the first move that ends unreachable or stalled more
+  than 1.5 cm from its target; then look at the images and measure again.
+- Call the tools directly when the next step depends on what you will see.""",
+        """  the newest camera images.
+- A program is stopped after the first grasp without contact or the first move that
+  ends unreachable or stalled more than 1.5 cm from its target.""",
+    ),
+)
 _V1_2_4_PROGRAMS_WORKSPACE_BY_TOOLSET = {
     TOOLSET_V1_2_4_PROGRAMS_ID: _V1_2_4_PROGRAMS_WORKSPACE,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: _V1_2_4_PROGRAMS_FORCED_WORKSPACE,
@@ -1621,6 +1656,31 @@ def build_system_prompt_v1_2_4_programs(
     )
 
 
+def build_system_prompt_general(
+    skills: Sequence[tuple[str, str]] | None = None,
+    *,
+    general_tools: bool = True,
+) -> str:
+    """The prompt of the general baselines (``TOOLSET_GENERAL_V1_2_4_ID``).
+
+    P1's prompt for this grant without the method's workflow: no "Pick, carry, place"
+    section, and with the general tools _GENERAL_WORKSPACE instead of P1's "Workspace and
+    programs". Every other section is P1's, word for word. The baselines have no skills.
+    """
+
+    if skills:
+        raise ValueError(f"toolset {TOOLSET_GENERAL_V1_2_4_ID!r} has no skills")
+    if general_tools is False:
+        prompt = build_system_prompt_v1_2_4_programs(general_tools=False)
+        return _v1_2_1_text(prompt, (f"\n\n{_V1_2_1_PICK}", ""))
+    prompt = build_system_prompt_v1_2_4_programs(general_tools=general_tools)
+    return _v1_2_1_text(
+        prompt,
+        (_V1_2_4_PROGRAMS_WORKSPACE, _GENERAL_WORKSPACE),
+        (f"\n\n{_V1_2_4_PROGRAMS_PICK}", ""),
+    )
+
+
 def _build_prompt(
     workspace: str,
     skills: Sequence[tuple[str, str]] | None,
@@ -1690,6 +1750,8 @@ def system_prompt(
         return build_system_prompt_v1_2_4_gripwatch(skills, general_tools=general_tools)
     if toolset in V1_2_TOOLSET_IDS:
         return build_system_prompt_v1_2(skills, general_tools=general_tools)
+    if toolset == TOOLSET_GENERAL_V1_2_4_ID:
+        return build_system_prompt_general(skills, general_tools=general_tools)
     if toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
         return build_system_prompt_v1_2_4_programs(
             skills,
@@ -1721,6 +1783,8 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         build = build_system_prompt_v1_2_4_gripwatch
     elif toolset in V1_2_TOOLSET_IDS:
         build = build_system_prompt_v1_2
+    elif toolset == TOOLSET_GENERAL_V1_2_4_ID:
+        build = build_system_prompt_general
     elif toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
         build = partial(
             build_system_prompt_v1_2_4_programs,
@@ -2056,6 +2120,7 @@ BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: replace(V1_2_4_BEHAVIOR, time_pace=True),
     TOOLSET_V1_2_4_PROGRAMS_ID: V1_2_4_BEHAVIOR,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_GENERAL_V1_2_4_ID: V1_2_4_BEHAVIOR,
 }
 
 
