@@ -334,11 +334,7 @@ class ParallelToolBridge:
                     )
                 now = time.monotonic()
                 grace = _settlement_grace(context.timeout_s)
-                deadline = (
-                    None
-                    if context.timeout_s is None
-                    else now + context.timeout_s + grace
-                )
+                deadline = None if context.timeout_s is None else now + context.timeout_s + grace
                 deadlines = [deadline] + [getattr(p, "deadline", None) for p in self._parents]
                 deadline = min((d for d in deadlines if d is not None), default=None)
                 scope = self.control.child("tool-turn-" + uuid.uuid4().hex, deadline=deadline)
