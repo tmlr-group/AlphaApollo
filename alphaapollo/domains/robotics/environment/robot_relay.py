@@ -221,8 +221,9 @@ class _Call:
         self.stopped = False
         # stop_after_failure: actions still admitted after the first failure, or None.
         self.recovery_left: int | None = None
-        # Opt-in workflow control plane pause payload (None when workflow is off).
+        # Opt-in workflow control plane payloads (None when workflow is off).
         self.workflow_pause: dict[str, Any] | None = None
+        self.workflow_push: dict[str, Any] | None = None
 
 
 class RobotRelay:
@@ -482,6 +483,8 @@ class RobotRelay:
                 }
                 if call.workflow_pause is not None:
                     row["workflow_pause"] = call.workflow_pause
+                if call.workflow_push is not None:
+                    row["workflow_push"] = call.workflow_push
                 if broker is not None:
                     broker.close()
                     row["requests"] = broker.execution_evidence
@@ -489,8 +492,14 @@ class RobotRelay:
                     self._rows.append(row)
             note = getattr(environment, "record_program_actions", None)
             if callable(note):
-                if call.workflow_pause is not None:
-                    note(call_id, call.actions, call.terminal, call.workflow_pause)
+                if call.workflow_pause is not None or call.workflow_push is not None:
+                    note(
+                        call_id,
+                        call.actions,
+                        call.terminal,
+                        call.workflow_pause,
+                        call.workflow_push,
+                    )
                 else:
                     note(call_id, call.actions, call.terminal)
         worker.join()
@@ -564,6 +573,9 @@ class RobotRelay:
             pause = result.get("workflow_pause")
             if isinstance(pause, dict):
                 call.workflow_pause = pause
+            push = result.get("workflow_push")
+            if isinstance(push, dict):
+                call.workflow_push = push
             if call.recovery_left is not None:
                 call.recovery_left -= 1
             elif self._stop_after_failure and _failed_action(tool, result):

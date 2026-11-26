@@ -17,7 +17,14 @@ from alphaapollo.domains.robotics.environment.workflow_control import (
     WorkflowTelemetryController,
     parse_workflow_control_config,
 )
+from alphaapollo.domains.robotics.runtime import RobotAction
+from alphaapollo.domains.robotics.tools import RoboticsToolExecutor
+from alphaapollo.domains.robotics.tools import default_toolset as dt
+from alphaapollo.tool_execution.environments import EnvironmentContext
+from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
+from alphaapollo.tool_execution.tools import ToolCatalog, ToolResponse
 from tests.unit.common.environment import test_robot_relay as base
+from tests.unit.common.execution.tools.test_default_toolset import _png, _scripted
 
 _DETAIL_DESCRIPTIONS_PATH = (
     Path(__file__).resolve().parents[4]
@@ -464,7 +471,7 @@ def test_non_preemptive_stalls_and_repeat_severe_stall_block() -> None:
 
 
 def test_defer_spatial_clustering_and_cooldown_gating() -> None:
-    # 7a. 3 motion faults within 8cm XY triggers defer_target.
+    # 7a. 3 motion faults within 10cm XY triggers defer_target.
     ctrl = _make_controller(right_pose=[0.20, 0.10, 0.25, 0.0, 0.0, 0.0])
     step = 10
     pushes = []
@@ -494,7 +501,7 @@ def test_defer_spatial_clustering_and_cooldown_gating() -> None:
     assert pushes[2] is not None and pushes[2]["event"] == "defer_target"
     assert ctrl.snapshot()["counts"]["defer_pushes"] == 1
 
-    # 7b. 2 grasp faults during cooldown (< 8 actions or < 60 steps) MUST NOT spam.
+    # 7b. 2 grasp faults during cooldown (< 6 actions or < 50 steps) MUST NOT spam.
     for i in range(2):
         step += 5
         _, push = ctrl.after_tool(
@@ -515,8 +522,8 @@ def test_defer_spatial_clustering_and_cooldown_gating() -> None:
         assert push is None
     assert ctrl.snapshot()["counts"]["defer_pushes"] == 1
 
-    # 7c. Advance >= 8 actions AND >= 60 steps, then a fresh grasp fault re-triggers DEFER.
-    for _ in range(8):
+    # 7c. Advance >= 6 actions AND >= 50 steps, then a fresh grasp fault re-triggers DEFER.
+    for _ in range(6):
         step += 10
         ctrl.after_tool(
             "wait",
@@ -544,7 +551,7 @@ def test_defer_spatial_clustering_and_cooldown_gating() -> None:
     assert push is not None and push["event"] == "defer_target"
     assert ctrl.snapshot()["counts"]["defer_pushes"] == 2
 
-    # 7d. Fresh controller: 2 grasp faults within 8cm XY immediately triggers defer_target.
+    # 7d. Fresh controller: 2 grasp faults within 10cm XY immediately triggers defer_target.
     ctrl2 = _make_controller(right_pose=[0.10, -0.10, 0.12, 0.0, 0.0, 0.0])
     _, p1 = ctrl2.after_tool(
         "grasp",
@@ -572,18 +579,32 @@ def test_defer_spatial_clustering_and_cooldown_gating() -> None:
 def test_post_release_empty_parking_push_and_noop_empty_move_block() -> None:
     ctrl = _make_controller(right_pose=[0.25, -0.10, 0.25, 0.0, 0.0, 0.5])
 
-    # Zero-step no-op empty-move block when empty & already within 1.5cm and 5 deg (away from home).
+    # Legitimate 0.8cm fine alignment / re-centering empty move (> 4mm) MUST be allowed.
+    assert (
+        ctrl.before_tool("move", _move_args("right", [0.258, -0.10, 0.25, 0.0, 0.0, 0.5])) is None
+    )
+    # Legitimate orientation-only refinement (> 0.03 rad) MUST also be allowed.
+    assert (
+        ctrl.before_tool("move", _move_args("right", [0.25, -0.10, 0.25, 0.0, 0.0, 0.55])) is None
+    )
+
+    # Zero-step no-op empty-move block when empty & already within 4mm and 0.03rad (away from home).
     noop_pause = ctrl.before_tool(
-        "move", _move_args("right", [0.255, -0.102, 0.25, 0.0, 0.0, 0.52])
+        "move",
+        _move_args("right", [0.252, -0.101, 0.25, 0.0, 0.0, 0.51]),
+        is_relayed=True,
     )
     assert noop_pause is not None
     assert noop_pause["event"] == "noop_empty_move"
     assert noop_pause["zero_step"] is True
-    assert ctrl.snapshot()["counts"]["noop_move_blocks"] == 1
+    counts = ctrl.snapshot()["counts"]
+    assert counts["noop_move_blocks"] == 1
+    assert counts["zero_step_blocks"] == 1
+    assert counts["relay_pauses"] == 1
 
     # Near home -> no-op empty move is NOT blocked.
     ctrl_home = _make_controller(right_pose=_HOME_RIGHT)
-    assert ctrl_home.before_tool("move", _move_args("right", [0.005, -0.25, 0.35, 0, 0, 0])) is None
+    assert ctrl_home.before_tool("move", _move_args("right", [0.002, -0.25, 0.35, 0, 0, 0])) is None
 
     # Grasp then release -> 1st direct retreat to home does NOT emit empty_transit_overhead.
     work_pose = [0.25, -0.10, 0.15, 0.0, 0.0, 0.0]
@@ -594,7 +615,7 @@ def test_post_release_empty_parking_push_and_noop_empty_move_block() -> None:
         steps_used=10,
         remaining_steps=500,
     )
-    # While holding, small move within 1.5cm is NOT blocked as noop_empty_move.
+    # While holding, tiny move within 4mm is NOT blocked as noop_empty_move.
     tiny_hold_move = _move_args("right", [0.252, -0.10, 0.15, 0.0, 0.0, 0.0])
     assert ctrl.before_tool("move", tiny_hold_move) is None
 
@@ -847,7 +868,7 @@ def test_strict_token_budget_on_normal_and_fault_events() -> None:
 
     # noop_empty_move
     c = _make_controller(right_pose=[0.25, -0.10, 0.25, 0, 0, 0.5])
-    ev_noop = c.before_tool("move", _move_args("right", [0.255, -0.102, 0.25, 0, 0, 0.52]))
+    ev_noop = c.before_tool("move", _move_args("right", [0.252, -0.101, 0.25, 0, 0, 0.51]))
     assert ev_noop is not None
     collected[ev_noop["event"]] = ev_noop
 
@@ -905,7 +926,7 @@ def test_strict_token_budget_on_normal_and_fault_events() -> None:
         assert len(serialized) <= 220, f"{event_name} too long ({len(serialized)}): {serialized}"
         # Conservative upper bound on tokenizer tokens (~4 chars/token; whitespace words <= 35).
         assert len(serialized.split()) <= 35, event_name
-        assert (len(serialized) + 3) // 4 <= 55, event_name
+        assert (len(serialized) + 3) // 4 <= 50, event_name
 
 
 # ---------------------------------------------------------------------------
@@ -1046,3 +1067,237 @@ def test_relay_workflow_control_off_emits_no_workflow_keys(workflow_rigs) -> Non
     for turn in evidence["turns"]:
         assert "workflow_pause" not in turn
         assert "workflow_push" not in turn
+
+
+_EMPTY_TRANSIT_PUSH_PROGRAM = """
+import json
+import robot
+
+results = []
+stop_info = None
+try:
+    r1 = robot.grasp(arms=["left"])
+    results.append({"tool": "grasp", "contact": r1["arms"]["left"]["contact"], "keys": sorted(r1)})
+    r2 = robot.release(arms=["left"])
+    results.append({"tool": "release", "keys": sorted(r2)})
+    pose1 = list(r2["arms"]["left"]["pose"])
+    pose1[2] += 0.10
+    r3 = robot.move(targets=[{"arm": "left", "pose": pose1}])
+    results.append({"tool": "move1", "workflow_push": r3.get("workflow_push"), "keys": sorted(r3)})
+    pose2 = list(r3["arms"]["left"]["pose"])
+    pose2[0] += 0.10
+    r4 = robot.move(targets=[{"arm": "left", "pose": pose2}])
+    results.append({"tool": "move2", "workflow_push": r4.get("workflow_push"), "keys": sorted(r4)})
+    r5 = robot.wait(steps=1)
+    results.append({"tool": "wait", "keys": sorted(r5)})
+except (robot.RobotStop, robot.RobotError) as err:
+    stop_info = [getattr(err, "code", getattr(err, "reason", None)), str(err)]
+print(json.dumps({"results": results, "stop": stop_info}))
+"""
+
+
+def test_relay_non_blocking_workflow_push_bubbles_without_halting_bash(workflow_rigs) -> None:
+    rig = workflow_rigs(
+        "push",
+        workflow_control=WorkflowControlConfig(),
+        stop_after_failure=True,
+        max_episode_steps=400,
+    )
+    transition = rig.bash(_EMPTY_TRANSIT_PUSH_PROGRAM)
+
+    output = rig.outputs[-1]
+    assert output.returncode == 0, output.stderr
+    report = json.loads(output.stdout.splitlines()[-1])
+
+    # Non-blocking push MUST NOT halt the bash script: subsequent wait(steps=1) succeeds.
+    assert [row["tool"] for row in report["results"]] == [
+        "grasp",
+        "release",
+        "move1",
+        "move2",
+        "wait",
+    ]
+    assert report["stop"] is None
+    assert report["results"][0]["contact"] is True
+    assert report["results"][2]["workflow_push"] is None
+    assert report["results"][3]["workflow_push"]["event"] == "empty_transit_overhead"
+    assert "workflow_pause" not in report["results"][3]["keys"]
+
+    # Enclosing bash observation bubbles workflow_push cleanly with zero workflow_pause.
+    outer_obs = json.loads(transition.observation)
+    assert outer_obs["workflow_push"]["event"] == "empty_transit_overhead"
+    assert "workflow_pause" not in outer_obs
+
+    evidence = rig.env.execution_evidence
+    relay_call = evidence["robot_relay"]["calls"][0]
+    assert relay_call["workflow_push"]["event"] == "empty_transit_overhead"
+    assert "workflow_pause" not in relay_call
+    assert relay_call["refused"] == {}
+
+    counts = evidence["workflow_control"]["counts"]
+    assert counts["empty_transit_pushes"] == 1
+    assert counts["relay_pauses"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 11. RobotEnvironment grasp -> vla_act -> move telemetry resync integration
+# ---------------------------------------------------------------------------
+
+
+class _ShiftingVLAExecutor:
+    """Fake vla_act executor that steps the episode to shift the right arm by +6cm."""
+
+    def __init__(self, episode: Any, *, shift_x_m: float = 0.06) -> None:
+        self._episode = episode
+        self._shift_x_m = shift_x_m
+        self.calls: int = 0
+
+    def execute(self, request: Any, _context: Any) -> ToolResponse:
+        self.calls += 1
+        obs = self._episode.observe()
+        targets = {}
+        for arm in dt.ARMS:
+            pos = list(obs.arms[arm].end_effector_position_m)
+            if arm == "right":
+                pos[0] += self._shift_x_m
+            targets[arm] = {
+                "position": pos,
+                "quaternion_xyzw": list(obs.arms[arm].end_effector_quaternion_xyzw),
+                "gripper_closed": False,
+            }
+        self._episode.execute(
+            RobotAction(
+                kind="eef_pose",
+                arguments={"targets": targets},
+                provenance={"provider": "fake-vla"},
+            )
+        )
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout=json.dumps({"actions_executed": 1, "stop_reason": "action_limit"}),
+            exit_code=0,
+        )
+
+
+def test_robot_environment_grasp_vla_act_move_resyncs_telemetry(tmp_path: Path) -> None:
+    _rpc, episode = _scripted(tmp_path)
+    fake_vla = _ShiftingVLAExecutor(episode, shift_x_m=0.06)
+    toolset = dt.DefaultToolset(
+        episode,
+        vla=fake_vla,
+        vla_task_instruction="stack the blocks",
+    )
+    executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
+    png = _png()
+    env = RobotEnvironment(
+        episode=episode,
+        instruction=dt.task_message(_RIGID_INSTRUCTION),
+        task_id="build_tower",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+        ),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.VLA_ACT_SPEC, dt.FINISH_SPEC)),
+        max_episode_steps=200,
+        deadline_monotonic=None,
+        tool_timeout_s=30,
+        load_artifact=lambda _ref: png,
+        toolset=toolset,
+        toolset_finish_spec=dt.FINISH_SPEC,
+    )
+    env.configure_workflow_control(WorkflowControlConfig())
+    try:
+        init_res = env.init(
+            EnvironmentContext(
+                session_id="vla-resync",
+                actor="solver",
+                task_id="build_tower",
+                user_prompt=dt.task_message(_RIGID_INSTRUCTION),
+                task_payload={},
+            )
+        )
+        init_payload = json.loads(init_res.observation[1]["text"])
+        home_pose = list(init_payload["arms"]["right"]["pose"])
+
+        # Move right arm 12cm away from home (outside the 6cm home exemption).
+        work_pose = list(home_pose)
+        work_pose[0] += 0.12
+        tr_setup = env.step(
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {
+                    "name": "move",
+                    "arguments": json.dumps({"targets": [{"arm": "right", "pose": work_pose}]}),
+                },
+            }
+        )
+        pre_vla_pose = list(json.loads(tr_setup.observation)["arms"]["right"]["pose"])
+
+        # Rigid grasp misses (contact=False) -> sets empty_grasp_pending on right arm.
+        tr_grasp = env.step(
+            {
+                "id": "call-2",
+                "type": "function",
+                "function": {"name": "grasp", "arguments": json.dumps({"arms": ["right"]})},
+            }
+        )
+        grasp_obs = json.loads(tr_grasp.observation)
+        assert grasp_obs["arms"]["right"]["contact"] is False
+
+        # vla_act MUST NOT attach workflow_pause/workflow_push, MUST increment vla_bypassed,
+        # and MUST resync arm pose (+6cm) while clearing stale empty_grasp_pending/fault state.
+        tr_vla = env.step(
+            {
+                "id": "call-3",
+                "type": "function",
+                "function": {
+                    "name": "vla_act",
+                    "arguments": json.dumps(
+                        {"instruction": "re-grasp the block", "max_actions": 5}
+                    ),
+                },
+            }
+        )
+        vla_obs = json.loads(tr_vla.observation)
+        assert fake_vla.calls == 1
+        assert "workflow_pause" not in vla_obs
+        assert "workflow_push" not in vla_obs
+        post_vla_pose = vla_obs["arms"]["right"]["pose"]
+        assert abs(post_vla_pose[0] - pre_vla_pose[0]) == pytest.approx(0.06, abs=0.01)
+
+        wf_after_vla = env.execution_evidence["workflow_control"]
+        assert wf_after_vla["counts"]["vla_bypassed"] == 1
+        vla_turn = env.execution_evidence["turns"][2]
+        assert vla_turn["request"]["tool_id"] == "vla_act"
+        assert "workflow_pause" not in vla_turn
+        assert "workflow_push" not in vla_turn
+
+        # Subsequent 6cm lateral move back to pre_vla_pose MUST NOT be falsely blocked by
+        # empty_grasp_carry (flag cleared) OR noop_empty_move (arm pose resynced from VLA)!
+        tr_move = env.step(
+            {
+                "id": "call-4",
+                "type": "function",
+                "function": {
+                    "name": "move",
+                    "arguments": json.dumps({"targets": [{"arm": "right", "pose": pre_vla_pose}]}),
+                },
+            }
+        )
+        move_obs = json.loads(tr_move.observation)
+        assert move_obs["stop_reason"] == "reached"
+        assert "workflow_pause" not in move_obs
+        assert "workflow_push" not in move_obs
+
+        move_turn = env.execution_evidence["turns"][3]
+        assert move_turn["disposition"] == "dispatch_returned"
+        assert move_turn["episode_steps_after"] > move_turn["episode_steps_before"]
+        counts = env.execution_evidence["workflow_control"]["counts"]
+        assert counts["zero_step_blocks"] == 0
+        assert counts["empty_grasp_blocks"] == 0
+        assert counts["noop_move_blocks"] == 0
+    finally:
+        env.close()
+        episode.close()

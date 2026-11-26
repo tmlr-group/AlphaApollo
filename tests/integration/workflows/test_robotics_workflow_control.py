@@ -14,6 +14,7 @@ from alphaapollo.domains.robotics.environment.physical_form_routing import (
     ROUTE_PROGRAMMATIC_GEOMETRY,
     ROUTE_VLA,
     PhysicalFormRoutingConfig,
+    parse_physical_form_routing_config,
 )
 from alphaapollo.domains.robotics.environment.workflow_control import WorkflowControlConfig
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
@@ -70,20 +71,29 @@ def _make_toolset_env(
     tmp_path: Path,
     *,
     configure_disabled_explicitly: bool = False,
+    instruction: str | None = None,
+    task_id: str = "build_tower",
+    include_vla_tool: bool = False,
 ) -> tuple[RobotEnvironment, Any, Any]:
     rpc, episode = _scripted(tmp_path)
     toolset = dt.DefaultToolset(episode)
     executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
     png = _png()
+    specs = (
+        (*dt.TOOL_SPECS, dt.VLA_ACT_SPEC, dt.FINISH_SPEC)
+        if include_vla_tool
+        else (*dt.TOOL_SPECS, dt.FINISH_SPEC)
+    )
+    resolved_instruction = instruction or _OFFICIAL_DESCRIPTIONS["build_tower"]
     env = RobotEnvironment(
         episode=episode,
-        instruction=dt.task_message(_OFFICIAL_DESCRIPTIONS["build_tower"]),
-        task_id="build_tower",
+        instruction=dt.task_message(resolved_instruction),
+        task_id=task_id,
         benchmark="robodojo",
         tool_bridge=ExecutorToolBridge(
             RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
         ),
-        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.FINISH_SPEC)),
+        catalog=ToolCatalog(specs),
         max_episode_steps=60,
         deadline_monotonic=None,
         tool_timeout_s=30,
@@ -506,3 +516,114 @@ def test_vla_direct_gracefully_falls_back_when_vla_unavailable() -> None:
     assert pf_evidence["dispatch"] == "agent_default"
     assert pf_evidence["vla_available"] is False
     assert pf_evidence["fallback_reason"] == "vla_unavailable"
+
+
+def test_physical_form_routing_vla_tool_hint_publishes_route_in_init_observation(
+    tmp_path: Path,
+) -> None:
+    routing = parse_physical_form_routing_config({"enabled": True, "mode": "vla_tool_hint"})
+    assert routing == PhysicalFormRoutingConfig(
+        mode="vla_tool_hint", publish_in_observation=True, allow_vla_fallback=True
+    )
+
+    dir_cloth = tmp_path / "cloth"
+    dir_rigid = tmp_path / "rigid"
+    dir_cloth.mkdir()
+    dir_rigid.mkdir()
+    env_cloth, _, ep_cloth = _make_toolset_env(
+        dir_cloth,
+        instruction=_OFFICIAL_DESCRIPTIONS["fold_clothes"],
+        task_id="fold_clothes",
+        include_vla_tool=True,
+    )
+    env_rigid, _, ep_rigid = _make_toolset_env(
+        dir_rigid,
+        instruction=_OFFICIAL_DESCRIPTIONS["build_tower"],
+        task_id="build_tower",
+        include_vla_tool=True,
+    )
+    try:
+        env_cloth.configure_physical_form_routing(routing, vla_available=False)
+        init_cloth = env_cloth.init(
+            EnvironmentContext(
+                session_id="hint-cloth",
+                actor="solver",
+                task_id="fold_clothes",
+                user_prompt=dt.task_message(_OFFICIAL_DESCRIPTIONS["fold_clothes"]),
+                task_payload={},
+            )
+        )
+        cloth_obs = json.loads(init_cloth.observation[1]["text"])
+        assert cloth_obs["physical_form_route"] == {
+            "route": ROUTE_VLA,
+            "regime": "deformable_manipulation",
+            "vla_available": True,
+            "recommended_mode": "vla_act",
+        }
+        cloth_ev = env_cloth.execution_evidence["physical_form_routing"]
+        assert cloth_ev["mode"] == "vla_tool_hint"
+        assert cloth_ev["dispatch"] == "agent_vla_tool_hint"
+        assert cloth_ev["fallback_reason"] is None
+
+        env_rigid.configure_physical_form_routing(routing, vla_available=True)
+        init_rigid = env_rigid.init(
+            EnvironmentContext(
+                session_id="hint-rigid",
+                actor="solver",
+                task_id="build_tower",
+                user_prompt=dt.task_message(_OFFICIAL_DESCRIPTIONS["build_tower"]),
+                task_payload={},
+            )
+        )
+        rigid_obs = json.loads(init_rigid.observation[1]["text"])
+        assert rigid_obs["physical_form_route"] == {
+            "route": ROUTE_PROGRAMMATIC_GEOMETRY,
+            "regime": "rigid_body_geometry",
+            "vla_available": True,
+            "recommended_mode": ROUTE_PROGRAMMATIC_GEOMETRY,
+        }
+        rigid_ev = env_rigid.execution_evidence["physical_form_routing"]
+        assert rigid_ev["mode"] == "vla_tool_hint"
+        assert rigid_ev["dispatch"] == "agent_default"
+        assert rigid_ev["fallback_reason"] is None
+    finally:
+        env_cloth.close()
+        env_rigid.close()
+        ep_cloth.close()
+        ep_rigid.close()
+
+
+def test_vla_direct_with_adapter_none_and_vla_act_tool_records_vla_unavailable(
+    tmp_path: Path,
+) -> None:
+    routing = PhysicalFormRoutingConfig(mode="vla_direct", allow_vla_fallback=True)
+    env, _, episode = _make_toolset_env(
+        tmp_path,
+        instruction=_OFFICIAL_DESCRIPTIONS["fold_clothes"],
+        task_id="fold_clothes",
+        include_vla_tool=True,
+    )
+    try:
+        assert "vla_act" in {spec.tool_id for spec in env.tool_specs()}
+        # With adapter=None, direct VLA bypass is unavailable even if vla_act is in tool_specs.
+        env.configure_physical_form_routing(routing, vla_available=False)
+        init_direct = env.init(
+            EnvironmentContext(
+                session_id="direct-no-adapter",
+                actor="solver",
+                task_id="fold_clothes",
+                user_prompt=dt.task_message(_OFFICIAL_DESCRIPTIONS["fold_clothes"]),
+                task_payload={},
+            )
+        )
+        assert "physical_form_route" not in json.loads(init_direct.observation[1]["text"])
+        pf_evidence = env.execution_evidence["physical_form_routing"]
+        assert pf_evidence["mode"] == "vla_direct"
+        assert pf_evidence["classified_route"] == ROUTE_VLA
+        assert pf_evidence["effective_route"] == ROUTE_PROGRAMMATIC_GEOMETRY
+        assert pf_evidence["dispatch"] == "agent_default"
+        assert pf_evidence["vla_available"] is False
+        assert pf_evidence["fallback_reason"] == "vla_unavailable"
+    finally:
+        env.close()
+        episode.close()

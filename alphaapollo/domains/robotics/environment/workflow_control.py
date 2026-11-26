@@ -49,8 +49,10 @@ _STALL_POS_ERROR_M = 0.015
 _SEVERE_STALL_POS_ERROR_M = 0.03
 _REPEAT_FAULT_POS_M = 0.015
 _REPEAT_FAULT_ANGLE_RAD = 0.1745  # ~10 degrees
-_NOOP_EMPTY_POS_M = 0.015
-_NOOP_EMPTY_ANGLE_RAD = 0.0873  # ~5 degrees
+# Strictly inside DefaultToolset "precision" arrival tolerance (0.005m, 0.05rad)
+# so legitimate fine alignment / re-centering moves are never falsely blocked.
+_NOOP_EMPTY_POS_M = 0.004
+_NOOP_EMPTY_ANGLE_RAD = 0.03  # ~1.7 degrees
 _DEFER_CLUSTER_RADIUS_M = 0.10
 _DEFER_MIN_FAILURES = 3
 _DEFER_CONSECUTIVE_GRASP_FAILURES = 2
@@ -465,12 +467,14 @@ class WorkflowTelemetryController:
             ):
                 self._counts["zero_step_blocks"] += 1
                 self._counts["noop_move_blocks"] += 1
+                if is_relayed:
+                    self._counts["relay_pauses"] += 1
                 pause = {
                     "event": "noop_empty_move",
                     "arm": arm,
                     "zero_step": True,
                     "hint": (
-                        f"{arm} is already within 1.5cm/5deg of target; "
+                        f"{arm} is already within 4mm/2deg of target; "
                         "skip redundant empty move and proceed."
                     ),
                 }
@@ -494,15 +498,25 @@ class WorkflowTelemetryController:
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """Update telemetry after a dispatched tool; return ``(workflow_pause, workflow_push)``."""
 
-        # Hard guard (PR #887): NEVER intercept or penalize vla_act.
+        # Hard guard (PR #887): NEVER intercept or penalize vla_act; only resync
+        # arm telemetry and clear stale rigid-grasp/fault flags after VLA control.
         if tool_id == "vla_act":
             self._counts["vla_bypassed"] += 1
+            if isinstance(receipt, Mapping):
+                arms_block = receipt.get("arms")
+                if isinstance(arms_block, Mapping):
+                    self._ingest_arms(arms_block)
             for state in self._arms.values():
                 state.holding = False
+                state.grasp_xyz = None
+                state.grasp_opening_m = None
                 state.empty_grasp_pending = False
                 state.slipped_pending = False
                 state.consecutive_unreachable = 0
                 state.consecutive_stalls = 0
+                state.last_fault_pose = None
+                state.last_fault_kind = None
+                state.last_fault_age = 999
                 state.released_recently = False
                 state.post_release_empty_moves = 0
             return None, None
@@ -547,7 +561,11 @@ class WorkflowTelemetryController:
             grasp_arms = self._grasp_arms(arguments)
             if not grasp_arms and isinstance(arms_block, Mapping):
                 grasp_arms = [
-                    a for a in arms_block if a in self._arms and "contact" in arms_block[a]
+                    a
+                    for a in arms_block
+                    if a in self._arms
+                    and isinstance(arms_block[a], Mapping)
+                    and "contact" in arms_block[a]
                 ]
             for arm in grasp_arms:
                 state = self._arms[arm]
@@ -568,7 +586,9 @@ class WorkflowTelemetryController:
                     continue
                 if (
                     contact is True
+                    and not isinstance(opening, bool)
                     and isinstance(opening, (int, float))
+                    and math.isfinite(opening)
                     and opening >= _GRASP_HOLD_MIN_OPENING_M
                 ):
                     state.holding = True
@@ -711,7 +731,12 @@ class WorkflowTelemetryController:
                 if not isinstance(entry, Mapping):
                     continue
                 err = entry.get("position_error_m")
-                if not isinstance(err, (int, float)) or err <= _STALL_POS_ERROR_M:
+                if (
+                    isinstance(err, bool)
+                    or not isinstance(err, (int, float))
+                    or not math.isfinite(err)
+                    or err <= _STALL_POS_ERROR_M
+                ):
                     self._arms[arm].consecutive_stalls = 0
                     continue
                 state = self._arms[arm]
@@ -783,7 +808,10 @@ class WorkflowTelemetryController:
                         self._counts["push_hints"] += 1
                         step_note = (
                             f" ({int(move_steps)} steps)"
-                            if isinstance(move_steps, (int, float)) and move_steps > 0
+                            if not isinstance(move_steps, bool)
+                            and isinstance(move_steps, (int, float))
+                            and math.isfinite(move_steps)
+                            and move_steps > 0
                             else ""
                         )
                         push = {

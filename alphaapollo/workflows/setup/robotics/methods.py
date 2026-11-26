@@ -1995,7 +1995,11 @@ def _build_robotics_workflow_method(
     ):
         wf_control_cfg = single_agent.workflow_control
         pf_routing_cfg = single_agent.physical_form_routing
-        vla_available = adapter is not None or "vla_act" in tool_ids
+        vla_available = (
+            adapter is not None
+            if (pf_routing_cfg is not None and pf_routing_cfg.mode == "vla_direct")
+            else (adapter is not None or "vla_act" in tool_ids)
+        )
 
         def _configured_environment_factory(task: Any) -> Any:
             env = session.environment_factory(task)

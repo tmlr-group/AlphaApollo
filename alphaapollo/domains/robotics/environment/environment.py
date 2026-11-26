@@ -424,9 +424,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._compaction_guide = workspace_compaction_guide
         # Opt-in robot module: programs in the workspace container act through a
         # relay (robot_relay.py). The bash call that ran a program reports here how
-        # many actions it relayed, any terminal transition, and any workflow pause.
+        # many actions it relayed, any terminal transition, and any workflow pause/push.
         self._program_calls: dict[
-            str, tuple[int, EnvironmentTransition | None, dict[str, Any] | None]
+            str,
+            tuple[int, EnvironmentTransition | None, dict[str, Any] | None, dict[str, Any] | None],
         ] = {}
         self._workflow_control: Any | None = None
         self._physical_form_routing_config: Any | None = None
@@ -756,8 +757,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     resolve_opening_route,
                 )
 
-                vla_ready = self._physical_form_routing_vla_available or (
-                    "vla_act" in {spec.tool_id for spec in self.tool_specs()}
+                vla_ready = (
+                    self._physical_form_routing_vla_available
+                    if self._physical_form_routing_config.mode == "vla_direct"
+                    else (
+                        self._physical_form_routing_vla_available
+                        or "vla_act" in {spec.tool_id for spec in self.tool_specs()}
+                    )
                 )
                 route_decision, route_evidence = resolve_opening_route(
                     self._instruction,
@@ -1006,7 +1012,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         outcome: ToolResponse | ToolError | None = None
         call_id: str | None = None
         image_blocks: tuple[Mapping[str, Any], ...] | None = None
-        program: tuple[int, EnvironmentTransition | None, dict[str, Any] | None] | None = None
+        program: (
+            tuple[int, EnvironmentTransition | None, dict[str, Any] | None, dict[str, Any] | None]
+            | None
+        ) = None
         workflow_pause: dict[str, Any] | None = None
         workflow_push: dict[str, Any] | None = None
         scope = evidence.get("scope")
@@ -1300,15 +1309,17 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             payload["agent_claim"] = self._agent_claim
         self._add_observation_context(payload, observation, request)
         self._record_action_feedback(payload, observation)
-        if program is not None and program[2] is not None:
+        if program is not None and (program[2] is not None or program[3] is not None):
             workflow_pause = program[2]
+            if workflow_pause is None:
+                workflow_push = program[3]
         elif (
             self._workflow_control is not None
             and request is not None
             and program is None
             and workflow_pause is None
             and not isinstance(outcome, ToolError)
-            and request.tool_id not in {self._finish_tool_id, "vla_act"}
+            and request.tool_id != self._finish_tool_id
         ):
             receipt = getattr(outcome, "public_receipt", None)
             if not isinstance(receipt, Mapping):
@@ -1325,10 +1336,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 remaining_steps=self._remaining_steps(),
                 is_relayed=is_relayed,
             )
-            if post_pause is not None:
-                workflow_pause = post_pause
-            if post_push is not None:
-                workflow_push = post_push
+            # Hard guard (PR #887): vla_act only resyncs arm telemetry; never attach pause/push.
+            if request.tool_id != "vla_act":
+                if post_pause is not None:
+                    workflow_pause = post_pause
+                if post_push is not None:
+                    workflow_push = post_push
         if workflow_pause is not None:
             payload["workflow_pause"] = deepcopy(workflow_pause)
             evidence["workflow_pause"] = deepcopy(workflow_pause)
@@ -1384,6 +1397,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         actions: int,
         terminal: EnvironmentTransition | None,
         workflow_pause: dict[str, Any] | None = None,
+        workflow_push: dict[str, Any] | None = None,
     ) -> None:
         """The robot relay reports the actions a program relayed during one tool call.
 
@@ -1393,7 +1407,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         """
 
         if actions > 0:
-            self._program_calls[call_id] = (actions, terminal, workflow_pause)
+            self._program_calls[call_id] = (actions, terminal, workflow_pause, workflow_push)
 
     def last_image_blocks(self) -> tuple[Mapping[str, Any], ...]:
         """Model-visible image blocks of the step that just returned."""

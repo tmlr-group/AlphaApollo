@@ -293,6 +293,8 @@ class RoboticsWorkflowMethod:
             decision = direct.decide(request)
             inferences += 1
             limit = min(replan_steps, interaction.remaining_policy_steps, len(decision.actions))
+            if limit <= 0:
+                break
             for action in decision.actions[:limit]:
                 interaction.execute_policy(action)
                 if interaction.terminal:

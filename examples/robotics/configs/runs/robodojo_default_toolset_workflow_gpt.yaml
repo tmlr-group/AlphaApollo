@@ -1,9 +1,10 @@
 # RoboDojo P1 + lightweight deterministic Workflow control plane (Track C).
 # Inherits robodojo_default_toolset_gpt (P1) unchanged and enables:
 # - workflow_control: zero-LLM deterministic telemetry guards (rigid empty-grasp
-#   carry & grip-slip zero-step/relay interrupts, repeat-unreachable & downward-stall
-#   interrupts, cooldown-gated spatial DEFER reordering Push, and redundant 2nd-hop
-#   empty-hand parking Push hint; never intercepts vla_act or deformable cloth).
+#   carry & grip-slip zero-step/relay interrupts, 6-DOF repeat-fault zero-step guard,
+#   non-preemptive consecutive-stall Push, cooldown-gated spatial DEFER reordering
+#   Push, and early 2nd-hop empty-hand transit Push; never intercepts vla_act or
+#   deformable cloth).
 # - physical_form_routing: driver-layer opening physical-form classifier in advisory
 #   telemetry mode (zero task-name hardcoding; pluggable VLA bypass when mode=vla_direct).
 defaults:
