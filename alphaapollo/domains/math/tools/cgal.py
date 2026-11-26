@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import shutil
@@ -34,6 +35,8 @@ from alphaapollo.tool_execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
+
+logger = logging.getLogger(__name__)
 
 CGAL_SURFACE_REMESH_TOOL_ID = "cgal_surface_remesh"
 DEFAULT_CGAL_IMAGE = "alphaapollo-cgal-remesh:6.1.1"
@@ -132,6 +135,7 @@ CGAL_SURFACE_REMESH_SPEC = ToolSpec(
 )
 
 _DEFAULT_TIMEOUT_S = 600.0
+_PROCESS_REAP_TIMEOUT_S = 5.0
 _MAX_MESH_BYTES = 512 * 1024 * 1024
 _MAX_PROCESS_OUTPUT_BYTES = 64 * 1024
 _MESH_SUFFIXES = frozenset({".off", ".ply"})
@@ -269,9 +273,19 @@ class CgalSurfaceRemeshTool:
             try:
                 process.communicate(json.dumps(protocol), timeout=timeout_s)
             except subprocess.TimeoutExpired as exc:
-                self._remove_container(name)
                 signal_process_group(process, signal.SIGKILL)
-                process.wait()
+                try:
+                    self._remove_container(name)
+                except (OSError, subprocess.TimeoutExpired):
+                    logger.warning(
+                        "Could not remove timed-out CGAL container %s", name, exc_info=True
+                    )
+                try:
+                    process.wait(timeout=_PROCESS_REAP_TIMEOUT_S)
+                except (OSError, subprocess.TimeoutExpired):
+                    logger.warning(
+                        "Could not reap CGAL child for container %s", name, exc_info=True
+                    )
                 raise TimeoutError(f"CGAL tool exceeded {timeout_s:g}s") from exc
             if process.returncode != 0:
                 diagnostic = _read_bounded(stderr) or _read_bounded(stdout)

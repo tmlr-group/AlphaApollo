@@ -330,6 +330,37 @@ def test_private_final_scores_selected_public_incumbent_once_per_repeat(tmp_path
         assert detail["score"] == 10
 
 
+def test_private_verifier_setup_error_survives_failed_public_cleanup(tmp_path, monkeypatch, caplog):
+    from alphaapollo.domains.math.verification.native import PreparedMathVerifier
+
+    config, _ = setup_run(tmp_path, monkeypatch, "ale_bench", iterative=True)
+    parsed = load_run_config(config)
+    options = {**parsed.verifiers["benchmark_verifier"].options["config"], "private_final": True}
+    factory = ale_bench.create_verifier
+    startup_error = RuntimeError("private judge dependency unavailable")
+    closed = []
+
+    def create_verifier(options):
+        if options.get("evaluation_split") == "private":
+            raise startup_error
+        judge = factory(options)
+
+        def close():
+            closed.append(judge)
+            raise OSError("public judge cleanup failed")
+
+        judge.close = close
+        return judge
+
+    monkeypatch.setattr(ale_bench, "create_verifier", create_verifier)
+    with pytest.raises(RuntimeError) as error:
+        PreparedMathVerifier("ale_bench", options)
+
+    assert error.value is startup_error
+    assert len(closed) == 1
+    assert "Public Math verifier cleanup after private setup failure raised OSError" in caplog.text
+
+
 def test_prepared_provenance_rechecked_even_with_new_digest(tmp_path, monkeypatch):
     import hashlib
 

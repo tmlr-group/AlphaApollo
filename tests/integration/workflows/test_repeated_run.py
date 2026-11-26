@@ -40,6 +40,7 @@ from alphaapollo.workflows.config import (
     RunConfig,
     compose_config_mapping,
     execution_label,
+    load_workflow_config,
     parse_run_config,
 )
 from alphaapollo.workflows.main import main as run_cli
@@ -1141,6 +1142,44 @@ def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty(
     assert vote["winner"] == "42"
     assert vote["groups"] == [{"answer": "42", "count": 2, "branches": [0, 1]}]
     assert vote["abstained"] == [2]
+
+
+def test_shipped_ensemble_separates_a_comma_answer_from_a_scalar_vote() -> None:
+    from importlib.resources import as_file, files
+
+    recipe = files("alphaapollo").joinpath("configs/preset/vanilla_ensemble.yaml")
+    with as_file(recipe) as path:
+        ensemble = load_workflow_config(path).ensemble
+    assert ensemble is not None
+    answers = ("1,2", "12", "13", "13", "14")
+    assert len(answers) == ensemble.replicas
+    outputs = tuple(
+        AgentResult(task_id=f"branch-{index}", final_text=rf"<answer>\boxed{{{answer}}}</answer>")
+        for index, answer in enumerate(answers)
+    )
+    selected = select_result(
+        outputs,
+        strategy=ensemble.strategy,
+        selection_key=ensemble.selection_key,
+    )
+    outcome = _ensemble_outcome(outputs, selected)
+    grader = get_grader("integer_answer")
+    vote = cell_module._ensemble_vote(
+        outcome, selection_key=ensemble.selection_key, extract=grader.extract
+    )
+
+    assert selected is outputs[2]
+    assert vote == {
+        "winner": "13",
+        "groups": [
+            {"answer": "1,2", "count": 1, "branches": [0]},
+            {"answer": "12", "count": 1, "branches": [1]},
+            {"answer": "13", "count": 2, "branches": [2, 3]},
+            {"answer": "14", "count": 1, "branches": [4]},
+        ],
+        "abstained": [],
+    }
+    assert grader.grade(grader.extract(selected.final_text), "13") is True
 
 
 def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:

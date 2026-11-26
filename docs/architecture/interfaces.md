@@ -14,7 +14,7 @@ formal evaluation, and Hebe owns improvement and training.
 | Apollo native runtime | Hebe rollout and training adapters | [`alphaapollo.native_runtime` v1](#native-rollouts) |
 | Hebe optimization | Apollo optional optimization binding | [Hebe providers](#optional-diana-and-hebe-providers) |
 
-Use the [installation profiles](../../INSTALL.md) and [package combination
+Use the [installation profiles](../INSTALL.md) and [package combination
 guide](../guides/environments/package-combinations.md) together. The [compatibility
 register](../development/compatibility.md) records qualification by source and
 wheel identity. An API version is a contract check. Use it alongside an
@@ -119,8 +119,24 @@ contract](../guides/integrations/hebe/rollout-sequential-contract.md) and
 [independent scheduling guide](native-independent-scheduling.md) for a concrete
 runtime example, batch semantics, cancellation and unresolved cleanup.
 
+Isolated managed RoboDojo workers and policy services require an installed
+AlphaCore build with `alphacore.execution.owned_process.PROCESS_GROUP_API_VERSION >= 3`.
+Use a Core wheel with that capability in the same Python environment as Apollo.
+Apollo's supervisor owns the service group from launch through final cleanup.
+An observed launcher exit stops further readiness or reuse checks immediately.
+Closing the service or losing its Apollo controller requests bounded group
+shutdown. External services remain attach-only. When a scheduler supplies an
+owned group, the scheduler settles the group and Apollo closes its own launcher.
+
 ## Optional Diana and Hebe providers
 
+- **Diana Direct VLA.** The Robotics companion calls
+  `alphaapollo.domains.robotics.execution.execute_batch` and checks
+  `DIRECT_VLA_API_VERSION == 1`. The worker keeps the same module entrypoint.
+  The workflow layer loads the configured schedule, checks it against the
+  requested batch, and projects finalized episodes. A failed batch exposes
+  finalized evidence through `DirectVLABatchError.batch` and `batch.json`
+  when the worker had partial results to write.
 - **Diana data and scoring.** Apollo consumes prepared public rows and manifests
   from Diana, then uses the formal scorer selected by a scored recipe. Diana
   owns prepared split identity, private inputs and scoring results. Resolve a

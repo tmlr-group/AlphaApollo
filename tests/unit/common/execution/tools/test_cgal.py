@@ -5,8 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
+import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
+import pytest
+
+from alphaapollo.domains.math.tools import cgal
 from alphaapollo.domains.math.tools.cgal import (
     CGAL_SURFACE_REMESH_TOOL_ID,
     CgalSurfaceRemeshTool,
@@ -128,3 +134,52 @@ def test_cgal_tool_timeout_removes_partial_outputs(tmp_path: Path, monkeypatch) 
     assert "exceeded" in response.stderr
     assert not (workspace / "candidate.ply").exists()
     assert not receipt_path_for(workspace / "candidate.ply").exists()
+
+
+@pytest.mark.parametrize(
+    ("cleanup_error", "reap_error"),
+    [
+        pytest.param(subprocess.TimeoutExpired("podman rm", 30), None, id="removal-times-out"),
+        pytest.param(OSError("cannot start container removal"), None, id="removal-cannot-start"),
+        pytest.param(None, subprocess.TimeoutExpired("podman run", 5), id="child-reap-times-out"),
+    ],
+)
+def test_cgal_timeout_survives_cleanup_failure(
+    tmp_path: Path, monkeypatch, caplog, cleanup_error, reap_error
+) -> None:
+    incumbent = tmp_path / "incumbent.ply"
+    incumbent.write_bytes(b"mesh")
+    candidate = tmp_path / "candidate.ply"
+    receipt = receipt_path_for(candidate)
+    tool = CgalSurfaceRemeshTool(working_directory=tmp_path)
+    child = Mock(spec=subprocess.Popen)
+
+    def write_partial_outputs_then_timeout(_request, *, timeout):
+        candidate.write_bytes(b"partial mesh")
+        receipt.write_bytes(b"partial receipt")
+        raise subprocess.TimeoutExpired("podman run", timeout)
+
+    child.communicate.side_effect = write_partial_outputs_then_timeout
+    child.wait.side_effect = reap_error
+    remove = Mock(side_effect=cleanup_error)
+    stop = Mock()
+    monkeypatch.setattr(cgal.shutil, "which", lambda _name: "/fixture/podman")
+    monkeypatch.setattr(cgal.subprocess, "Popen", Mock(return_value=child))
+    monkeypatch.setattr(cgal.subprocess, "run", remove)
+    monkeypatch.setattr(cgal, "signal_process_group", stop)
+
+    response = tool.execute(
+        _request(timeout=0.05),
+        ExecutionContext(session_id="session", timeout_s=5),
+    )
+
+    assert response.exit_code == 124
+    assert response.stderr == "CGAL tool exceeded 0.05s"
+    stop.assert_called_once_with(child, signal.SIGKILL)
+    remove.assert_called_once()
+    assert remove.call_args.args[0][:3] == ("podman", "rm", "--force")
+    child.wait.assert_called_once_with(timeout=5)
+    assert ("remove timed-out CGAL container" if cleanup_error else "reap CGAL") in caplog.text
+    assert not candidate.exists()
+    assert not receipt.exists()
+    assert incumbent.read_bytes() == b"mesh"

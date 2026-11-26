@@ -2,7 +2,7 @@
 
 > Historical reference: This design records the pre-#652 Bio layout. Its scientific contracts remain reference material; its directory diagrams are superseded. Commands, paths, environment claims, and test
 > counts below describe that earlier state, not acceptance of the current release.
-> Use [current installation](../../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
+> Use [current installation](../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
 > for the supported package boundaries.
 
 ## 1. Objective
