@@ -1,22 +1,23 @@
 # FlashInfer: one pipeline, three configurations
 
-`configs/common.yaml` holds shared prompts and experiment controls. Each backend YAML
-contains its complete workflow graph.
+`configs/common.yaml` holds shared prompts and experiment controls. Only `apollo.yaml`
+contains an Apollo workflow graph.
 `direct.yaml`, `pi.yaml` and `apollo.yaml` select `backend: direct`, `pi` and
 `apollo` through Hydra defaults. Pi and Apollo share the base system prompt;
 Apollo adds only the skills/NCU instruction. These aligned prompts define a new
 experiment configuration; do not relabel historical results.
 
-Direct, Pi and Apollo declare their round transitions in YAML and execute them
-with Apollo’s generic `WorkflowExecutor`: generate, evaluate, revise, and finish.
-Each chain advances independently; generation still uses its original backend.
+Direct and Pi use the experiment feedback loop in `pipeline/loop.py`. Apollo
+uses its YAML graph with the generic `WorkflowExecutor`. All three generate,
+evaluate and revise for the configured number of rounds; each chain advances
+independently using its own generation backend.
 
 ```text
 configs/     Direct, Pi and Apollo settings; pinned Pi installation
-pipeline/    Backend adapters, official prompts and legacy loop compatibility
+pipeline/    Backend adapters, official prompts and baseline feedback loop
 tools/       NCU profiling and isolated evaluation workers
 skills/      Pinned upstream skills
-workflow/    Shared Workflow binding and optional Jev selection
+workflow/    Apollo Workflow binding and optional Jev selection
 ```
 
 ```sh
@@ -25,12 +26,12 @@ python run.py configs/pi.yaml --deployment /path/to/settings.json --task /path/t
 python run.py configs/apollo.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
 ```
 
-The `workflow` section uses Apollo's Workflow DSL; `run.py` binds its solver and
+Apollo's `workflow` section uses its Workflow DSL; `run.py` binds its solver and
 verifier to the selected domain adapter. The adapter keeps the native system
 prompt, full-history prompt rendering, candidate snapshots and evaluation queue
 protocol. YAML role/template text does not replace these backend prompts.
 `finish` records the final judgment without another GPU evaluation; each backend
-retains its existing summary/selection behavior. For N rounds, configure N - 1
+retains its existing summary/selection behavior. For Apollo with N rounds, configure N - 1
 `evaluate → revise` transitions. A budget mismatch is rejected before execution.
 Direct retains recovery of completed rounds; Pi and Apollo require new outputs.
 

@@ -27,6 +27,8 @@ def read_config(path):
 
 
 def execute(config, task, output):
+    if "workflow" in config and config["agent"] != "apollo":
+        raise ValueError("Only the Apollo backend accepts an Apollo workflow")
     native = copy.deepcopy(config["settings"])
     if type(native.get("rounds")) is not int or native["rounds"] < 1:
         raise ValueError("rounds must be a positive integer")
