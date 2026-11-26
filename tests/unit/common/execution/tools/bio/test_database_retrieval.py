@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
+from contextlib import closing
 from email.message import Message
 from urllib.error import HTTPError
 
@@ -82,6 +84,37 @@ def test_cache_is_shared_between_clients_and_keeps_provenance(tmp_path):
     assert not first["cache_hit"] and second["cache_hit"]
     assert first["response_sha256"] == second["response_sha256"]
     assert first["retrieved_at"] == second["retrieved_at"]
+
+
+def test_retrieval_closes_cache_connections_on_success_and_rollback(tmp_path, monkeypatch):
+    connect = sqlite3.connect
+    connections = []
+
+    def tracked_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+    client = RetrievalHttpClient(tmp_path, opener=lambda *a, **k: Response({"data": []}))
+    replay = RetrievalHttpClient(tmp_path, mode="replay", opener=pytest.fail)
+    cold = client.request("synthetic", "https://example.org", validate=valid)
+    assert not cold["cache_hit"]
+    assert client.request("synthetic", "https://example.org", validate=valid)["cache_hit"]
+    assert replay.request("synthetic", "https://example.org", validate=valid)["cache_hit"]
+
+    with pytest.raises(RuntimeError, match="abort cache transaction"), client._connect() as db:
+        db.execute("INSERT INTO responses VALUES (?, ?)", ("aborted", "{}"))
+        raise RuntimeError("abort cache transaction")
+
+    assert connections
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")
+    with closing(connect(client.path)) as verification:
+        assert verification.execute("SELECT key FROM responses ORDER BY key").fetchall() == [
+            (cold["request_sha256"],)
+        ]
 
 
 def test_rate_limit_is_shared_between_clients(tmp_path, monkeypatch):

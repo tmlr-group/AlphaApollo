@@ -222,8 +222,10 @@ class TrajectoryStore:
                 continue
             try:
                 decoded = json.loads(raw)
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 incomplete_tail = is_last and not raw.endswith(b"\n")
+                if isinstance(exc, UnicodeDecodeError):
+                    incomplete_tail = incomplete_tail and exc.reason == "unexpected end of data"
                 if repair_trailing and incomplete_tail:
                     logger.warning("dropping incomplete trailing trajectory line %s", line_number)
                     with self._jsonl_path.open("r+b") as handle:
