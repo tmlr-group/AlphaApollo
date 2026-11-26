@@ -276,7 +276,8 @@ class RobotEvaluationProfile:
         # tasks' complete official streams.
         official_loop = self.profile_id == "robodojo_fast5x50_officialloop_v1"
         fast_robodojo = self.profile_id == "robodojo_fast10_v1"
-        if (fast_robodojo or official_loop) and (
+        fast50_robodojo = self.profile_id == "robodojo_fast50_v1"
+        if (fast_robodojo or fast50_robodojo or official_loop) and (
             self.simulator_seed != 1
             or self.replan_steps != (50 if official_loop else 10)
             or self.episode_timeout_s not in (None, 6000)
@@ -297,6 +298,8 @@ class RobotEvaluationProfile:
                 if official_robodojo or official_loop
                 else 15
                 if memory_comparison
+                else 10
+                if fast50_robodojo
                 else 2
                 if fast_robodojo
                 else 6
@@ -310,7 +313,7 @@ class RobotEvaluationProfile:
             or (memory_comparison and self.simulator_seed != 0)
         ):
             raise ProfileError(
-                "RoboDojo requires six panel cases (two for the Fast subset) and "
+                "RoboDojo requires six panel cases (two for fast10, ten for fast50) and "
                 "replan_steps<=15, or Memory comparison with 15 cases, or official "
                 "50 cases (also the Fast official-loop diagnostic); the latter "
                 "require replan_steps=50. Episode layout group, "
