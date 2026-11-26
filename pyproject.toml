@@ -238,6 +238,8 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+# rd-sim and historical provenance verify the exact bytes of this runtime patch.
+extend-exclude = ["install/robotics-robodojo/evalpatches/seedpad-v2/desc_manager.py"]
 
 [tool.ruff.lint]
 isort = {known-first-party = ["alphaapollo"]}
