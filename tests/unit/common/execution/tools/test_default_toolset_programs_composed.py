@@ -506,3 +506,151 @@ def test_vla_keep_policy_grip_preserves_partial_close_across_handoff_to_move(rig
         assert rpc.numeric["left"] == 0.55
     else:
         assert rpc.commanded["left"] is False
+
+    # Subsequent release() / grasp() clears _partial so stale 0.55 never leaks into later moves.
+    if keep:
+        call(tools, "release", arms=["left"])
+        assert "left" not in tools._partial and tools._closed["left"] is False
+        call(tools, "move", targets=left, max_steps=1)
+        assert rpc.commanded["left"] is False
+        # Re-establish partial grip then clear via grasp()
+        call(tools, "vla_act", max_actions=10)
+        assert tools._partial == {"left": 0.55}
+        call(tools, "grasp", arms=["left"])
+        assert "left" not in tools._partial and tools._closed["left"] is True
+
+
+def test_vla_native_instruction_requires_non_empty_task_instruction(rig):
+    from alphaapollo.domains.robotics.tools.vla import VLAActTool
+
+    _, episode, _ = rig
+    vla = VLAActTool(provider=FakePolicy(), episode=episode, action_receipts=True)
+    for bad in (None, "", "   "):
+        with pytest.raises(ValueError, match="vla_task_instruction"):
+            dt.DefaultToolset(
+                episode,
+                vla=vla,
+                vla_task_instruction=bad,
+                provider=dt.TOOLSET_V1_ID,
+                behavior=dt.toolset_behavior(P1_VLA),
+            )
+
+
+@pytest.mark.parametrize("budget", [15, 10])
+def test_vla_hold_act_enforces_context_max_steps_without_budget_overrun(rig, budget):
+    from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest
+
+    _, episode, _ = rig
+    tools = _gated_tools(rig, _LiftPolicy())
+    before = episode.status().episode_steps_used
+    ctx = ExecutionContext(session_id="s", max_steps=budget)
+    resp = tools.execute(
+        ToolRequest(call_id="t", tool_id="vla_act", arguments={"max_actions": 50}), ctx
+    )
+    receipt = dt.json.loads(resp.stdout)
+    assert resp.exit_code == 0, receipt
+    assert receipt["steps_used"] == budget
+    assert episode.status().episode_steps_used - before == budget
+    assert receipt["stop_reason"] == "no_steps_left"
+
+
+def test_vla_hold_act_propagates_timeout_and_returns_clean_timeout_on_segment_2(rig):
+    import json
+    import time
+
+    from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest, ToolResponse
+
+    _, episode, _ = rig
+    tools = _gated_tools(rig, _LiftPolicy())
+    seen_timeouts: list[float | None] = []
+    real_vla = tools._vla
+
+    class _SlowTimeoutVLA:
+        def execute(self, sub_req, sub_ctx):
+            seen_timeouts.append(sub_ctx.timeout_s)
+            if len(seen_timeouts) == 1:
+                time.sleep(0.05)
+                return real_vla.execute(sub_req, sub_ctx)
+            # Simulate VLAActTool raising TimeoutError before executing actions in segment 2
+            return ToolResponse(
+                call_id=sub_req.call_id,
+                tool_id=sub_req.tool_id,
+                stdout=json.dumps(
+                    {
+                        "error": "vla_act timeout budget exhausted",
+                        "actions_executed": 0,
+                        "progress_uncertain": False,
+                    }
+                ),
+                stderr="",
+                exit_code=1,
+            )
+
+    tools._vla = _SlowTimeoutVLA()
+    ctx = ExecutionContext(session_id="s", timeout_s=0.3)
+    resp = tools.execute(
+        ToolRequest(call_id="t", tool_id="vla_act", arguments={"max_actions": 50}), ctx
+    )
+    receipt = dt.json.loads(resp.stdout)
+    assert resp.exit_code == 0, receipt
+    assert receipt["stop_reason"] == "timeout"
+    assert receipt["steps_used"] == dt.VLA_HOLD_CHECK_ACTIONS
+    assert len(seen_timeouts) == 2
+    assert seen_timeouts[0] is not None and seen_timeouts[1] is not None
+    assert seen_timeouts[1] < seen_timeouts[0]
+
+
+def test_vla_hold_act_episode_terminal_and_partial_final_segment_not_masked_by_no_motion(rig):
+    import json
+
+    from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest, ToolResponse
+
+    # Case A: episode_terminal on segment 3 after 2 still segments -> episode_ended (not no_motion)
+    tools = _gated_tools(rig, FakePolicy())
+    real_vla = tools._vla
+    calls = {"n": 0}
+
+    class _TerminalOnThirdVLA:
+        def execute(self, sub_req, sub_ctx):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return real_vla.execute(sub_req, sub_ctx)
+            return ToolResponse(
+                call_id=sub_req.call_id,
+                tool_id=sub_req.tool_id,
+                stdout=json.dumps({"actions_executed": 1, "stop_reason": "episode_terminal"}),
+                stderr="",
+                exit_code=0,
+            )
+
+    tools._vla = _TerminalOnThirdVLA()
+    resp, receipt = call(tools, "vla_act", max_actions=50)
+    assert resp.exit_code == 0, receipt
+    assert receipt["stop_reason"] == "episode_ended"
+    assert receipt["steps_used"] == 21
+
+    # Case B: non-multiple-of-10 max_actions (22) after 2 still segments -> max_actions
+    tools2 = _gated_tools(rig, FakePolicy())
+    resp2, receipt2 = call(tools2, "vla_act", max_actions=22)
+    assert resp2.exit_code == 0, receipt2
+    assert receipt2["stop_reason"] == "max_actions"
+    assert receipt2["steps_used"] == 22
+
+    # Case C: already-holding arm before vla_act stays still -> does not falsely report holding
+    rpc, _, _ = rig
+    rpc.object_width_m["left"] = 0.03
+    tools3 = _gated_tools(rig, FakePolicy())
+    call(tools3, "grasp", arms=["left"])
+    resp3, receipt3 = call(tools3, "vla_act", max_actions=10)
+    assert resp3.exit_code == 0, receipt3
+    assert receipt3["stop_reason"] == "max_actions"
+    assert "holding_arm" not in receipt3
+
+    # Case D: P1_SV_VLA combines single-view locate + gated VLA behavior
+    sv_vla_behavior = dt.toolset_behavior(P1_SV_VLA)
+    assert sv_vla_behavior.locate_several is True
+    assert sv_vla_behavior.vla_native_instruction is True
+    assert sv_vla_behavior.vla_phase_interrupts is True
+    assert sv_vla_behavior.vla_keep_policy_grip is True
+    assert ExecutionContext(session_id="s").max_steps is None
+    assert ToolRequest(call_id="t", tool_id="vla_act", arguments={}).tool_id == "vla_act"

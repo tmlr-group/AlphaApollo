@@ -360,7 +360,7 @@ VLA_INSTRUCTION_MAX_CHARS = 300
 # Phase interrupts & policy grip preservation (ToolBehavior.vla_phase_interrupts /
 # vla_keep_policy_grip): run the policy in segments of one fast10 re-prediction (10
 # actions), detect a lifted grasp at 4 cm, keep partial closes below 0.9 of the open
-# range (Pi0.5 grasps at 0.52-0.73), and stop on no_motion after 2 consecutive still
+# range (Pi0.5 grasps at 0.52-0.73), and stop on no_motion after 3 consecutive still
 # segments (< 1 cm motion on both hands).
 VLA_HOLD_CHECK_ACTIONS = 10
 VLA_HOLD_LIFT_M = 0.04
@@ -3910,6 +3910,11 @@ class DefaultToolset:
         total_timeout = (
             context.effective_timeout_s() if hasattr(context, "effective_timeout_s") else None
         )
+        step_budget = (
+            context.effective_max_steps()
+            if hasattr(context, "effective_max_steps")
+            else getattr(context, "max_steps", None)
+        )
         deadline = None if total_timeout is None else time.monotonic() + float(total_timeout)
         used, reason, holding = 0, "max_actions", None
         lowest: dict[str, float] = {}
@@ -3918,30 +3923,56 @@ class DefaultToolset:
         hands = {arm: tuple(observation.arms[arm].end_effector_position_m) for arm in ARMS}
         still = 0
         while used < max_actions:
-            if deadline is not None and time.monotonic() >= deadline:
+            rem_steps = None if step_budget is None else step_budget - used
+            if rem_steps is not None and rem_steps <= 0:
+                reason = "no_steps_left"
+                break
+            rem_timeout = None if deadline is None else deadline - time.monotonic()
+            if rem_timeout is not None and rem_timeout <= 0:
                 reason = "timeout"
                 break
             segment = min(VLA_HOLD_CHECK_ACTIONS, max_actions - used)
+            if rem_steps is not None:
+                segment = min(segment, rem_steps)
             sub = ToolRequest(
                 call_id=request.call_id,
                 tool_id=VLA_TOOL_ID,
                 arguments={"instruction": instruction, "max_actions": segment},
             )
-            response = self._vla.execute(sub, context)
+            sub_context = context
+            if isinstance(context, ExecutionContext):
+                sub_context = replace(
+                    context,
+                    timeout_s=rem_timeout if deadline is not None else context.timeout_s,
+                    max_steps=rem_steps if step_budget is not None else context.max_steps,
+                )
+            response = self._vla.execute(sub, sub_context)
             try:
                 raw = json.loads(response.stdout or "{}")
             except ValueError:
                 raw = {}
             raw = raw if isinstance(raw, Mapping) else {}
             if response.exit_code != 0:
+                steps = raw.get("actions_executed", raw.get("simulator_steps_executed"))
+                error = str(raw.get("error") or "the policy call failed").splitlines()[0][:200]
+                if (
+                    used > 0
+                    and not raw.get("progress_uncertain")
+                    and (steps is None or steps == 0)
+                    and deadline is not None
+                    and (
+                        "timeout budget exhausted" in error.lower()
+                        or (time.monotonic() >= deadline and "timeout" in error.lower())
+                    )
+                ):
+                    reason = "timeout"
+                    break
                 self._resync_gripper_intent()
                 observation = self.episode.observe()
-                error = str(raw.get("error") or "the policy call failed").splitlines()[0][:200]
                 receipt: dict[str, Any] = {
                     "error": f"policy_failed: {error}",
                     "arms": self._arms_block(observation),
                 }
-                steps = raw.get("actions_executed", raw.get("simulator_steps_executed"))
                 if raw.get("progress_uncertain") or type(steps) is not int:
                     receipt["executed"] = "unknown"
                     receipt["note"] = "Some policy steps may have run. Observe before acting again."
@@ -3959,20 +3990,24 @@ class DefaultToolset:
             used += steps
             sub_reason = str(raw.get("stop_reason"))
             observation = self.episode.observe()
+            if sub_reason == "episode_terminal":
+                reason = "episode_ended"
+                break
             holding = self._note_holds(observation, lowest)
             if holding is not None:
                 reason = "holding"
                 break
-            now = {arm: tuple(observation.arms[arm].end_effector_position_m) for arm in ARMS}
-            moved = max(math.dist(now[arm], hands[arm]) for arm in ARMS)
-            hands = now
-            still = still + 1 if moved < VLA_STALL_SEGMENT_M else 0
-            if still >= VLA_STALL_SEGMENTS:
-                reason = "no_motion"
-                break
             if sub_reason != "action_limit" or steps < segment:
                 reason = self._VLA_STOP_REASONS.get(sub_reason, sub_reason)
                 break
+            if steps == VLA_HOLD_CHECK_ACTIONS:
+                now = {arm: tuple(observation.arms[arm].end_effector_position_m) for arm in ARMS}
+                moved = max(math.dist(now[arm], hands[arm]) for arm in ARMS)
+                hands = now
+                still = still + 1 if moved < VLA_STALL_SEGMENT_M else 0
+                if still >= VLA_STALL_SEGMENTS:
+                    reason = "no_motion"
+                    break
         self._resync_gripper_intent()
         observation = self.episode.observe()
         receipt = self._action_receipt(
