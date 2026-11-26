@@ -1,5 +1,10 @@
 # Run and inspect your first Apollo workflow
 
+The source distribution includes this offline recipe, its input fixtures and
+inspector, and the local-inference README. The linked live-model, Workbench and
+benchmark guides require a full source checkout with repository access and their
+separate assets; they are not bundled as offline source-distribution examples.
+
 Use the [offline workflow CLI profile](../../INSTALL.md#create-a-clean-quickstart-environment).
 It needs only the checked-out example, Python dependencies and three reviewed
 wheels. The recipe replaces the entire model backend with Apollo's built-in
