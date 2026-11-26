@@ -44,7 +44,10 @@ def test_v1_2_1_ids_grants_and_behaviour():
         "robodojo_default_v1_2_2",
         "robodojo_default_v1_2_3",
         "robodojo_default_v1_2_4",
+        "robodojo_default_v1_2_4_gripwatch",
         "robodojo_default_v1_2_4_time_pace",
+        "robodojo_default_v1_2_4_programs",
+        "robodojo_default_v1_2_4_programs_forced",
     )
     assert V1_2_1 in dt.TOOLSET_IDS
     assert V1_2_1 in dt.V1_FAMILY_TOOLSET_IDS
@@ -53,8 +56,8 @@ def test_v1_2_1_ids_grants_and_behaviour():
     assert V1_2_1 not in dt.SINGLE_VIEW_TOOLSET_IDS
     assert dt.TOOL_IDS_BY_TOOLSET[V1_2_1] == dt.TOOL_IDS
     assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[V1_2_1] == ()
-    # The default is v1.2.4; every toolset outside v1.2.1's family keeps v1.1's execution.
-    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_2_4_ID
+    # The default is P1 on v1.2.4; every toolset outside v1.2.1's family keeps v1.1's execution.
+    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_2_4_PROGRAMS_ID
     assert dt.toolset_behavior(V1_2_1) == dt.ToolBehavior(True, True, True, True)
     for toolset in dt.TOOLSET_IDS:
         if toolset not in dt.V1_2_1_TOOLSET_IDS:
@@ -872,3 +875,211 @@ def test_v1_2_4_has_no_time_pace():
     state = _pace_tools(V1_2_4)
     for steps, seconds in ((1000, 6000), (900, 4800), (850, 1000)):
         assert "time_pace" not in state(steps, seconds)
+
+
+# ---------------------------------------------------------------------------
+# Experiments on v1.2.4: programs (P1) and programs_forced (P3)
+# ---------------------------------------------------------------------------
+
+V1_2_4_PROGRAMS = dt.TOOLSET_V1_2_4_PROGRAMS_ID
+V1_2_4_FORCED = dt.TOOLSET_V1_2_4_PROGRAMS_FORCED_ID
+# sha256 of v1.2.4's prompts on main before the experiments were added.
+V1_2_4_PROMPT_SHA256 = {
+    "general_tools": "662693b01652119105f63cf622418b44a300d319e189cc862ffb3ca67f413c01",
+    "robot_tools_only": "0d6a40e08ad4a2c991def1dc707de2be179f56348fcf1dccf8c6b651daa55be9",
+    "skills": "7ed9a2d2b53b8b5e3605b3e37a0adfdefd308b57ac2a362df678d83f43ae6ca7",
+}
+V1_2_4_IDENTITY_SHA256 = "1080e573e2b8e1c151f999a455430958a00dd05f7cd569c9e21bddb5c167bf1c"
+PROGRAMS_WORKSPACE = """## Workspace and programs
+- The working directory is /workspace. You can write only under notes/ and
+  scripts/. There is no network.
+- Use read to examine files instead of cat or sed. Use write only for new files or
+  complete rewrites. Use edit for targeted changes.
+- Use bash for file operations like ls, grep and find, and to run programs. Run a
+  short program in the same call, without a file:
+    python - <<'EOF'
+    from robot import move, grasp
+    ...
+    EOF
+  Save a program under scripts/ only when you will run it again.
+- In a program, `from robot import observe, locate, move, grasp, release, wait`
+  gives functions with the same keyword arguments as the tools of the same names.
+  Each returns the tool's result as a dict, for example r["stop_reason"],
+  r["arms"]["left"]["pose"], r["arms"]["left"]["opening_m"] and, after grasp,
+  r["arms"]["left"]["contact"]. The module also has above(point, height),
+  distance(a, b) and top_down_pose(point, yaw). numpy and scipy are installed.
+  Every call uses control steps and time exactly as the tool does.
+- A program sees numbers, not images. When it returns you get what it printed and
+  the newest camera images, so the end of a program is a point where you look.
+- One of your turns takes far longer than one robot operation. When the next three
+  or more operations are fixed by points you have already measured, run them as
+  one program instead of calling them one by one, also for a single object. End
+  the program where you need to look: for a pick and place, one program for open,
+  approach, descend, grasp and the short lift; after you have seen the object
+  follow, one program for carry, descend, release and lift clear.
+- In a program, check each result the next operation depends on and stop with a
+  printed reason as soon as one is not what you planned. Never put coordinates
+  estimated from an image into a program. A program is stopped after the first
+  grasp without contact or the first move that ends unreachable or stalled more
+  than 1.5 cm from its target; then look at the images and measure again.
+- Call the tools directly when the next step depends on what you will see."""
+FORCED_WORKSPACE = """## Workspace and programs
+- The working directory is /workspace. You can write only under notes/ and
+  scripts/. There is no network.
+- Use read to examine files instead of cat or sed. Use write only for new files or
+  complete rewrites. Use edit for targeted changes.
+- Use bash for file operations like ls, grep and find, and to run programs. Run a
+  short program in the same call, without a file:
+    python - <<'EOF'
+    from robot import move, grasp
+    ...
+    EOF
+  Save a program under scripts/ only when you will run it again.
+- In a program, `from robot import observe, locate, move, grasp, release, wait`
+  gives functions with the same keyword arguments as the tools of the same names.
+  Each returns the tool's result as a dict, for example r["stop_reason"],
+  r["arms"]["left"]["pose"], r["arms"]["left"]["opening_m"] and, after grasp,
+  r["arms"]["left"]["contact"]. The module also has above(point, height),
+  distance(a, b) and top_down_pose(point, yaw). numpy and scipy are installed.
+  Every call uses control steps and time exactly as the tool does.
+- A program sees numbers, not images. When it returns you get what it printed and
+  the newest camera images, so the end of a program is a point where you look.
+- Run every move, grasp, release and wait in a program, never as a direct tool
+  call; call observe and locate directly when you need to look or measure. End
+  each program where you need to look: for a pick and place, one program for open,
+  approach, descend, grasp and the short lift; after you have seen the object
+  follow, one program for carry, descend, release and lift clear.
+- In a program, check each result the next operation depends on and stop with a
+  printed reason as soon as one is not what you planned. Never put coordinates
+  estimated from an image into a program. A program is stopped after the first
+  grasp without contact or the first move that ends unreachable or stalled more
+  than 1.5 cm from its target; then look at the images and measure again.
+- Look at the images a program returns before you decide the next program."""
+PICK_LINE = "Steps 1 to 4 fit one program and steps 5 and 6 another (see Workspace and programs)."
+V1_2_4_WORKSPACE = """## Workspace and programs
+- The working directory is /workspace. You can write only under notes/ and
+  scripts/. There is no network.
+- Use read to examine files instead of cat or sed.
+- Use write only for new files or complete rewrites.
+- Use edit for targeted changes. Batch changes to one file in a single call.
+- Use bash for file operations like ls, grep and find, and to run a program:
+  python scripts/<name>.py. Files cannot be executed directly.
+- In a program, `from robot import observe, locate, move, grasp, release, wait`
+  gives functions with the same arguments and the same results as the tools of
+  the same names. Every call uses control steps and time exactly as the tool does.
+  Run `python -c "import robot; help(robot)"` once to see the interface and its
+  geometry helpers.
+- A program sees numbers, not images. When it ends you receive what it printed
+  and the newest camera images.
+- Write a program only for three or more robot operations whose targets all come
+  from locate results you already have, for example the same pick and place for
+  several measured objects. For one or two operations, call the tools directly; a
+  program costs a turn like a tool call. Never put coordinates estimated from an
+  image, or a search over guessed positions, into a program. Results are the same
+  dicts as the tool results, for example r["stop_reason"] and
+  r["arms"]["left"]["contact"]. A program is stopped after the first grasp without
+  contact or the first move that ends unreachable or stalled more than 1.5 cm from
+  its target; then look at the images and measure again before you continue.
+- Call the tools directly when you must look at the images before you can decide
+  the next step."""
+
+
+def _sha256(text):
+    import hashlib
+
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _replace_once(text, old, new):
+    assert text.count(old) == 1, old
+    return text.replace(old, new)
+
+
+def _programs_from_v1_2_4(prompt, workspace):
+    """v1.2.4's prompt with the section replaced and the pick line inserted."""
+
+    prompt = _replace_once(prompt, V1_2_4_WORKSPACE, workspace)
+    build = "\nBuild the grasp pose from a located point yourself:"
+    return _replace_once(prompt, build, f"\n{PICK_LINE}{build}")
+
+
+def test_v1_2_4_prompt_and_identity_are_unchanged_by_the_experiments():
+    assert _sha256(dt.system_prompt(V1_2_4)) == V1_2_4_PROMPT_SHA256["general_tools"]
+    assert (
+        _sha256(dt.system_prompt(V1_2_4, general_tools=False))
+        == V1_2_4_PROMPT_SHA256["robot_tools_only"]
+    )
+    assert _sha256(dt.system_prompt(V1_2_4, skills=SKILLS)) == V1_2_4_PROMPT_SHA256["skills"]
+    assert dt.toolset_identity(V1_2_4)["sha256"] == V1_2_4_IDENTITY_SHA256
+    assert V1_2_4_WORKSPACE in dt.system_prompt(V1_2_4)
+
+
+@pytest.mark.parametrize("toolset", [V1_2_4_PROGRAMS, V1_2_4_FORCED])
+def test_programs_experiments_change_only_the_prompt(toolset):
+    assert toolset in dt.V1_2_1_TOOLSET_IDS and toolset in dt.TOOLSET_IDS
+    assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
+    assert toolset in dt.V1_FAMILY_TOOLSET_IDS and toolset in dt.PROGRAM_STOP_TOOLSET_IDS
+    assert toolset not in dt.SINGLE_VIEW_TOOLSET_IDS
+    assert dt.DEFAULT_TOOLSET_ID == V1_2_4_PROGRAMS
+    assert dt.TOOL_IDS_BY_TOOLSET[toolset] == dt.TOOL_IDS_BY_TOOLSET[V1_2_4]
+    assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[toolset] == ()
+    assert dt.SPECS_BY_TOOLSET[toolset] == dt.SPECS_BY_TOOLSET[V1_2_4]
+    assert dt.toolset_behavior(toolset) == dt.toolset_behavior(V1_2_4)
+    identity = dt.toolset_identity(toolset)
+    assert identity["toolset"] == toolset and identity["version"] == "v1.2.4"
+    assert identity["sha256"] != dt.toolset_identity(V1_2_4)["sha256"]
+
+
+def test_programs_prompt_is_v1_2_4_with_the_p1_section_and_pick_line():
+    prompt = dt.system_prompt(V1_2_4_PROGRAMS)
+    assert prompt == _programs_from_v1_2_4(dt.system_prompt(V1_2_4), PROGRAMS_WORKSPACE)
+    assert prompt == dt.build_system_prompt_v1_2_4_programs()
+    assert f"\n\n{PROGRAMS_WORKSPACE}\n\n## Pick, carry, place\n" in prompt
+    assert (
+        "   object stayed in place.\n"
+        f"{PICK_LINE}\n"
+        "Build the grasp pose from a located point yourself: the height to hold the object\n"
+    ) in prompt
+    # With skills the same two changes apply; the skills section stays where it was.
+    assert dt.system_prompt(V1_2_4_PROGRAMS, skills=SKILLS) == _programs_from_v1_2_4(
+        dt.system_prompt(V1_2_4, skills=SKILLS), PROGRAMS_WORKSPACE
+    )
+
+
+def test_programs_forced_prompt_is_p1_with_two_bullets_replaced():
+    prompt = dt.system_prompt(V1_2_4_FORCED)
+    assert prompt == _programs_from_v1_2_4(dt.system_prompt(V1_2_4), FORCED_WORKSPACE)
+    assert prompt == dt.build_system_prompt_v1_2_4_programs(forced=True)
+    p1 = dt.system_prompt(V1_2_4_PROGRAMS)
+    one_of_your_turns = PROGRAMS_WORKSPACE[
+        PROGRAMS_WORKSPACE.index("- One of your turns") : PROGRAMS_WORKSPACE.index(
+            "\n- In a program, check"
+        )
+    ]
+    run_every = FORCED_WORKSPACE[
+        FORCED_WORKSPACE.index("- Run every move") : FORCED_WORKSPACE.index(
+            "\n- In a program, check"
+        )
+    ]
+    p3 = _replace_once(p1, one_of_your_turns, run_every)
+    p3 = _replace_once(
+        p3,
+        "- Call the tools directly when the next step depends on what you will see.",
+        "- Look at the images a program returns before you decide the next program.",
+    )
+    assert prompt == p3
+    assert f"\n\n{FORCED_WORKSPACE}\n\n## Pick, carry, place\n" in prompt
+
+
+@pytest.mark.parametrize("toolset", [V1_2_4_PROGRAMS, V1_2_4_FORCED])
+def test_programs_prompts_are_checked_against_their_toolset(toolset):
+    other = V1_2_4_FORCED if toolset == V1_2_4_PROGRAMS else V1_2_4_PROGRAMS
+    assert dt.is_system_prompt(toolset, dt.system_prompt(toolset))
+    assert dt.is_system_prompt(toolset, dt.system_prompt(toolset, skills=SKILLS))
+    assert not dt.is_system_prompt(toolset, dt.system_prompt(V1_2_4))
+    assert not dt.is_system_prompt(toolset, dt.system_prompt(other))
+    assert not dt.is_system_prompt(V1_2_4, dt.system_prompt(toolset))
+    # Without the general tools there are no programs: the prompt is v1.2.4's.
+    robot_only = dt.system_prompt(toolset, general_tools=False)
+    assert robot_only == dt.system_prompt(V1_2_4, general_tools=False)
+    assert dt.is_system_prompt(toolset, robot_only)

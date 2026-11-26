@@ -58,9 +58,10 @@ class ApolloAdapter(AgentAdapter):
         if self.config.get("prompt_profile"):
             indices = history_indices(self.config, self.records)
             prompt = render(self.config, self.task, number, [self.history[i] for i in indices])
-        prompt += (
-            "\nLeave the complete candidate in main.py. "
-            "Use the supplied skills and NCU tools when useful."
+        prompt += "\n" + self.config.get(
+            "submission_instruction",
+            "Leave the complete candidate in main.py. "
+            "Use the supplied skills and NCU tools when useful.",
         )
         self.task.metadata["flashinfer"]["prompt_sha256"] = hashlib.sha256(
             prompt.encode()

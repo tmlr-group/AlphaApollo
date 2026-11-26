@@ -1,3 +1,5 @@
+# LEGACY: in-process verifier integration example, not the queue-backed experiments.
+# Use direct.yaml, pi.yaml or apollo.yaml with run.py for current experiments.
 defaults:
 - _self_
 dataset:

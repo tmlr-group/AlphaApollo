@@ -110,10 +110,12 @@ The default RoboDojo Agent configurations:
 - **Default (Qwen via Pi)**: `configs/runs/robodojo_default_toolset.yaml`
 - **Default for GPT (GPT via Pi)**: `configs/runs/robodojo_default_toolset_gpt.yaml`
 
-Both are **v1.2.4 with a lean image context** (see [Default](#default-v124-with-a-lean-image-context)).
-The Qwen default follows the GPT default until it is tuned on Qwen; the two differ only in
-the model settings of their v1.2.4 base recipes. `DEFAULT_TOOLSET_ID` is
-`robodojo_default_v1_2_4`.
+Both are **P1 (programs) on v1.2.4 with a lean image context** since 11-26 (see
+[Default](#default-p1-programs-on-v124-with-a-lean-image-context)). The Qwen default follows
+the GPT default until it is tuned on Qwen; the two differ only in the model settings of
+their v1.2.4 base recipes. `DEFAULT_TOOLSET_ID` is `robodojo_default_v1_2_4_programs`. The
+previous defaults stay available as `robodojo_default_toolset_v1_2_4_lean_gpt.yaml` and
+`robodojo_default_toolset_v1_2_4_lean.yaml`.
 
 The rest of this section describes v1.1, which v1.2.x builds on.
 
@@ -146,10 +148,23 @@ The rest of this section describes v1.1, which v1.2.x builds on.
   - Skills (`pick_and_place`): `robodojo_default_toolset_v1_1_skills.yaml`
   - Single-view `locate` (MoGe-2): `robodojo_default_toolset_v1_1_single_view.yaml`
   - VLA (`vla_act`): `robodojo_default_toolset_v1_1_vla.yaml`
-  - Pace note for slow models (`time_pace`), on the default (v1.2.4, lean context):
+  - Grip watch experiment (C6, on the lean v1.2.4 GPT recipe):
+    `robodojo_default_toolset_gripwatch_gpt.yaml`
+    (toolset `robodojo_default_v1_2_4_gripwatch`: v1.2.4 whose results, while an arm
+    holds an object, add `opening_change_since_grasp_m` and `slip_suspected` (closed
+    2 mm or more since the grasp), whose move results add `position_residual_m`, and
+    whose prompt names these fields in one sentence of "Work from evidence")
+  - Pace note for slow models (`time_pace`), on v1.2.4 with the lean context:
     `robodojo_default_toolset_v1_2_4_time_pace.yaml` (toolset
     `robodojo_default_v1_2_4_time_pace`: tools and prompt as in v1.2.4; the state block
     says when, at the episode's own pace, the time left ends before the steps left)
+  - Programs recipes (skills and programs goal, on the lean v1.2.4 GPT recipe with
+    `max_actions_per_call: 32` set in the recipes; pairing the toolset IDs directly with
+    the v1.2.4 base recipes keeps `16`): `robodojo_default_toolset_programs_gpt.yaml`
+    (P1, the same configuration as the GPT default since 11-26 under its experiment run
+    id) and `robodojo_default_toolset_programs_forced_gpt.yaml` (toolset
+    `robodojo_default_v1_2_4_programs_forced`, diagnostic only: the prompt asks for every
+    move, grasp, release and wait in a program; the tools stay granted)
 
 ### v1.2 (recorded, not the default)
 
@@ -187,11 +202,45 @@ fast10 it did worse than v1.1 (2/10 vs 4/10), so it stays a recorded variant; it
   The pick steps name no profile.
 - `session.continue_limit: 2`.
 
-### Default: v1.2.4 with a lean image context
+### Default: P1 (programs) on v1.2.4 with a lean image context
 
-`configs/runs/robodojo_default_toolset_gpt.yaml` points to
-`robodojo_default_toolset_v1_2_4_gpt.yaml` and `configs/runs/robodojo_default_toolset.yaml`
-to `robodojo_default_toolset_v1_2_4.yaml` (toolset `robodojo_default_v1_2_4`: v1.2.1's
+Since 11-26 `configs/runs/robodojo_default_toolset_gpt.yaml` points to
+`robodojo_default_toolset_v1_2_4_lean_gpt.yaml` and `configs/runs/robodojo_default_toolset.yaml`
+to `robodojo_default_toolset_v1_2_4_lean.yaml` (v1.2.4 with the lean image context, below)
+and both change two keys:
+
+- `driver.options.toolset: robodojo_default_v1_2_4_programs` (P1): v1.2.4's tools,
+  descriptions and execution. Only the prompt changes: its "Workspace and programs"
+  section runs three or more operations fixed by measured points as one program (also
+  for a single object), shows the `robot` module's interface inline (`from robot import
+  observe, locate, move, grasp, release, wait`, result fields, `above`, `distance`,
+  `top_down_pose`), runs short programs as heredocs (`python - <<'EOF'`) and ends each
+  program where the model needs to look; "Pick, carry, place" adds that steps 1 to 4 fit
+  one program and steps 5 and 6 another. The section is rewritten: of v1.2.4's text it
+  drops "Batch changes to one file in a single call.", "Files cannot be executed
+  directly.", the `python -c "import robot; help(robot)"` line, "For one or two
+  operations, call the tools directly; a program costs a turn like a tool call" and "or a
+  search over guessed positions"; it adds that numpy and scipy are installed and that a
+  program is saved under scripts/ only when it will run again.
+- `driver.options.workspace.robot_cli.max_actions_per_call: 32` (v1.2.4: 16), so a
+  two-object program fits one call; `stop_after_failure` stays true.
+
+On fast10 with GPT-6.1 Terra low (skills and programs goal, iterated on the evaluation
+layouts, research diagnosis; four samples, 40 episodes per configuration) P1 against
+v1.2.4 with the lean context: model turns per episode 91 -> 56, model turns per successful
+transport (M-5t, one bash call counts as one turn) 6.3 -> 2.8, 70% of move, grasp, release
+and wait actions run inside programs (3.4 actions per program call on average); success
+12/40 against 13/40 and mean score 0.41 against 0.44, within noise; objects dropped while
+carried 27/241 against 24/247.
+P1 was measured on GPT only; the Qwen default follows it by rule and has not been run on
+Qwen yet.
+
+### v1.2.4 with a lean image context (default 11-25 to 11-26)
+
+`configs/runs/robodojo_default_toolset_v1_2_4_lean_gpt.yaml` points to
+`robodojo_default_toolset_v1_2_4_gpt.yaml` and
+`configs/runs/robodojo_default_toolset_v1_2_4_lean.yaml` to
+`robodojo_default_toolset_v1_2_4.yaml` (toolset `robodojo_default_v1_2_4`: v1.2.1's
 distance-based move budget, approach slowdown, settled gripper stop, corrected locate
 marks and follow-up after a text-only reply; v1.2.2's reach-limit arrival, 7-step release
 and two-step grasp settle; v1.2.3's straight back-out after a release; up to four locate
@@ -212,8 +261,7 @@ noise. The lean context costs the same per episode as the full PNG context (abou
 uploads about 70 MB instead of about 2.7 GB and takes 18 instead of 30 minutes. Use
 `robodojo_default_toolset_v1_2_4_gpt.yaml` (or remove `model_image_format` and both
 `image_history_*` keys, since `image_history_slack` requires `image_history_messages`) to
-get the full PNG context back (`robodojo_default_toolset_v1_2_4.yaml` for Qwen). The Qwen
-default has not been run on Qwen yet.
+get the full PNG context back (`robodojo_default_toolset_v1_2_4.yaml` for Qwen).
 
 ### Debug with GPT first (Pi Coding Agent login)
 

@@ -161,7 +161,7 @@ def evaluate(config, task, source, folder, generation):
         "wall_time_sec": generation["seconds"],
         "metadata": task.metadata,
     }
-    for field in ("timing_protocol", "evidence_encoding"):
+    for field in ("timing_protocol", "evidence_encoding", "numerical_protocol"):
         if field in config:
             payload[field] = config[field]
     key = digest(payload)
@@ -341,6 +341,9 @@ class PiAdapter(AgentAdapter):
             prompt = render(self.config, self.task, number, [self.history[i] for i in indices])
             self.task = copy.deepcopy(self.task)
             self.task.metadata["flashinfer"]["prompt_version"] = self.config["prompt_profile"]
+        if self.config.get("submission_instruction"):
+            prompt += "\n" + self.config["submission_instruction"]
+        if "prompt_profile" in self.config:
             self.task.metadata["flashinfer"]["prompt_sha256"] = hashlib.sha256(
                 prompt.encode()
             ).hexdigest()

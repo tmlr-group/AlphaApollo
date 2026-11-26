@@ -85,7 +85,12 @@ def selftest():
                     "streams_per_gpu": 1,
                 },
                 "mounts": {},
-                "gpus": [{"index": "0", "name": os.environ.get("FAKE_RDSIM_GPU", "NVIDIA GeForce RTX 4090")}],
+                "gpus": [
+                    {
+                        "index": "0",
+                        "name": os.environ.get("FAKE_RDSIM_GPU", "NVIDIA GeForce RTX 4090"),
+                    }
+                ],
             }
         )
     )

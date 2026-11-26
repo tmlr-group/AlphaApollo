@@ -12,9 +12,13 @@ from flashinfer_bench.pipeline import run_chain
 
 
 def read_config(path):
-    import yaml
+    from alphaapollo.workflows.config import compose_config_mapping
 
-    config = yaml.safe_load(Path(path).read_text())
+    config = compose_config_mapping(path)
+    if "backend" in config:
+        if "agent" in config and config["agent"] != config["backend"]:
+            raise ValueError("backend and agent disagree")
+        config["agent"] = config.pop("backend")
     if not isinstance(config, dict) or config.get("agent") not in {"direct", "pi", "apollo"}:
         raise ValueError("Choose agent: direct, pi, or apollo")
     if not isinstance(config.get("settings"), dict):
@@ -23,6 +27,8 @@ def read_config(path):
 
 
 def execute(config, task, output):
+    if "workflow" in config and config["agent"] != "apollo":
+        raise ValueError("Only the Apollo backend accepts an Apollo workflow")
     native = copy.deepcopy(config["settings"])
     if type(native.get("rounds")) is not int or native["rounds"] < 1:
         raise ValueError("rounds must be a positive integer")
@@ -38,6 +44,10 @@ def execute(config, task, output):
         from flashinfer_bench.pipeline.apollo import ApolloAdapter
 
         adapter = ApolloAdapter(native, SimpleNamespace(**task))
+    if "workflow" in config:
+        from flashinfer_bench.workflow.native import run
+
+        return run(adapter, output, config["workflow"])
     return run_chain(adapter, output)
 
 

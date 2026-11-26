@@ -37,6 +37,7 @@ from alphaapollo.tool_execution.tools._bounded_write_worker import (
 )
 from alphaapollo.tool_execution.tools._harness_area import MAX_OBS_FILE_BYTES, HarnessArea, is_image
 from alphaapollo.tool_execution.tools._readonly_worker import normalized_path
+from alphaapollo.tool_execution.tools._shell_runner import _MAX_ERROR_CHARS
 from alphaapollo.tool_execution.tools.base import ToolSpec
 from alphaapollo.tool_execution.tools.bounded_workspace import (
     WRITE_SPEC,
@@ -1159,6 +1160,15 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             # Nothing confirmed that the command and its children ended.
             super()._recover()
         exceeded = runner.get("exceeded") or {}
+        failure = runner.get("runner_error")
+        if isinstance(failure, str) and failure:
+            failure = failure[:_MAX_ERROR_CHARS]
+            text += (
+                f"\n\n[The workspace could not run the command ({failure}). This is a fault "
+                "of the workspace, not of the command; the container was restarted.]"
+            )
+        else:
+            failure = None
         if exceeded:
             what = (
                 f"more than {self._shell.options.pids_limit} processes and threads"
@@ -1205,6 +1215,8 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         )
         if exceeded:
             receipt["limit_exceeded"] = dict(exceeded)
+        if failure:
+            receipt["runner_error"] = failure
         if watch:
             receipt["agent_area_exceeded"] = dict(watch)
         self._calls[-1]["shell"] = receipt

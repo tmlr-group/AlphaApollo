@@ -579,8 +579,9 @@ PICK_PLACE_SPEC = ToolSpec(
         "this arm's reach, reported before moving when that is already known, otherwise after "
         "the arm stalls; a held object stays held), pick_blocked (the descent stopped more "
         "than 5 cm above the grasp point on something solid, so the measured top is probably "
-        "not the object, e.g. an arm or merged regions: measure again before another try). A pick and place costs about 100-190 "
-        "simulator steps (plan with 130 per call, and two calls for an object that has to be "
+        "not the object, e.g. an arm or merged regions: measure again before another try). "
+        "A pick and place costs about 100-190 simulator steps "
+        "(plan with 130 per call, and two calls for an object that has to be "
         "relayed between the arms); a failed attempt still costs 30-100. Moves that do not "
         "depend on each other's result can go in one call with then: each costs the same steps "
         "but the call saves a turn per move, and moves lists every move's outcome. "
@@ -1515,8 +1516,8 @@ class PrimitiveTools:
                     flat_base = resting and tall <= _FLAT_BASE_M and narrow >= _FLAT_BASE_WIDTH_M
                     if _robot_part(item):
                         refusal = (
-                            f"pick_region {ref.get('id')} is a fixed part of the robot (an arm base or "
-                            "the front panel), not an object; it is not picked up"
+                            f"pick_region {ref.get('id')} is a fixed part of the robot "
+                            "(an arm base or the front panel), not an object; it is not picked up"
                         )
                     elif flat_base and len(resting) == 1:
                         # A pad or mat carrying one item is not itself the thing to grasp:
@@ -1954,7 +1955,8 @@ class PrimitiveTools:
         if target is None:
             first["retry"] = {
                 "attempted": False,
-                "note": "no similar top measured within 5 cm of the failed pick (or none moved after an empty grasp)",
+                "note": "no similar top measured within 5 cm of the failed pick "
+                "(or none moved after an empty grasp)",
             }
             return ToolResponse(
                 call_id=response.call_id,
@@ -2479,7 +2481,8 @@ class PrimitiveTools:
             place_shift.update(
                 shift_m=round(place["shift_m"], 3),
                 place_xyz=[round(place["x"], 3), round(place["y"], 3), round(place["z"], 3)],
-                note="the region centre is out of this arm's reach; placed toward the arm inside the region",
+                note="the region centre is out of this arm's reach; "
+                "placed toward the arm inside the region",
             )
         # The other arm may still be raised where this one has to work (for example
         # after a handover). There is no collision avoidance, so send it home first.

@@ -1,27 +1,18 @@
-# JSON is a YAML subset. Supply deployment-specific native settings separately.
-{
-  "agent": "direct",
-  "settings": {
-    "run_id": "flashinfer-direct-example",
-    "rounds": 10,
-    "seed": 0,
-    "model": "qwen3.8-27b-fp8",
-    "api_base": "http://127.0.0.1:19460/v1",
-    "api_key": "keyless",
-    "context_limit": 131072,
-    "temperature": 1,
-    "top_p": 0.95,
-    "top_k": 20,
-    "thinking": "medium",
-    "generation_argv": [
-      "/path/to/operator-generation-sandbox",
-      "__ROUND__"
-    ],
-    "queue_directory": "/path/to/owned-scoring-queue",
-    "timing_protocol": {
-      "warmup_runs": 3,
-      "iterations": 100,
-      "num_trials": 5
-    }
-  }
-}
+# Use run.py; deployment-specific paths can be supplied with --deployment.
+defaults:
+- common
+- _self_
+backend: direct
+settings:
+  run_id: flashinfer-direct-example
+  seed: ${settings.sampling.seed}
+  api_base: http://127.0.0.1:19460/v1
+  api_key: keyless
+  temperature: ${settings.sampling.temperature}
+  top_p: ${settings.sampling.top_p}
+  top_k: ${settings.sampling.top_k}
+  generation_argv:
+  - /path/to/operator-generation-sandbox
+  - __ROUND__
+  queue_directory: /path/to/owned-scoring-queue
+  system: ${prompts.base} Return only one complete Python source file.

@@ -113,10 +113,10 @@ def test_v1_2_2_changes_only_the_toolset(
     assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()
 
 
-def test_v1_2_4_time_pace_is_the_default_with_only_the_toolset_changed(
+def test_v1_2_4_time_pace_is_lean_v1_2_4_with_only_the_toolset_changed(
     prepared, monkeypatch, tmp_path, integrated
 ):
-    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset.yaml")
+    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_lean.yaml")
     raw = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_time_pace.yaml")
     assert _changed(base, raw) == {"execution.run_id", "driver.options.toolset"}
     assert base["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
@@ -124,3 +124,66 @@ def test_v1_2_4_time_pace_is_the_default_with_only_the_toolset_changed(
     assert spec.toolset == default_toolset.TOOLSET_V1_2_4_TIME_PACE_ID
     assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()
     assert default_toolset.toolset_identity(spec.toolset)["version"] == "v1.2.4"
+
+
+# Recipes of the skills and programs goal (P1, P3): the lean v1.2.4 GPT recipe (the GPT
+# default before 11-26) with the toolset and the relay's actions per bash call changed.
+PROGRAMS_CHANGES = {
+    "execution.run_id",
+    "driver.options.toolset",
+    "driver.options.workspace.robot_cli.max_actions_per_call",
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "toolset"),
+    [
+        (
+            "robodojo_default_toolset_programs_gpt.yaml",
+            default_toolset.TOOLSET_V1_2_4_PROGRAMS_ID,
+        ),
+        (
+            "robodojo_default_toolset_programs_forced_gpt.yaml",
+            default_toolset.TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+        ),
+    ],
+)
+def test_programs_recipes_are_lean_v1_2_4_gpt_with_toolset_and_relay_limit(
+    prepared, monkeypatch, tmp_path, integrated, name, toolset
+):
+    from alphaapollo.workflows.setup.robotics import methods
+
+    base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_v1_2_4_lean_gpt.yaml")
+    raw = _compose_v1(monkeypatch, tmp_path, name)
+    assert _changed(base, raw) == PROGRAMS_CHANGES
+    assert base["driver"]["options"]["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
+    assert base["driver"]["options"]["workspace"]["robot_cli"]["max_actions_per_call"] == 16
+    assert raw["execution"]["run_id"] != base["execution"]["run_id"]
+    config = parse_robotics_run_config(raw)
+    validate_composition_config(config)
+    spec = _validate(raw)
+    assert spec.toolset == toolset
+    assert spec.capabilities.runtime_tool_ids == tuple(V1_GRANT)
+    assert spec.capabilities.workspace_tool_ids == default_toolset.GENERAL_TOOL_IDS
+    assert spec.system_prompt == default_toolset.system_prompt(toolset)
+    assert spec.system_prompt != default_toolset.system_prompt(default_toolset.TOOLSET_V1_2_4_ID)
+    assert default_toolset.is_system_prompt(spec.toolset, spec.system_prompt)
+    assert spec.workspace["robot_cli"] == {
+        "bash_timeout_s": 600,
+        "max_actions_per_call": 32,
+        "stop_after_failure": True,
+    }
+    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    identity = methods._agent_method_identity(
+        config, spec=spec, pi_configured_default=False, pi_runner_version=None
+    )
+    assert identity["toolset"] == default_toolset.toolset_identity(toolset)
+    assert identity["toolset"]["version"] == "v1.2.4"
+
+
+def test_p1_recipe_is_the_gpt_default_apart_from_its_run_id(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    default = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
+    p1 = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_programs_gpt.yaml")
+    assert _changed(default, p1) == {"execution.run_id"}

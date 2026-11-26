@@ -7,6 +7,12 @@ import numpy as np
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def direct_loopback(monkeypatch):
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(key, "127.0.0.1,localhost,::1", prepend=",")
+
+
 @pytest.fixture
 def openpi_policy(monkeypatch):
     jax = pytest.importorskip("jax")
