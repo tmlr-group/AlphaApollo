@@ -14,7 +14,7 @@ from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
     connect_robodojo_policy,
 )
 from alphaapollo.domains.robotics.policy.openpi import _call_with_deadline
-from alphaapollo.domains.robotics.runtime.services import ManagedProcesses
+from alphaapollo.domains.robotics.runtime.services import ManagedProcesses, service_is_running
 
 
 class NoRoboDojoPolicy:
@@ -61,7 +61,7 @@ class RoboDojoPolicy:
     def _require_running(self):
         if self.external or self.server_id is not None:
             return
-        if self._process is None or self._process.poll() is not None:
+        if self._process is None or not service_is_running(self._process):
             self._failed = True
             raise RuntimeError("Owned RoboDojo policy process exited; refusing another service")
 
@@ -309,7 +309,7 @@ class SharedRoboDojoPolicyServer:
         self.harness_service_id = None
 
     def require_running(self):
-        if self.process is None or self.process.poll() is not None:
+        if self.process is None or not service_is_running(self.process):
             raise RuntimeError("Shared RoboDojo policy process exited")
 
     def start(self):

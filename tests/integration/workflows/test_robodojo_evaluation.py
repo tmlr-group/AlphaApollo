@@ -7,10 +7,9 @@ the same entry point with the pinned native worker and checkpoint.
 import copy
 import json
 import os
-import signal
 import socket
-import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -405,9 +404,11 @@ def peers(monkeypatch):
             return super().infer(inputs)
 
     class Process:
-        def __init__(self, argv, **kwargs):
+        def __init__(self, shutdown_timeout_s):
             self.pid = 10000 + len(state.launched)
             self.returncode = None
+
+        def start(self, argv, **kwargs):
             state.launched.append(self)
             if argv[0] == "/prepared/worker":
                 output = Path(argv[argv.index("--output") + 1])
@@ -417,39 +418,18 @@ def peers(monkeypatch):
                 state.policies.append(PolicyPeer())
 
         def poll(self):
-            return 1 if state.startup_failure else None
+            if state.startup_failure:
+                self.returncode = 1
+            return self.returncode
 
-        def wait(self, timeout):
+        def is_running(self):
+            return self.poll() is None
+
+        def close(self):
             self.returncode = -15
-            return -15
+            state.killed.append(self.pid)
 
-    monkeypatch.setattr(
-        services,
-        "subprocess",
-        SimpleNamespace(
-            Popen=Process,
-            DEVNULL=subprocess.DEVNULL,
-            STDOUT=subprocess.STDOUT,
-            TimeoutExpired=subprocess.TimeoutExpired,
-        ),
-    )
-
-    def killpg(pid, sig):
-        if sig == 0:
-            raise ProcessLookupError
-        state.killed.append(pid)
-
-    def getpgid(pid):
-        # Constructed peers represent owned session leaders. Model the kernel
-        # ownership lookup used by Core, as well as the signal below.
-        if pid not in {process.pid for process in state.launched}:
-            raise ProcessLookupError
-        return pid
-
-    monkeypatch.setattr(services.os, "getpgid", getpgid)
-    monkeypatch.setattr(services.os, "killpg", killpg)
-    # fake processes have no harness to outlive; the real watchdog is covered by unit tests
-    monkeypatch.setattr(services.ManagedProcesses, "_watch", lambda self, process: None)
+    monkeypatch.setattr(services, "_OwnedService", Process)
     monkeypatch.setattr(robodojo, "connect_robodojo", lambda **kw: state.workers[-1])
     monkeypatch.setattr(serving, "connect_robodojo_policy", lambda **kw: state.policies[-1])
     return state
@@ -653,6 +633,21 @@ def test_failed_episode_releases_services_and_preserves_invalid_record(prepared,
     assert len(peers.killed) == len(peers.launched)
     assert all(w.closed for w in peers.workers) if failure != "startup_failure" else True
     assert all("INVALID" in json.dumps(row) for row in result_rows(config))
+
+
+def test_worker_exit_during_connection_closes_peer_before_use(prepared, peers, monkeypatch):
+    def connect(**kwargs):
+        peers.startup_failure = True
+        return peers.workers[-1]
+
+    monkeypatch.setattr(robodojo, "connect_robodojo", connect)
+    with pytest.raises(FatalRoboticsEvaluationError) as caught:
+        run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert "worker exited during startup: 1" in str(caught.value.__cause__)
+    (worker,) = peers.workers
+    assert worker.closed
+    assert not worker.calls
+    assert len(peers.killed) == len(peers.launched)
 
 
 @pytest.mark.parametrize("fail_finish", [False, True])
@@ -859,41 +854,45 @@ def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
     assert report["coverage"]["valid_success"] == 2
 
 
-def test_cleanup_kills_descendant_when_launcher_exits_first(tmp_path):
+@pytest.mark.parametrize("exits_before_close", [False, True])
+def test_cleanup_kills_descendant_when_launcher_exits_first(tmp_path, exits_before_close):
+    ready = tmp_path / "descendant-ready"
     marker = tmp_path / "descendant-finished"
     child_code = (
         "import signal,time,pathlib;signal.signal(signal.SIGTERM,signal.SIG_IGN);"
-        "print('ready',flush=True);time.sleep(2);"
+        f"pathlib.Path({str(ready)!r}).touch();time.sleep(2);"
         f"pathlib.Path({str(marker)!r}).touch()"
     )
     parent_code = (
-        "import subprocess,sys,time;"
-        f"p=subprocess.Popen([sys.executable,'-c',{child_code!r}],stdout=subprocess.PIPE,text=True);"
-        "print(p.stdout.readline(),flush=True);time.sleep(10)"
+        "import pathlib, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child_code!r}])\n"
+        f"while not pathlib.Path({str(ready)!r}).exists(): time.sleep(0.01)\n"
+        + ("sys.exit(17)\n" if exits_before_close else "time.sleep(5)\n")
     )
-    process = subprocess.Popen(
-        [sys.executable, "-c", parent_code],
-        stdout=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
+    runtime = services.ManagedProcesses(shutdown_timeout_s=1.0 if exits_before_close else 0.1)
     try:
-        assert process.stdout.readline().strip() == "ready"
-        runtime = services.ManagedProcesses(shutdown_timeout_s=0.1)
-        runtime._processes = [("worker", process)]
+        process = runtime.spawn(tmp_path, "worker", [sys.executable, "-c", parent_code])
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        if exits_before_close:
+            while services.service_is_running(process) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not services.service_is_running(process)
+            assert process.poll() is None, "the group is still being settled"
+        else:
+            assert process.poll() is None
         runtime.close()
-        # Waiting here exposes a live child instead of only checking its parent.
-        import time
-
+        # A leaked child writes this marker even if its launcher exited correctly.
         time.sleep(2.1)
         assert not marker.exists()
-        assert process.returncode is not None
+        if exits_before_close:
+            assert process.returncode == 17
+        else:
+            assert process.returncode is not None
     finally:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait(timeout=3)
+        runtime.close()
 
 
 def test_slow_worker_startup_preserves_the_rpc_budget(prepared, peers, monkeypatch):
