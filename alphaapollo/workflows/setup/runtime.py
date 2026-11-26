@@ -21,6 +21,7 @@ import json
 import math
 import os
 import signal
+import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -237,7 +238,11 @@ class _OwnedGenerationBackend:
                     or (remaining is not None and delay >= remaining)
                 ):
                     if retries:
-                        error.add_note(f"after transient generation retries: {retries}")
+                        note = f"after transient generation retries: {retries}"
+                        if sys.version_info >= (3, 11):
+                            error.add_note(note)
+                        else:
+                            error.__notes__ = [*getattr(error, "__notes__", ()), note]
                     raise
                 retries.append(
                     {
