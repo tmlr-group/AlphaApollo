@@ -10,19 +10,41 @@ Additional modifications and contributions:
 Copyright 2025-2026 Hong Kong Baptist University (HKBU), Hong Kong and TMLR Group.
 
 The minimal Environment lifecycle contract came through the prior AlphaApollo
-v2 SkyRL-style environment interface. No verl implementation is vendored in
-this clean foundation. The OpenAI-compatible transport consolidates API client
-behavior previously implemented in AlphaApollo v3. Source refs and migration
-provenance are documented under docs/archive/design/refactor/.
+v2 SkyRL-style environment interface. The separate veRL dependency is tracked
+as the third_party/verl submodule. The reusable OpenAI-compatible transport
+developed from the AlphaApollo v3 API client now lives in AlphaCore. AlphaApollo
+retains its local model admission policy. Historical design and migration
+records are available under docs/archive/design/refactor/.
 
-The coding-agent tool output truncation and streaming accumulation behavior in
-alphaapollo/common/execution/tools/truncate.py and
-alphaapollo/common/execution/tools/output_accumulator.py is adapted from
-earendil-works/pi:
+Pi-derived tool output handling
+
+AlphaApollo originally adapted Pi's tail truncation and streaming output
+accumulation to Python. The shared implementation now lives in
+alphacore.execution.output. AlphaApollo re-exports these helpers through
+alphaapollo/tool_execution/tools/builtins/shell.py.
+
+The recorded upstream source is earendil-works/pi at commit
+edbf941dad7f94edcf028f254db311b0efe44b6f. The upstream license is reproduced
+below and is also recorded in third_party/pi/LICENSE in the source repository.
+
+MIT License
 
 Copyright (c) 2025 Mario Zechner
 
-The original implementation is licensed under the MIT License. AlphaApollo's
-Python adaptation preserves Pi's tail-truncation and streaming accumulation
-semantics while integrating with AlphaApollo's typed tool records,
-ArtifactStore, cancellation model, and Podman sandbox execution.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
