@@ -10,6 +10,7 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import re
 import socket
 import sys
 import uuid
@@ -544,6 +545,55 @@ class NativeWorker:
             raise
 
 
+# --kit-args: host-only Kit arguments appended to the benchmark's own (for example
+# "--/app/extensions/fsWatcherEnabled=0", which stops Kit from watching its extension
+# folders: each simulator otherwise holds about 2000 inotify watches, and a user's
+# limit of 8192 caps a host at four). Not part of the method: the model sees nothing of it,
+# and host configurations must not pass settings that alter rendering, cameras or physics.
+_KIT_ARG = re.compile(r"--(?:enable [A-Za-z0-9_.]+|/[A-Za-z0-9_/]+=[A-Za-z0-9_.-]+)")
+
+
+def _kit_arguments(text):
+    """The validated Kit arguments in ``text``: only ``--/setting=value`` and ``--enable <ext>``."""
+
+    if isinstance(text, (list, tuple)):
+        text = " ".join(text)
+    text = " ".join(text.split())
+    if not text:
+        return ""
+    parts = re.findall(r"--enable [^ ]+|[^ ]+", text)
+    for part in parts:
+        if not _KIT_ARG.fullmatch(part):
+            raise ValueError(f"--kit-args: unsupported Kit argument {part!r}")
+    return " ".join(parts)
+
+
+def _extend_kit_args(text):
+    """Append host Kit arguments to the ``kit_args`` the benchmark passes to AppLauncher."""
+
+    extra = _kit_arguments(text)
+    if not extra:
+        from isaaclab.app import AppLauncher
+
+        original = getattr(AppLauncher.__init__, "_apollo_original_init", None)
+        if original is not None:
+            AppLauncher.__init__ = original
+        return
+    from isaaclab.app import AppLauncher
+
+    if getattr(AppLauncher.__init__, "_apollo_kit_args", None) == extra:
+        return
+    original = getattr(AppLauncher.__init__, "_apollo_original_init", AppLauncher.__init__)
+
+    def init(self, *args, **kwargs):
+        kwargs["kit_args"] = " ".join(filter(None, [kwargs.get("kit_args", ""), extra]))
+        return original(self, *args, **kwargs)
+
+    init._apollo_kit_args = extra
+    init._apollo_original_init = original
+    AppLauncher.__init__ = init
+
+
 def _prepare_native_imports(native_checkout):
     """Bind the checked SDK helpers before Kit changes the process import paths."""
     root = Path(native_checkout).resolve()
@@ -599,6 +649,14 @@ def main():
     parser.add_argument("--enable-depth", action="store_true")
     parser.add_argument("--enable-calibration", action="store_true")
     parser.add_argument("--depth-audit", action="store_true")
+    parser.add_argument(
+        "--kit-args",
+        action="append",
+        default=[],
+        help="host-only Kit runtime arguments appended to the benchmark's own (must not alter "
+        "rendering, cameras or physics); pass them as --kit-args=--/setting=value (the value "
+        "starts with '-', so the '=' form is needed; repeatable)",
+    )
     parser.add_argument("--monocular-depth-code")
     parser.add_argument("--monocular-depth-weights")
     parser.add_argument("--monocular-depth-encoder", default="vits")
@@ -638,6 +696,7 @@ def main():
         )
         if worker.case["runtime_task"] != args.task:
             raise ValueError("Worker task differs from frozen case")
+        _extend_kit_args(args.kit_args)
         benchmark._launch_app()
         from env.camera_manager.capture.tiled_capture_manager import TiledCaptureManager
 
