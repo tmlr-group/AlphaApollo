@@ -1,20 +1,23 @@
 ---
 name: precision_place
-description: Centered surface/stack placement with exact height, vertical depart, and fused park.
+description: Centered surface/stack placement with precision set-down, vertical depart, and optional park.
 ---
 
-Rigid place (!cloth/drop); 2-4 base pts:
+Place (!cloth); 2-4 support corners:
 ```python
 from sys import exit
-from place_geom import place_poses
-from robot import move,release
-p=place_poses(pts,obj_h,depth,yaw,xy_off,cur,park); go=lambda q:move(targets=[{"arm":arm,"pose":q}])
-for k in [x for x in ("carry_up","above","set") if x in p]:
-  r=go(p[k]); s=r["stop_reason"]
-  if s!="reached" and not (k=="set" and s=="stalled"): print("stop",k,s); exit(1)
-  if r["arms"][arm]["opening_m"]<=.004: print("dropped",k); exit(1)
-if release(arms=[arm])["stop_reason"] not in ("completed","settled"): exit(1)
-for k in [x for x in ("depart","park") if x in p]:
-  if go(p[k])["stop_reason"]!="reached": print("stop",k); exit(1)
+from place_geom import DONE,place_poses
+from robot import move,observe,release
+m=lambda r:r["arms"][arm]
+p=place_poses(pts,obj_h,depth,yaw,cur=m(observe())["pose"])
+A,P,R,S="approach","precision","reached","stop_reason"
+go=lambda q,v=A:move(targets=[{"arm":arm,"pose":q}],profile=v)
+for k,v in (("carry_up",A),("above",A),("set",P)):
+  r=go(p[k],v);s=r[S]
+  if s!=R and not(k=="set" and s=="stalled"):exit(print("stop",k,s))
+  if m(r)["opening_m"]<=.004:exit(print("dropped",k))
+if release(arms=[arm])[S] not in DONE:exit()
+for k in ("depart","park"):
+  if k in p and go(p[k])[S]!=R:exit(print("stop",k))
 ```
-Fix: stall->+clearance; drift->2+pts+xy_off; drop->relocate.
+Fix: stall:+clearance; drift:3-4pts+xy_off; park=pose

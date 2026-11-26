@@ -55,6 +55,8 @@ def place_poses(
     *,
     clearance: float = DEFAULT_CLEARANCE_M,
     set_margin: float = SET_MARGIN_M,
+    cur: Sequence[float] | None = None,
+    xy_off: Sequence[float] | None = None,
 ) -> dict[str, list[float]]:
     """Compute carry, centered set, vertical depart, and optional park poses.
 
@@ -67,14 +69,20 @@ def place_poses(
             from target XY so the object center lands on the support centroid.
         cur_pose: Optional current arm 3D point or 6D pose; when given, emits ``carry_up``.
         park: Optional 3D point or 6D pose to move to immediately after vertical ``depart``.
-        clearance: Vertical clearance above support/current height in metres (default 0.08).
+        clearance: Vertical clearance above support height in metres (default 0.08).
         set_margin: Gentle release margin above exact contact height in metres (default 0.004).
+        cur: Optional keyword alias for ``cur_pose``.
+        xy_off: Optional keyword alias for ``xy_offset``.
 
     Returns:
         Dict with ``above``, ``set``, ``depart``, plus optional ``carry_up`` and ``park``.
     """
 
     sx, sy, sz = _centroid(support_pts)
+    if cur_pose is None and cur is not None:
+        cur_pose = cur
+    if xy_off is not None and (xy_offset is None or tuple(xy_offset) == (0.0, 0.0)):
+        xy_offset = xy_off
     if xy_offset is None:
         xy_offset = (0.0, 0.0)
     if (
@@ -97,7 +105,6 @@ def place_poses(
     ty = sy - float(xy_offset[1])
     # Never target below the support surface even for thin objects (obj_h < depth).
     set_z = sz + max(0.0, float(obj_h) - float(depth)) + float(set_margin)
-    base_z = set_z
     poses: dict[str, list[float]] = {}
 
     def _to_pose6(vec: Sequence[float], default_yaw: float) -> list[float]:
@@ -108,19 +115,19 @@ def place_poses(
         raise ValueError("pose must have 3 or 6 finite numbers")
 
     if cur_pose is not None:
-        cur = _to_pose6(cur_pose, float(yaw))
-        base_z = max(base_z, cur[2])
-        carry_z = base_z + float(clearance)
+        cur6 = _to_pose6(cur_pose, float(yaw))
+        # Guarantee full clearance above support without overshooting IK ceiling when already high.
+        carry_z = max(set_z + float(clearance), cur6[2] + 0.03)
         poses["carry_up"] = [
-            round(cur[0], 4),
-            round(cur[1], 4),
+            round(cur6[0], 4),
+            round(cur6[1], 4),
             round(carry_z, 4),
-            round(cur[3], 4),
-            round(cur[4], 4),
-            round(cur[5], 4),
+            round(cur6[3], 4),
+            round(cur6[4], 4),
+            round(cur6[5], 4),
         ]
     else:
-        carry_z = base_z + float(clearance)
+        carry_z = set_z + float(clearance)
 
     def _pose(z: float) -> list[float]:
         return [

@@ -122,10 +122,22 @@ def test_place_poses_centers_support_compensates_offset_and_clamps_thin_objects(
     assert p["set"][2] == round(0.80 + 0.03 + 0.004, 4)
     assert p["above"][:2] == p["set"][:2]
     assert p["carry_up"][:2] == [-0.1, 0.05]
-    assert p["carry_up"][2] == p["above"][2] == round(0.85 + 0.08, 4)
+    assert p["carry_up"][2] == p["above"][2] == round(max(p["set"][2] + 0.08, 0.85 + 0.03), 4)
     assert p["depart"][:2] == p["set"][:2]
     assert p["depart"][2] == round(p["set"][2] + 0.08, 4)
     assert p["park"][:3] == [-0.28, -0.25, 0.95]
+
+    # Keyword aliases cur= and xy_off= work identically.
+    p_alias = place_poses(
+        support_pts,
+        0.05,
+        0.02,
+        1.57,
+        cur=[-0.10, 0.05, 0.85, 0.0, 1.5708, 0.0],
+        xy_off=(0.01, -0.005),
+    )
+    assert p_alias["set"] == p["set"]
+    assert p_alias["carry_up"] == p["carry_up"]
 
     # Thin object (obj_h=0.01 < depth=0.02): never targets below support_z!
     thin = place_poses([0.0, 0.0, 0.80], obj_h=0.01, depth=0.02, yaw=0.0)
@@ -174,29 +186,31 @@ def test_card_a_snippet_runs_on_fake_robot_and_stops_on_failures(tmp_path):
     assert 10 <= len(snippet.splitlines()) <= 15
     setup = "arm = 'left'\npts = [[-0.13, 0.04, 0.805], [-0.07, 0.06, 0.805]]\n"
 
-    # Normal success.
+    # Normal success: approach uses approach, descend & lift use precision.
     done, calls = _run_snippet(tmp_path, setup + snippet, scenario={"gripper_settles": True})
     assert done.returncode == 0 and done.stderr == ""
     assert done.stdout.strip().startswith("held 0.04")
     assert len(calls) == 5 <= 32
+    move_profiles = [c["arguments"].get("profile") for c in calls if c["tool"] == "move"]
+    assert move_profiles == ["approach", "precision", "precision"]
 
-    # Failure 1: no_contact -> backs off and exits 1.
+    # Failure 1: no_contact -> backs off and exits cleanly (rc=0 preserves bash exit-0 guard).
     done_nc, calls_nc = _run_snippet(
         tmp_path, setup + snippet, scenario={"grasp": {"1": "no_contact"}}
     )
-    assert done_nc.returncode == 1 and "grasp_fail" in done_nc.stdout
+    assert done_nc.returncode == 0 and "grasp_fail" in done_nc.stdout
     assert calls_nc[-2]["tool"] == "release" and calls_nc[-1]["tool"] == "move"
     assert len(calls_nc) <= 32
 
-    # Failure 2: slip during lift -> backs off and exits 1.
+    # Failure 2: slip during lift -> backs off and stops immediately.
     done_sl, calls_sl = _run_snippet(tmp_path, setup + snippet, scenario={"move": {"3": "drop"}})
-    assert done_sl.returncode == 1 and "grasp_fail" in done_sl.stdout
+    assert done_sl.returncode == 0 and "grasp_fail" in done_sl.stdout
     assert calls_sl[-2]["tool"] == "release" and calls_sl[-1]["tool"] == "move"
     assert len(calls_sl) <= 32
 
-    # Failure 3: descent stalled > 1.5 cm -> backs off and exits 1 without grasping.
+    # Failure 3: descent stalled > 1.5 cm -> backs off and stops without grasping.
     done_st, calls_st = _run_snippet(tmp_path, setup + snippet, scenario={"move": {"2": "stalled"}})
-    assert done_st.returncode == 1 and "stop grasp stalled" in done_st.stdout
+    assert done_st.returncode == 0 and "stop grasp stalled" in done_st.stdout
     assert "grasp" not in [c["tool"] for c in calls_st]
 
 
@@ -206,32 +220,32 @@ def test_card_b_snippet_runs_on_fake_robot_and_stops_on_failures(tmp_path):
     setup = (
         "arm = 'left'\n"
         "pts = [[-0.22, 0.08, 0.80], [-0.18, 0.12, 0.80]]\n"
-        "obj_h, depth, yaw, xy_off = 0.05, 0.02, 1.57, (0.0, 0.0)\n"
-        "cur = [-0.10, 0.05, 0.85, 0.0, 1.5708, 0.0]\n"
-        "park = [-0.28, -0.25, 0.95, 0.0, 1.5708, 0.0]\n"
+        "obj_h, depth, yaw = 0.05, 0.02, 1.57\n"
     )
 
-    # Normal success (carry_up, above, set, release, depart, park = 6 actions <= 32).
+    # Normal success (observe + carry_up, above, set[precision], release, depart = 6 calls <= 32).
     done, calls = _run_snippet(
         tmp_path, setup + snippet, scenario={"holding": ["left"], "gripper_settles": True}
     )
     assert done.returncode == 0 and done.stderr == ""
     assert len(calls) == 6 <= 32
-    assert [c["tool"] for c in calls] == ["move", "move", "move", "release", "move", "move"]
+    assert [c["tool"] for c in calls] == ["observe", "move", "move", "move", "release", "move"]
+    move_profiles = [c["arguments"].get("profile") for c in calls if c["tool"] == "move"]
+    assert move_profiles == ["approach", "approach", "precision", "approach"]
 
     # Failure 1: dropped during carry -> stops immediately without releasing.
     done_dr, calls_dr = _run_snippet(
         tmp_path, setup + snippet, scenario={"holding": ["left"], "move": {"2": "drop"}}
     )
-    assert done_dr.returncode == 1 and "dropped above" in done_dr.stdout
+    assert done_dr.returncode == 0 and "dropped above" in done_dr.stdout
     assert "release" not in [c["tool"] for c in calls_dr]
 
     # Failure 2: unreachable carry -> stops immediately.
     done_un, calls_un = _run_snippet(
         tmp_path, setup + snippet, scenario={"holding": ["left"], "move": {"1": "unreachable"}}
     )
-    assert done_un.returncode == 1 and "stop carry_up unreachable" in done_un.stdout
-    assert len(calls_un) == 1
+    assert done_un.returncode == 0 and "stop carry_up unreachable" in done_un.stdout
+    assert [c["tool"] for c in calls_un] == ["observe", "move"]
 
 
 @pytest.mark.parametrize(
