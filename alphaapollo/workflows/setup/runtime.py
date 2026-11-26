@@ -1180,8 +1180,8 @@ def _build_runtime(
     backend = _build_backend(
         resolved.backend,
         verifier_formats=verifier_formats,
-        **({"event_observer": event_observer} if event_observer else {}),
-        **({"execution_control": execution_control} if execution_control else {}),
+        **({"event_observer": event_observer} if event_observer is not None else {}),
+        **({"execution_control": execution_control} if execution_control is not None else {}),
         **({"managed": True} if generation_factory is not None else {}),
     )
     sampling = options["sampling"]
@@ -1201,8 +1201,8 @@ def _build_runtime(
             tool_choice=sampling["tool_choice"],
             provider_options=sampling["provider_options"],
             image_history_messages=options["image_history_messages"],
-            **({"event_observer": event_observer} if event_observer else {}),
-            **({"execution_control": execution_control} if execution_control else {}),
+            **({"event_observer": event_observer} if event_observer is not None else {}),
+            **({"execution_control": execution_control} if execution_control is not None else {}),
             **(
                 {
                     "scheduling": scheduling,
@@ -1300,8 +1300,8 @@ def _build_backend(
         max_concurrency=options["max_concurrency"],
         **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
         **({"stream": options["stream"]} if "stream" in options else {}),
-        **({"event_observer": event_observer} if event_observer else {}),
-        **({"execution_control": execution_control} if execution_control else {}),
+        **({"event_observer": event_observer} if event_observer is not None else {}),
+        **({"execution_control": execution_control} if execution_control is not None else {}),
     )
     if managed:
         return backend
