@@ -86,6 +86,22 @@ def failure_feedback(report, traces):
         log = str(evaluation.get("log", ""))
         if any(marker in log.lower() for marker in INFRASTRUCTURE_MARKERS):
             raise RuntimeError("Infrastructure failure retained; inspect official trace")
+        # This Triton exception has no "Error:" suffix. Keep the resource
+        # requirement without copying evaluator paths, inputs or trailing logs.
+        resource = re.search(
+            r"^\s*triton\.runtime\.errors\.OutOfResources: out of resource: shared memory, "
+            r"Required: ([0-9]{1,20}), Hardware limit: ([0-9]{1,20})\.",
+            log,
+            re.MULTILINE,
+        )
+        if resource and evaluation.get("status") in EXECUTION_FAILURES:
+            summary = (
+                f"Triton OutOfResources: shared memory requires {resource[1]} bytes; "
+                f"hardware limit is {resource[2]} bytes. Reduce block sizes or num_stages."
+            )
+            if summary not in summaries:
+                summaries.append(summary)
+            continue
         # Only exception descriptions, not inputs, workload UUIDs or full stacks.
         lines = [
             line.strip()
