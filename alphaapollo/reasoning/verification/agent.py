@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import string
 from collections.abc import Mapping, Sequence
@@ -295,6 +296,7 @@ def _parse_json(text: str) -> tuple[str, str, dict[str, Any]]:
             text,
             object_pairs_hook=_unique_json_object,
             parse_constant=_reject_json_constant,
+            parse_float=_parse_finite_json_float,
         )
     except json.JSONDecodeError as exc:
         # Carry the decoder's own complaint: it is the only thing that says
@@ -332,6 +334,13 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _reject_json_constant(value: str) -> None:
     raise ValueError(f"JSON verifier output contains non-standard constant {value!r}")
+
+
+def _parse_finite_json_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("JSON verifier output contains a non-finite number")
+    return number
 
 
 def _parse_verdict_line(text: str) -> tuple[str, str, dict[str, Any]]:

@@ -132,6 +132,35 @@ def test_json_output_is_strict_and_parse_failures_are_inconclusive(text: str) ->
     assert result.agent_result is not None
 
 
+@pytest.mark.parametrize("overflow", ["1e999", "-1e999"])
+def test_json_detail_overflow_is_inconclusive_without_discarding_batch(overflow: str) -> None:
+    invalid = f'{{"verdict":"pass","details":{{"scores":[{overflow}]}}}}'
+    runtime = RecordingRuntime(
+        {
+            "valid": '{"verdict":"pass","details":{"score":2.5e2}}',
+            "invalid": invalid,
+        }
+    )
+    verifier = AgentVerifier(runtime, _config())
+    requests = [
+        VerificationRequest("valid", "problem", "candidate-1", candidate_ref="solver-1"),
+        VerificationRequest("invalid", "problem", "candidate-2", candidate_ref="solver-2"),
+    ]
+
+    valid, malformed = verifier.verify_batch(requests)
+
+    assert len(runtime.calls) == 1
+    assert (valid.request_id, valid.verdict) == ("valid", "pass")
+    assert valid.details["score"] == 250.0
+    assert (malformed.request_id, malformed.verdict) == ("invalid", "inconclusive")
+    assert malformed.candidate == requests[1].candidate
+    assert malformed.candidate_ref == requests[1].candidate_ref
+    assert malformed.candidate_sha256 == requests[1].candidate_sha256
+    assert "non-finite" in malformed.details["parse_error"]
+    assert malformed.agent_result is not None
+    assert malformed.agent_result.final_text == invalid
+
+
 @pytest.mark.parametrize("termination_reason", ["max_turns", "truncated", "cancelled"])
 def test_non_final_runtime_result_is_inconclusive_without_parsing(
     termination_reason: str,
