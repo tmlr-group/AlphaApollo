@@ -31,12 +31,14 @@ _STEP_M = {"approach": 0.04, "precision": 0.01}
 _TOL_M = {"approach": 0.02, "precision": 0.005}
 _OPEN_M, _OBJECT_M = 0.088, 0.03
 
-_pose = {
+_HOME = {
     "left": [-0.30, -0.35, 0.92, 0.0, 0.0, 0.0],
     "right": [0.30, -0.35, 0.92, 0.0, 0.0, 0.0],
 }
-_opening = {"left": _OPEN_M, "right": _OPEN_M}
-_holding = {"left": False, "right": False}
+_pose = {arm: list(_SCENARIO.get("start_pose", {}).get(arm, pose)) for arm, pose in _HOME.items()}
+_holding = {arm: arm in _SCENARIO.get("holding", ()) for arm in _HOME}
+_opening = {arm: _OBJECT_M if _holding[arm] else _OPEN_M for arm in _HOME}
+_opening.update(_SCENARIO.get("start_opening", {}))
 _calls = {"move": 0, "grasp": 0, "release": 0}
 _state = {"remaining": int(_SCENARIO.get("steps_remaining", 800)), "ended": False}
 _QUIET = _SCENARIO.get("quiet_end")
@@ -169,7 +171,10 @@ def release(arms, opening_m=None, steps=10):
 
 
 def observe(cameras=None):
-    return _finish("observe", {"cameras": cameras}, {"arms": _arms()})
+    arms = _arms()
+    for arm, block in arms.items():
+        block["home_pose"] = list(_HOME[arm])
+    return _finish("observe", {"cameras": cameras}, {"arms": arms})
 
 
 def locate(points):
@@ -179,3 +184,17 @@ def locate(points):
 def wait(steps):
     used = _spend(steps)
     return _finish("wait", {"steps": steps}, {"executed": used > 0, "steps_used": used})
+
+
+def above(point, height):
+    values = [float(value) for value in point]
+    values[2] += float(height)
+    return values
+
+
+def distance(a, b):
+    return math.dist([float(v) for v in a[:3]], [float(v) for v in b[:3]])
+
+
+def top_down_pose(point, yaw=0.0):
+    return [float(point[0]), float(point[1]), float(point[2]), 0.0, math.pi / 2, float(yaw)]

@@ -1,0 +1,17 @@
+# S1 arm: Inline residual skill cards (centered_grasp + precision_place, <= 400 tokens total) on P1.
+# Does not add any new toolset ID.
+defaults:
+  - robodojo_default_toolset_gpt
+  - _self_
+
+driver:
+  options:
+    workspace:
+      skills:
+        enabled: true
+        mode: inline
+        names:
+          - centered_grasp
+          - precision_place
+execution:
+  run_id: robodojo-default-toolset-s1-gpt

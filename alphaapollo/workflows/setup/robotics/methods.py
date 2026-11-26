@@ -519,9 +519,10 @@ def _workspace_options(
         resolved["robot_cli"] = robot_cli
     if shell is not None:
         resolved["shell"] = shell
-    if _workspace_skills(options):
+    skills = _workspace_skills(options)
+    if skills:
         # Absent when off, so earlier configurations resolve exactly as before.
-        resolved["skills"] = True
+        resolved["skills"] = skills
     if tools is not None:
         granted = [tool for tool in SHELL_TOOL_IDS if tool in set(tools)]
         if granted and shell is None:
@@ -567,27 +568,58 @@ def _shell_options(value: object, file_tools: str) -> dict[str, Any] | None:
 
 # Skills are programs: they need the container shell to run and the robot entry to act.
 WORKSPACE_SKILLS_REQUIRE = ("shell", "robot_cli")
+WORKSPACE_SKILLS_MODES = ("pull", "inline")
 
 
-def _workspace_skills(options: Mapping[str, Any]) -> bool:
-    """Whether the read-only skills directory is mounted and listed in the prompt."""
+def _workspace_skills(options: Mapping[str, Any]) -> bool | dict[str, Any]:
+    """Validated ``driver.options.workspace.skills`` selection.
+
+    Returns ``False`` when off, ``True`` for legacy pull mode with default skills
+    (preserving earlier resolved options), or a dict carrying ``mode`` (and optional
+    ``names``) when inline mode or explicit skill selection is requested.
+    """
 
     skills = _closed_options(
         options.get("skills", {}),
-        allowed={"enabled"},
+        allowed={"enabled", "mode", "names"},
         required=set(),
         where="driver.options.workspace.skills",
     )
     enabled = skills.get("enabled", False)
     if type(enabled) is not bool:
         raise ConfigError("driver.options.workspace.skills.enabled must be a boolean")
-    for name in WORKSPACE_SKILLS_REQUIRE if enabled else ():
+    mode = skills.get("mode", "pull")
+    if not isinstance(mode, str) or mode not in WORKSPACE_SKILLS_MODES:
+        raise ConfigError(
+            "driver.options.workspace.skills.mode must be one of "
+            f"{list(WORKSPACE_SKILLS_MODES)}"
+        )
+    names = skills.get("names")
+    if names is not None:
+        if (
+            isinstance(names, (str, bytes))
+            or not isinstance(names, Sequence)
+            or not names
+            or any(not isinstance(item, str) or not item for item in names)
+            or len(set(names)) != len(names)
+        ):
+            raise ConfigError(
+                "driver.options.workspace.skills.names must be a non-empty list of distinct strings"
+            )
+    if not enabled:
+        return False
+    for name in WORKSPACE_SKILLS_REQUIRE:
         entry = options.get(name)
         if not isinstance(entry, Mapping) or entry.get("enabled") is not True:
             raise ConfigError(
                 f"driver.options.workspace.skills requires driver.options.workspace.{name}.enabled"
             )
-    return enabled
+    if mode == "pull" and names is None:
+        return True
+    resolved: dict[str, Any] = {"mode": mode}
+    if names is not None:
+        resolved["names"] = list(names)
+    return resolved
 
 
 def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -660,15 +692,40 @@ def _with_conversation_header(runtime_spec, toolset):
     )
 
 
-def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...] | None:
-    """The (name, one-line description) of each skill a validated workspace mounts.
-
-    The toolset lists them in its system prompt. Which skills exist is decided by the
-    skills package, not here.
-    """
+def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
+    """Skills passed to ``default_toolset.system_prompt`` for a validated workspace."""
 
     if workspace is None or not workspace.get("skills"):
         return None
+    skills_opt = workspace["skills"]
+    if skills_opt is True:
+        try:
+            from alphaapollo.domains.robotics.skills import discover_skills
+        except ImportError as exc:
+            raise ConfigError(
+                "driver.options.workspace.skills is enabled, but this build has no "
+                "alphaapollo.domains.robotics.skills.discover_skills to list them"
+            ) from exc
+        return tuple((str(name), str(description)) for name, description in discover_skills())
+    mode = skills_opt.get("mode", "pull")
+    names = skills_opt.get("names")
+    if mode == "inline":
+        try:
+            from alphaapollo.domains.robotics.skills import inline_skills
+            from alphaapollo.domains.robotics.tools.default_toolset import InlineSkill
+        except ImportError as exc:
+            raise ConfigError(
+                "driver.options.workspace.skills mode='inline' requires "
+                "alphaapollo.domains.robotics.skills.inline_skills"
+            ) from exc
+        try:
+            entries = inline_skills(names=names)
+        except ValueError as exc:
+            raise ConfigError(f"driver.options.workspace.skills: {exc}") from exc
+        return tuple(
+            InlineSkill(str(name), str(description), str(body))
+            for name, description, body in entries
+        )
     try:
         from alphaapollo.domains.robotics.skills import discover_skills
     except ImportError as exc:
@@ -676,7 +733,11 @@ def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[tuple[str, str
             "driver.options.workspace.skills is enabled, but this build has no "
             "alphaapollo.domains.robotics.skills.discover_skills to list them"
         ) from exc
-    return tuple((str(name), str(description)) for name, description in discover_skills())
+    try:
+        entries = discover_skills(names=names)
+    except ValueError as exc:
+        raise ConfigError(f"driver.options.workspace.skills: {exc}") from exc
+    return tuple((str(name), str(description)) for name, description in entries)
 
 
 def workspace_shell_tools(workspace: Mapping[str, Any] | None) -> PiShellTools | None:
@@ -1732,10 +1793,18 @@ def _agent_method_identity(
             # Programs can act on the robot: a different method from the same tools.
             method_identity["workspace"]["robot_cli"] = robot_cli
         if spec.workspace.get("skills"):
-            # The mounted skill files are part of the method: a changed skill is another one.
+            # The mounted skill files and injection mode are part of the method.
             from alphaapollo.domains.robotics.skills import skills_identity
 
-            method_identity["workspace"]["skills"] = skills_identity()
+            skills_opt = spec.workspace["skills"]
+            method_identity["workspace"]["skills"] = (
+                skills_identity()
+                if skills_opt is True
+                else skills_identity(
+                    names=skills_opt.get("names"),
+                    mode=skills_opt.get("mode", "pull"),
+                )
+            )
     if pi_configured_default:
         method_identity.update(
             agent="pi",

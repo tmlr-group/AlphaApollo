@@ -1,0 +1,16 @@
+# S1-cardA arm: Inline centered_grasp residual card on P1 (pre-declared primary metric: G-3 drop rate).
+# Does not add any new toolset ID.
+defaults:
+  - robodojo_default_toolset_gpt
+  - _self_
+
+driver:
+  options:
+    workspace:
+      skills:
+        enabled: true
+        mode: inline
+        names:
+          - centered_grasp
+execution:
+  run_id: robodojo-default-toolset-s1-card-a-gpt
