@@ -192,12 +192,17 @@ def test_p1_recipe_is_the_gpt_default_apart_from_its_run_id(
 # General baselines (AlphaDiana's method recipes inherit the default and change only the
 # toolset and, for the Vanilla model, the grant): workspace: null drops the inherited
 # workspace, as removing the key does.
+@pytest.mark.parametrize(
+    "recipe", ["robodojo_default_toolset_gpt.yaml", "robodojo_default_toolset.yaml"]
+)
 @pytest.mark.parametrize("general_tools", [True, False])
 def test_general_toolset_on_the_default_recipe(
-    prepared, monkeypatch, tmp_path, integrated, general_tools
+    prepared, monkeypatch, tmp_path, integrated, recipe, general_tools
 ):
+    from alphaapollo.workflows.setup.robotics import methods
+
     general = default_toolset.TOOLSET_GENERAL_V1_2_4_ID
-    raw = deepcopy(_compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml"))
+    raw = deepcopy(_compose_v1(monkeypatch, tmp_path, recipe))
     raw["driver"]["options"]["toolset"] = general
     if not general_tools:
         raw["driver"]["options"]["workspace"] = None
@@ -208,6 +213,10 @@ def test_general_toolset_on_the_default_recipe(
     assert spec.toolset == general
     assert spec.capabilities.tool_ids == default_toolset.TOOL_IDS
     assert spec.system_prompt == default_toolset.system_prompt(general, general_tools=general_tools)
+    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    identity = methods._agent_method_identity(
+        config, spec=spec, pi_configured_default=False, pi_runner_version=None
+    )
     if general_tools:
         assert spec.capabilities.workspace_tool_ids == default_toolset.GENERAL_TOOL_IDS
         assert spec.workspace["robot_cli"] == {
@@ -217,6 +226,17 @@ def test_general_toolset_on_the_default_recipe(
         }
     else:
         assert spec.capabilities.workspace_tool_ids == () and spec.workspace is None
+        assert "workspace" not in identity
+        popped = deepcopy(raw)
+        popped["driver"]["options"].pop("workspace")
+        popped_config = parse_robotics_run_config(popped)
+        popped_spec = _validate(popped)
+        assert identity == methods._agent_method_identity(
+            popped_config,
+            spec=popped_spec,
+            pi_configured_default=False,
+            pi_runner_version=None,
+        )
 
 
 def test_workspace_null_with_the_general_tools_is_refused(
@@ -226,3 +246,41 @@ def test_workspace_null_with_the_general_tools_is_refused(
     raw["driver"]["options"]["workspace"] = None
     with pytest.raises(ConfigError, match="only together with driver.options.workspace"):
         _validate(raw)
+
+
+def test_general_toolset_refuses_workspace_skills(prepared, monkeypatch, tmp_path, integrated):
+    import sys
+
+    from alphaapollo.domains.robotics.planning.methods._agentic.session import AgentEpisodeSession
+
+    general = default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+    raw = deepcopy(_compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml"))
+    raw["driver"]["options"]["toolset"] = general
+    raw["driver"]["options"]["workspace"]["skills"] = {"enabled": True}
+    with pytest.raises(ConfigError, match="has no skills"):
+        _validate(raw)
+    # Refused even when the skills package lists no skills yet.
+    skills_module = sys.modules["alphaapollo.domains.robotics.skills"]
+    monkeypatch.setattr(skills_module, "discover_skills", lambda: [])
+    with pytest.raises(ConfigError, match="has no skills"):
+        _validate(raw)
+    with pytest.raises(ValueError, match="has no skills"):
+        AgentEpisodeSession(
+            adapter=None,
+            load_artifact=lambda ref: b"",
+            system_prompt=default_toolset.system_prompt(general),
+            prediction_horizon=50,
+            replan_steps=10,
+            max_vla_actions=15,
+            tool_timeout_s=120,
+            runtime_max_turns=None,
+            quarantine=None,
+            memory=None,
+            tool_ids=default_toolset.TOOL_IDS,
+            perception_provider=None,
+            perception_capabilities=None,
+            perception_provider_identity=None,
+            arm_names=("left", "right"),
+            toolset=general,
+            workspace={"image": V1_IMAGE, "skills": True},
+        )

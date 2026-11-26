@@ -1186,3 +1186,8 @@ def test_general_prompts_are_checked_against_their_toolset():
     # Skills belong to the method: the general toolset lists none.
     with pytest.raises(ValueError, match="has no skills"):
         dt.system_prompt(GENERAL, skills=SKILLS)
+    prompt_with_skills = dt.system_prompt(GENERAL).replace(
+        "\n\n## Recover",
+        f"\n\n{dt._V1_SKILLS}\n{dt.skills_text(SKILLS)}\n\n## Recover",
+    )
+    assert not dt.is_system_prompt(GENERAL, prompt_with_skills)

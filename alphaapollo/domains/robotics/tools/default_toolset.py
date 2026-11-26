@@ -1796,6 +1796,8 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         build = partial(build_system_prompt_v1_1, vla=toolset in VLA_TOOLSET_IDS)
     if text == build(general_tools=False):
         return True
+    if toolset == TOOLSET_GENERAL_V1_2_4_ID:
+        return text == build()
     # Any skill list is accepted: the skills are installed outside this module.
     return _SKILLS_SECTION.sub("", text, count=1) == build()
 

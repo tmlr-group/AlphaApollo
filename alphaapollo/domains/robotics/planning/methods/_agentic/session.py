@@ -237,6 +237,12 @@ class AgentEpisodeSession:
             if vla_service is not None and toolset not in default_toolset.VLA_TOOLSET_IDS:
                 raise ValueError("vla_service is only allowed with a vla_act toolset")
             if toolset in default_toolset.V1_FAMILY_TOOLSET_IDS:
+                if (
+                    toolset == default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+                    and workspace is not None
+                    and workspace.get("skills")
+                ):
+                    raise ValueError(f"toolset {toolset!r} has no skills")
                 # A v1 prompt depends on the grant (general tools, skills), which the
                 # caller knows; it must still be one the toolset builds.
                 if not default_toolset.is_system_prompt(toolset, system_prompt):
