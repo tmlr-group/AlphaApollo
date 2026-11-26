@@ -3,7 +3,7 @@
 > Historical integration-branch guide: the status and ownership tables below
 > describe the dated branch snapshot, not the current release. Use
 > [canonical ownership](../../architecture/layout.md) and
-> [current installation](../../../INSTALL.md) for current paths and artifacts.
+> [current installation](../../INSTALL.md) for current paths and artifacts.
 
 > **Sync status on `apollo-bio` (2026-08-18):** this design, execution plan, and ownership contract
 > have been reconciled against `origin/main@285686cd`. The Bio implementation and captured demo stay

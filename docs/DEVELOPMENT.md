@@ -4,7 +4,7 @@ Version: 1.0. Established: October 28, 2026. Applies to code, configuration, tes
 
 **Use trunk-based development by default: ordinary changes enter main after applicable verification; changes affecting public contracts or research conclusions enter main after one time-bounded human review.** Record integration readiness, successful real execution, and demonstrated research effectiveness separately.
 
-This file is the shared policy source for the three repositories. Apollo adopts it when an adoption PR containing this policy, AGENTS, validation guidance, and development skills receives independent human review and merges into main. Diana and Hebe must complete their own adoption; Apollo's adoption does not synchronize them automatically. Current server requirements for PRs, approvals, and checks remain in force. Merging documentation does not change GitHub permissions. See [adoption and rollout](docs/development/rollout.md) for setup and remaining operational work.
+This file is the shared policy source for the three repositories. Apollo adopts it when an adoption PR containing this policy, AGENTS, validation guidance, and development skills receives independent human review and merges into main. Diana and Hebe must complete their own adoption; Apollo's adoption does not synchronize them automatically. Current server requirements for PRs, approvals, and checks remain in force. Merging documentation does not change GitHub permissions. See [adoption and rollout](development/rollout.md) for setup and remaining operational work.
 
 ## 1 Working agreements and responsibilities
 
@@ -66,7 +66,7 @@ Typical class B changes by repository:
 | Installation and real-execution validation | Changes to dependencies, packaging, submodule pins, native tools, or GPU/simulator interfaces | Relevant clean installation and identity checks, plus representative real execution covering new behavior. Mocks alone do not establish a claimed real integration |
 | Full research experiments | Effectiveness comparisons, repeated experiments, full benchmarks | Run with fixed revisions and experimental conditions. Usually does not block correctly isolated foundation code, but does block effectiveness claims and formal experiment acceptance |
 
-Optimize quick validation toward 5–10 minutes; **this is not a deadline for cutting required checks**. The three repositories do not currently have a confirmed shared `check-fast` script. Use the [verified commands and test paths](docs/development/validation.md) and record the actual selection. Do not claim to have executed a nonexistent command.
+Optimize quick validation toward 5–10 minutes; **this is not a deadline for cutting required checks**. The three repositories do not currently have a confirmed shared `check-fast` script. Use the [verified commands and test paths](development/validation.md) and record the actual selection. Do not claim to have executed a nonexistent command.
 
 ### 4.2 Assess code, experiments, and releases separately
 
@@ -123,7 +123,7 @@ To enforce review of protected changes and passing candidate checks before integ
 
 ### 5.4 Post-integration quick checks and task completion
 
-For every direct push or merge into main, the party performing integration verifies the remote integration SHA and runs quick checks selected by impact in an isolated checkout or CI. The single procedure is [_shared/post-merge-checks.md](.agents/skills/_shared/post-merge-checks.md). Do not substitute the PR head for a squash commit's identity. Valid existing evidence from the same integrated SHA and an appropriate environment may be reused.
+For every direct push or merge into main, the party performing integration verifies the remote integration SHA and runs quick checks selected by impact in an isolated checkout or CI. The single procedure is [_shared/post-merge-checks.md](../.agents/skills/_shared/post-merge-checks.md). Do not substitute the PR head for a squash commit's identity. Valid existing evidence from the same integrated SHA and an appropriate environment may be reused.
 
 For runtime changes, check relevant minimal entry points, execution paths, and regressions. Contracts and cross-repository dependencies need the affected consumer checks; installation/packaging needs applicable installation verification. Prose and policy changes need formatting, links, and applicable workflow scenarios. Use the local validation matrix rather than assuming a shared smoke script exists. If main advances, state the SHA actually verified; a claim about the latest main requires checking the intervening effects.
 
@@ -181,7 +181,7 @@ An archive record includes at least the original branch, original head, author/o
 
 ### 9.1 Fixed identities and one shared record
 
-Consumers retain their actual dependency SHAs/pins. Maintain one shared compatibility record for the four repositories at AlphaCore's `docs/development/compatibility.md`, reached through the pinned [Apollo redirect](docs/development/compatibility.md). Apollo, Diana and Hebe link that canonical record from their dependency-change records. Historical Apollo entries remain readable; do not create competing definitions of the latest compatible combination.
+Consumers retain their actual dependency SHAs/pins. Maintain one shared compatibility record for the four repositories at AlphaCore's `docs/development/compatibility.md`, reached through the pinned [Apollo redirect](development/compatibility.md). Apollo, Diana and Hebe link that canonical record from their dependency-change records. Historical Apollo entries remain readable; do not create competing definitions of the latest compatible combination.
 
 Each entry records full Core/Apollo/Diana/Hebe SHAs, actual submodule and dependency identities, image/build-artifact digests, validation date, commands and results, known limits, maintainer, and status (candidate/validated/invalidated). If a consumer uses nested submodules, identify the actual checkout loaded during execution; top-level SHAs do not replace the nested pins.
 
@@ -209,8 +209,8 @@ Adopting repositories use the same development workflows while retaining their o
 
 ```text
 AGENTS.md                              Brief, automatically loaded rules and routing
-SKILLS.md                              Usage scenarios and selection of the seven workflows
-DEVELOPMENT.md                         The same version of this policy
+docs/SKILLS.md                         Usage scenarios and selection of the seven workflows
+docs/DEVELOPMENT.md                    The same version of this policy
 docs/development/validation.md        Local commands and validation scope
 docs/development/rollout.md           Adoption and old-branch handling
 docs/development/compatibility.md     Canonical record in Core; historical Apollo redirect
@@ -218,7 +218,7 @@ docs/development/compatibility.md     Canonical record in Core; historical Apoll
 .agents/skills/_shared/*.md             Shared references loaded as needed
 ```
 
-`SKILLS.md` explains when to use each entry. Choose one primary workflow and continue from existing state. Numbers are not mandatory stages; small class A fixes need no preliminary issue or extra review. Workflows hand off issues, PRs, code SHAs, review evidence, and evaluation artifacts rather than recursively invoking one another. `_shared` contains no `SKILL.md` and is not another discoverable skill. Multi-round hardening is used only when explicitly requested, not as the default integration gate.
+`docs/SKILLS.md` explains when to use each entry. Choose one primary workflow and continue from existing state. Numbers are not mandatory stages; small class A fixes need no preliminary issue or extra review. Workflows hand off issues, PRs, code SHAs, review evidence, and evaluation artifacts rather than recursively invoking one another. `_shared` contains no `SKILL.md` and is not another discoverable skill. Multi-round hardening is used only when explicitly requested, not as the default integration gate.
 
 This policy is the authority for classification, validation, and authorization rules. AGENTS retains essential short rules, and skills describe execution. Policy must not be hidden solely in a skill that might not be selected; shared references must not impose a competing set of gates.
 

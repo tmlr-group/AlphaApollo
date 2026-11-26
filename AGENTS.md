@@ -40,12 +40,12 @@
 
 ## Development workflow
 
-- Read and follow the adopted [development policy](DEVELOPMENT.md). Classify the
-  entire pending diff from target main to candidate: class A needs applicable
+- Read and follow the adopted [development policy](docs/DEVELOPMENT.md). Classify
+  the entire pending diff from target main to candidate: class A needs applicable
   verification; class B needs one independent human reviewer before integration.
-- Select one workflow through [SKILLS.md](SKILLS.md), loading the exact Core bundle
-  in [core-skills.json](.agents/core-skills.json). Keep product runtime skills and
-  runtime dependency pins unchanged when loading development guidance.
+- Select one workflow through [SKILLS.md](docs/SKILLS.md), loading the exact Core
+  bundle in [core-skills.json](.agents/core-skills.json). Keep product runtime
+  skills and runtime dependency pins unchanged when loading development guidance.
 - Stay within existing task authorization, preserve unrelated changes, and isolate
   concurrent agents in separate working directories. Local work does not authorize
   remote writes; creating or updating a PR does not authorize merging, branch
@@ -53,11 +53,12 @@
 
 ## Validation and delivery
 
-- Use [INSTALL.md](INSTALL.md) and the [validation matrix](docs/development/validation.md)
-  to select environments and checks by impact. Pure prose needs formatting, link
-  and accuracy checks; governance changes also need workflow scenarios. Runtime
-  changes need affected tests, static checks, consumer and installed package checks,
-  and real provider profiles as applicable. Missing coverage is not a pass.
+- Use the [installation guide](docs/INSTALL.md) and the
+  [validation matrix](docs/development/validation.md) to select environments and
+  checks by impact. Pure prose needs formatting, link and accuracy checks.
+  Governance changes also need workflow scenarios. Runtime changes need affected
+  tests, static checks, consumer and installed package checks, and real provider
+  profiles as applicable. Missing coverage is not a pass.
 - Regenerate affected component JSON Schemas in their owning repository and include
   resulting artifacts in the verified candidate.
 - Record the candidate, environment, actual commands, results and uncovered paths.

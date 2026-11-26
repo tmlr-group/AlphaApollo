@@ -1,4 +1,6 @@
+# AlphaCore's Quickstart checker still reads the root installation alias.
 include INSTALL.md
+include docs/INSTALL.md
 include docs/architecture/interfaces.md
 include docs/guides/quickstart.md
 include examples/basic/local_inference/workflow.yaml

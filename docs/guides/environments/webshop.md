@@ -9,7 +9,7 @@ sidebar_position: 2
 
 > Historical reference: This guide records the former grouped training-environment integration. The removed `make_envs` API is not a current Apollo entry point. Commands, paths, environment claims, and test
 > counts below describe that earlier state, not acceptance of the current release.
-> Use [current installation](../../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
+> Use [current installation](../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
 > for the supported package boundaries.
 
 ## Overview
@@ -113,7 +113,7 @@ pip install -e '.[webshop]'
 
 Do not run `pip install verl`. AlphaApollo uses the pinned `third_party/verl` submodule.
 
-For GPU training in this environment, also install the PyTorch/CUDA and vLLM or SGLang stack described by the root `INSTALL.md` and the selected rollout backend. Run the smoke test in this guide again after installing the GPU stack.
+For GPU training in this environment, also install the PyTorch/CUDA and vLLM or SGLang stack described by the [installation guide](../../INSTALL.md) and the selected rollout backend. Run the smoke test in this guide again after installing the GPU stack.
 
 ### 3. Install spaCy models
 
