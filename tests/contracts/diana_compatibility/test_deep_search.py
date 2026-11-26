@@ -9,8 +9,10 @@ import json
 from pathlib import Path
 
 import pytest
+from alphadiana.data_preprocess.command_api import get_builder
 from alphadiana.data_preprocess.io import read_records
-from alphadiana.data_preprocess.prepare_deep_search import prepare
+
+prepare = get_builder("prepare_deep_search").prepare
 
 
 def encrypt(value: str, *, hashed: bool = True) -> str:

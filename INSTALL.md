@@ -109,7 +109,11 @@ git diff --check
 
 The `dev` and `test` extras pin TextGrad 0.1.8 because the CPU suite executes the
 actual improvement provider and durable selection loop. The Bio extra supplies
-the matrix/data dependencies used by the CPU tests. The
+the matrix/data dependencies used by the CPU tests. The development and test
+profiles also request Diana's Bio and Robotics extras. For a Diana release
+that distributes these as separate companion wheels, provision its matching
+`alphadiana-bio` and `alphadiana-robotics` wheels in the offline wheelhouse
+before resolving the Apollo extras. The
 pinned evaluation harness supplies RoboCasa adapter contracts without installing
 a simulator. Node.js 24 is also needed for browser and external-agent bridge tests.
 `.[dev]` alone is sufficient only for tests whose optional dependencies are

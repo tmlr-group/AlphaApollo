@@ -48,8 +48,9 @@ test = [
     "textgrad==0.1.8",  # Actual local improvement and failure/recovery contracts.
     "alphacore-cli>=0.2.1,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
-    "alphadiana[data]>=0.2.0,<0.3",
+    "alphadiana[bio,data,robotics]>=0.2.0,<0.3",
     "alphahebe>=0.2.0,<0.3",
+    "tomli>=2,<3; python_version < '3.11'",
     "pytest>=7.0",
     "pillow>=10",
     "pyarrow>=15,<26",
@@ -66,7 +67,7 @@ dev = [
     "textgrad==0.1.8",  # The complete CPU suite executes the real optimizer.
     "alphacore-cli>=0.2.1,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
-    "alphadiana[data]>=0.2.0,<0.3",
+    "alphadiana[bio,data,robotics]>=0.2.0,<0.3",
     "alphahebe>=0.2.0,<0.3",
     "tomli>=2,<3; python_version < '3.11'",
     "openai>=1.0",
