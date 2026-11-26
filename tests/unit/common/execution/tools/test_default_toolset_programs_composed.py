@@ -5,7 +5,7 @@ import hashlib
 import pytest
 
 from alphaapollo.domains.robotics.tools import default_toolset as dt
-from tests.unit.common.execution.tools.test_default_toolset import SKILLS
+from tests.unit.common.execution.tools.test_default_toolset import SKILLS, call
 
 P1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
 P1_VLA = dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID
@@ -109,3 +109,81 @@ def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skill
         assert not dt.is_system_prompt(toolset, p1_prompt)
         assert not dt.is_system_prompt(P1, prompt)
         assert not dt.is_system_prompt(dt.TOOLSET_V1_1_VLA_ID, prompt)
+def test_b2_single_view_locate_spec_keeps_v1_2_4_features_and_single_view():
+    for sv in (P1_SV, P1_SV_VLA):
+        spec = dt.SPECS_BY_TOOLSET[sv]["locate"]
+        assert "One camera (one point):" in spec.description
+        assert 'method: "single_view"' in spec.description
+        assert "green ring in the marked image" in spec.description
+        assert f"list up to {dt.LOCATE_MAX_PAIRS} pairs of marks" in spec.description
+        assert "Outline (optional" in spec.description
+        assert spec.parameters["properties"]["points"]["minItems"] == 1
+        assert spec.parameters["properties"]["points"]["maxItems"] == 2 * dt.LOCATE_MAX_PAIRS
+        assert spec.parameters["properties"]["outline"] == {"type": "boolean"}
+
+
+def test_b2_single_view_locate_supports_one_mark_pairs_outline_and_faults(tmp_path, monkeypatch):
+    import numpy as np
+
+    from tests.unit.common.execution.tools.test_default_toolset_v1_2_1 import _two_view_rig
+
+    calls = []
+
+    def fake_single_view(**kwargs):
+        calls.append(kwargs)
+        if kwargs["pixel"] == [10, 10]:
+            raise ConnectionError("moge down")
+        return {"valid": True, "point": [0.12, -0.05, 0.81]}
+
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, P1_SV)
+    try:
+        tools._single_view = fake_single_view
+        tools._single_view_faults = True
+        tools._load_artifact = lambda ref: b"\x89PNG\r\n\x1a\nfake"
+
+        # 1 mark -> single_view path
+        resp, receipt = call(tools, "locate", points=[{"camera": "head", "x": 320, "y": 240}])
+        assert resp.exit_code == 0, receipt
+        assert receipt["valid"] is True
+        assert receipt["method"] == "single_view"
+        assert receipt["point"] == [0.12, -0.05, 0.81]
+        assert len(calls) == 1
+
+        # 1 mark with outline=True -> rejected
+        resp, receipt = call(
+            tools, "locate", points=[{"camera": "head", "x": 320, "y": 240}], outline=True
+        )
+        assert resp.exit_code == 1 and "outline needs two or more pairs" in receipt["error"]
+
+        # 3 marks (odd > 1) -> rejected with combined message
+        resp, receipt = call(
+            tools,
+            "locate",
+            points=[
+                {"camera": "head", "x": 320, "y": 240},
+                {"camera": "left_wrist", "x": 320, "y": 240},
+                {"camera": "head", "x": 300, "y": 200},
+            ],
+        )
+        assert resp.exit_code == 1
+        assert f"one mark or one to {dt.LOCATE_MAX_PAIRS} pairs" in receipt["error"]
+
+        # 2 marks -> two-view path still works
+        resp, receipt = call(tools, "locate", points=marks_of(point))
+        assert resp.exit_code == 0 and receipt["valid"] is True and receipt["method"] == "two_view"
+
+        # 4 marks + outline=True -> v1.2.4 multi-point outline still works
+        ends = [point, point + np.asarray([0.06, 0.0, 0.0])]
+        marks = [m for end in ends for m in marks_of(end)]
+        resp, receipt = call(tools, "locate", points=marks, outline=True)
+        assert resp.exit_code == 0 and receipt["outline"]["length_m"] == pytest.approx(
+            0.06, abs=0.01
+        )
+
+        # Service fault -> reported gracefully without crash and recorded in audit
+        resp, receipt = call(tools, "locate", points=[{"camera": "head", "x": 10, "y": 10}])
+        assert resp.exit_code == 0 and receipt["valid"] is False
+        assert receipt["error"] == "service_fault"
+        assert tools.single_view_audit["service_faults"] == 1
+    finally:
+        episode.close()

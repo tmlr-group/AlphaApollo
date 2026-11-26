@@ -1176,6 +1176,15 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
 }
 
 
+_LOCATE_ONE_CAMERA_V1_2_4 = """One camera (one point): {"points": [{"camera": "head", "x": 430, "y": 290}]}
+- The depth along that pixel comes from a monocular depth model on the RGB image,
+  scaled so that the table top lies at its known height. Typical error is about 1 cm,
+  a few cm at object edges and on thin or tall objects. The result says
+  method: "single_view" (a pair of marks: "two_view").
+- Mark the middle of the object's visible top surface, not an edge. Mark the point in
+  two cameras when the one-camera result looks wrong."""
+
+
 def _locate_v1_2_4_single_view_parameters() -> dict[str, Any]:
     parameters = _locate_v1_2_4_parameters()
     parameters["properties"]["points"]["minItems"] = 1
@@ -1185,7 +1194,10 @@ def _locate_v1_2_4_single_view_parameters() -> dict[str, Any]:
 _LOCATE_V1_2_4_SINGLE_VIEW_SPEC = replace(
     _v1_spec(
         SPECS_BY_ID["locate"],
-        _v1_2_1_text(LOCATE_V1_SINGLE_VIEW_DESCRIPTION, (_LOCATE_TAIL_V1, _LOCATE_SEVERAL_V1_2_4)),
+        _v1_2_1_text(
+            LOCATE_V1_2_1_DESCRIPTION,
+            (_LOCATE_TAIL_V1, f"{_LOCATE_ONE_CAMERA_V1_2_4}\n\n{_LOCATE_SEVERAL_V1_2_4}"),
+        ),
     ),
     parameters=_locate_v1_2_4_single_view_parameters(),
 )
@@ -2390,13 +2402,17 @@ class DefaultToolset:
         several = self.behavior.locate_several
         if several:
             allowed = tuple(range(2, 2 * LOCATE_MAX_PAIRS + 1, 2))
+            if self._single_view is not None:
+                allowed = (1, *allowed)
         if not isinstance(points, list) or len(points) not in allowed:
             raise _ModelError(
                 "bad_argument",
-                "points must list one or two marks"
-                if self._single_view is not None
+                f"points must list one mark or one to {LOCATE_MAX_PAIRS} pairs of marks"
+                if several and self._single_view is not None
                 else f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
                 if several
+                else "points must list one or two marks"
+                if self._single_view is not None
                 else "points must list exactly two marks",
             )
         outline = request.arguments.get("outline", False) if several else False
