@@ -77,7 +77,10 @@ def test_shipped_skill_files_fit_the_workspace_snapshot():
 
 
 def test_skill_files_ship_as_package_data():
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
 
     pyproject = Path(__file__).parents[5] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text())["tool"]["setuptools"]["package-data"]
