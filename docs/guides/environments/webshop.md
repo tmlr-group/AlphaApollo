@@ -1,10 +1,11 @@
 ---
+id: environment-webshop
 title: WebShop
 description: WebShop retirement and access to the historical Apollo integration.
 sidebar_position: 2
 ---
 
-# WebShop retirement
+# WebShop
 
 Apollo no longer provides the WebShop environment. Apollo workflows with a
 `webshop` environment and Hebe on-policy configurations with
