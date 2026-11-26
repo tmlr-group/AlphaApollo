@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -53,8 +54,12 @@ class RegionIdentifier:
                 raise ValueError(f"region_identification.{name} must be a non-empty string")
             values[name] = value.strip()
         timeout = options.get("timeout_s", 60.0)
-        if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
-            raise ValueError("region_identification.timeout_s must be positive")
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, int | float)
+            or not 0 < timeout <= sys.float_info.max
+        ):
+            raise ValueError("region_identification.timeout_s must be positive and finite")
         return cls(timeout_s=float(timeout), **values)
 
     def __call__(self, sheet_png_base64: str) -> dict[int, str] | None:
