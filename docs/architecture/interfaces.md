@@ -121,6 +121,13 @@ runtime example, batch semantics, cancellation and unresolved cleanup.
 
 ## Optional Diana and Hebe providers
 
+- **Diana Direct VLA.** The Robotics companion calls
+  `alphaapollo.domains.robotics.execution.execute_batch` and checks
+  `DIRECT_VLA_API_VERSION == 1`. The worker keeps the same module entrypoint.
+  The workflow layer loads the configured schedule, checks it against the
+  requested batch, and projects finalized episodes. A failed batch exposes
+  finalized evidence through `DirectVLABatchError.batch` and `batch.json`
+  when the worker had partial results to write.
 - **Diana data and scoring.** Apollo consumes prepared public rows and manifests
   from Diana, then uses the formal scorer selected by a scored recipe. Diana
   owns prepared split identity, private inputs and scoring results. Resolve a
