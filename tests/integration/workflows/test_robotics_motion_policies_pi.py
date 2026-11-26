@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -231,8 +232,9 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
                     )
             return result
 
-    def bind(_config, *, services, root, owned):
-        store = ArtifactStore(tmp_path / "artifacts")
+    def bind(config, *, services, root, owned, robodojo_worker=None):
+        assert robodojo_worker is None, "the serial fixture has no parallel worker assignment"
+        store = ArtifactStore(Path(config.environment.options["artifact_root"]))
         peer = Peer()
         backend = RoboDojoBackend(client=peer, artifact_store=store)
         owned.append(backend)
@@ -271,6 +273,7 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
                 "object": self,
                 "flag": kw.get("act_motion_policies"),
                 "deadline": kw.get("deadline_monotonic"),
+                "publishes_time": kw["publish_remaining_time"],
             }
         )
         return result
@@ -308,8 +311,22 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
     )
     for request in requests:
         messages = json.dumps(request["messages"])
-        for private_field in ("simulator_seed", "layout_id", "panel_sha256", "native_success"):
+        for private_field in (
+            "simulator_seed",
+            "layout_id",
+            "panel_sha256",
+            "native_success",
+            "deadline_monotonic",
+        ):
             assert private_field not in messages
+    tool_messages = [
+        message["content"]
+        for request in requests
+        for message in request["messages"]
+        if message["role"] == "tool"
+    ]
+    assert tool_messages
+    assert any("remaining_time_s" in message for message in tool_messages) is public_time_budget
     published = {t["function"]["name"]: t["function"] for t in requests[0]["tools"]}
     assert set(published) == {"act", "finish"}
     properties = published["act"]["parameters"]["properties"]
@@ -318,8 +335,8 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
     assert ("recover" in properties) is (enabled is True)
     assert all(x["flag"] is (enabled is True) for x in factories + environments)
     assert factories[-1]["type"] == ("MotionPolicyActTools" if enabled else "ActTools")
-    expected_public_deadline = interactions[-1].deadline_monotonic if public_time_budget else None
-    assert environments[-1]["deadline"] == expected_public_deadline
+    assert environments[-1]["deadline"] == interactions[-1].deadline_monotonic
+    assert environments[-1]["publishes_time"] is public_time_budget
     assert factories[-1]["deadline"] == interactions[-1].deadline_monotonic
     assert started < interactions[-1].deadline_monotonic
     assert (
