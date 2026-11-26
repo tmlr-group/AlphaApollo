@@ -41,15 +41,13 @@ def test_v1_1_ids_tools_and_descriptions_are_v1s():
     assert dt.TOOLSET_IDS == (
         *dt.V0_TOOLSET_IDS,
         *dt.V1_TOOLSET_IDS,
-        *dt.V1_1_TOOLSET_IDS,
-        *dt.VLA_TOOLSET_IDS,
+        *dt.V1_1_PROMPT_TOOLSET_IDS,
         *dt.V1_2_TOOLSET_IDS,
         *dt.V1_2_1_TOOLSET_IDS,
     )
     assert dt.V1_FAMILY_TOOLSET_IDS == (
         *dt.V1_TOOLSET_IDS,
-        *dt.V1_1_TOOLSET_IDS,
-        *dt.VLA_TOOLSET_IDS,
+        *dt.V1_1_PROMPT_TOOLSET_IDS,
         *dt.V1_2_TOOLSET_IDS,
         *dt.V1_2_1_TOOLSET_IDS,
     )

@@ -73,9 +73,8 @@ V1_1_TOOLSET_IDS = (TOOLSET_V1_1_ID, TOOLSET_V1_1_SINGLE_VIEW_ID)
 # number of control steps. The v1.1 prompt gains two lines; everything else, including
 # what programs can call through the robot module (not vla_act), is v1.1.
 TOOLSET_V1_1_VLA_ID = "robodojo_default_v1_1_vla"
-VLA_TOOLSET_IDS = (TOOLSET_V1_1_VLA_ID,)
-# Toolsets whose prompt is the v1.1 one (with the vla_act lines for VLA_TOOLSET_IDS).
-V1_1_PROMPT_TOOLSET_IDS = (*V1_1_TOOLSET_IDS, *VLA_TOOLSET_IDS)
+# Toolsets whose prompt is the v1.1 one (with the vla_act lines for TOOLSET_V1_1_VLA_ID).
+V1_1_PROMPT_TOOLSET_IDS = (*V1_1_TOOLSET_IDS, TOOLSET_V1_1_VLA_ID)
 # v1.2: v1.1 with three task-independent changes from the r001 analysis (GPT, fast10):
 # "precision" only for the last centimetres before contact and the grasp-check lift
 # (move description and the pick steps), and contact = false explained as "nothing, or
@@ -115,7 +114,25 @@ TOOLSET_V1_2_4_TIME_PACE_ID = "robodojo_default_v1_2_4_time_pace"
 # release and wait in a program (prompt-forced; the tools stay granted).
 TOOLSET_V1_2_4_PROGRAMS_ID = "robodojo_default_v1_2_4_programs"
 TOOLSET_V1_2_4_PROGRAMS_FORCED_ID = "robodojo_default_v1_2_4_programs_forced"
-V1_2_4_PROGRAMS_TOOLSET_IDS = (TOOLSET_V1_2_4_PROGRAMS_ID, TOOLSET_V1_2_4_PROGRAMS_FORCED_ID)
+# Composed toolsets on P1 (programs on v1.2.4): opt-in VLA policy and/or single-view locate.
+TOOLSET_V1_2_4_PROGRAMS_VLA_ID = "robodojo_default_v1_2_4_programs_vla"
+TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID = "robodojo_default_v1_2_4_programs_single_view"
+TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID = "robodojo_default_v1_2_4_programs_single_view_vla"
+V1_2_4_PROGRAMS_COMPOSED_TOOLSET_IDS = (
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+)
+V1_2_4_PROGRAMS_TOOLSET_IDS = (
+    TOOLSET_V1_2_4_PROGRAMS_ID,
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+    *V1_2_4_PROGRAMS_COMPOSED_TOOLSET_IDS,
+)
+VLA_TOOLSET_IDS = (
+    TOOLSET_V1_1_VLA_ID,
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+)
 # General baselines on P1 (AlphaDiana's Vanilla model and Pi coding agent arms), never a
 # default: P1's seven robot tools, descriptions and execution, and with the general tools
 # P1's workspace and relay. The prompt keeps the sections any agent needs and leaves out
@@ -149,12 +166,13 @@ SINGLE_VIEW_TOOLSET_IDS = (
     TOOLSET_SINGLE_VIEW_ID,
     TOOLSET_V1_SINGLE_VIEW_ID,
     TOOLSET_V1_1_SINGLE_VIEW_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
 )
 TOOLSET_IDS = (
     *V0_TOOLSET_IDS,
     *V1_TOOLSET_IDS,
-    *V1_1_TOOLSET_IDS,
-    *VLA_TOOLSET_IDS,
+    *V1_1_PROMPT_TOOLSET_IDS,
     *V1_2_TOOLSET_IDS,
     *V1_2_1_TOOLSET_IDS,
 )
@@ -184,6 +202,9 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: TOOL_IDS,
     TOOLSET_V1_2_4_PROGRAMS_ID: TOOL_IDS,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
     TOOLSET_GENERAL_V1_2_4_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, VLA_TOOL_ID)
@@ -207,6 +228,9 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: (),
     TOOLSET_V1_2_4_PROGRAMS_ID: (),
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: (),
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: (VLA_TOOL_ID,),
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: ("locate", VLA_TOOL_ID),
     TOOLSET_GENERAL_V1_2_4_ID: (),
 }
 TOOLSET_VERSION = "v0"
@@ -223,6 +247,9 @@ V1_2_1_VERSION_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: "v1.2.4",
     TOOLSET_V1_2_4_PROGRAMS_ID: "v1.2.4",
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: "v1.2.4",
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: "v1.2.4",
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: "v1.2.4",
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: "v1.2.4",
     TOOLSET_GENERAL_V1_2_4_ID: "v1.2.4",
 }
 
@@ -1148,10 +1175,41 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
     ),
 }
 
+
+def _locate_v1_2_4_single_view_parameters() -> dict[str, Any]:
+    parameters = _locate_v1_2_4_parameters()
+    parameters["properties"]["points"]["minItems"] = 1
+    return parameters
+
+
+_LOCATE_V1_2_4_SINGLE_VIEW_SPEC = replace(
+    _v1_spec(
+        SPECS_BY_ID["locate"],
+        _v1_2_1_text(LOCATE_V1_SINGLE_VIEW_DESCRIPTION, (_LOCATE_TAIL_V1, _LOCATE_SEVERAL_V1_2_4)),
+    ),
+    parameters=_locate_v1_2_4_single_view_parameters(),
+)
+
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_GRIPWATCH_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_TIME_PACE_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
-for _toolset in (*V1_2_4_PROGRAMS_TOOLSET_IDS, TOOLSET_GENERAL_V1_2_4_ID):
+for _toolset in (
+    TOOLSET_V1_2_4_PROGRAMS_ID,
+    TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+    TOOLSET_GENERAL_V1_2_4_ID,
+):
     SPECS_BY_TOOLSET[_toolset] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_VLA_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID],
+    VLA_TOOL_ID: VLA_ACT_SPEC,
+}
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID],
+    "locate": _LOCATE_V1_2_4_SINGLE_VIEW_SPEC,
+}
+SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID] = {
+    **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID],
+    VLA_TOOL_ID: VLA_ACT_SPEC,
+}
 
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
@@ -1637,21 +1695,24 @@ def build_system_prompt_v1_2_4_programs(
     *,
     general_tools: bool = True,
     forced: bool = False,
+    vla: bool = False,
 ) -> str:
     """The prompt of a toolset in V1_2_4_PROGRAMS_TOOLSET_IDS (P1, or P3 when ``forced``).
 
     v1.2.4's prompt with the P1 or P3 "Workspace and programs" section and the line that
-    splits the pick steps into two programs. Without the general tools there are no
-    programs, so the prompt is v1.2.4's.
+    splits the pick steps into two programs. ``vla`` adds the vla_act lines at the end of
+    "## Pick, carry, place". Without the general tools there are no programs, so the
+    prompt is v1.2.4's (plus the vla_act lines when ``vla`` is true).
     """
 
     if general_tools is False:
-        return build_system_prompt_v1_2_1(skills, general_tools=False)
+        return _build_prompt(_V1_1_WORKSPACE, skills, False, vla=vla, pick=_V1_2_1_PICK)
     toolset = TOOLSET_V1_2_4_PROGRAMS_FORCED_ID if forced else TOOLSET_V1_2_4_PROGRAMS_ID
     return _build_prompt(
         _V1_2_4_PROGRAMS_WORKSPACE_BY_TOOLSET[toolset],
         skills,
         general_tools,
+        vla=vla,
         pick=_V1_2_4_PROGRAMS_PICK,
     )
 
@@ -1757,6 +1818,7 @@ def system_prompt(
             skills,
             general_tools=general_tools,
             forced=toolset == TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+            vla=toolset in VLA_TOOLSET_IDS,
         )
     if toolset in V1_2_1_TOOLSET_IDS:
         return build_system_prompt_v1_2_1(skills, general_tools=general_tools)
@@ -1789,6 +1851,7 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         build = partial(
             build_system_prompt_v1_2_4_programs,
             forced=toolset == TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
+            vla=toolset in VLA_TOOLSET_IDS,
         )
     elif toolset in V1_2_1_TOOLSET_IDS:
         build = build_system_prompt_v1_2_1
@@ -2122,6 +2185,9 @@ BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: replace(V1_2_4_BEHAVIOR, time_pace=True),
     TOOLSET_V1_2_4_PROGRAMS_ID: V1_2_4_BEHAVIOR,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: V1_2_4_BEHAVIOR,
     TOOLSET_GENERAL_V1_2_4_ID: V1_2_4_BEHAVIOR,
 }
 
