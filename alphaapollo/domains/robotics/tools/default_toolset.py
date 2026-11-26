@@ -1417,9 +1417,10 @@ _V1_2_1_PICK = _v1_2_1_text(
     ),
 )
 
-# Experiments on v1.2.4 (V1_2_4_PROGRAMS_TOOLSET_IDS). P1 replaces the whole "Workspace and
-# programs" section (v1.1's) and adds one line to v1.2.1's "Pick, carry, place"; P3 is P1
-# with two bullets of that section replaced. Every other text is v1.2.4's.
+# Programs toolsets on v1.2.4 (V1_2_4_PROGRAMS_TOOLSET_IDS; P1 is the default since 11-26).
+# P1 replaces the whole "Workspace and programs" section (v1.1's) and adds one line to
+# v1.2.1's "Pick, carry, place"; P3 is P1 with two bullets of that section replaced. Every
+# other text is v1.2.4's.
 _V1_2_4_PROGRAMS_WORKSPACE = """## Workspace and programs
 - The working directory is /workspace. You can write only under notes/ and
   scripts/. There is no network.
@@ -1602,7 +1603,7 @@ def build_system_prompt_v1_2_4_programs(
     general_tools: bool = True,
     forced: bool = False,
 ) -> str:
-    """The prompt of an experiment in V1_2_4_PROGRAMS_TOOLSET_IDS (P1, or P3 when ``forced``).
+    """The prompt of a toolset in V1_2_4_PROGRAMS_TOOLSET_IDS (P1, or P3 when ``forced``).
 
     v1.2.4's prompt with the P1 or P3 "Workspace and programs" section and the line that
     splits the pick steps into two programs. Without the general tools there are no

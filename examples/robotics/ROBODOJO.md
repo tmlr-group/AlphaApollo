@@ -216,8 +216,12 @@ and both change two keys:
   observe, locate, move, grasp, release, wait`, result fields, `above`, `distance`,
   `top_down_pose`), runs short programs as heredocs (`python - <<'EOF'`) and ends each
   program where the model needs to look; "Pick, carry, place" adds that steps 1 to 4 fit
-  one program and steps 5 and 6 another. The section no longer has v1.2.4's lines "Batch
-  changes to one file in a single call." and "Files cannot be executed directly."
+  one program and steps 5 and 6 another. The section is rewritten: of v1.2.4's text it
+  drops "Batch changes to one file in a single call.", "Files cannot be executed
+  directly.", the `python -c "import robot; help(robot)"` line, "For one or two
+  operations, call the tools directly; a program costs a turn like a tool call" and "or a
+  search over guessed positions"; it adds that numpy and scipy are installed and that a
+  program is saved under scripts/ only when it will run again.
 - `driver.options.workspace.robot_cli.max_actions_per_call: 32` (v1.2.4: 16), so a
   two-object program fits one call; `stop_after_failure` stays true.
 
