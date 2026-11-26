@@ -1,26 +1,22 @@
 # Default RoboDojo Agent recipe (Qwen via Pi). It follows the GPT default
-# (robodojo_default_toolset_gpt.yaml) until it is tuned on Qwen separately: v1.2.4
-# (robodojo_default_toolset_v1_2_4.yaml, the pool model with thinking_token_budget) with
-# the same lean image context:
-# - images sent to the model as JPEG (driver.options.model_image_format);
-# - an image window that keeps the 2 newest image-bearing tool results and may grow to
-#   8 before it drops back to 2 (session.image_history_messages / image_history_slack),
-#   so requests only append between drops and prefix caching keeps hitting.
-# The two defaults differ only in the model settings of their v1.2.4 base recipes.
-# For faster debugging with GPT via Pi Coding Agent login, use
+# (robodojo_default_toolset_gpt.yaml) until it is tuned on Qwen separately: P1 (programs)
+# on robodojo_default_toolset_v1_2_4_lean.yaml (v1.2.4, the pool model with
+# thinking_token_budget, JPEG images and the 2+6 image window; the default before 11-26):
+# - toolset robodojo_default_v1_2_4_programs (prompt runs fixed sequences of operations as
+#   programs; tools, descriptions and execution as in v1.2.4);
+# - robot_cli.max_actions_per_call: 32 robot actions per bash call instead of 16.
+# P1 was measured on GPT only. The two defaults differ only in the model settings of their
+# v1.2.4 base recipes. For faster debugging with GPT via Pi Coding Agent login, use
 # robodojo_default_toolset_gpt.yaml.
 defaults:
-  - robodojo_default_toolset_v1_2_4
+  - robodojo_default_toolset_v1_2_4_lean
   - _self_
 
 driver:
   options:
-    model_image_format: jpeg
-runtimes:
-  robot_agent:
-    options:
-      session:
-        image_history_messages: 2
-        image_history_slack: 6
+    toolset: robodojo_default_v1_2_4_programs
+    workspace:
+      robot_cli:
+        max_actions_per_call: 32
 execution:
   run_id: robodojo-default-toolset

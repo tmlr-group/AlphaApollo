@@ -56,8 +56,8 @@ def test_v1_2_1_ids_grants_and_behaviour():
     assert V1_2_1 not in dt.SINGLE_VIEW_TOOLSET_IDS
     assert dt.TOOL_IDS_BY_TOOLSET[V1_2_1] == dt.TOOL_IDS
     assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[V1_2_1] == ()
-    # The default is v1.2.4; every toolset outside v1.2.1's family keeps v1.1's execution.
-    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_2_4_ID
+    # The default is P1 on v1.2.4; every toolset outside v1.2.1's family keeps v1.1's execution.
+    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_2_4_PROGRAMS_ID
     assert dt.toolset_behavior(V1_2_1) == dt.ToolBehavior(True, True, True, True)
     for toolset in dt.TOOLSET_IDS:
         if toolset not in dt.V1_2_1_TOOLSET_IDS:
@@ -1020,7 +1020,7 @@ def test_programs_experiments_change_only_the_prompt(toolset):
     assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
     assert toolset in dt.V1_FAMILY_TOOLSET_IDS and toolset in dt.PROGRAM_STOP_TOOLSET_IDS
     assert toolset not in dt.SINGLE_VIEW_TOOLSET_IDS
-    assert dt.DEFAULT_TOOLSET_ID == V1_2_4
+    assert dt.DEFAULT_TOOLSET_ID == V1_2_4_PROGRAMS
     assert dt.TOOL_IDS_BY_TOOLSET[toolset] == dt.TOOL_IDS_BY_TOOLSET[V1_2_4]
     assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[toolset] == ()
     assert dt.SPECS_BY_TOOLSET[toolset] == dt.SPECS_BY_TOOLSET[V1_2_4]
