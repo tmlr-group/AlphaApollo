@@ -484,6 +484,7 @@ def test_a_lost_runner_restarts_the_container_and_the_episode_goes_on(executor, 
 
 
 @needs_pi
+@needs_linux_workspace
 def test_a_runner_that_cannot_start_the_command_says_why(executor, area):
     (area / ".runner-cannot-fork").write_text("")
     code, text = run(executor, "bash", "f1", command="echo hi")
