@@ -48,12 +48,20 @@ def plane_scale(depth, intrinsics, extrinsics, height, stride=8):
     s = s[(s > 0.05) & (s < 20)]
     if s.size < 50:
         return None
-    hist, edges = np.histogram(np.log(s), bins=400)
-    i = int(np.argmax(hist))
-    # The table must be a real plurality of the image, not a stray bin.
-    if hist[i] < 0.05 * s.size:
+    ls = np.log(s)
+    # Fixed log-scale bins (width 0.02, ~2% relative depth) over [0.05, 20], so outlier
+    # depth range (near arm or far background) never shrinks bin width.
+    edges = np.arange(math.log(0.05), math.log(20.0) + 0.02, 0.02)
+    hist, _ = np.histogram(ls, bins=edges)
+    # Sum a 3-bin window (~+-3% relative depth) to capture planar table pixels under
+    # monocular tilt/noise, then return the median of inliers.
+    window = np.convolve(hist, [1, 1, 1], mode="same")
+    i = int(np.argmax(window))
+    center = 0.5 * (edges[i] + edges[i + 1])
+    inliers = np.abs(ls - center) <= 0.03
+    if int(inliers.sum()) < max(50, int(0.10 * s.size)):
         return None
-    return float(math.exp((edges[i] + edges[i + 1]) / 2))
+    return float(np.median(s[inliers]))
 
 
 def back_project(intrinsics, extrinsics, u, v, depth):

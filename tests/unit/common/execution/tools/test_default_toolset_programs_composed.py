@@ -109,10 +109,12 @@ def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skill
         assert not dt.is_system_prompt(toolset, p1_prompt)
         assert not dt.is_system_prompt(P1, prompt)
         assert not dt.is_system_prompt(dt.TOOLSET_V1_1_VLA_ID, prompt)
+
+
 def test_b2_single_view_locate_spec_keeps_v1_2_4_features_and_single_view():
     for sv in (P1_SV, P1_SV_VLA):
         spec = dt.SPECS_BY_TOOLSET[sv]["locate"]
-        assert "One camera (one point):" in spec.description
+        assert f"One camera (1 to {2 * dt.LOCATE_MAX_PAIRS} points" in spec.description
         assert 'method: "single_view"' in spec.description
         assert "green ring in the marked image" in spec.description
         assert f"list up to {dt.LOCATE_MAX_PAIRS} pairs of marks" in spec.description
@@ -122,7 +124,9 @@ def test_b2_single_view_locate_spec_keeps_v1_2_4_features_and_single_view():
         assert spec.parameters["properties"]["outline"] == {"type": "boolean"}
 
 
-def test_b2_single_view_locate_supports_one_mark_pairs_outline_and_faults(tmp_path, monkeypatch):
+def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
+    tmp_path, monkeypatch
+):
     import numpy as np
 
     from tests.unit.common.execution.tools.test_default_toolset_v1_2_1 import _two_view_rig
@@ -133,7 +137,10 @@ def test_b2_single_view_locate_supports_one_mark_pairs_outline_and_faults(tmp_pa
         calls.append(kwargs)
         if kwargs["pixel"] == [10, 10]:
             raise ConnectionError("moge down")
-        return {"valid": True, "point": [0.12, -0.05, 0.81]}
+        return {
+            "valid": True,
+            "point": [0.12 + 0.0001 * kwargs["pixel"][0], -0.05, 0.81],
+        }
 
     episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, P1_SV)
     try:
@@ -141,13 +148,44 @@ def test_b2_single_view_locate_supports_one_mark_pairs_outline_and_faults(tmp_pa
         tools._single_view_faults = True
         tools._load_artifact = lambda ref: b"\x89PNG\r\n\x1a\nfake"
 
-        # 1 mark -> single_view path
+        # 1 mark -> single_view single-point receipt
         resp, receipt = call(tools, "locate", points=[{"camera": "head", "x": 320, "y": 240}])
         assert resp.exit_code == 0, receipt
         assert receipt["valid"] is True
         assert receipt["method"] == "single_view"
-        assert receipt["point"] == [0.12, -0.05, 0.81]
+        assert receipt["point"] == [0.152, -0.05, 0.81]
         assert len(calls) == 1
+
+        # Multiple marks in the same camera -> single_view batch receipt in one call
+        resp, receipt = call(
+            tools,
+            "locate",
+            points=[
+                {"camera": "head", "x": 100, "y": 200},
+                {"camera": "head", "x": 200, "y": 250},
+                {"camera": "head", "x": 300, "y": 300},
+            ],
+        )
+        assert resp.exit_code == 0, receipt
+        assert receipt["method"] == "single_view"
+        assert len(receipt["points"]) == 3
+        assert all(p["valid"] for p in receipt["points"])
+        assert len(resp.annotated) == 1 and resp.annotated[0][0] == "HEAD (MARKED)"
+        assert len(calls) == 4
+
+        # Single-view batch with outline=True -> rejected (outline needs two-view pairs)
+        resp, receipt = call(
+            tools,
+            "locate",
+            points=[
+                {"camera": "head", "x": 100, "y": 200},
+                {"camera": "head", "x": 200, "y": 250},
+                {"camera": "head", "x": 300, "y": 300},
+                {"camera": "head", "x": 400, "y": 350},
+            ],
+            outline=True,
+        )
+        assert resp.exit_code == 1 and "outline needs two or more pairs" in receipt["error"]
 
         # 1 mark with outline=True -> rejected
         resp, receipt = call(
@@ -155,7 +193,7 @@ def test_b2_single_view_locate_supports_one_mark_pairs_outline_and_faults(tmp_pa
         )
         assert resp.exit_code == 1 and "outline needs two or more pairs" in receipt["error"]
 
-        # 3 marks (odd > 1) -> rejected with combined message
+        # 3 mixed-camera marks -> rejected with combined message
         resp, receipt = call(
             tools,
             "locate",
@@ -166,9 +204,9 @@ def test_b2_single_view_locate_supports_one_mark_pairs_outline_and_faults(tmp_pa
             ],
         )
         assert resp.exit_code == 1
-        assert f"one mark or one to {dt.LOCATE_MAX_PAIRS} pairs" in receipt["error"]
+        assert f"1 to {2 * dt.LOCATE_MAX_PAIRS} marks in one camera" in receipt["error"]
 
-        # 2 marks -> two-view path still works
+        # 2 marks in different cameras -> two-view path still works
         resp, receipt = call(tools, "locate", points=marks_of(point))
         assert resp.exit_code == 0 and receipt["valid"] is True and receipt["method"] == "two_view"
 
@@ -187,3 +225,38 @@ def test_b2_single_view_locate_supports_one_mark_pairs_outline_and_faults(tmp_pa
         assert tools.single_view_audit["service_faults"] == 1
     finally:
         episode.close()
+
+
+def test_b2_single_view_plane_scale_handles_wide_depth_span_and_tilt():
+    import importlib.util
+    from pathlib import Path
+
+    import numpy as np
+
+    svc_path = (
+        Path(__file__).resolve().parents[5] / "examples/robotics/services/single_view_locate.py"
+    )
+    spec = importlib.util.spec_from_file_location("single_view_locate", svc_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    h, w = 480, 640
+    k = np.array([[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]])
+    # Camera looking straight down from z=1.40 m (OpenCV +z points down -> world -z).
+    e = np.eye(4)
+    e[1, 1] = -1.0
+    e[2, 2] = -1.0
+    e[2, 3] = 1.40
+    true_scale = 0.50
+    # 52% table pixels at true depth (1.40 - 0.765)/true_scale with +-1.5% monocular tilt,
+    # plus foreground arm / background outliers spanning 3x in scale.
+    rng = np.random.default_rng(0)
+    depth = np.full((h, w), (1.40 - 0.765) / true_scale, dtype=np.float64)
+    tilt = np.linspace(-0.015, 0.015, h)[:, None]
+    depth *= 1.0 + tilt + rng.normal(0.0, 0.005, size=(h, w))
+    # 48% non-table pixels (arm near camera + far floor)
+    depth[:230, :] = rng.uniform(0.3, 3.0, size=(230, w))
+    scale = mod.plane_scale(depth, k, e, 0.765)
+    assert scale is not None
+    assert scale == pytest.approx(true_scale, rel=0.02)

@@ -1176,13 +1176,16 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID] = {
 }
 
 
-_LOCATE_ONE_CAMERA_V1_2_4 = """One camera (one point): {"points": [{"camera": "head", "x": 430, "y": 290}]}
-- The depth along that pixel comes from a monocular depth model on the RGB image,
-  scaled so that the table top lies at its known height. Typical error is about 1 cm,
-  a few cm at object edges and on thin or tall objects. The result says
-  method: "single_view" (a pair of marks: "two_view").
-- Mark the middle of the object's visible top surface, not an edge. Mark the point in
-  two cameras when the one-camera result looks wrong."""
+_LOCATE_ONE_CAMERA_V1_2_4 = f"""One camera (1 to {2 * LOCATE_MAX_PAIRS} points in the same camera, prefer "head"):
+  {{"points": [{{"camera": "head", "x": 430, "y": 290}}, {{"camera": "head", "x": 210, "y": 310}}]}}
+- Depth comes from a monocular depth model on RGB, scaled by the table plane. Always
+  prefer "head" (it sees the table plane; zoomed wrist views often lack table surface
+  and fail). Batch multiple targets or destinations in "head" in one call; returns
+  method: "single_view" (with points: [...] for 2+ marks; a pair of cameras: "two_view").
+- Mark the middle of the visible top surface, not an edge. Typical error is ~1-2 cm
+  (larger on small/thin objects, edges, or near the arm): use one-camera batching for
+  destinations, bins, large targets and approach points; use two cameras (with outline
+  when needed) for tight grasps on small/thin objects or after a missed grasp (contact: false)."""
 
 
 def _locate_v1_2_4_single_view_parameters() -> dict[str, Any]:
@@ -2398,16 +2401,13 @@ class DefaultToolset:
         )
 
         points = request.arguments.get("points")
-        allowed = (1, 2) if self._single_view is not None else (2,)
         several = self.behavior.locate_several
-        if several:
-            allowed = tuple(range(2, 2 * LOCATE_MAX_PAIRS + 1, 2))
-            if self._single_view is not None:
-                allowed = (1, *allowed)
-        if not isinstance(points, list) or len(points) not in allowed:
+        max_sv = 2 * LOCATE_MAX_PAIRS if several else 1
+        if not isinstance(points, list) or not points:
             raise _ModelError(
                 "bad_argument",
-                f"points must list one mark or one to {LOCATE_MAX_PAIRS} pairs of marks"
+                f"points must list 1 to {max_sv} marks in one camera or one to "
+                f"{LOCATE_MAX_PAIRS} pairs of marks"
                 if several and self._single_view is not None
                 else f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
                 if several
@@ -2418,8 +2418,6 @@ class DefaultToolset:
         outline = request.arguments.get("outline", False) if several else False
         if type(outline) is not bool:
             raise _ModelError("bad_argument", "outline must be true or false")
-        if outline and len(points) < 4:
-            raise _ModelError("bad_argument", "outline needs two or more pairs of marks")
         marks = []
         for index, point in enumerate(points):
             if not isinstance(point, Mapping):
@@ -2441,15 +2439,40 @@ class DefaultToolset:
                         f"(0 to {size - 1}).",
                     )
             marks.append(_Marked(camera, (point["x"], point["y"])))
-        if len(marks) == 2 and marks[0].camera == marks[1].camera:
-            raise _ModelError("bad_argument", "the two marks must be in two different cameras")
-        if len(marks) > 2:
-            for pair in range(0, len(marks), 2):
-                if marks[pair].camera == marks[pair + 1].camera:
-                    raise _ModelError(
-                        "bad_argument",
-                        f"points[{pair}] and points[{pair + 1}] must be in two different cameras",
-                    )
+        same_camera = len({mark.camera for mark in marks}) == 1
+        single_view_batch = self._single_view is not None and (
+            len(marks) == 1 or (several and same_camera and len(marks) <= max_sv)
+        )
+        if not single_view_batch:
+            allowed = (
+                tuple(range(2, 2 * LOCATE_MAX_PAIRS + 1, 2))
+                if several
+                else ((1, 2) if self._single_view is not None else (2,))
+            )
+            if len(marks) not in allowed:
+                raise _ModelError(
+                    "bad_argument",
+                    f"points must list 1 to {max_sv} marks in one camera or one to "
+                    f"{LOCATE_MAX_PAIRS} pairs of marks"
+                    if several and self._single_view is not None
+                    else f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
+                    if several
+                    else "points must list one or two marks"
+                    if self._single_view is not None
+                    else "points must list exactly two marks",
+                )
+        if outline and (single_view_batch or len(marks) < 4):
+            raise _ModelError("bad_argument", "outline needs two or more pairs of marks")
+        if not single_view_batch:
+            if len(marks) == 2 and marks[0].camera == marks[1].camera:
+                raise _ModelError("bad_argument", "the two marks must be in two different cameras")
+            if len(marks) > 2:
+                for pair in range(0, len(marks), 2):
+                    if marks[pair].camera == marks[pair + 1].camera:
+                        raise _ModelError(
+                            "bad_argument",
+                            f"points[{pair}] and points[{pair + 1}] must be in two different cameras",
+                        )
         step = self._steps_used()
         for mark in marks:
             if self._delivered.get(mark.camera) != step:
@@ -2458,6 +2481,11 @@ class DefaultToolset:
                     f"the {mark.camera} image is from before the last action. Call observe, "
                     "then mark the point in the new image.",
                 )
+        if single_view_batch and len(marks) > 1:
+            observation = self.episode.observe()
+            views = {view.name: view for view in observation.rgb_views}
+            metadata = self.episode.camera_metadata()
+            return self._locate_single_view_many(request, marks, views, metadata, step, deadline)
         if len(marks) > 2:
             return self._locate_pairs(request, marks, outline=outline)
         key = (step, tuple((mark.camera, mark.pixel) for mark in marks))
@@ -2671,6 +2699,84 @@ class DefaultToolset:
             )
             for camera, items in drawn.items()
         ]
+        return ToolsetResponse(request, receipt, annotated=annotated)
+
+    def _locate_single_view_many(self, request, marks, views, metadata, step, deadline=None):
+        """Measure 2..2*LOCATE_MAX_PAIRS marks from one camera in a single call."""
+        from alphacore.environments.robotics.orientation import transform_stored_visible_pixel
+
+        camera = marks[0].camera
+        view_name = CAMERAS[camera]
+        if view_name not in views or view_name not in metadata:
+            raise RuntimeError(f"camera {camera} has no current calibrated image")
+        view, meta = views[view_name], metadata[view_name]
+        if self._load_artifact is None:
+            raise RuntimeError("locate needs the episode artifact loader")
+        image_png = self._load_artifact(view.artifact_ref)
+        results: list[dict[str, Any]] = []
+        drawn: list[tuple[tuple[int, int], tuple[int, int] | None, str]] = []
+        audit = self.single_view_audit
+        for idx, mark in enumerate(marks, 1):
+            stored = transform_stored_visible_pixel(
+                pixel_x=mark.pixel[0],
+                pixel_y=mark.pixel[1],
+                image_width=meta["width"],
+                image_height=meta["height"],
+                orientation=view.orientation,
+            )
+            timeout_s = SINGLE_VIEW_TIMEOUT_S
+            if deadline is not None:
+                timeout_s = max(
+                    SINGLE_VIEW_MIN_TIMEOUT_S, min(timeout_s, deadline - time.monotonic())
+                )
+            try:
+                result = self._single_view(
+                    image_png=image_png,
+                    intrinsics=meta["intrinsics"],
+                    extrinsics=meta["extrinsics"],
+                    pixel=[int(stored[0]), int(stored[1])],
+                    table_height_m=TABLE_HEIGHT_M,
+                    cache_key=f"{camera}@{step}",
+                    timeout_s=timeout_s,
+                )
+            except Exception as error:  # noqa: BLE001 - service fault reported per point
+                status = getattr(error, "code", None)
+                point, reason = None, ""
+                fault = (
+                    f"HTTP status {status}"
+                    if isinstance(status, int)
+                    else f"no usable answer ({type(error).__name__})"
+                )
+            else:
+                point, reason, fault = _single_view_point(result)
+            audit["calls"] += 1
+            entry: dict[str, Any] = {"valid": point is not None}
+            if point is not None:
+                audit["measured"] += 1
+                entry["point"] = _rounded(point, 4)
+            elif fault is None:
+                audit["not_measured"] += 1
+                entry["reason"] = reason
+            else:
+                audit["service_faults"] += 1
+                if len(audit["faults"]) < SINGLE_VIEW_FAULTS_KEPT:
+                    audit["faults"].append(
+                        {
+                            "step": step,
+                            "camera": camera,
+                            "fault": fault,
+                            "timeout_s": round(timeout_s, 1),
+                        }
+                    )
+                entry["error"] = "service_fault"
+                entry["reason"] = (
+                    f"the single-view depth service failed: {fault}. No measurement was made; "
+                    "mark the same point in two cameras to locate it now."
+                )
+            results.append(entry)
+            drawn.append((mark.pixel, None, str(idx)))
+        receipt: dict[str, Any] = {"method": "single_view", "points": results}
+        annotated = [(f"{camera.upper()} (MARKED)", _mark_image_many(self._load_view(view), drawn))]
         return ToolsetResponse(request, receipt, annotated=annotated)
 
     def _locate_single_view(self, request, mark, views, metadata, step, repeats, deadline=None):
