@@ -67,12 +67,17 @@ class _SearchSession:
 
 
 class _SokobanWorker:
+    def __init__(self, *, solved: bool) -> None:
+        self.solved = solved
+
     def reset(self, seed: int):
         assert seed == 7
         return "board", {"won": False}
 
     def step(self, action: int):
         assert action == 1
+        if self.solved:
+            return "solved", 10.0, True, {"won": True}
         return "board after move", 0.0, False, {"won": False}
 
     def close(self) -> None:
@@ -95,7 +100,13 @@ class _SokobanWorker:
             True,
         ),
         (
-            SokobanEnvironment(_SokobanWorker()),
+            SokobanEnvironment(_SokobanWorker(solved=True)),
+            _context(),
+            "<think>move</think><action>up</action>",
+            True,
+        ),
+        (
+            SokobanEnvironment(_SokobanWorker(solved=False)),
             _context(),
             "<think>move</think><action>up</action>",
             False,
