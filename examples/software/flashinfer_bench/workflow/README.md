@@ -1,7 +1,8 @@
 # Jev selection for the KDA loop
 
-`jev.py` is an opt-in adapter from Apollo's Jev decision bridge to this example's
-existing single-solver KDA loop. It exposes exactly two choices: keep the Pi
+`jev.py` connects Apollo's Jev decision bridge to this example's single-solver
+KDA loop. `--adaptive` enables the per-round decisions described below. The
+default mode exposes two choices: keep the Pi
 conversation across rounds, or start fresh conversations while retaining the
 workspace and supplying the previous frozen source and public feedback.
 
@@ -9,8 +10,68 @@ The model, prompts, two pinned skills, NCU tools, evaluator, timing protocol,
 round count and per-round turn cap come from the operator's KDA configuration.
 Jev cannot change them. This first menu does not introduce reviewer roles,
 additional generation branches, adaptive round counts or history-window changes.
-Its decision is made once before the first solver round. There is no implicit
+The default decision is made once before the first solver round. There is no implicit
 fallback, retry or repeated sampling until a preferred option appears.
+
+## Adaptive revision control
+
+Add `--adaptive` to let Jev decide at each round boundary. This opt-in protocol
+uses the same finite-menu bridge and native admission. The shared pipeline
+applies each admitted choice:
+
+| Decision | Effect |
+| --- | --- |
+| Continue or stop | Spend a remaining candidate round, or stop with an already officially correct candidate. |
+| Parent | Use the latest frozen source, or restore the best correct source after a regression. Ties retain the earliest source. |
+| Focus | Build a correctness baseline, repair, profile/optimize, or redesign. The chosen instruction enters the actual Pi prompt. |
+| Context | Supply all attempts, or the latest two plus the best correct attempt. Raw history is always retained. |
+| Conversation | Keep the same Pi session or close it and start fresh. Older parents and reduced context require fresh sessions. |
+
+Jev receives the public task and aggregate correctness, status counts and search
+rewards, not workload inputs, raw errors, evaluator paths or source files.
+Solver model, thinking, sampling, turn cap, tools, pinned skills and evaluation
+protocol stay fixed. `rounds` is a maximum; stopping records the actual count
+and best producing source hash without resampling or rescoring. Infrastructure
+errors abort rather than becoming failed candidates or automatic retries.
+
+Without an explicit prompt profile, a retained conversation receives the newest
+official feedback and revision objective; prior task/source/history remains in
+that conversation rather than being appended again. A fresh conversation receives
+the selected frozen history. Explicit prompt profiles keep their rendering contract.
+
+Ordinary adaptive prompts use aggregate official feedback instead of repeating
+per-workload UUIDs and successful timing rows. Numerical failures include measured
+error magnitudes and the resolved official tolerances. Complete workload metrics
+and traces remain in the saved records; this projection does not change scoring
+or pass thresholds. Explicit prompt profiles retain their full feedback rendering.
+
+Remove `history_window` in adaptive mode: Jev owns context selection. Use a new
+run ID and workspace. Without `--execute`, only the initial decision is made;
+later decisions require real scored feedback. Exported YAML describes a control
+slice and is not a standalone adaptive launcher.
+
+`decisions/round-NN/` retains menus, requests, raw responses, traces and receipts.
+`policy/round-NN/decision.json` binds parent source and context IDs to execution;
+`input.json` contains the applied prompt. There are at most five decision calls
+per round, separately accounted from solver calls; singleton choices cost none.
+
+### OpenAI-compatible decision service
+
+Qwen chat completions are not System One. Use the explicit transport:
+
+```sh
+python examples/software/flashinfer_bench/workflow/jev.py /private/kda.json \
+  --adaptive --execute --protocol openai --model qwen3.8-27b-fp8 \
+  --endpoint http://127.0.0.1:19400/v1/chat/completions \
+  --output /private/runs/jev-adaptive-001
+```
+
+This uses deployed Qwen as the decision model, not separately trained Jev weights.
+Controller calls use strict JSON menus, temperature 0, a 1,024-token cap and
+`enable_thinking: false`; Pi's solver settings remain unchanged. Admission
+requires normal stop, matching model and in-menu bound answers. Raw wire and
+normalized System One responses are both saved. No implicit transport fallback
+or retries occur. Supply `JEV_API_KEY` outside agent sandboxes and Git.
 
 ## Select without starting the experiment
 
@@ -82,3 +143,48 @@ Invalid fixed configurations fail before a model request. Invalid, stale or
 model-mismatched responses and uncertain timeouts preserve available evidence and
 stop before KDA execution. Failed policy/evaluator work is retained and propagated;
 it does not trigger another decision or a successful-looking fallback.
+
+A settled native Pi reply with `stopReason=length` is recorded as `truncated`,
+including reasoning-only output; it is not a provider rejection. This does not
+establish a candidate submission. If the invocation produced neither visible
+text nor tool calls, the KDA loop preserves its trajectory and stops before
+evaluation. The previous source restored in a retained workspace must not be
+scored again merely because a reasoning-only request exhausted its output budget.
+Explicit provider errors, incomplete streams and extension failures remain errors.
+
+## Controller regression checks
+
+Before model work, verify CUDA **and Triton compilation/execution inside the
+actual evaluation sandbox**. A successful `torch.ones(..., device="cuda")`
+does not check Triton's host-tool dependencies. For example, omitting
+`/sbin/ldconfig` or the read-only loader cache can break driver discovery after
+ordinary CUDA allocation succeeds. Missing runtime tools are infrastructure
+failures; preserve the failed evaluation and repair the environment before a
+new run instead of asking the solver to repair its kernel.
+
+Run NCU preflight separately. `ERR_NVGPUCTRPERM` means performance-counter access
+is unavailable; successful CUDA scoring does not establish profiling support.
+Record that capability in the run's environment description and communicate it
+to the solver. Set `ncu_config: null` explicitly in the frozen run configuration
+when operator preflight establishes unavailability. This omits both NCU tools
+and their MCP server; the adaptive revision prompt directs the solver to existing
+correctness and timing feedback instead. A missing or empty configuration remains
+an error, and a nonempty NCU config path preserves the existing enabled behavior.
+Do not claim an NCU-guided optimization result without successful
+profiling evidence. Keep environment-repair diagnostic replays separate from
+the original run and from the next frozen experiment.
+
+In the documented Linux development environment with Node.js installed:
+
+```sh
+python -m pytest -q tests/integration/workflows/test_flashinfer_revision_decisions.py \
+  tests/unit/workflows/test_decisions.py tests/unit/workflows/test_decision_pi.py \
+  tests/unit/workflows/test_decision_task_binding.py \
+  tests/unit/workflows/test_decision_transport.py
+```
+
+These exercise the actual Jev compiler, response admission and revision loop with
+controlled model/runtime/scoring fixtures. They cover parent restoration, retained
+sessions, reduced history, stop gating, operator cancellation and rejected replies.
+They do not establish GPU correctness, profiling availability or optimization gains;
+those require the separately frozen native Pi and official evaluator run.

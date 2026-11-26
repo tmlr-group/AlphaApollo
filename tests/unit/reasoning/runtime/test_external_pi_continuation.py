@@ -21,7 +21,10 @@ class Provider(BaseHTTPRequestHandler):
         self.server.requests.append((self.path, capture))
         self.server.conversation_ids.append(self.headers.get("X-Conversation-ID"))
         text = json.dumps(capture["messages"])
-        if "WRITE-CANDIDATE" in text and "NEW-PUBLIC-FEEDBACK" not in text:
+        if "REASONING-LIMIT" in str(capture["messages"][-1].get("content", "")):
+            delta = {"role": "assistant", "reasoning_content": "unfinished fixture reasoning"}
+            stop = "length"
+        elif "WRITE-CANDIDATE" in text and "NEW-PUBLIC-FEEDBACK" not in text:
             delta = {
                 "role": "assistant",
                 "tool_calls": [
@@ -137,6 +140,22 @@ def _exercise_rounds(server, cli, root):
         assert "FIRST-ROUND-ONLY" in json.dumps(requests[-1][1]["messages"])
         assert "FIRST-ROUND-OUTPUT" in json.dumps(requests[-1][1]["messages"])
         assert "NEW-PUBLIC-FEEDBACK" in json.dumps(requests[-1][1]["messages"])
+        # A settled native reasoning-only length result keeps its budget outcome
+        # and conversation identity; it is neither a provider error nor an answer.
+        limited = session.run(
+            AgentTask(task_id="limited", system="Solve one task", prompt="REASONING-LIMIT"),
+            workspace=workspace,
+        )
+        assert limited.termination_reason == "truncated" and len(requests) == 3
+        assert limited.final_text == ""
+        assert limited.provider_metadata["empty_response"] is True
+        assert limited.provider_metadata["session_id"] == first.provider_metadata["session_id"]
+        recovered = session.run(
+            AgentTask(task_id="recovered", system="Solve one task", prompt="EXPLICIT-NEXT-ROUND"),
+            workspace=workspace,
+        )
+        assert recovered.termination_reason == "final" and len(requests) == 4
+        assert recovered.provider_metadata["session_id"] == first.provider_metadata["session_id"]
         for index in range(2):
             fresh = baseline.run(
                 AgentTask(
