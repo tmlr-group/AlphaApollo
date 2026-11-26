@@ -627,6 +627,7 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
                         "content": "",
                         "tool_calls": [{"id": "call-read-1"}, {"id": "call-bash-1"}],
                     },
+                    {"role": "tool", "tool_call_id": "call-read-1", "content": "# Skill doc"},
                     {"role": "tool", "tool_call_id": "call-bash-1", "content": bash_obs},
                 ],
             },
@@ -913,7 +914,11 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
         assert t2["planner_input_views"][cam]["step"] == 38
         assert t2["planner_input_views"][cam]["is_stale"] is False
     ctx2 = catalog.get_turn_context(ep_id, 2)
+    loc_tool_msg = next(m for m in ctx2["messages"] if m.get("tool_call_id") == "call-loc")
+    read_tool_msg = next(m for m in ctx2["messages"] if m.get("tool_call_id") == "call-read-1")
     bash_tool_msg = next(m for m in ctx2["messages"] if m.get("tool_call_id") == "call-bash-1")
+    assert len(loc_tool_msg["images"]) == 2
+    assert read_tool_msg["images"] == []
     assert len(bash_tool_msg["images"]) == 3
 
     # 3. Diagnostics & Program Metrics (S-0..S-3, M-5t, P_consistency)

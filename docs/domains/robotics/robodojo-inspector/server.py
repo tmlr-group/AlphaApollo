@@ -632,6 +632,29 @@ class TrajectoryCatalog:
         formatted_msgs = []
         total_img_blocks = 0
         tool_msg_seq = 0
+        turn_by_tc_id: dict[str, tuple[dict[str, Any], bool]] = {}
+        for pt_entry in parsed_turns:
+            prog_obj = pt_entry.get("program")
+            prog_acted = bool(
+                isinstance(prog_obj, dict)
+                and (
+                    (prog_obj.get("relay") or {}).get("program_actions_recorded")
+                    or prog_obj.get("sub_actions")
+                )
+            )
+            cam_owner_id = (
+                prog_obj.get("call_id")
+                if prog_acted and isinstance(prog_obj, dict) and prog_obj.get("call_id")
+                else (
+                    pt_entry["tool_calls"][0]["id"]
+                    if pt_entry.get("tool_calls") and pt_entry["tool_calls"][0].get("id")
+                    else None
+                )
+            )
+            for tc_entry in pt_entry.get("tool_calls") or []:
+                cid_entry = tc_entry.get("id")
+                if isinstance(cid_entry, str) and cid_entry:
+                    turn_by_tc_id[cid_entry] = (pt_entry, cid_entry == cam_owner_id)
 
         def pretty_text(txt: str) -> str:
             s = txt.strip()
@@ -691,8 +714,19 @@ class TrajectoryCatalog:
                         )
                 total_img_blocks += len(attached_images)
             elif role == "tool":
-                if tool_msg_seq < len(parsed_turns):
+                tc_id = m.get("tool_call_id")
+                matched = turn_by_tc_id.get(tc_id) if isinstance(tc_id, str) and tc_id else None
+                if matched is not None:
+                    pt, attach_cams = matched
+                    tool_msg_seq = max(tool_msg_seq, int(pt["index"]) + 1)
+                elif tool_msg_seq < len(parsed_turns):
                     pt = parsed_turns[tool_msg_seq]
+                    attach_cams = True
+                    tool_msg_seq += 1
+                else:
+                    pt = None
+                    attach_cams = False
+                if pt is not None and attach_cams:
                     st_after = pt["step_after"]
                     step_views = (
                         parsed_steps[st_after]["views"] if 0 <= st_after < len(parsed_steps) else {}
@@ -712,7 +746,6 @@ class TrajectoryCatalog:
                                 }
                             )
                     total_img_blocks += len(attached_images)
-                tool_msg_seq += 1
 
             formatted_msgs.append(
                 {
@@ -1028,9 +1061,11 @@ class TrajectoryCatalog:
                 cid_i = tc_item.get("id") or ""
                 if not cid_i:
                     return False
+                rc_i = relay_by_call.get(cid_i) or {}
                 return (
                     cid_i in origin_by_call
-                    or cid_i in relay_by_call
+                    or int(rc_i.get("actions") or 0) > 0
+                    or bool(rc_i.get("refused"))
                     or (
                         cid_i in exec_turn_by_call
                         and (exec_turn_by_call[cid_i].get("program_actions") or 0) > 0
