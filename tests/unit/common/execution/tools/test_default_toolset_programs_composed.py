@@ -23,9 +23,11 @@ P1_MAIN_PROMPT_SHA256 = "951d30538822991eda56eb9d2e2347ccb083c5b0c6fa5425a4a39b4
 
 PICK_END = "Choose the motion the task asks for."
 VLA_LINES_GATED = (
-    "vla_act lets a learned policy do contact-rich, deformable or two-handed work, or a grasp\n"
-    "the measured tools keep missing; it stops when a hand has lifted something or both hands\n"
-    "stand still. Check the images and measure again before you continue."
+    "For continuous non-pick-and-place tasks (such as pushing, pressing or folding soft,\n"
+    "deformable material), delegate the task to vla_act from the initial state in\n"
+    "consecutive calls (max_actions: 100) and inspect the images after each call; do not\n"
+    "mix manual move/grasp on deformable material unless finishing or clearing. For rigid\n"
+    "pick-and-place tasks, do not call vla_act — stay on locate, move, grasp and release."
 )
 
 
@@ -104,9 +106,9 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
         assert set(spec.parameters["properties"]) == {"max_actions"}
         assert "- instruction:" not in spec.description
         assert '"holding"' in spec.description
-        assert '"no_motion": both hands stood still for 20 steps' in spec.description
-        assert "soft, deformable things" in spec.description
-        assert "rigid things at measured points" in spec.description
+        assert '"no_motion": both hands moved less than 1 cm for 30 steps' in spec.description
+        assert "soft, deformable material" in spec.description
+        assert "Do NOT use\nvla_act for rigid pick-and-place" in spec.description
 
 
 @pytest.mark.parametrize("general_tools, skills", [(True, None), (False, None), (True, SKILLS)])
@@ -453,13 +455,13 @@ def test_vla_native_instruction_rejects_model_instruction_and_uses_task_instruct
     assert set(policy.instructions) == {"native task instruction"}
 
 
-def test_vla_phase_interrupts_stops_on_no_motion_after_two_still_segments(rig):
+def test_vla_phase_interrupts_stops_on_no_motion_after_still_segments(rig):
     policy = FakePolicy()
     tools = _gated_tools(rig, policy)
     response, receipt = call(tools, "vla_act", max_actions=60)
     assert response.exit_code == 0, receipt
     assert receipt["stop_reason"] == "no_motion"
-    assert receipt["steps_used"] == dt.VLA_STALL_SEGMENTS * dt.VLA_HOLD_CHECK_ACTIONS == 20
+    assert receipt["steps_used"] == dt.VLA_STALL_SEGMENTS * dt.VLA_HOLD_CHECK_ACTIONS == 30
     assert "holding_arm" not in receipt
 
 

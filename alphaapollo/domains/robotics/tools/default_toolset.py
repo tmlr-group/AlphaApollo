@@ -366,7 +366,7 @@ VLA_HOLD_CHECK_ACTIONS = 10
 VLA_HOLD_LIFT_M = 0.04
 VLA_GRIP_CLOSING_FRACTION = 0.9
 VLA_STALL_SEGMENT_M = 0.01
-VLA_STALL_SEGMENTS = 2
+VLA_STALL_SEGMENTS = 3
 # Reported poses within this angle of fingers-straight-down/up use the vertical form.
 VERTICAL_SNAP_RAD = PROFILES["precision"]["tol_rad"]
 LOCATE_MIN_RAY_ANGLE_DEG = 1.0
@@ -997,9 +997,12 @@ _VLA_HOLDING_LINE = (
     + f" {round(VLA_HOLD_LIFT_M * 100)} cm"
     "\n  since; check its wrist image for what it holds. Later moves keep the policy's grip."
 )
-_VLA_WHEN_GATED = """When to use: for work with much contact or with soft, deformable things, for
-two-handed work, and for a grasp the measured tools keep missing. Locate, position and
-place rigid things at measured points with the measured tools."""
+_VLA_WHEN_GATED = """When to use: ONLY for continuous non-pick-and-place tasks such as pushing, pressing,
+or manipulating soft, deformable material (cloth, fabric, flexible sheets) where the
+whole task runs better as continuous closed-loop motion from images. Do NOT use
+vla_act for rigid pick-and-place, sorting, stacking, or covering rigid objects — even
+after an unreachable move or missed grasp, recover with locate, move, grasp and
+release."""
 _VLA_INSTRUCTION_BULLET = VLA_ACT_DESCRIPTION[
     VLA_ACT_DESCRIPTION.index("- instruction: optional.") : VLA_ACT_DESCRIPTION.index(
         "- max_actions:"
@@ -1019,9 +1022,10 @@ VLA_ACT_GATED_SPEC = ToolSpec(
         _VLA_TIMEOUT_LINE,
         _VLA_TIMEOUT_LINE
         + _VLA_HOLDING_LINE
-        + '\n- "no_motion": both hands stood still for '
-        + f"{VLA_STALL_SEGMENTS * VLA_HOLD_CHECK_ACTIONS} steps; the policy has stopped"
-        + " working here.",
+        + '\n- "no_motion": both hands moved less than 1 cm for '
+        + f"{VLA_STALL_SEGMENTS * VLA_HOLD_CHECK_ACTIONS} steps; check the images to see"
+        + " whether the task is done, the policy paused between phases (call vla_act again),"
+        + " or an arm is stuck.",
     ),
     parameters=_schema({"max_actions": {"type": "integer"}}),
     source=_V1_SOURCE,
@@ -1648,9 +1652,11 @@ _V1_2_4_PROGRAMS_WORKSPACE_BY_TOOLSET = {
 # The two lines a vla_act toolset adds, at the end of "## Pick, carry, place" (as in v0).
 _VLA_LINES = """vla_act lets a learned policy attempt the task or one step of it; it reports no
 result, so check the images and measure again before you continue by hand."""
-_VLA_LINES_GATED = """vla_act lets a learned policy do contact-rich, deformable or two-handed work, or a grasp
-the measured tools keep missing; it stops when a hand has lifted something or both hands
-stand still. Check the images and measure again before you continue."""
+_VLA_LINES_GATED = """For continuous non-pick-and-place tasks (such as pushing, pressing or folding soft,
+deformable material), delegate the task to vla_act from the initial state in
+consecutive calls (max_actions: 100) and inspect the images after each call; do not
+mix manual move/grasp on deformable material unless finishing or clearing. For rigid
+pick-and-place tasks, do not call vla_act — stay on locate, move, grasp and release."""
 
 _V1_RECOVER = """## Recover
 - After "stalled" or "unreachable", do not push to a lower target and do not repeat
