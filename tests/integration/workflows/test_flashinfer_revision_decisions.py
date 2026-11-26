@@ -427,6 +427,49 @@ def test_candidate_type_error_remains_repair_feedback(tmp_path):
     assert result["feedback"]["error_summaries"] == ["TypeError: unsupported operand"]
 
 
+@pytest.mark.parametrize("infrastructure", [False, True])
+def test_triton_shared_memory_exhaustion_feedback_preserves_failure(tmp_path, infrastructure):
+    from flashinfer_bench.pipeline.pi import summarize
+
+    log = (
+        'File "/private/evaluator.py", line 8\nprivate_inputs = hidden\n'
+        "triton.runtime.errors.OutOfResources: out of resource: shared memory, "
+        "Required: 221184, Hardware limit: 166912. "
+        "Reducing block sizes or `num_stages` may help.\nprivate-tail\n"
+    )
+    if infrastructure:
+        log += "CUDA error: out of memory\n"
+    traces = [dict(evaluation=dict(status="RUNTIME_ERROR", log=log)) for _ in range(2)]
+    path = tmp_path / "traces.json"
+    path.write_text(json.dumps(traces))
+    original = path.read_bytes()
+    report = dict(
+        scorable=False,
+        category="incomplete_evaluation",
+        expected_workloads=2,
+        observed_traces=2,
+        trace_errors=[],
+        counts={"unclassified_execution_failure": 2},
+        workloads=[dict(status="RUNTIME_ERROR", category="unclassified_execution_failure")] * 2,
+    )
+    official = dict(correct=None, score=None, metadata=dict(flashinfer=report))
+    original_official = json.dumps(official)
+    if infrastructure:
+        with pytest.raises(RuntimeError, match="Infrastructure failure retained"):
+            summarize(official, tmp_path)
+    else:
+        result = summarize(official, tmp_path)
+        assert result["feedback"]["error_summaries"] == [
+            "Triton OutOfResources: shared memory requires 221184 bytes; hardware limit is "
+            "166912 bytes. Reduce block sizes or num_stages."
+        ]
+        assert result["official_valid"] is False and result["official_score"] is None
+        assert result["search_reward"] == 0
+        assert result["feedback"]["counts"] == {"unclassified_execution_failure": 2}
+        assert "private" not in json.dumps(result)
+    assert json.dumps(official) == original_official and path.read_bytes() == original
+
+
 def test_compiler_expression_is_bound_to_frozen_source_without_private_stack(tmp_path):
     from flashinfer_bench.pipeline.pi import summarize
 

@@ -126,9 +126,9 @@ _LEGACY_PATHS = {
 
 def test_current_layout_has_one_owner_per_bio_capability() -> None:
     def owned_file(path: str):
-        owner, relative = path.split("/", 1)
-        if owner in {"alphadiana", "alphacore_cli"}:
-            return files(owner).joinpath(relative)
+        if path.startswith(("alphadiana/", "alphacore_cli/")):
+            package, filename = path.rsplit("/", 1)
+            return files(package.replace("/", ".")).joinpath(filename)
         return _REPOSITORY_ROOT / path
 
     missing = sorted(path for path in _CURRENT_LAYOUT if not owned_file(path).is_file())
