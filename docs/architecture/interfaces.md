@@ -119,6 +119,15 @@ contract](../guides/integrations/hebe/rollout-sequential-contract.md) and
 [independent scheduling guide](native-independent-scheduling.md) for a concrete
 runtime example, batch semantics, cancellation and unresolved cleanup.
 
+Isolated managed RoboDojo workers and policy services require an installed
+AlphaCore build with `alphacore.execution.owned_process.PROCESS_GROUP_API_VERSION >= 3`.
+Use a Core wheel with that capability in the same Python environment as Apollo.
+Apollo's supervisor owns the service group from launch through final cleanup.
+An observed launcher exit stops further readiness or reuse checks immediately.
+Closing the service or losing its Apollo controller requests bounded group
+shutdown. External services remain attach-only. When a scheduler supplies an
+owned group, the scheduler settles the group and Apollo closes its own launcher.
+
 ## Optional Diana and Hebe providers
 
 - **Diana Direct VLA.** The Robotics companion calls

@@ -5,6 +5,7 @@ import hashlib
 import json
 import socket
 import time
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from alphaapollo.domains.robotics.runtime.episode import (
     ActionDispatchExpired,
     execute_with_dispatch_guard,
 )
-from alphaapollo.domains.robotics.runtime.services import ManagedProcesses
+from alphaapollo.domains.robotics.runtime.services import ManagedProcesses, service_is_running
 from alphaapollo.tool_execution.workspace import ArtifactStore
 
 
@@ -136,7 +137,7 @@ class ManagedRoboDojoBackend:
             if self._worker_task != case["runtime_task"] and self._backend is not None:
                 self._release(final=True)
             reuse_worker = self._backend is not None
-            if reuse_worker and self._worker_process.poll() is not None:
+            if reuse_worker and not service_is_running(self._worker_process):
                 raise RuntimeError("RoboDojo task worker exited; restart the task from layout zero")
             for port in self._ports_to_free(reuse_worker):
                 # Never connect a readiness probe to a single-accept worker owned by someone else.
@@ -217,9 +218,15 @@ class ManagedRoboDojoBackend:
         self._worker_task = case["runtime_task"]
         deadline = time.monotonic() + self.worker["startup_timeout_s"]
         self._has_run_worker = True
+
+        def require_launcher():
+            if not service_is_running(process):
+                status = process.poll()
+                detail = f": {status}" if status is not None else ""
+                raise RuntimeError(f"RoboDojo worker exited during startup{detail}")
+
         while True:
-            if process.poll() is not None:
-                raise RuntimeError(f"RoboDojo worker exited during startup: {process.returncode}")
+            require_launcher()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("RoboDojo worker startup timeout")
@@ -233,6 +240,12 @@ class ManagedRoboDojoBackend:
                 break
             except ConnectionRefusedError:
                 time.sleep(min(0.1, remaining))
+        try:
+            require_launcher()
+        except RuntimeError:
+            with suppress(Exception):
+                client.close()
+            raise
         self._backend = RoboDojoBackend(
             client=client,
             artifact_store=self.store,
