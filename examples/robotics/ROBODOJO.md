@@ -169,10 +169,11 @@ The rest of this section describes v1.1, which v1.2.x builds on.
   robot tools, descriptions and execution, and with the general tools P1's workspace and
   relay. The prompt leaves out the method's workflow: no "Pick, carry, place" section,
   and "Workspace and programs" only says how the workspace, heredoc programs, the robot
-  module and the relay's stop work. It lists no skills. AlphaDiana owns the two method
-  recipes (Vanilla model: robot tools only, `driver.options.workspace: null`; Pi coding
-  agent: robot and general tools), which inherit the default recipes and change only the
-  toolset and the grant.
+  module and the relay's stop work. It lists no skills. AlphaDiana owns the four method
+  recipes for the two modes (Vanilla model: robot tools only,
+  `driver.options.workspace: null`; Pi coding agent: robot and general tools, each for Qwen
+  and GPT), which inherit the default recipes and change only the toolset, `run_id` and,
+  for Vanilla, the grant.
 
 ### v1.2 (recorded, not the default)
 
