@@ -729,13 +729,13 @@ def read_robotics_episode_plan(root: Path) -> tuple[dict, dict]:
 
 def robotics_artifact_coverage(evidence: dict, artifact_root: Path | None) -> dict:
     """Verify referenced artifact bytes without opening a writable ArtifactStore."""
-    references = {}
+    references: dict[str, set[str]] = {}
 
     def visit(value):
         if isinstance(value, dict):
             identity, digest = value.get("id"), value.get("hash")
             if isinstance(identity, str) and isinstance(digest, str) and len(digest) == 64:
-                references[identity] = digest
+                references.setdefault(identity, set()).add(digest)
             for item in value.values():
                 visit(item)
         elif isinstance(value, list):
@@ -744,17 +744,19 @@ def robotics_artifact_coverage(evidence: dict, artifact_root: Path | None) -> di
 
     visit(evidence)
     rows = []
-    for identity, digest in sorted(references.items()):
+    for identity, digests in sorted(references.items()):
         status = "unavailable"
-        if identity != digest or any(c not in "0123456789abcdef" for c in digest):
+        if digests != {identity} or any(c not in "0123456789abcdef" for c in identity):
             status = "invalid_reference"
         elif artifact_root is not None:
-            location = artifact_root / digest[:2] / digest
+            location = artifact_root / identity[:2] / identity
             try:
                 if not location.resolve().is_relative_to(artifact_root.resolve()):
                     status = "invalid_location"
                 else:
-                    status = "available" if _file_sha256(location) == digest else "digest_mismatch"
+                    status = (
+                        "available" if _file_sha256(location) == identity else "digest_mismatch"
+                    )
             except OSError:
                 status = "missing"
         rows.append({"id": identity, "status": status})
