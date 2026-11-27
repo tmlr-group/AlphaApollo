@@ -8,7 +8,7 @@ import math
 from collections import OrderedDict, deque
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from threading import RLock
 
 from alphaapollo.domains.robotics.tools._shared import object_schema, thaw_json
@@ -230,6 +230,152 @@ def _outcome(expected, observation, result, known):
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _ExecutionSummary:
+    execution: dict
+    result: Mapping
+    known: bool
+    action_executed: bool | None
+    reached: object
+    stop: str
+    check_only: bool
+    cancelled: bool
+
+
+def _extract_execution_state(
+    public_tool,
+    *,
+    before_steps,
+    after_steps,
+    after_observation,
+    dispatched,
+    remaining_steps,
+    uncertain,
+):
+    tool = public_tool if isinstance(public_tool, Mapping) else {}
+    result = tool.get("result", {})
+    result = result if isinstance(result, Mapping) else {}
+    reported = result.get("simulator_steps_executed", tool.get("simulator_steps_executed"))
+    uncertain = bool(
+        uncertain
+        or result.get("progress_uncertain")
+        or tool.get("progress_uncertain")
+        or result.get("code") == "execution_uncertain"
+        or tool.get("code") == "execution_uncertain"
+    )
+    delta = (
+        None if after_steps is None or after_steps < before_steps else after_steps - before_steps
+    )
+    if dispatched and tool.get("isError") and reported is None:
+        uncertain = True
+    if type(reported) is int and delta is not None and reported != delta:
+        uncertain = True
+    known = dispatched and not uncertain and delta is not None and after_observation is not None
+    reached = result.get("reached")
+    stop = result.get("stop_reason", result.get("code", tool.get("status", "unknown")))
+    stop = stop[:64] if isinstance(stop, str) and stop.replace("_", "").isalnum() else "unknown"
+    check_only = result.get("check_only") is True or stop == "check_only"
+    cancelled = stop == "cancelled"
+    # Preflight and refused/no-op requests are not physically executed failures.
+    # Only confirmed positive native progress can establish an action occurred.
+    action_executed = None if not known else delta > 0
+    if not dispatched:
+        action_executed = False
+    if check_only and known and delta > 0:
+        known = False
+        uncertain = True
+        action_executed = None
+    execution_state = (
+        "uncertain"
+        if uncertain
+        else "rejected"
+        if not dispatched
+        else "checked"
+        if check_only and known
+        else "cancelled"
+        if cancelled and known
+        else "rejected"
+        if tool.get("isError") and delta == 0
+        else "not_executed"
+        if known and delta == 0
+        else "incomplete"
+        if reached is False or tool.get("isError")
+        else "completed"
+        if known
+        else "uncertain"
+    )
+    execution = {
+        "status": execution_state,
+        "stop_reason": stop,
+        "acknowledged": None if uncertain else known,
+        "action_executed": action_executed,
+        "steps_used": delta if known else 0 if not dispatched else None,
+        "episode_steps_used": after_steps if known else None,
+        "remaining_steps": remaining_steps,
+    }
+    return _ExecutionSummary(
+        execution=execution,
+        result=result,
+        known=known,
+        action_executed=action_executed,
+        reached=reached,
+        stop=stop,
+        check_only=check_only,
+        cancelled=cancelled,
+    )
+
+
+def _evaluate_action_outcome(request, after_observation, summary: _ExecutionSummary):
+    expected = thaw_json(request.arguments.get("expect")) if "expect" in request.arguments else None
+    try:
+        validate_expectation(expected)
+    except ValueError:
+        expected = None
+    outcome = _outcome(expected, after_observation, summary.result, summary.known)
+    outcome["basis"] = (
+        "after_execution"
+        if summary.action_executed is True
+        else "current_measurement"
+        if summary.known
+        else "unavailable"
+    )
+    return outcome
+
+
+def _is_definite_failure(request, summary: _ExecutionSummary, progress) -> bool:
+    # Policy segments and successful no-ops/holds are legitimate continuations.
+    return bool(
+        summary.known
+        and summary.action_executed is True
+        and not summary.check_only
+        and not summary.cancelled
+        and request.tool_id not in {"vla_act", "set_gripper"}
+        and summary.reached is False
+        and (progress is False or summary.stop == "stalled")
+    )
+
+
+def _intent_fingerprint(request) -> str | None:
+    args = thaw_json(request.arguments)
+    # Freshness counters bind validation, not physical intent. They remain
+    # unchanged in the dispatched request and private request record.
+    args.pop("episode_steps_used", None)
+    target = args.get("target")
+    if isinstance(target, dict) and isinstance(target.get("target_ref"), dict):
+        target["target_ref"].pop("episode_steps_used", None)
+    try:
+        return hashlib.sha256(
+            json.dumps(
+                {"tool": request.tool_id, "arguments": args},
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+    except (TypeError, ValueError):
+        return None
+
+
 class ActionFeedbackLedger:
     """Episode-local exact-intent history. Warnings run after dispatch and never refuse it."""
 
@@ -248,6 +394,77 @@ class ActionFeedbackLedger:
         with self._lock:
             return self._record(request, **kwargs)
 
+    def _update_attempt_history(
+        self,
+        fingerprint: str | None,
+        *,
+        summary: _ExecutionSummary,
+        outcome_matched,
+        definite_failure: bool,
+        progress,
+    ):
+        previous = None
+        count = 1
+        failures = int(definite_failure)
+        warning = None
+        recent = []
+        if fingerprint is not None:
+            group = self.groups.pop(fingerprint, None)
+            if group is not None:
+                previous = group["last_sequence"]
+                count = group["attempts"] + 1
+                failures = (
+                    group["definite_failures"] + 1
+                    if definite_failure
+                    else 0
+                    if summary.known
+                    else group["definite_failures"]
+                )
+                recent = list(group["recent"])
+            if definite_failure and failures >= 2:
+                warning = {
+                    "code": "repeated_incomplete_outcome",
+                    "previous_attempt": group["last_failure_sequence"],
+                    "definite_failures": failures,
+                    "message": (
+                        "The same declared action again had a measured incomplete outcome. "
+                        "This is a warning; the action was not blocked."
+                    ),
+                }
+            row = {
+                "sequence": self.sequence,
+                "execution": summary.execution["status"],
+                "matched": outcome_matched,
+                "known_incomplete_outcome": definite_failure,
+                "steps_used": summary.execution["steps_used"],
+            }
+            recent = (recent + [row])[-4:]
+            self.groups[fingerprint] = {
+                "last_sequence": self.sequence,
+                "last_failure_sequence": self.sequence
+                if definite_failure
+                else group["last_failure_sequence"]
+                if group
+                else None,
+                "attempts": count,
+                "definite_failures": failures,
+                "recent": recent,
+            }
+            if len(self.groups) > 512:
+                self.groups.popitem(last=False)
+                self.evicted_groups += 1
+        return {
+            "sequence": self.sequence,
+            "fingerprint": fingerprint,
+            "previous_same_attempt": previous,
+            "retained_same_attempts": count,
+            "retained_definite_failures": failures,
+            "measured_pose_progress": progress,
+            "recent_same_attempts": recent,
+            "warning": warning,
+            "history_evicted_groups": self.evicted_groups,
+        }
+
     def _record(
         self,
         request,
@@ -262,178 +479,28 @@ class ActionFeedbackLedger:
         uncertain=False,
     ):
         self.sequence += 1
-        tool = public_tool if isinstance(public_tool, Mapping) else {}
-        result = tool.get("result", {})
-        result = result if isinstance(result, Mapping) else {}
-        reported = result.get("simulator_steps_executed", tool.get("simulator_steps_executed"))
-        uncertain = bool(
-            uncertain
-            or result.get("progress_uncertain")
-            or tool.get("progress_uncertain")
-            or result.get("code") == "execution_uncertain"
-            or tool.get("code") == "execution_uncertain"
+        summary = _extract_execution_state(
+            public_tool,
+            before_steps=before_steps,
+            after_steps=after_steps,
+            after_observation=after_observation,
+            dispatched=dispatched,
+            remaining_steps=remaining_steps,
+            uncertain=uncertain,
         )
-        delta = (
-            None
-            if after_steps is None or after_steps < before_steps
-            else after_steps - before_steps
+        outcome = _evaluate_action_outcome(request, after_observation, summary)
+        progress = _moved(before_observation, after_observation) if summary.known else None
+        definite_failure = _is_definite_failure(request, summary, progress)
+        attempt = self._update_attempt_history(
+            _intent_fingerprint(request),
+            summary=summary,
+            outcome_matched=outcome["matched"],
+            definite_failure=definite_failure,
+            progress=progress,
         )
-        if dispatched and tool.get("isError") and reported is None:
-            uncertain = True
-        if type(reported) is int and delta is not None and reported != delta:
-            uncertain = True
-        known = dispatched and not uncertain and delta is not None and after_observation is not None
-        reached = result.get("reached")
-        stop = result.get("stop_reason", result.get("code", tool.get("status", "unknown")))
-        stop = stop[:64] if isinstance(stop, str) and stop.replace("_", "").isalnum() else "unknown"
-        check_only = result.get("check_only") is True or stop == "check_only"
-        cancelled = stop == "cancelled"
-        # Preflight and refused/no-op requests are not physically executed failures.
-        # Only confirmed positive native progress can establish an action occurred.
-        action_executed = None if not known else delta > 0
-        if not dispatched:
-            action_executed = False
-        contradictory_check = check_only and known and delta > 0
-        if contradictory_check:
-            known = False
-            uncertain = True
-            action_executed = None
-        execution_state = (
-            "uncertain"
-            if uncertain
-            else "rejected"
-            if not dispatched
-            else "checked"
-            if check_only and known
-            else "cancelled"
-            if cancelled and known
-            else "rejected"
-            if tool.get("isError") and delta == 0
-            else "not_executed"
-            if known and delta == 0
-            else "incomplete"
-            if reached is False or tool.get("isError")
-            else "completed"
-            if known
-            else "uncertain"
-        )
-        execution = {
-            "status": execution_state,
-            "stop_reason": stop,
-            "acknowledged": None if uncertain else known,
-            "action_executed": action_executed,
-            "steps_used": delta if known else 0 if not dispatched else None,
-            "episode_steps_used": after_steps if known else None,
-            "remaining_steps": remaining_steps,
-        }
-        expected = (
-            thaw_json(request.arguments.get("expect")) if "expect" in request.arguments else None
-        )
-        try:
-            validate_expectation(expected)
-        except ValueError:
-            expected = None
-        outcome = _outcome(expected, after_observation, result, known)
-        outcome["basis"] = (
-            "after_execution"
-            if action_executed is True
-            else "current_measurement"
-            if known
-            else "unavailable"
-        )
-        progress = _moved(before_observation, after_observation) if known else None
-        # Policy segments and successful no-ops/holds are legitimate continuations.
-        definite_failure = bool(
-            known
-            and action_executed is True
-            and not check_only
-            and not cancelled
-            and request.tool_id not in {"vla_act", "set_gripper"}
-            and reached is False
-            and (progress is False or stop == "stalled")
-        )
-        args = thaw_json(request.arguments)
-        # Freshness counters bind validation, not physical intent. They remain
-        # unchanged in the dispatched request and private request record.
-        args.pop("episode_steps_used", None)
-        target = args.get("target")
-        if isinstance(target, dict) and isinstance(target.get("target_ref"), dict):
-            target["target_ref"].pop("episode_steps_used", None)
-        try:
-            fingerprint = hashlib.sha256(
-                json.dumps(
-                    {"tool": request.tool_id, "arguments": args},
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    allow_nan=False,
-                ).encode()
-            ).hexdigest()
-        except (TypeError, ValueError):
-            fingerprint = None
-        previous = None
-        count = 1
-        failures = int(definite_failure)
-        warning = None
-        summary = []
-        if fingerprint is not None:
-            group = self.groups.pop(fingerprint, None)
-            if group is not None:
-                previous = group["last_sequence"]
-                count = group["attempts"] + 1
-                failures = (
-                    group["definite_failures"] + 1
-                    if definite_failure
-                    else 0
-                    if known
-                    else group["definite_failures"]
-                )
-                summary = list(group["recent"])
-            if definite_failure and failures >= 2:
-                warning = {
-                    "code": "repeated_incomplete_outcome",
-                    "previous_attempt": group["last_failure_sequence"],
-                    "definite_failures": failures,
-                    "message": (
-                        "The same declared action again had a measured incomplete outcome. "
-                        "This is a warning; the action was not blocked."
-                    ),
-                }
-            row = {
-                "sequence": self.sequence,
-                "execution": execution_state,
-                "matched": outcome["matched"],
-                "known_incomplete_outcome": definite_failure,
-                "steps_used": execution["steps_used"],
-            }
-            summary = (summary + [row])[-4:]
-            self.groups[fingerprint] = {
-                "last_sequence": self.sequence,
-                "last_failure_sequence": self.sequence
-                if definite_failure
-                else group["last_failure_sequence"]
-                if group
-                else None,
-                "attempts": count,
-                "definite_failures": failures,
-                "recent": summary,
-            }
-            if len(self.groups) > 512:
-                self.groups.popitem(last=False)
-                self.evicted_groups += 1
-        attempt = {
-            "sequence": self.sequence,
-            "fingerprint": fingerprint,
-            "previous_same_attempt": previous,
-            "retained_same_attempts": count,
-            "retained_definite_failures": failures,
-            "measured_pose_progress": progress,
-            "recent_same_attempts": summary,
-            "warning": warning,
-            "history_evicted_groups": self.evicted_groups,
-        }
         feedback = {
             "schema_version": 1,
-            "execution": execution,
+            "execution": summary.execution,
             "outcome": outcome,
             "attempt": attempt,
         }

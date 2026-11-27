@@ -370,6 +370,124 @@ class RobotRelay:
             shutil.rmtree(self._directory, ignore_errors=True)
 
     # -- the bash call -----------------------------------------------------
+    def _begin_bash_call(
+        self, call_id: str, timeout_s: float | None
+    ) -> tuple[Any, _Call, ScriptRequestBroker | None]:
+        if not isinstance(call_id, str) or not call_id:
+            raise ValueError("during_bash requires the bash call identity")
+        environment = self._environment
+        if environment is None:
+            raise RuntimeError("robot relay is not bound to an Environment")
+        timeout = self._bash_timeout_s if timeout_s is None else float(timeout_s)
+        call = _Call(call_id)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("robot relay is closed")
+            if self._call is not None:
+                raise RuntimeError("robot relay serves one bash call at a time")
+            self._call = call
+        try:
+            broker: ScriptRequestBroker | None = ScriptRequestBroker(
+                environment,
+                allowed_tool_ids=self._tools,
+                deadline_monotonic=time.monotonic() + timeout,
+                max_requests=self._max_actions,
+                origin={"via": "bash", "call_id": call_id},
+            )
+        except ValueError:
+            # No active episode or no time left: every request is answered as ended.
+            broker = None
+        return environment, call, broker
+
+    def _serve_bash_call(
+        self,
+        call: _Call,
+        broker: ScriptRequestBroker | None,
+        stop: Callable[[], None] | None,
+    ) -> None:
+        stop_at: float | None = None
+        while True:
+            try:
+                # After the stop, wait without a limit for ``run`` to return.
+                pending = call.requests.get(
+                    timeout=None
+                    if stop_at is None or call.stopped
+                    else max(0.0, stop_at - time.monotonic())
+                )
+            except queue.Empty:
+                # The program had its moment to print; it is stopped now.
+                call.stopped = True
+                stop()
+                continue
+            if pending is _ENDED:
+                break
+            try:
+                pending.reply = self._handle(call, broker, pending.tool, pending.arguments)
+            except Exception as error:  # noqa: BLE001 - the program gets a refusal
+                pending.reply = _refusal(
+                    "relay_failed", f"robot relay failed: {type(error).__name__}"
+                )
+            finally:
+                pending.done.set()
+            if (
+                stop is not None
+                and stop_at is None
+                and (
+                    call.terminal is not None
+                    or call.broken
+                    or call.workflow_pause is not None
+                    or pending.reply.get("code") in _FINAL_REFUSALS
+                )
+            ):
+                stop_at = time.monotonic() + _STOP_GRACE_S
+
+    def _finish_bash_call(
+        self,
+        environment: Any,
+        call: _Call,
+        broker: ScriptRequestBroker | None,
+        started: float,
+    ) -> None:
+        with self._lock:
+            self._call = None
+            while True:
+                try:
+                    late = call.requests.get_nowait()
+                except queue.Empty:
+                    break
+                if late is not _ENDED:
+                    late.reply = self._no_call()
+                    late.done.set()
+            row: dict[str, Any] = {
+                "call_id": call.call_id,
+                "actions": call.actions,
+                "refused": dict(call.refused),
+                "ended_episode": call.terminal is not None,
+                "program_stopped": call.stopped,
+                "elapsed_s": time.monotonic() - started,
+            }
+            if call.workflow_pause is not None:
+                row["workflow_pause"] = call.workflow_pause
+            if call.workflow_push is not None:
+                row["workflow_push"] = call.workflow_push
+            if broker is not None:
+                broker.close()
+                row["requests"] = broker.execution_evidence
+            if len(self._rows) < _MAX_CALL_ROWS:
+                self._rows.append(row)
+        note = getattr(environment, "record_program_actions", None)
+        if callable(note):
+            if call.workflow_pause is not None or call.workflow_push is not None:
+                note(
+                    call.call_id,
+                    call.actions,
+                    call.terminal,
+                    call.workflow_pause,
+                    call.workflow_push,
+                )
+            else:
+                note(call.call_id, call.actions, call.terminal)
+
     def during_bash(
         self,
         call_id: str,
@@ -388,31 +506,7 @@ class RobotRelay:
         was refused because the episode ended or the call's actions are used up.
         """
 
-        if not isinstance(call_id, str) or not call_id:
-            raise ValueError("during_bash requires the bash call identity")
-        environment = self._environment
-        if environment is None:
-            raise RuntimeError("robot relay is not bound to an Environment")
-        call = _Call(call_id)
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("robot relay is closed")
-            if self._call is not None:
-                raise RuntimeError("robot relay serves one bash call at a time")
-            self._call = call
-        timeout = self._bash_timeout_s if timeout_s is None else float(timeout_s)
-        broker = None
-        try:
-            broker = ScriptRequestBroker(
-                environment,
-                allowed_tool_ids=self._tools,
-                deadline_monotonic=time.monotonic() + timeout,
-                max_requests=self._max_actions,
-                origin={"via": "bash", "call_id": call_id},
-            )
-        except ValueError:
-            # No active episode or no time left: every request is answered as ended.
-            broker = None
+        environment, call, broker = self._begin_bash_call(call_id, timeout_s)
         outcome: dict[str, Any] = {}
 
         def work() -> None:
@@ -425,83 +519,11 @@ class RobotRelay:
 
         worker = threading.Thread(target=work, name="robot-relay-bash", daemon=True)
         started = time.monotonic()
-        stop_at: float | None = None
         try:
             worker.start()
-            while True:
-                try:
-                    # After the stop, wait without a limit for ``run`` to return.
-                    pending = call.requests.get(
-                        timeout=None
-                        if stop_at is None or call.stopped
-                        else max(0.0, stop_at - time.monotonic())
-                    )
-                except queue.Empty:
-                    # The program had its moment to print; it is stopped now.
-                    call.stopped = True
-                    stop()
-                    continue
-                if pending is _ENDED:
-                    break
-                try:
-                    pending.reply = self._handle(call, broker, pending.tool, pending.arguments)
-                except Exception as error:  # noqa: BLE001 - the program gets a refusal
-                    pending.reply = _refusal(
-                        "relay_failed", f"robot relay failed: {type(error).__name__}"
-                    )
-                finally:
-                    pending.done.set()
-                if (
-                    stop is not None
-                    and stop_at is None
-                    and (
-                        call.terminal is not None
-                        or call.broken
-                        or call.workflow_pause is not None
-                        or pending.reply.get("code") in _FINAL_REFUSALS
-                    )
-                ):
-                    stop_at = time.monotonic() + _STOP_GRACE_S
+            self._serve_bash_call(call, broker, stop)
         finally:
-            with self._lock:
-                self._call = None
-                while True:
-                    try:
-                        late = call.requests.get_nowait()
-                    except queue.Empty:
-                        break
-                    if late is not _ENDED:
-                        late.reply = self._no_call()
-                        late.done.set()
-                row = {
-                    "call_id": call_id,
-                    "actions": call.actions,
-                    "refused": dict(call.refused),
-                    "ended_episode": call.terminal is not None,
-                    "program_stopped": call.stopped,
-                    "elapsed_s": time.monotonic() - started,
-                }
-                if call.workflow_pause is not None:
-                    row["workflow_pause"] = call.workflow_pause
-                if call.workflow_push is not None:
-                    row["workflow_push"] = call.workflow_push
-                if broker is not None:
-                    broker.close()
-                    row["requests"] = broker.execution_evidence
-                if len(self._rows) < _MAX_CALL_ROWS:
-                    self._rows.append(row)
-            note = getattr(environment, "record_program_actions", None)
-            if callable(note):
-                if call.workflow_pause is not None or call.workflow_push is not None:
-                    note(
-                        call_id,
-                        call.actions,
-                        call.terminal,
-                        call.workflow_pause,
-                        call.workflow_push,
-                    )
-                else:
-                    note(call_id, call.actions, call.terminal)
+            self._finish_bash_call(environment, call, broker, started)
         worker.join()
         if "error" in outcome:
             raise outcome["error"]

@@ -277,6 +277,142 @@ def perception_overlay(outcome: ToolResponse | ToolError | None) -> Mapping[str,
     return overlay
 
 
+_CONTROL_OR_VLA_TOOL_IDS = frozenset({_VLA_TOOL_ID, "control_arm", "control_body"})
+_CONTROL_RESULT_FIELDS = frozenset(
+    {
+        "simulator_steps_executed",
+        "episode_steps_used",
+        "stop_reason",
+        "command_completed",
+        "repeated_hold",
+    }
+)
+_VLA_RESULT_FIELDS = frozenset(
+    {
+        "actions_executed",
+        "simulator_steps_executed",
+        "episode_steps_used",
+        "stop_reason",
+        "requested_max_actions",
+        "effective_max_actions",
+        "episode_steps_before",
+        "holding_arm",
+        "min_vla_actions",
+    }
+)
+_MEASURED_MOTION_FIELDS = frozenset(
+    {
+        "arm",
+        "frame",
+        "eef_delta_m",
+        "gripper_joint_positions_m",
+        "gripper_opening_normalized",
+        "jaw_opening_m",
+    }
+)
+_SURFACE_PAIR_FIELDS = frozenset(
+    {
+        "second_pixel",
+        "second_world_xyz",
+        "midpoint_world_xyz",
+        "span_m",
+        "unit_direction_world",
+    }
+)
+_SIMPLE_TOOL_RESULT_FIELDS: dict[str, frozenset[str]] = {
+    "read_robotics_skill": frozenset({"name", "document", "version", "simulator_steps_executed"}),
+    "read_feedback": frozenset(
+        {
+            "artifact_id",
+            "offset",
+            "next_offset",
+            "total_characters",
+            "text",
+            "untrusted_tool_data",
+        }
+    ),
+    "inspect_image": frozenset({"available_ids", "frames", "camera", "bbox"}),
+    "review_history": frozenset({"available_ids", "frames", "camera", "bbox"}),
+    "navigate_to": frozenset(
+        {
+            "reached",
+            "stop_reason",
+            "position_error_m",
+            "final_base_xy_m",
+            "simulator_steps_executed",
+            "episode_steps_used",
+        }
+    ),
+    **{tool_id: _PRIMITIVE_RESULT_FIELDS for tool_id in _PRIMITIVE_TOOL_IDS},
+}
+
+
+def _project_control_or_vla_result(
+    tool_id: str, output: Mapping[str, Any], *, bound_rows: bool
+) -> dict[str, Any]:
+    if output.get("review_protocol") == "gpt6_vla_review_v1":
+        return _project_review_result(output)
+    if tool_id in {"control_arm", "control_body"}:
+        return _copy_fields(output, _CONTROL_RESULT_FIELDS)
+    result = _copy_fields(output, _VLA_RESULT_FIELDS)
+    if isinstance(output.get("chunk_motion"), Mapping):
+        result["chunk_motion"] = _project_chunk_motion(output["chunk_motion"])
+    if isinstance(output.get("measured_motion"), list):
+        result["measured_motion"] = [
+            _copy_fields(arm, _MEASURED_MOTION_FIELDS)
+            for arm in output["measured_motion"]
+            if isinstance(arm, Mapping)
+        ]
+        return (
+            _bound_result_rows(result, "measured_motion", MAX_OBSERVATION_STREAM_BYTES)
+            if bound_rows
+            else result
+        )
+    return result
+
+
+def _project_perception_result(
+    tool_id: str, output: Mapping[str, Any], *, bound_rows: bool
+) -> dict[str, Any]:
+    items = output.get("items")
+    public_items = (
+        [_copy_fields(item, _PERCEPTION_ITEM_FIELDS) for item in items if isinstance(item, Mapping)]
+        if isinstance(items, list)
+        else []
+    )
+    result: dict[str, Any] = {
+        "operation": tool_id,
+        "query": deepcopy(output.get("query")),
+        "items": public_items,
+        "count": len(public_items),
+    }
+    if "overlay" in output:
+        result["overlay"] = _copy_fields(output["overlay"], {"camera"})
+        result["instances_omitted"] = output.get("instances_omitted", 0)
+    return (
+        _bound_result_rows(result, "items", MAX_PERCEPTION_RESULT_BYTES) if bound_rows else result
+    )
+
+
+def _project_env_state_result(output: Mapping[str, Any]) -> dict[str, Any]:
+    proprio = output.get("proprio")
+    return {
+        "proprio": (
+            _copy_fields(proprio, _PUBLIC_PROPRIO_FIELDS) if isinstance(proprio, Mapping) else {}
+        ),
+        **_copy_fields(output, {"episode_steps_used"}),
+    }
+
+
+def _project_back_project_result(output: Mapping[str, Any]) -> dict[str, Any]:
+    result = _copy_fields(output, _BACK_PROJECT_FIELDS)
+    if isinstance(output.get("surface_pair"), Mapping):
+        result["surface_pair"] = _copy_fields(output["surface_pair"], _SURFACE_PAIR_FIELDS)
+    if "target_ref" in output:
+        result["target_ref"] = _copy_fields(result, {"camera", "pixel", "episode_steps_used"})
+    return result
+
+
 def _project_tool_result(
     tool_id: str, output: Mapping[str, Any] | None, *, bound_rows: bool = True
 ) -> dict[str, Any]:
@@ -284,143 +420,20 @@ def _project_tool_result(
 
     if output is None:
         return {}
-
-    if tool_id == "read_robotics_skill":
-        return _copy_fields(output, {"name", "document", "version", "simulator_steps_executed"})
-    if tool_id in {_VLA_TOOL_ID, "control_arm", "control_body"}:
-        if output.get("review_protocol") == "gpt6_vla_review_v1":
-            return _project_review_result(output)
-        if tool_id in {"control_arm", "control_body"}:
-            return _copy_fields(
-                output,
-                {
-                    "simulator_steps_executed",
-                    "episode_steps_used",
-                    "stop_reason",
-                    "command_completed",
-                    "repeated_hold",
-                },
-            )
-        result = _copy_fields(
-            output,
-            {
-                "actions_executed",
-                "simulator_steps_executed",
-                "episode_steps_used",
-                "stop_reason",
-                "requested_max_actions",
-                "effective_max_actions",
-                "episode_steps_before",
-                "holding_arm",
-                "min_vla_actions",
-            },
-        )
-        if isinstance(output.get("chunk_motion"), Mapping):
-            result["chunk_motion"] = _project_chunk_motion(output["chunk_motion"])
-        if isinstance(output.get("measured_motion"), list):
-            result["measured_motion"] = [
-                _copy_fields(
-                    arm,
-                    {
-                        "arm",
-                        "frame",
-                        "eef_delta_m",
-                        "gripper_joint_positions_m",
-                        "gripper_opening_normalized",
-                        "jaw_opening_m",
-                    },
-                )
-                for arm in output["measured_motion"]
-                if isinstance(arm, Mapping)
-            ]
-            return (
-                _bound_result_rows(result, "measured_motion", MAX_OBSERVATION_STREAM_BYTES)
-                if bound_rows
-                else result
-            )
-        return result
-    if tool_id == "read_feedback":
-        return _copy_fields(
-            output,
-            {
-                "artifact_id",
-                "offset",
-                "next_offset",
-                "total_characters",
-                "text",
-                "untrusted_tool_data",
-            },
-        )
-    if tool_id in {"inspect_image", "review_history"}:
-        return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
+    if tool_id in _CONTROL_OR_VLA_TOOL_IDS:
+        return _project_control_or_vla_result(tool_id, output, bound_rows=bound_rows)
     if tool_id in _PERCEPTION_TOOL_IDS:
-        items = output.get("items")
-        public_items = (
-            [
-                _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
-                for item in items
-                if isinstance(item, Mapping)
-            ]
-            if isinstance(items, list)
-            else []
-        )
-        result = {
-            "operation": tool_id,
-            "query": deepcopy(output.get("query")),
-            "items": public_items,
-            "count": len(public_items),
-        }
-        if "overlay" in output:
-            result["overlay"] = _copy_fields(output["overlay"], {"camera"})
-            result["instances_omitted"] = output.get("instances_omitted", 0)
-        return (
-            _bound_result_rows(result, "items", MAX_PERCEPTION_RESULT_BYTES)
-            if bound_rows
-            else result
-        )
-    if tool_id == "navigate_to":
-        return _copy_fields(
-            output,
-            {
-                "reached",
-                "stop_reason",
-                "position_error_m",
-                "final_base_xy_m",
-                "simulator_steps_executed",
-                "episode_steps_used",
-            },
-        )
-    if tool_id in _PRIMITIVE_TOOL_IDS:
-        return _copy_fields(output, _PRIMITIVE_RESULT_FIELDS)
+        return _project_perception_result(tool_id, output, bound_rows=bound_rows)
     if tool_id == "view_env_state":
-        proprio = output.get("proprio")
-        return {
-            "proprio": (
-                _copy_fields(proprio, _PUBLIC_PROPRIO_FIELDS)
-                if isinstance(proprio, Mapping)
-                else {}
-            ),
-            **_copy_fields(output, {"episode_steps_used"}),
-        }
+        return _project_env_state_result(output)
     if tool_id == "view_camera_meta":
         cameras = output.get("cameras")
         return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
     if tool_id == "back_project":
-        result = _copy_fields(output, _BACK_PROJECT_FIELDS)
-        if isinstance(output.get("surface_pair"), Mapping):
-            result["surface_pair"] = _copy_fields(
-                output["surface_pair"],
-                {
-                    "second_pixel",
-                    "second_world_xyz",
-                    "midpoint_world_xyz",
-                    "span_m",
-                    "unit_direction_world",
-                },
-            )
-        if "target_ref" in output:
-            result["target_ref"] = _copy_fields(result, {"camera", "pixel", "episode_steps_used"})
-        return result
+        return _project_back_project_result(output)
+    fields = _SIMPLE_TOOL_RESULT_FIELDS.get(tool_id)
+    if fields is not None:
+        return _copy_fields(output, fields)
     return {}
 
 
