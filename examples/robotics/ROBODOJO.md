@@ -1,17 +1,10 @@
-# RoboDojo in AlphaApollo — Quickstart
+# RoboDojo in AlphaApollo
 
-Hands-on guide for preparing RoboDojo datasets, selecting run configurations, and launching RoboDojo agent or Direct-VLA evaluations in AlphaApollo.
+How AlphaApollo prepares RoboDojo datasets, wires the simulator worker and policy server, and launches evaluation runs. For tool contracts, default-toolset variants, and limitations, see [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md). Full documentation index: [docs/domains/robotics/README.md](../../docs/domains/robotics/README.md).
 
-For full reference documentation, see:
-- **Default toolset architecture, tool contracts, and known limitations**: [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md)
-- **Unified rootless simulation environment (`rd-sim`, `rd-setup`, GPU sizing)**: [robodojo-sim-env.md](../../docs/domains/robotics/robodojo-sim-env.md)
-- **Evaluation tiers, metrics, and protocol rules**: [eval_setting.md](../../docs/domains/robotics/eval_setting.md)
-- **Shared π0.5 VLA policy server**: [robodojo-shared-vla.md](../../docs/guides/robodojo-shared-vla.md)
-- **Complete public RoboDojo doc index**: [docs/domains/robotics/README.md](../../docs/domains/robotics/README.md)
+## Runtime Layout
 
-## 1. Architecture & Ownership
-
-Apollo drives the pinned `vla-evaluation-harness` RoboDojo benchmark directly in an isolated task worker process (one per native task):
+AlphaApollo drives the pinned `vla-evaluation-harness` RoboDojo benchmark inside an isolated task worker process (one per native task):
 
 ```mermaid
 flowchart TD
@@ -29,71 +22,34 @@ flowchart TD
   Evidence --> Report[Apollo episode and aggregate report]
 ```
 
-- **Native benchmark ownership**: Environment construction, `reset`, `make_obs`, `step`, reward registration, termination, and partial scoring stay inside the native benchmark. Consecutive episodes on the same task reuse the benchmark worker and layout cursor; switching tasks starts a new worker.
-- **Worker isolation & capture fix**: The worker runs synchronously on its process's main thread, adds serial loopback RPC, per-episode evidence, and robot-only IK (`control_arm` / default-toolset `move`), enables Isaac's conveyor extension when needed, and applies a soft-reset camera-view reuse fix (`capture_lifecycle=soft_reset_reuse_v1`) to prevent Vulkan descriptor/VRAM exhaustion across resets.
-- **Public observations**: Three upright `640x480` RGB views (`fixed_camera`, `left_wrist_camera`, `right_wrist_camera`) and measured dual-arm state (plus camera calibration when enabled). No ground-truth object coordinates, layouts, or reward internals are exposed to the agent.
+Environment creation, `reset`, `make_obs`, `step`, reward evaluation, and termination stay inside the native benchmark. Consecutive episodes of the same task reuse the worker and layout cursor; switching tasks starts a new worker.
 
-## 2. Run Config Catalog
+The worker runs synchronously on its main thread, serves serial loopback RPC, records per-episode evidence, provides robot-only IK (`control_arm` / `move`), enables Isaac's conveyor extension when required, and reuses camera views across soft resets (`capture_lifecycle=soft_reset_reuse_v1`) to avoid Vulkan descriptor/VRAM growth. Agents only see three upright `640x480` RGB cameras (`fixed_camera`, `left_wrist_camera`, `right_wrist_camera`), measured dual-arm state, and camera calibration when enabled. Ground-truth object poses, layouts, and scorer internals are never exposed.
 
-All RoboDojo run configs live in `examples/robotics/configs/runs/`.
+## Prerequisites
 
-### Primary Default-Toolset Agent Recipes
+Pinned upstream revisions live in `alphaapollo/domains/robotics/runtime/versions.json`:
 
-| Role | Config | Toolset ID | Requirements |
-|---|---|---|---|
-| **Baseline (`P1`, GPT)** | `configs/runs/robodojo_default_toolset_gpt.yaml` | `robodojo_default_v1_2_4_programs` | Pi Coding Agent (OpenAI login) + Podman workspace image; RGB + calibration only |
-| **Baseline (`P1`, Qwen)** | `configs/runs/robodojo_default_toolset.yaml` | `robodojo_default_v1_2_4_programs` | Pi Coding Agent (Qwen endpoint) + Podman workspace image; RGB + calibration only |
-| **Recommended (`P1 + MoGe-2 + VLA`)** | `configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | Same as `P1` + MoGe-2 single-view `locate` sidecar + shared π0.5 VLA server |
+- `vla-evaluation-harness`: `5cf77e86884d3efa2a398c55343338dd6701c748`
+- `robodojo`: `ee67a1468510da7624a089164402359f2afc72c8`
+- `robodojo-openpi`: `432f82b1758c5b1202e42a3dfe014546dbc50871`
+- OpenPI checkpoint: `pi05_base_aloha_full_sim_arx-x5_seed_0`, `RoboDojo-sim-arx_x5-joint-0/59999` with `assets/arx_x5_sim/norm_stats.json`
 
-### Additional Default-Toolset Variants
+Keep three Python environments separate: the Apollo client (`robodojo-client` extra plus `openpi_client` and `pyarrow`), the RoboDojo/Isaac Sim worker environment, and the OpenPI policy environment. Set `ALPHACORE_ROBOTICS_SOURCES` to a directory containing a clean `vla-evaluation-harness` checkout at the pinned revision.
 
-| Config | Purpose |
-|---|---|
-| `configs/runs/robodojo_default_toolset_programs_gpt.yaml` | `P1` GPT recipe under a dedicated `run_id` (`robodojo-default-toolset-programs-gpt`). |
-| `configs/runs/robodojo_default_toolset_programs_single_view_gpt.yaml` | `P1` + MoGe-2 single-view `locate` (no VLA). |
-| `configs/runs/robodojo_default_toolset_programs_vla_gpt.yaml` | `P1` + gated `vla_act` (two-view `locate` only). |
-| `configs/runs/robodojo_default_toolset_v1_2_4_lean_gpt.yaml` | Base `v1.2.4` lean-context control recipe (GPT, `max_actions_per_call: 16`). |
-| `configs/runs/robodojo_default_toolset_v1_2_4_lean.yaml` | Base `v1.2.4` lean-context control recipe (Qwen, `max_actions_per_call: 16`). |
-| `configs/runs/robodojo_default_toolset_workflow_gpt.yaml` | **Optional/experimental compatibility recipe** (not default/promoted): enables `workflow_control` and `physical_form_routing` (`mode: advisory`) on top of `P1`. |
+For GPT configs via Pi Coding Agent, sign in on the host before launching (credentials stay in host `auth.json` and are never mounted into episode containers):
 
-### Other Supported RoboDojo Configs
+```bash
+pi
+# Inside Pi: /login openai
+pi auth check --provider openai --json
+```
 
-| Config | Purpose |
-|---|---|
-| `configs/runs/robodojo_fast10_agentic.yaml` | Fast-10 agentic evaluation with the 9-tool surface and VLA. |
-| `configs/runs/robodojo_fast10_direct.yaml` | Direct π0.5 VLA baseline on the Fast-10 profile. |
-| `configs/runs/robodojo_fast5x50_direct_officialloop.yaml` | Direct π0.5 VLA on the 5×50 official-loop profile. |
-| `configs/runs/robodojo_general_served.yaml` | Served outside-agent template on Fast-10 (minimal generic tool surface). |
-| `configs/runs/robodojo_pi05_direct.yaml` / `robodojo_pi05_harness.yaml` | Direct π0.5 on `panel60_v1` (Apollo loop / pinned harness executor). |
-| `configs/runs/robodojo_pi05_agentic.yaml` / `robodojo_pi05_agentic_shared.yaml` | Agentic π0.5 on `panel60_v1` (managed or shared external policy server). |
-| `configs/runs/robodojo_pi05_parallel.yaml` | Parallel π0.5 evaluation recipe. |
-| `configs/runs/robodojo_memory_direct.yaml` / `robodojo_memory_harness.yaml` | Direct π0.5 on the 4-task `memory60_v1` profile. |
-| `configs/runs/robodojo_official_harness.yaml` | Direct π0.5 on the `official_v1` profile. |
-| `configs/runs/robodojo_replay.yaml` | Model-free deterministic trace replay diagnostic (see [replay-equivalence.md](../../docs/domains/robotics/evaluation/replay-equivalence.md)). |
+## Preparation and Launch
 
-For full toolset details and known limitations, see [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md).
+### 1. Prepare the dataset
 
-## 3. Prerequisites & Environment Setup
-
-1. **Unified simulation environment (recommended)**: Verify the host and export a clean read-only RoboDojo checkout via `rd-setup` (see [robodojo-sim-env.md](../../docs/domains/robotics/robodojo-sim-env.md) and [components/rdsim-worker.md](../../docs/domains/robotics/components/rdsim-worker.md)).
-2. **Pinned versions**: Centralized in `alphaapollo/domains/robotics/runtime/versions.json`:
-   - `vla-evaluation-harness`: `5cf77e86884d3efa2a398c55343338dd6701c748`
-   - `robodojo` (reference pin): `ee67a1468510da7624a089164402359f2afc72c8` (or `fbfbbcb3801397fa00dcffaef3ca64d97c3fe76f` via `RDSIM_HOST_ROBODOJO` when launching through `rd-sim`)
-   - `robodojo-openpi`: `432f82b1758c5b1202e42a3dfe014546dbc50871`
-   - Policy config & checkpoint: `pi05_base_aloha_full_sim_arx-x5_seed_0`, `RoboDojo-sim-arx_x5-joint-0/59999` with `assets/arx_x5_sim/norm_stats.json`
-3. **Separate runtime environments**: Keep Apollo client (`robodojo-client` extra + `openpi_client` + `pyarrow`), RoboDojo/Isaac worker, and OpenPI policy environments isolated.
-4. **Pi Coding Agent login (for GPT recipes)**: Sign in on the host before running GPT configs:
-   ```bash
-   pi
-   # Inside Pi: /login openai
-   # Verify login readiness:
-   pi auth check --provider openai --json
-   ```
-   Pi keeps credentials on the host (`auth.json`); credentials never enter the episode container.
-
-## 4. Dataset Preparation
-
-Prepare the public/private Parquet splits and frozen `private/robodojo_panel.json` manifest from a clean RoboDojo checkout (for `rd-sim` hosts, point `APOLLO_ROBODOJO_CHECKOUT` at `$RD_ROBODOJO_SRC`):
+Generate public/private Parquet splits and the frozen `private/robodojo_panel.json` manifest from a clean RoboDojo checkout:
 
 ```bash
 export APOLLO_ROBODOJO_CHECKOUT=/path/to/clean/RoboDojo
@@ -101,41 +57,30 @@ python -m alphacore_cli.evaluation.data_robotics_prepare_robodojo \
   --native-checkout "$APOLLO_ROBODOJO_CHECKOUT" \
   --eval-seed 0 \
   --output-root /path/to/prepared
-# Add --memory for the four-task memory60 comparison.
-# Add --extra-episode-steps 1000 into a separate version/directory for extended diagnostics.
+# Optional: --memory (4-task memory60 panel)
+# Optional: --extra-episode-steps 1000 (write to a separate output version/dir)
 export ALPHAAPOLLO_ROBODOJO_DATASET=/path/to/prepared/robodojo_panel60/v1
 ```
 
-Key layout & seed rules:
-- `simulator_seed` selects layout group `0`, `1`, or `2` (physics startup always uses seed `0`).
-- Coverage starts at layout slot `0` and proceeds consecutively per task; reset failures skip to the next reserve layout unless `environment.options.backend.options.require_exact_layout: true` is set for strict fixed-layout comparisons.
-- For interrupted diagnostic resumes only, `--resume-layout-cursor N` on the worker command starts at layout `N` (`last_actual_layout_id + 1`) and marks `policy_stream_restarted=true`.
+`simulator_seed` selects layout group `0`, `1`, or `2` (physics startup always uses seed `0`). Coverage runs consecutively from layout slot `0`; reset failures advance to the next reserve layout unless `environment.options.backend.options.require_exact_layout: true` is set. For interrupted diagnostic runs, `--resume-layout-cursor N` starts at layout `N` (`last_actual_layout_id + 1`) and marks `policy_stream_restarted=true`.
 
-## 5. Launching an Evaluation
+### 2. Start optional sidecars
 
-### Optional Sidecars (for `P1 + MoGe-2 + VLA`)
+Default `P1` runs need no external services. To run `P1 + MoGe-2 + VLA` (`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`), start both sidecars first:
 
-1. **MoGe-2 single-view `locate` service** (default `http://127.0.0.1:18990`):
-   ```bash
-   python examples/robotics/services/single_view_locate.py \
-     --moge-code /path/to/MoGe \
-     --weights /path/to/moge-2-vitl/model.pt \
-     --port 18990
-   ```
-2. **Shared RoboDojo π0.5 VLA server** (default port `18830`): follow [docs/guides/robodojo-shared-vla.md](../../docs/guides/robodojo-shared-vla.md).
+- MoGe-2 single-view `locate` service (`http://127.0.0.1:18990`): see [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md#sidecar-services).
+- Shared π0.5 VLA server (`127.0.0.1:18830`): see [robodojo-shared-vla.md](../../docs/guides/robodojo-shared-vla.md).
 
-### Worker & Policy Launchers
+### 3. Launch a run
 
-Apollo forwards arguments to two loopback-bound modules:
+Apollo invokes two loopback modules through your configured worker/policy launcher commands:
 
-| Role | Module | Key Arguments Supplied by Apollo |
+| Role | Module | Arguments supplied by Apollo |
 |---|---|---|
 | Worker | `alphaapollo.domains.robotics.runtime.backends.robodojo.worker` | task, native-checkout, eval-seed, output, port, eval-manifest, case-file |
 | Policy | `alphaapollo.domains.robotics.policy.serving.robodojo_server` | checkpoint, host, port, identity-output |
 
-Set `ALPHACORE_ROBOTICS_SOURCES` to an external source root containing `vla-evaluation-harness` (checked for origin, revision, and clean tree). For `rd-sim` worker execution, configure `worker_command` with `rdsim_launch.py` as documented in [components/rdsim-worker.md](../../docs/domains/robotics/components/rdsim-worker.md).
-
-### Running a Config
+Run an evaluation with `alphaapollo.workflows.robotics`:
 
 ```bash
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/path/to/run-out
@@ -145,14 +90,23 @@ export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/path/to/run-artifacts
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_gpt.yaml
 
-# Recommended (P1 + MoGe-2 + VLA, GPT)
+# P1 + MoGe-2 + VLA (GPT)
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml
 ```
 
-## 6. Low-Level Action Contracts & Evidence
+## Run Configs
 
-- **Direct VLA (`vla_act`)**: 50×14 proposals (left 6 joints + opening, right 6 joints + opening); gripper openings are clipped to `[0, 1]` (`0` = closed).
-- **Direct arm/primitive tools (`control_arm`, `move_to`, `retreat`, `rotate_wrist`, `set_gripper`)**: Use the measured `environment_origin` frame and robot-only DLS IK; motion preserves validated boolean gripper intent (pass `hold_gripper_closed` / `other_grippers_closed` after a continuous VLA action).
-- **Evidence & inspection**: Each episode records reset identity, layout selection, observation fingerprints, acknowledged actions, and `evaluation_outcome.json` (official binary success + tiered `native_score`). Inspect live or archived batches with [robodojo-inspector](../../docs/domains/robotics/robodojo-inspector/README.md) and compute per-tool diagnostics with [tool-metrics](../../docs/domains/robotics/evaluation/tool-metrics/README.md).
-- **Validation boundary**: Passing integration smokes or fixed-seed replays validates runtime wiring, reset stability, and termination accounting — not statistical equivalence to published benchmark success rates. Compare methods paired on identical scenes and simulator versions (see [eval_setting.md](../../docs/domains/robotics/eval_setting.md)).
+All RoboDojo configs live under `examples/robotics/configs/runs/`:
+
+- Default-toolset agent configs (`robodojo_default_toolset*.yaml`, 9 files): documented in [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md#run-configs). Primary entry points are `robodojo_default_toolset_gpt.yaml` (GPT `P1`), `robodojo_default_toolset.yaml` (Qwen `P1`), and `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` (`P1 + MoGe-2 + VLA`).
+- Fast-10 / official-loop / general baselines: `robodojo_fast10_agentic.yaml`, `robodojo_fast10_direct.yaml`, `robodojo_fast5x50_direct_officialloop.yaml`, `robodojo_general_served.yaml`.
+- Direct & agentic π0.5 panels: `robodojo_pi05_direct.yaml`, `robodojo_pi05_harness.yaml`, `robodojo_pi05_agentic.yaml`, `robodojo_pi05_agentic_shared.yaml`, `robodojo_pi05_parallel.yaml`, `robodojo_memory_direct.yaml`, `robodojo_memory_harness.yaml`, `robodojo_official_harness.yaml`.
+- Offline replay diagnostic: `robodojo_replay.yaml` (see [replay-equivalence.md](../../docs/domains/robotics/evaluation/replay-equivalence.md)).
+
+## Action Contracts & Evidence
+
+- `vla_act` executes 50×14 action chunks (left 6 joints + opening, right 6 joints + opening) with gripper openings clipped to `[0, 1]` (`0` = closed).
+- Direct arm/primitive tools (`control_arm`, `move_to`, `retreat`, `rotate_wrist`, `set_gripper`) work in `environment_origin` using robot-only DLS IK and preserve boolean gripper intent (pass `hold_gripper_closed` / `other_grippers_closed` after a continuous VLA call).
+- Each episode writes reset metadata, actual layout ID, observation fingerprints, executed actions, and `evaluation_outcome.json` (binary success and tiered `native_score`). Use [robodojo-inspector](../../docs/domains/robotics/robodojo-inspector/README.md) to browse trajectories and [tool-metrics](../../docs/domains/robotics/evaluation/tool-metrics/README.md) for batch diagnostics.
+- Smoke runs and fixed-seed replays verify runtime wiring, reset stability, and accounting, not statistical equivalence to published success rates. Compare methods paired on identical scenes and simulator pins (see [eval_setting.md](../../docs/domains/robotics/eval_setting.md)).
