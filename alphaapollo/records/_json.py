@@ -45,25 +45,35 @@ class _FrozenJsonDict(dict[str, Any]):
 
 
 def _freeze_json_mapping(value: Mapping[str, Any], where: str) -> Mapping[str, Any]:
-    frozen: dict[str, Any] = {}
-    for key, item in value.items():
-        if not isinstance(key, str):
-            raise ConfigError(f"{where} keys must be strings")
-        frozen[key] = _freeze_value(item, f"{where}.{key}")
-    return _FrozenJsonDict(frozen)
+    return _freeze_value(value, where, active=set())
 
 
-def _freeze_value(value: Any, where: str) -> Any:
+def _freeze_value(value: Any, where: str, *, active: set[int]) -> Any:
     if value is None or isinstance(value, (str, bool, int)):
         return value
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ConfigError(f"{where} must not contain NaN or infinity")
         return value
-    if isinstance(value, Mapping):
-        return _freeze_json_mapping(value, where)
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return tuple(_freeze_value(item, f"{where}[]") for item in value)
+    if isinstance(value, Mapping) or (
+        isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
+    ):
+        identity = id(value)
+        if identity in active:
+            raise ConfigError(f"{where} must not contain recursive containers")
+        # Track ancestors only; shared values in sibling branches remain valid.
+        active.add(identity)
+        try:
+            if isinstance(value, Mapping):
+                frozen: dict[str, Any] = {}
+                for key, item in value.items():
+                    if not isinstance(key, str):
+                        raise ConfigError(f"{where} keys must be strings")
+                    frozen[key] = _freeze_value(item, f"{where}.{key}", active=active)
+                return _FrozenJsonDict(frozen)
+            return tuple(_freeze_value(item, f"{where}[]", active=active) for item in value)
+        finally:
+            active.remove(identity)
     raise ConfigError(f"{where} must contain only JSON-compatible values")
 
 
