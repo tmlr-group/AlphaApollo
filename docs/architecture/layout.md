@@ -13,7 +13,9 @@ rewritten digest or automatic replay.
 | Responsibility | Canonical implementation |
 | --- | --- |
 | Public task execution | `alphaapollo.execution`, `alphaapollo.native_runtime` |
-| Tasks, conversations, approvals, events and recovery | `alphaapollo.task_service` |
+| Task admission, approvals, progress and recovery | `alphaapollo.task_service.tasks` |
+| Conversation history, context and project notes | `alphaapollo.task_service.conversations` |
+| Registered local model resources and process lifecycle | `alphaapollo.task_service.models` |
 | Agent loops and external agent adapters | `alphaapollo.reasoning.agents` |
 | Model clients and Apollo generation policy | `alphaapollo.reasoning.agents.model` |
 | Generic search and verification | `alphaapollo.reasoning.search`, `alphaapollo.reasoning.verification` |

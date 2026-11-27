@@ -28,9 +28,11 @@ The GUI package (`alphacore-gui`) ships browser-native JavaScript, CSS, and
 HTML assets owned by `AlphaCore/alphacore/interfaces/gui` (see
 [package ownership](../../architecture/layout.md)). Installing
 `alphaapollo[web]` requires no Node build. `http.py` owns access checks and
-routes, `service.py` owns admission and task state, `worker.py` runs
-`run_workflow`, `projection.py` selects authorized display fields, and
-`storage.py` owns bounded reads and atomic writes.
+routes, `task_service.api` exposes the shared business boundary, and `service.py`
+coordinates one task owner. `tasks/` owns execution, approvals, progress and
+recovery; `conversations/` owns history, context and notes; `models/` owns
+registered local model processes. `storage.py` supplies bounded reads and atomic
+writes shared by these owners.
 
 Each task directory holds `task.json`, a frozen `request.json`, private
 `worker.log`, optional `failure.json`, and the canonical `run/` directory.
