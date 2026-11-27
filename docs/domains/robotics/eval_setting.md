@@ -210,6 +210,6 @@ Task IDs and native horizons follow the [pinned RoboCasa registry](https://githu
 
 Perception tools require **SAM3 and live depth**.
 
-**VLA:** [`pi05_pretrain_human300/multitask_learning/75000`](https://huggingface.co/robocasa/robocasa365_checkpoints/tree/c484448aba1a9b60a04c9b0ca117241518ea69f3/pi05_pretrain_human300/multitask_learning/75000), with its matching preprocessing and normalization. Predict **50 actions**; execute **5** before the framework calls the VLA again; at most **200 steps per `vla_act`**. Pass the complete original task instruction verbatim. Profile: `alphaapollo/configs/robotics/profiles/robocasa/robocasa365_v1.yaml` · VLA recipe: `examples/robotics/configs/runs/robocasa365_agent_vla.yaml`.
+**VLA:** [`pi05_pretrain_human300/multitask_learning/75000`](https://huggingface.co/robocasa/robocasa365_checkpoints/tree/c484448aba1a9b60a04c9b0ca117241518ea69f3/pi05_pretrain_human300/multitask_learning/75000), with its matching preprocessing and normalization. Predict **50 actions**; execute **5** before the framework calls the VLA again; at most **200 steps per `vla_act`**. Pass the complete original task instruction verbatim. Profile: `alphaapollo/configs/domains/robotics/profiles/robocasa/robocasa365_v1.yaml` · VLA recipe: `examples/robotics/configs/runs/robocasa365_agent_vla.yaml`.
 
 This specification applies the shared Pi runtime settings above consistently across all three datasets.

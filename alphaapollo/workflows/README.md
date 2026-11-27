@@ -259,7 +259,7 @@ enables `<python_code>` in the Environment and selects
 trajectory.
 
 Robotics-specific resources live together under
-[`alphaapollo/configs/robotics/`](../configs/robotics/README.md). That guide maps
+[`alphaapollo/configs/domains/robotics/`](../configs/robotics/README.md). That guide maps
 the evaluation root, profiles, deployments, environments, and Workflow presets,
 and documents migration of older Hydra defaults lists.
 

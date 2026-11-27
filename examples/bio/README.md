@@ -416,7 +416,7 @@ volume with at least 10 GiB free:
 ```bash
 STATE_RUNTIME_DIR=/path/to/arc-state \
 STATE_MODEL_DIR=/path/to/ST-HVG-Replogle/fewshot/k562 \
-STATE_BINDING=alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml \
+STATE_BINDING=alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml \
 STATE_PYTHON=/path/to/alphaapollo-python \
 BUILD_TMP_ROOT=/path/to/large-temporary-volume \
 PODMAN_BIN=/path/to/podman \
@@ -460,7 +460,7 @@ python -m examples.bio.state_sandbox_smoke \
   --basal /path/to/basal.h5ad \
   --candidates /path/to/candidates.tsv \
   --out /path/to/large-volume/runs/bio/state-smoke \
-  --binding alphaapollo/configs/bio/state/models/<model-id>.yaml \
+  --binding alphaapollo/configs/domains/bio/state/models/<model-id>.yaml \
   --gpu 0
 ```
 
@@ -477,8 +477,8 @@ output hashes. Existing output is reused only when that complete receipt still
 matches. The host `state` executable is retained as a CLI compatibility identity;
 it is not run.
 
-The Gene and Drug experiment profiles live in `alphaapollo/configs/bio/`; both
-reference the protected grading recipe in `alphaapollo/configs/bio/grader/`. The
+The Gene and Drug experiment profiles live in `alphaapollo/configs/domains/bio/`; both
+reference the protected grading recipe in `alphaapollo/configs/domains/bio/grader/`. The
 Gene launcher composes its complete run config from
 `examples/bio/configs/gene_discovery.yaml`. Use the exported model directory,
 binding and GPU from [public K562 preparation](#prepare-public-k562-inputs).
@@ -591,7 +591,7 @@ serialized losslessly into the coordinator's canonical text field. Ranking lengt
 uniqueness, candidate membership and the final `solution` envelope remain validated.
 Original model output is retained in the audit even if postprocessing rejects it.
 
-Agent instructions are owned by `alphaapollo/configs/bio/prompts.yaml` and can be
+Agent instructions are owned by `alphaapollo/configs/domains/bio/prompts.yaml` and can be
 overridden under `experiment.prompts` in the run YAML. For example:
 
 ```yaml

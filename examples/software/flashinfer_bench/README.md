@@ -1,6 +1,6 @@
 # FlashInfer: one pipeline, three configurations
 
-`alphaapollo/configs/experiments/flashinfer_bench/common.yaml` holds experiment
+`alphaapollo/configs/domains/software/flashinfer_bench/common.yaml` holds experiment
 controls and selects prompts; `apollo.yaml` selects the Apollo workflow graph.
 `direct.yaml`, `pi.yaml` and `apollo.yaml` select `backend: direct`, `pi` and
 `apollo` through Hydra defaults. Pi and Apollo share the base system prompt;
@@ -20,9 +20,9 @@ workflow/    Apollo Workflow binding and optional Jev selection
 ```
 
 ```sh
-python examples/software/flashinfer_bench/run.py alphaapollo/configs/experiments/flashinfer_bench/direct.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
-python examples/software/flashinfer_bench/run.py alphaapollo/configs/experiments/flashinfer_bench/pi.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
-python examples/software/flashinfer_bench/run.py alphaapollo/configs/experiments/flashinfer_bench/apollo.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
+python examples/software/flashinfer_bench/run.py alphaapollo/configs/domains/software/flashinfer_bench/direct.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
+python examples/software/flashinfer_bench/run.py alphaapollo/configs/domains/software/flashinfer_bench/pi.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
+python examples/software/flashinfer_bench/run.py alphaapollo/configs/domains/software/flashinfer_bench/apollo.yaml --deployment /path/to/settings.json --task /path/to/task.json --output /path/to/new-chain
 ```
 
 Apollo's `workflow` section uses its Workflow DSL; `run.py` binds its solver and
@@ -51,7 +51,7 @@ Fresh-session history is complete unless `history_window` is explicitly set;
 that option includes recent attempts and the best correct candidate without
 reusing scores. Apollo's `tokenize_timeout_s: 120` bounds token counting only.
 
-For Apollo, install `alphaapollo/configs/experiments/flashinfer_bench/pi-runtime/models.example.json` as `models.json`
+For Apollo, install `alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/models.example.json` as `models.json`
 in the sandbox's `PI_CODING_AGENT_DIR`. Its provider name must match
 `settings.provider` (`flashinfer` in the templates). Set the endpoint and key
 for the operator's relay; the solver sandbox must not receive upstream credentials.
@@ -59,7 +59,7 @@ An empty Pi home does not inherit provider definitions from the host.
 
 Optional [Jev selection](workflow/README.md) calls the same Apollo adapter.
 The separate [in-process verifier example](workflow/DEPLOYMENT.md) uses
-`alphaapollo/configs/experiments/flashinfer_bench/iterative.yaml`; it is not the external-queue experiment entry point.
+`alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml`; it is not the external-queue experiment entry point.
 See [evaluation workers](tools/evaluation/README.md) for queue deployment.
 
 The previous `direct_pipeline`, `diana_pipeline` and `apollo_kda` entry points

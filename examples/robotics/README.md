@@ -37,7 +37,7 @@ See [ROBODOJO.md](ROBODOJO.md#preparation-and-launch) for dataset preparation, e
 
 ## Configuration and Architecture
 
-Packaged Hydra configuration lives under [`alphaapollo/configs/robotics/`](../../alphaapollo/configs/robotics/README.md):
+Packaged Hydra configuration lives under [`alphaapollo/configs/domains/robotics/`](../../alphaapollo/configs/domains/robotics/README.md):
 
 - **Profile** (`profiles/`) owns benchmark semantics (suites, seeds, camera shape, settling, horizons, and retry rules).
 - **Run leaf** (`examples/robotics/configs/runs/`) owns scope, coverage, dataset selection, method, and output paths.
