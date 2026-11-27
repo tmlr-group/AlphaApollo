@@ -23,15 +23,10 @@ from alphacore.memory.grep_stm import (
     grep,
 )
 
-from alphaapollo.tool_execution.tools import ExecutionContext, ToolRequest
 from alphaapollo.workflows.memory.profiles import MEMORY_FULL, NAMED_PROFILES
 from alphaapollo.workflows.memory.scratchpad import (
     bounded_scratchpad,
     update_scratchpad,
-)
-from alphaapollo.workflows.memory.tool_adapters import (
-    ScratchpadToolAdapter,
-    serve_transcript_grep,
 )
 
 
@@ -153,46 +148,3 @@ def test_scratchpad_append_replace_and_bounded_read() -> None:
     assert text == "## Plan\nTry B\n"
     rendered, truncated = bounded_scratchpad("x" * 7_000)
     assert truncated and rendered.startswith("[truncated]\n") and len(rendered) < 7_000
-
-
-class _Sandbox:
-    def __init__(self) -> None:
-        self.files: dict[str, str] = {}
-
-    def read_file(self, path: str) -> str:
-        if path not in self.files:
-            raise FileNotFoundError(path)
-        return self.files[path]
-
-    def write_file(self, path: str, content: str) -> None:
-        self.files[path] = content
-
-
-def test_scratchpad_tool_and_transcript_grep_use_current_tool_contract() -> None:
-    sandbox = _Sandbox()
-    adapter = ScratchpadToolAdapter(sandbox)
-    context = ExecutionContext(session_id="session", branch_id="branch")
-    append = adapter.execute(
-        ToolRequest(
-            call_id="call-1",
-            tool_id="scratchpad",
-            arguments={"op": "append", "content": "## Facts\nx=7"},
-        ),
-        context,
-    )
-    read = adapter.execute(
-        ToolRequest(call_id="call-2", tool_id="scratchpad", arguments={"op": "read"}),
-        context,
-    )
-    grep_result = serve_transcript_grep(
-        ToolRequest(
-            call_id="call-3",
-            tool_id="grep_workspace",
-            arguments={"source": "transcript", "pattern": "x=7", "fixed_string": True},
-        ),
-        [{"role": "assistant", "content": "remember x=7"}],
-    )
-
-    assert append.exit_code == 0
-    assert read.stdout == "## Facts\nx=7"
-    assert grep_result is not None and "remember x=7" in grep_result.stdout

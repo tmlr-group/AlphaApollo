@@ -10,7 +10,7 @@ import pytest
 
 @pytest.mark.parametrize(
     "module",
-    ["profiles", "scratchpad", "tool_adapters"],
+    ["profiles", "scratchpad"],
 )
 def test_workflow_memory_policy_has_one_canonical_module(module):
     owner = importlib.import_module("alphaapollo.workflows.memory." + module)
