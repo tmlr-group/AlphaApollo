@@ -20,6 +20,7 @@ from alphaapollo.domains.robotics.skills import (
 from alphaapollo.domains.robotics.tools import default_toolset as dt
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.setup.robotics import methods
+from alphaapollo.workflows.setup.robotics._methods import workspace as method_workspace
 from alphaapollo.workflows.setup.robotics.config import parse_robotics_run_config
 from alphaapollo.workflows.setup.robotics.resources import validate_composition_config
 from tests.integration.examples.robotics.test_robodojo_default_toolset_recipes import _compose_v1
@@ -139,7 +140,7 @@ def test_p1_invariants_when_skills_off_and_general_baseline_refuses_inline(
     """Invariant: skills off => P1 prompt, tool specs, ToolBehavior byte-identical to main;
     General Baseline refuses skills in both pull and inline modes."""
 
-    monkeypatch.setattr(methods, "PiFileTools", lambda node, package: None)
+    monkeypatch.setattr(method_workspace, "PiFileTools", lambda node, package: None)
     raw_base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
     p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
 

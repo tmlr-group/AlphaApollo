@@ -198,14 +198,14 @@ def test_importing_methods_does_not_eagerly_load_perception() -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_facade_monkeypatch_seams_reach_split_modules(monkeypatch) -> None:
+def test_workspace_dependencies_are_patched_at_their_implementation_owner(monkeypatch) -> None:
     seen_pi: list[tuple[object, object]] = []
 
     def fake_pi_tools(node: object, package: object) -> object:
         seen_pi.append((node, package))
         return None
 
-    monkeypatch.setattr(methods_facade, "PiFileTools", fake_pi_tools)
+    monkeypatch.setattr(workspace, "PiFileTools", fake_pi_tools)
     assert (
         workspace.workspace_pi_tools(
             {"file_tools": "pi", "node": "/usr/bin/node", "pi_package": "/opt/pi"}
@@ -220,7 +220,7 @@ def test_facade_monkeypatch_seams_reach_split_modules(monkeypatch) -> None:
         seen_digest.append((tool_ids, kwargs))
         return "patched-digest"
 
-    monkeypatch.setattr(methods_facade, "workspace_interface_sha256", fake_digest)
+    monkeypatch.setattr(workspace, "workspace_interface_sha256", fake_digest)
     stub_spec = SimpleNamespace(
         workspace={"image": "sha256:" + "0" * 64},
         capabilities=SimpleNamespace(workspace_tool_ids=("read",)),
@@ -228,12 +228,3 @@ def test_facade_monkeypatch_seams_reach_split_modules(monkeypatch) -> None:
     ws_id = workspace._workspace_identity(stub_spec)
     assert ws_id["interface_sha256"] == "patched-digest"
     assert seen_digest == [(("read",), {"facts_guide": False, "compaction": False})]
-
-    sentinel = object()
-    monkeypatch.setattr(
-        methods_facade, "_with_conversation_header", lambda spec, toolset: (sentinel, spec, toolset)
-    )
-    resolved_fn = specs._facade_override(
-        "_with_conversation_header", builder._with_conversation_header
-    )
-    assert resolved_fn("rt", "v1") == (sentinel, "rt", "v1")

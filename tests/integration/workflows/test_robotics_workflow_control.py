@@ -35,6 +35,7 @@ from alphaapollo.tool_execution.tools import ToolCatalog
 from alphaapollo.workflows.config import ConfigError, RoleConfig, StepConfig, WorkflowConfig
 from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 from alphaapollo.workflows.setup.robotics import methods
+from alphaapollo.workflows.setup.robotics._methods import workspace as method_workspace
 from alphaapollo.workflows.setup.robotics.config import parse_robotics_run_config
 from alphaapollo.workflows.setup.robotics.resources import validate_composition_config
 from alphaapollo.workflows.setup.robotics.workflow import RoboticsWorkflowMethod
@@ -139,7 +140,9 @@ def test_workflow_off_matches_p1_baseline_byte_for_byte(
     assert spec_disabled.physical_form_routing is None
 
     # 1b. Method identity omits workflow_control & physical_form_routing and equals baseline.
-    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(
+        method_workspace, "workspace_interface_sha256", lambda *args, **kwargs: kwargs
+    )
     id_omitted = methods._agent_method_identity(
         cfg_omitted, spec=spec_omitted, pi_configured_default=False, pi_runner_version=None
     )
@@ -260,7 +263,9 @@ def test_workflow_gpt_recipe_composes_and_preserves_p1_prompt_and_toolset(
     assert wf_spec.capabilities.runtime_tool_ids == tuple(V1_GRANT)
     assert wf_spec.system_prompt == base_spec.system_prompt
 
-    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(
+        method_workspace, "workspace_interface_sha256", lambda *args, **kwargs: kwargs
+    )
     base_id = methods._agent_method_identity(
         parse_robotics_run_config(base_raw),
         spec=base_spec,

@@ -32,7 +32,6 @@ from alphaapollo.workflows.setup.robotics._methods.identity import _workflow_met
 from alphaapollo.workflows.setup.robotics._methods.specs import (
     _AgentMethodSpec,
     _checks_locate_service,
-    _facade_override,
     _is_vla_direct_routing,
     _robotics_workflow_digest,
     _shared_vla_deployment,
@@ -235,11 +234,10 @@ def _build_workflow_runtimes(
     runtimes: dict[str, Any] = {}
     formats = verifier_resources._fake_verifier_formats(verifier_specs)
     runtime_identities: dict[str, Any] = {}
-    with_header = _facade_override("_with_conversation_header", _with_conversation_header)
     toolset = spec.single_agent.toolset if spec.single_agent is not None else None
     for name, selected in sorted(spec.runtime_tools.items()):
         runtime, backend = runtime_resources._build_runtime(
-            with_header(spec.runtimes[name], toolset),
+            _with_conversation_header(spec.runtimes[name], toolset),
             environment_factory=environment_factory,
             verifier_formats=formats.get(name, {}),
             tools=tuple(specs[tool].to_openai_tool() for tool in selected),

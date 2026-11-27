@@ -18,10 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -41,9 +40,6 @@ if TYPE_CHECKING:
     from alphaapollo.workflows.setup.robotics import providers
     from alphaapollo.workflows.setup.robotics.config import RoboticsRunConfig
 
-_FACADE_MODULE_NAME = "alphaapollo.workflows.setup.robotics.methods"
-_T = TypeVar("_T")
-
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
 # Bounds for the opt-in idle-Agent VLA handoff (driver.options.idle_fallback).
@@ -52,13 +48,6 @@ _MAX_IDLE_MIN_STEPS = 1000
 # Bounds for the opt-in vla_act no-motion stop (driver.options.vla_stall_policy).
 _MAX_STALL_WINDOW = 50
 _MAX_STALL_MOTION_M = 1.0
-
-
-def _facade_override(name: str, default: _T) -> _T:
-    """Resolve an attribute via the facade module when loaded so test overrides apply."""
-
-    facade = sys.modules.get(_FACADE_MODULE_NAME)
-    return getattr(facade, name, default) if facade is not None else default
 
 
 def _require_bool(value: object, where: str) -> bool:

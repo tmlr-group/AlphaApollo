@@ -7,6 +7,8 @@ import pytest
 
 from alphaapollo.domains.robotics.tools import default_toolset
 from alphaapollo.workflows.config import ConfigError, compose_config_mapping
+from alphaapollo.workflows.setup.robotics._methods import builder as method_builder
+from alphaapollo.workflows.setup.robotics._methods import workspace as method_workspace
 from alphaapollo.workflows.setup.robotics.config import parse_robotics_run_config
 from alphaapollo.workflows.setup.robotics.methods import _validate_agent_method_options
 from alphaapollo.workflows.setup.robotics.resources import validate_composition_config
@@ -90,9 +92,7 @@ def integrated(monkeypatch):
     import sys
     import types
 
-    from alphaapollo.workflows.setup.robotics import methods
-
-    monkeypatch.setattr(methods, "PiFileTools", lambda node, package: None)
+    monkeypatch.setattr(method_workspace, "PiFileTools", lambda node, package: None)
     skills = types.ModuleType("alphaapollo.domains.robotics.skills")
     skills.discover_skills = lambda: list(FAKE_SKILLS)
     skills.skills_identity = lambda: {
@@ -278,7 +278,9 @@ def test_default_recipes_are_p1_programs_on_the_lean_v1_2_4_recipe(
         "max_actions_per_call": 32,
         "stop_after_failure": True,
     }
-    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(
+        method_workspace, "workspace_interface_sha256", lambda *args, **kwargs: kwargs
+    )
     identity = methods._agent_method_identity(
         parse_robotics_run_config(actual),
         spec=spec,
@@ -365,7 +367,9 @@ def test_model_image_format_is_a_validated_part_of_the_method(
 
     raw = deepcopy(_compose_v1(monkeypatch, tmp_path, DEFAULT_GPT))
     raw["driver"]["options"].pop("model_image_format")
-    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(
+        method_workspace, "workspace_interface_sha256", lambda *args, **kwargs: kwargs
+    )
     plain = _validate(raw)
     assert plain.model_image_format is None
     lean = deepcopy(raw)
@@ -670,7 +674,7 @@ def test_default_toolsets_route_pi_by_conversation_outside_the_identity(
     def identities(with_header):
         built.clear()
         monkeypatch.setattr(
-            methods,
+            method_builder,
             "_with_conversation_header",
             methods._with_conversation_header if with_header else lambda spec, _: spec,
         )
@@ -706,7 +710,9 @@ def test_general_toolset_on_the_default_recipe(
     assert spec.toolset == general
     assert spec.capabilities.tool_ids == default_toolset.TOOL_IDS
     assert spec.system_prompt == default_toolset.system_prompt(general, general_tools=general_tools)
-    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(
+        method_workspace, "workspace_interface_sha256", lambda *args, **kwargs: kwargs
+    )
     identity = methods._agent_method_identity(
         config, spec=spec, pi_configured_default=False, pi_runner_version=None
     )

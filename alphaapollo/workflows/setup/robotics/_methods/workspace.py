@@ -34,7 +34,6 @@ from alphaapollo.tool_execution.tools.pi_shell_tools import (
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, _closed_options
 from alphaapollo.workflows.setup.robotics._methods.specs import (
     _AgentMethodSpec,
-    _facade_override,
     _mapping_enabled,
     _require_bool,
 )
@@ -121,9 +120,8 @@ def _workspace_options(
         raise ConfigError("driver.options.workspace.file_tools must be 'apollo' or 'pi'")
     if file_tools == "pi":
         # Pi's own read/ls/grep/find/write; their file operations run in the container.
-        pi_file_tools_cls = _facade_override("PiFileTools", PiFileTools)
         try:
-            pi_file_tools_cls(options.get("node"), options.get("pi_package"))
+            PiFileTools(options.get("node"), options.get("pi_package"))
         except ValueError as exc:
             raise ConfigError(f"driver.options.workspace: {exc}") from exc
         resolved.update(file_tools="pi", node=options["node"], pi_package=options["pi_package"])
@@ -281,8 +279,7 @@ def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | Non
 
     if workspace is None or workspace.get("file_tools") != "pi":
         return None
-    pi_file_tools_cls = _facade_override("PiFileTools", PiFileTools)
-    return pi_file_tools_cls(workspace["node"], workspace["pi_package"])
+    return PiFileTools(workspace["node"], workspace["pi_package"])
 
 
 def workspace_shell_tools(workspace: Mapping[str, Any] | None) -> PiShellTools | None:
@@ -351,12 +348,11 @@ def _workspace_identity(spec: _AgentMethodSpec) -> dict[str, Any]:
         from alphaapollo.domains.robotics.environment.robot_relay import module_identity
 
         robot_cli = module_identity(**spec.workspace["robot_cli"])
-    interface_digest = _facade_override("workspace_interface_sha256", workspace_interface_sha256)
     workspace_id: dict[str, Any] = {
         "layout": "episode_workspace_v1",
         "image": spec.workspace["image"],
         "tools": list(spec.capabilities.workspace_tool_ids),
-        "interface_sha256": interface_digest(
+        "interface_sha256": workspace_interface_sha256(
             spec.capabilities.workspace_tool_ids,
             pi_tools,
             facts_guide="facts_guide" in aids,

@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from alphaapollo.domains.robotics.tools import default_toolset
+from alphaapollo.workflows.setup.robotics._methods import workspace as method_workspace
 from alphaapollo.workflows.setup.robotics.config import parse_robotics_run_config
 from alphaapollo.workflows.setup.robotics.resources import validate_composition_config
 from tests.integration.examples.robotics.test_robodojo_default_toolset_recipes import (
@@ -74,7 +75,9 @@ def test_composed_recipes_explicitly_pin_toolset_and_relay_limit_and_validate(
     assert (spec.locate_service is not None) is has_sv
     assert (config.deployment is not None) is has_vla
 
-    monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(
+        method_workspace, "workspace_interface_sha256", lambda *args, **kwargs: kwargs
+    )
     identity = methods._agent_method_identity(
         config,
         spec=spec,
