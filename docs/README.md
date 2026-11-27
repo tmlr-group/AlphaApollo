@@ -100,7 +100,7 @@ attempt. Workflow resume and task-service recovery have distinct entry points.
 | Integration | Start here |
 | --- | --- |
 | AlphaDiana dataset and evaluation providers | [Installation profiles](INSTALL.md), [workflow data and scoring](../alphaapollo/workflows/README.md) |
-| AlphaHebe improvement and rollout sampling | [Integration examples](../examples/integrations/README.md), [composition](guides/integrations/hebe/architecture.md), [rollout contract](guides/integrations/hebe/rollout-sequential-contract.md) |
+| AlphaHebe prompt and workflow improvement | [Integration examples](../examples/integrations/README.md), [composition](guides/integrations/hebe/architecture.md) |
 | GEPA + ComBEE | [Integration guide](guides/integrations/hebe/gepa_combee.md), [Circle Packing protocol](guides/integrations/hebe/gepa_combee_circle_packing_protocol.md) |
 | Debug AlphaApollo capture → AlphaDiana scoring → AlphaHebe training | [Step-by-step handoff](guides/integrations/hebe/trajectory-to-sft.md), [training export example](../examples/training_export/README.md), [recorded Mac evidence](validation/2026-11-14-authorized-sft-export.md) |
 | Optional pretraining | [Pretraining runbook](guides/runbooks/pretrain-usage.md) and [Learning environment](INSTALL.md#learning) |
@@ -130,6 +130,7 @@ application recipes above for current entry points.
 | [Cross-system Mac matrix](validation/2026-11-14-cross-system-mac.md) and [extended evidence](validation/cross-system-mac/README.md) | Recorded outcomes and limits for a specific set of integrated scenarios. |
 | [First-task and recovery evidence](validation/first-task-mac-20261114/README.md), [macOS FP8 measurements](macos-fp8-validation.md) | Local task, restart and model-profile evidence. |
 | [Linux checkpoint](refactor/server-acceptance-20261105.md), [issue 652 ledger](refactor/652/README.md) | Historical refactor delivery and server qualification at their recorded revisions. |
+| [Sequential rollout baseline](guides/integrations/hebe/rollout-sequential-contract.md) | Recorded contract for the retired Apollo-native training path. |
 | [Archived designs and research](archive/README.md), [earlier Bio plan](guides/bio/README.md) | Original designs, earlier package paths and experiment handoffs. |
 
 Confirm a report's source, wheel, platform and workload before citing its

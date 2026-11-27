@@ -1,9 +1,8 @@
-"""Versioned native execution port for optional training consumers.
+"""Versioned execution port for Apollo's native agents and environments.
 
-These are the existing runtime objects, with their existing task/result wire
-contracts and episode cleanup. Apollo owns execution; callers own the injected
-generation backend, training workers, environment pools and optimizer state.
-This module does not create another agent loop or import training providers.
+The public objects share the same task and result contracts and episode cleanup
+as Apollo's runtime. Apollo owns execution, and callers supply the generation
+backend and environment provider.
 """
 
 from importlib import import_module

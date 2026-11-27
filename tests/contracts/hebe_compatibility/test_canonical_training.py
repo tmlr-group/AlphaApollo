@@ -1,48 +1,9 @@
-"""Canonical training ownership without Apollo learning-module aliases."""
+"""The Megatron architecture registry stays cold until a model is built."""
 
 from __future__ import annotations
 
 import subprocess
 import sys
-from importlib import import_module
-from pathlib import Path
-
-import pytest
-
-
-@pytest.mark.parametrize(
-    "suffix",
-    [
-        "rollout_contract",
-        "adapters.schemas",
-        "on_policy.metrics",
-        "on_policy.environment_providers",
-    ],
-)
-def test_training_modules_have_one_hebe_owner(suffix: str) -> None:
-    name = f"alphahebe.integrations.apollo.{suffix}"
-    owner = import_module(name)
-    assert owner.__name__ == name
-    assert "alphahebe/integrations/apollo/" in Path(owner.__file__).as_posix()
-    assert f"alphaapollo.learning.{suffix}" not in sys.modules
-
-
-def test_adapter_package_exports_the_canonical_record() -> None:
-    from alphahebe.integrations.apollo import adapters
-    from alphahebe.integrations.apollo.adapters.schemas import InferenceCaptureRecord
-
-    assert adapters.InferenceCaptureRecord is InferenceCaptureRecord
-    assert "alphahebe/integrations/apollo/adapters" in Path(adapters.__file__).as_posix()
-
-
-def test_apollo_runtime_keeps_execution_ownership() -> None:
-    from alphahebe.integrations.apollo import runtime
-
-    from alphaapollo import native_runtime
-    from alphaapollo.reasoning.agents.model import GenerationBackend
-
-    assert runtime.require_runtime() is native_runtime
-    assert native_runtime.GenerationBackend is GenerationBackend
 
 
 def test_canonical_architecture_registry_builders_stay_cold() -> None:

@@ -311,7 +311,7 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| Public interfaces | [`execution.py`](alphaapollo/execution.py) · [`native_runtime.py`](alphaapollo/native_runtime.py) | Versioned single-problem API and native execution interface for consumers such as AlphaHebe. |
+| Public interfaces | [`execution.py`](alphaapollo/execution.py) · [`native_runtime.py`](alphaapollo/native_runtime.py) | Versioned single-problem API and native agent execution interface. |
 | Task operations | [`task_service/`](alphaapollo/task_service/) | Persistent tasks, conversations, model bindings, progress, approvals, recovery, and artifact checks. |
 | Workflow orchestration | [`workflows/`](alphaapollo/workflows/README.md) | Config validation, graph execution, resource lifecycle, data binding, memory policy, selection, scoring, and reporting. |
 | Agent and verifier logic | [`reasoning/`](alphaapollo/reasoning/README.md) | Native and external agent loops, population search, verifier contracts, and witness checks. |
