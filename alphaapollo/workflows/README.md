@@ -32,8 +32,10 @@ alphaapollo/workflows/
 │   ├── domains/      # Domain workflow entry points and admission
 │   ├── math/         # Math-specific resource wiring
 │   └── robotics/     # Robotics resources, deployment and evaluation wiring
-├── data.py           # Prepared input and private-gold alignment
-├── executor.py       # Generic workflow graph execution
+├── data.py           # Prepared input and private-gold facade (implementations in _data/)
+├── _data/            # Split dataset readers, private-gold alignment, trajectory projection, and tool events
+├── executor.py       # Workflow graph executor facade (implementations in _executor/)
+├── _executor/        # Split slot state, prompt/request assembly, recovery/transitions, and batched engine
 ├── memory/           # Apollo memory-use policy and domain projections
 ├── scoring.py        # Out-of-loop evaluation orchestration
 ├── selection.py      # Answer and ensemble selection
@@ -59,8 +61,13 @@ external session options, and backend construction. `graph.py`
 owns route semantics consumed by both config validation and the executor.
 `plans.py` owns the immutable execution topology; `alphaapollo.records.workflow`
 owns its record models, storage and recovery checkpoints.
-`data.py` keeps the public/private projection beside its input loader and retains
-the old persistence entry points as facades. Each resource family keeps
+`data.py` is the stable facade over `_data/` (`loaders.py`, `gold.py`,
+`projection.py`, `tool_events.py`) for prepared dataset loading, public/private
+projection, cell expansion, and trajectory metrics projection, while retaining
+the persistence entry points as facades. `executor.py` is the stable facade over
+`_executor/` (`state.py`, `prompts.py`, `recovery.py`, `engine.py`) for slot
+state, prompt/request assembly, memory recovery/transitions, and batched
+Workflow execution. Each resource family keeps
 its validation beside construction, so an accepted option has one owner.
 
 ### Resource ownership

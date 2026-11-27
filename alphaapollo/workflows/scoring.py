@@ -129,11 +129,7 @@ def run_cell(
         if cached is not None:
             return cached
 
-    _archive_previous_attempt(run_dir)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "artifacts").mkdir(exist_ok=True)
-    if traj_path.exists():
-        traj_path.write_text("", encoding="utf-8")
+    _prepare_cell_run_dir(run_dir, traj_path)
     session_id = f"p{cell.problem_index:04d}-{cell.condition}-s{cell.seed:03d}"
     # ``cell.problem`` is a ``ScoredTask``: it holds the gold answer. Everything
     # in a ``WorkflowInput`` reaches the model, so this reads the task's own
@@ -166,42 +162,128 @@ def run_cell(
         outcome = outcomes[0]
         write_trajectory_projection(outcome, traj_path, session_id=session_id)
     except Exception as exc:  # noqa: BLE001 - a live cell failure is durable and retryable
-        wall = time.perf_counter() - start
-        recovery_error = ""
-        # A completed projection may already exist when projection/persistence
-        # failed after execution. Replace it only with validated current evidence.
-        if not traj_path.exists() or not traj_path.stat().st_size:
-            try:
-                write_checkpoint_trajectory_projection(
-                    cell_config,
-                    traj_path,
-                    input_id=workflow_input.input_id,
-                    session_id=session_id,
-                )
-            except (OSError, UnicodeError, ValueError) as recovery_exc:
-                recovery_error = f"; checkpoint recovery: {recovery_exc}"
-        record = _failure_record(
-            cell,
-            wall,
-            traj_path,
-            expected_plan_mode,
-            metrics_evidence_status=(
-                METRICS_EVIDENCE_PARTIAL
-                if traj_path.exists() and traj_path.stat().st_size
-                else METRICS_EVIDENCE_UNAVAILABLE
-            ),
+        return _record_execution_failure(
+            cell=cell,
+            cell_config=cell_config,
+            workflow_input=workflow_input,
+            session_id=session_id,
+            wall=time.perf_counter() - start,
+            traj_path=traj_path,
+            result_path=result_path,
+            expected_digest=expected_digest,
+            fingerprint=fingerprint,
+            expected_plan_mode=expected_plan_mode,
+            exc=exc,
         )
-        _write_result(
-            result_path,
-            record,
-            cell,
-            expected_digest,
-            fingerprint,
-            error=f"{type(exc).__name__}: {exc}{recovery_error}",
-        )
-        return record
     wall = time.perf_counter() - start
+    return _finalize_cell_outcome(
+        normalized=normalized,
+        cell=cell,
+        outcome=outcome,
+        wall=wall,
+        traj_path=traj_path,
+        result_path=result_path,
+        expected_digest=expected_digest,
+        fingerprint=fingerprint,
+        expected_plan_mode=expected_plan_mode,
+    )
 
+
+def _prepare_cell_run_dir(run_dir: Path, traj_path: Path) -> None:
+    _archive_previous_attempt(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "artifacts").mkdir(exist_ok=True)
+    if traj_path.exists():
+        traj_path.write_text("", encoding="utf-8")
+
+
+def _persist_cell_failure(
+    *,
+    cell: Cell,
+    wall: float,
+    traj_path: Path,
+    result_path: Path,
+    expected_digest: str,
+    fingerprint: str,
+    expected_plan_mode: str | None,
+    metrics_evidence_status: str,
+    error: str,
+) -> RunRecord:
+    record = _failure_record(
+        cell,
+        wall,
+        traj_path,
+        expected_plan_mode,
+        metrics_evidence_status=metrics_evidence_status,
+    )
+    _write_result(
+        result_path,
+        record,
+        cell,
+        expected_digest,
+        fingerprint,
+        error=error,
+    )
+    return record
+
+
+def _record_execution_failure(
+    *,
+    cell: Cell,
+    cell_config: RunConfig,
+    workflow_input: WorkflowInput,
+    session_id: str,
+    wall: float,
+    traj_path: Path,
+    result_path: Path,
+    expected_digest: str,
+    fingerprint: str,
+    expected_plan_mode: str | None,
+    exc: Exception,
+) -> RunRecord:
+    recovery_error = ""
+    # A completed projection may already exist when projection/persistence
+    # failed after execution. Replace it only with validated current evidence.
+    if not traj_path.exists() or not traj_path.stat().st_size:
+        try:
+            write_checkpoint_trajectory_projection(
+                cell_config,
+                traj_path,
+                input_id=workflow_input.input_id,
+                session_id=session_id,
+            )
+        except (OSError, UnicodeError, ValueError) as recovery_exc:
+            recovery_error = f"; checkpoint recovery: {recovery_exc}"
+    metrics_evidence_status = (
+        METRICS_EVIDENCE_PARTIAL
+        if traj_path.exists() and traj_path.stat().st_size
+        else METRICS_EVIDENCE_UNAVAILABLE
+    )
+    return _persist_cell_failure(
+        cell=cell,
+        wall=wall,
+        traj_path=traj_path,
+        result_path=result_path,
+        expected_digest=expected_digest,
+        fingerprint=fingerprint,
+        expected_plan_mode=expected_plan_mode,
+        metrics_evidence_status=metrics_evidence_status,
+        error=f"{type(exc).__name__}: {exc}{recovery_error}",
+    )
+
+
+def _finalize_cell_outcome(
+    *,
+    normalized: RunConfig,
+    cell: Cell,
+    outcome: WorkflowResult,
+    wall: float,
+    traj_path: Path,
+    result_path: Path,
+    expected_digest: str,
+    fingerprint: str,
+    expected_plan_mode: str | None,
+) -> RunRecord:
     scoring_enabled = normalized.scoring is not None or cell.injected
     metrics = _metrics(
         outcome,
@@ -215,22 +297,17 @@ def run_cell(
             METRICS_EVIDENCE_PARTIAL if evidence_gaps else METRICS_EVIDENCE_COMPLETE
         )
     except TrajectoryEvidenceError as exc:
-        record = _failure_record(
-            cell,
-            wall,
-            traj_path,
-            expected_plan_mode,
+        return _persist_cell_failure(
+            cell=cell,
+            wall=wall,
+            traj_path=traj_path,
+            result_path=result_path,
+            expected_digest=expected_digest,
+            fingerprint=fingerprint,
+            expected_plan_mode=expected_plan_mode,
             metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
-        )
-        _write_result(
-            result_path,
-            record,
-            cell,
-            expected_digest,
-            fingerprint,
             error=f"trajectory metrics: {exc}",
         )
-        return record
     correct: bool | None = None
     if scoring_enabled:
         try:
@@ -239,25 +316,52 @@ def run_cell(
                 cell.problem.gold_answer,
             )
         except Exception as exc:  # noqa: BLE001 - scoring failures remain cell-local
-            record = _failure_record(
-                cell,
-                wall,
-                traj_path,
-                expected_plan_mode,
+            return _persist_cell_failure(
+                cell=cell,
+                wall=wall,
+                traj_path=traj_path,
+                result_path=result_path,
+                expected_digest=expected_digest,
+                fingerprint=fingerprint,
+                expected_plan_mode=expected_plan_mode,
                 metrics_evidence_status=metrics_evidence_status,
-            )
-            _write_result(
-                result_path,
-                record,
-                cell,
-                expected_digest,
-                fingerprint,
                 error=f"scoring: {type(exc).__name__}: {exc}",
             )
-            return record
 
+    record = _build_scored_record(
+        cell=cell,
+        outcome=outcome,
+        metrics=metrics,
+        correct=correct,
+        wall=wall,
+        traj_path=traj_path,
+        metrics_evidence_status=metrics_evidence_status,
+        evidence_gaps=evidence_gaps,
+    )
+    _write_result(
+        result_path,
+        record,
+        cell,
+        expected_digest,
+        fingerprint,
+        error=None,
+    )
+    return record
+
+
+def _build_scored_record(
+    *,
+    cell: Cell,
+    outcome: WorkflowResult,
+    metrics: _Metrics,
+    correct: bool | None,
+    wall: float,
+    traj_path: Path,
+    metrics_evidence_status: str,
+    evidence_gaps: tuple[str, ...],
+) -> RunRecord:
     final_verification = _final_output_verification(outcome)
-    record = RunRecord(
+    return RunRecord(
         problem_id=cell.problem.id,
         problem_index=cell.problem_index,
         condition=cell.condition,
@@ -291,15 +395,6 @@ def run_cell(
         metrics_evidence_status=metrics_evidence_status,
         metrics_evidence_gaps=evidence_gaps,
     )
-    _write_result(
-        result_path,
-        record,
-        cell,
-        expected_digest,
-        fingerprint,
-        error=None,
-    )
-    return record
 
 
 def _archive_previous_attempt(run_dir: Path) -> Path | None:
