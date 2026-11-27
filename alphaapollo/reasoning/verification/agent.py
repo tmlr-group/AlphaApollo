@@ -23,6 +23,7 @@ from alphaapollo.reasoning.verification.base import (
     VerificationRequest,
     VerificationResult,
     Verifier,
+    _coerce_requests,
     _validate_result_batch,
 )
 
@@ -216,18 +217,6 @@ def _unreadable_reason(agent_result: AgentResult) -> str:
             "max_tokens limit, so no complete judgment was ever emitted)"
         )
     return "invalid verifier output"
-
-
-def _coerce_requests(
-    requests: Sequence[VerificationRequest],
-) -> tuple[VerificationRequest, ...]:
-    if isinstance(requests, (str, bytes)) or not isinstance(requests, Sequence):
-        raise TypeError("requests must be a sequence of VerificationRequest objects")
-    materialized = tuple(requests)
-    for index, request in enumerate(materialized):
-        if not isinstance(request, VerificationRequest):
-            raise TypeError(f"requests[{index}] must be a VerificationRequest")
-    return materialized
 
 
 def _validate_agent_results(

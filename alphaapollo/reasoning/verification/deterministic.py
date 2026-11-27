@@ -12,6 +12,7 @@ from alphaapollo.reasoning.verification.base import (
     VerificationRequest,
     VerificationResult,
     Verifier,
+    _coerce_requests,
     _validate_result_batch,
 )
 from alphaapollo.reasoning.verification.witness import (
@@ -279,18 +280,6 @@ def _coerce_recompute_result(value: object) -> RecomputeResult:
 def _mapping_passed(value: Mapping[str, object]) -> bool:
     raw = value.get("passed", value.get("pass", False))
     return raw if isinstance(raw, bool) else False
-
-
-def _coerce_requests(
-    requests: Sequence[VerificationRequest],
-) -> tuple[VerificationRequest, ...]:
-    if isinstance(requests, (str, bytes)) or not isinstance(requests, Sequence):
-        raise TypeError("requests must be a sequence of VerificationRequest objects")
-    materialized = tuple(requests)
-    for index, request in enumerate(materialized):
-        if not isinstance(request, VerificationRequest):
-            raise TypeError(f"requests[{index}] must be a VerificationRequest")
-    return materialized
 
 
 def _inconclusive(

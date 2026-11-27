@@ -204,6 +204,18 @@ class Verifier(ABC):
         return results[0]
 
 
+def _coerce_requests(
+    requests: Sequence[VerificationRequest],
+) -> tuple[VerificationRequest, ...]:
+    if isinstance(requests, (str, bytes)) or not isinstance(requests, Sequence):
+        raise TypeError("requests must be a sequence of VerificationRequest objects")
+    materialized = tuple(requests)
+    for index, request in enumerate(materialized):
+        if not isinstance(request, VerificationRequest):
+            raise TypeError(f"requests[{index}] must be a VerificationRequest")
+    return materialized
+
+
 def _validate_result_batch(
     requests: Sequence[VerificationRequest],
     results: object,
