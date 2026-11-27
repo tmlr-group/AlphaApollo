@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"Durable Workflow records and historical run read-back."
+"""Durable Workflow records and historical run read-back."""
 
 from __future__ import annotations
 

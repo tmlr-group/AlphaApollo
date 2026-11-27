@@ -25,7 +25,8 @@ rewritten digest or automatic replay.
 | Bio chemistry, scientific operations and state adapters | `alphaapollo.domains.bio` |
 | Robot observations, planning, policy and semantic tools | `alphaapollo.domains.robotics` |
 | User workspace repair and execution evidence | `alphaapollo.domains.software` |
-| Messages, trajectories, artifacts and workflow records | `alphaapollo.records` |
+| Agent interaction records | `alphaapollo.records.trajectory` |
+| Workflow steps, checkpoints and run summaries | `alphaapollo.records.workflow` |
 | Optional data/evaluation and improvement bindings | `alphaapollo.integrations.diana`, `integrations.hebe` |
 | Shared prompt templates and packaged defaults | `alphaapollo.prompts`, `alphaapollo.configs` |
 

@@ -12,20 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"Workflow inputs, node outputs and selected workflow results."
+"""Workflow inputs, node outputs and selected workflow results."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.records._json import _freeze_json_mapping
-
-if TYPE_CHECKING:
-    pass
 
 WorkflowStepOutput = AgentResult | VerificationResult
 

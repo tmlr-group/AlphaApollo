@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"Run summary rows and report fields derived from execution records."
+"""Run summary rows and report fields derived from execution records."""
 
 from __future__ import annotations
 
@@ -31,11 +31,10 @@ from alphaapollo.records.trajectory.metrics import (
     TrajectoryEvidenceError,
     reduce_trajectory_evidence,
 )
+from alphaapollo.records.workflow.models import WorkflowInput
 
 if TYPE_CHECKING:
     from alphaapollo.workflows.data import Cell
-
-from alphaapollo.records.workflow.models import WorkflowInput
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"Atomic per-step checkpoints for interrupted Workflow runs."
+"""Atomic per-step checkpoints for interrupted Workflow runs."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 from alphaapollo.reasoning.agents import AgentResult
-from alphaapollo.records.workflow import StepResult
+from alphaapollo.records.workflow.models import StepResult
 from alphaapollo.records.workflow.storage import (
     _encode_json,
     _workflow_output_record,

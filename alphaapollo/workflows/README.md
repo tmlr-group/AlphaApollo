@@ -38,12 +38,12 @@ alphaapollo/workflows/
 └── report.py         # Ordinary workflow report aggregation
 ```
 
-Execution records and durable writes live in `alphaapollo.records`.
-`records/persistence.py` owns result and checkpoint encoding; the orchestration
-runner and Robotics Workflow consume it directly. `data.py` re-exports the
-public writer and recorder without injecting alternate encoders. Generic memory storage lives in Core. The former `resources`, `records`,
-`persistence`, and `visualize` forwarding modules are removed; import the
-canonical owners directly instead.
+Execution records live in `alphaapollo.records.workflow`: `models.py` defines
+steps and selected outputs, `summary.py` defines report rows, `storage.py` reads
+and writes results, and `checkpoints.py` saves completed steps for recovery.
+`data.py` retains the public writer and recorder entry points. Generic memory
+storage lives in Core. Historical forwarding modules under `workflows` remain
+removed; import the canonical owners directly.
 
 Reusable topology presets live in `alphaapollo/configs/shared/preset/` beside the
 other shared Hydra config groups.
@@ -51,8 +51,7 @@ other shared Hydra config groups.
 `config.py` owns configuration models and parser/binding compatibility. `graph.py`
 owns route semantics consumed by both config validation and the executor.
 `plans.py` owns the immutable execution topology; `alphaapollo.records.workflow`
-owns execution and historical result records, while `records.persistence` owns
-durable writes. Import these owners directly.
+owns its record models, storage and recovery checkpoints.
 `data.py` keeps the public/private projection beside its input loader and retains
 the old persistence entry points as facades. Each resource family keeps
 its validation beside construction, so an accepted option has one owner.
