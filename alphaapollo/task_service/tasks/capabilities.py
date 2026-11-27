@@ -2,8 +2,8 @@
 
 import copy
 
-from alphaapollo.task_service.recovery import binding, digest, supports_boundary
 from alphaapollo.task_service.storage import read_json
+from alphaapollo.task_service.tasks.recovery import binding, digest, supports_boundary
 from alphaapollo.tool_execution.sandbox.approved_python import validate_image
 
 PYTHON_INSTRUCTIONS = (

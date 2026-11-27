@@ -3,8 +3,8 @@
 import hashlib
 import json
 
-from alphaapollo.task_service.control import action_digest
 from alphaapollo.task_service.storage import read_json
+from alphaapollo.task_service.tasks.control import action_digest
 from alphaapollo.tool_execution.environments.default.outcome import tool_call_metadata_rows
 from alphaapollo.tool_execution.sandbox.approved_python import LIMITS
 

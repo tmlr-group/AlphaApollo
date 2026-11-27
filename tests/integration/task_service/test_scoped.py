@@ -10,10 +10,10 @@ import time
 import pytest
 from alphacore.execution.sandbox._podman.runner import streaming_runner
 
-from alphaapollo.task_service.control import TaskControl, operation_views
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.service import TaskService
 from alphaapollo.task_service.storage import atomic_json
+from alphaapollo.task_service.tasks.control import TaskControl, operation_views
 from alphaapollo.tool_execution.control import RunControl, StopRequested
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.tools.scoped import ScopedWorkspaceExecutor

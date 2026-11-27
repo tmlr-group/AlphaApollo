@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.task_service.control import TaskControl
 from alphaapollo.task_service.conversation_context import (
     DEFAULTS,
     ContextGuard,
@@ -19,8 +18,9 @@ from alphaapollo.task_service.conversation_context import (
 from alphaapollo.task_service.display_data import context_projection
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.project_notes import ProjectNotes
-from alphaapollo.task_service.recovery import digest
 from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.control import TaskControl
+from alphaapollo.task_service.tasks.recovery import digest
 from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import parse_run_config

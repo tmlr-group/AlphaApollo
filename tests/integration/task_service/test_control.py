@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from alphaapollo.task_service.control import action_digest
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.storage import atomic_json
+from alphaapollo.task_service.tasks.control import action_digest
 
 from .test_http import request
 

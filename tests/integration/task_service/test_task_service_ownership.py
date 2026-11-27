@@ -9,9 +9,9 @@ import pytest
 
 OWNERS = {
     "api": "api",
-    "capabilities": "capabilities",
+    "tasks.capabilities": "tasks.capabilities",
     "context": "conversation_context",
-    "control": "control",
+    "tasks.control": "tasks.control",
     "conversations": "conversations",
     "migrate": "migrate",
     "models": "model_binding",
@@ -19,7 +19,7 @@ OWNERS = {
     "progress": "progress",
     "projection": "display_data",
     "python_evidence": "python_evidence",
-    "recovery": "recovery",
+    "tasks.recovery": "tasks.recovery",
     "service": "service",
     "setup_transition": "setup_transition",
     "storage": "storage",

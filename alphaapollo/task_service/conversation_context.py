@@ -11,8 +11,8 @@ import urllib.request
 from types import SimpleNamespace
 
 from alphaapollo.reasoning.agents.model.local import validate_transport
-from alphaapollo.task_service.recovery import digest
 from alphaapollo.task_service.storage import atomic_json, read_json, read_records
+from alphaapollo.task_service.tasks.recovery import digest
 from alphaapollo.workflows.setup.environment import (
     _default_continuation_messages,
     _generation_response_message,

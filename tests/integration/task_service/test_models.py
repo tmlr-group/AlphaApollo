@@ -13,7 +13,7 @@ import pytest
 from alphaapollo.reasoning.agents.model.local import file_sha256
 from alphaapollo.task_service import model_binding as models
 from alphaapollo.task_service.errors import RequestError
-from alphaapollo.task_service.recovery import execution_lease
+from alphaapollo.task_service.tasks.recovery import execution_lease
 from alphaapollo.workflows.config import compose_config_mapping
 
 from .conftest import ROOT

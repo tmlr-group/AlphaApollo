@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.task_service.control import operation_views
+from alphaapollo.task_service.tasks.control import operation_views
 from alphaapollo.tool_execution.sandbox import approved_python as sandbox
 
 from .test_approved_python import IMAGE, python_executor, request  # noqa: F401

@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from alphaapollo.task_service.control import TaskControl, operation_views
+from alphaapollo.task_service.tasks.control import TaskControl, operation_views
 from alphaapollo.tool_execution.sandbox import approved_python as sandbox
 from alphaapollo.workflows.config import ConfigError, ResourceConfig
 from alphaapollo.workflows.setup.domains.math import solve_math

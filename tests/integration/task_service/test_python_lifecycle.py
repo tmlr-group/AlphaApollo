@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 from alphacore.execution.sandbox._podman.runner import PodmanResult
 
-from alphaapollo.task_service.control import TaskControl, operation_views
 from alphaapollo.task_service.storage import atomic_json
+from alphaapollo.task_service.tasks.control import TaskControl, operation_views
 from alphaapollo.tool_execution.control import RunControl, StopRequested
 from alphaapollo.tool_execution.sandbox import approved_python as sandbox
 from alphaapollo.tool_execution.sandbox.approved_python import runtime as inspect_runtime

@@ -11,8 +11,8 @@ from alphacore.memory.interface import (
     canonical_entry_id,
 )
 
-from alphaapollo.task_service.recovery import digest
 from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.recovery import digest
 
 
 class ProjectNotes:

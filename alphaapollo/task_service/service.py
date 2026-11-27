@@ -12,36 +12,31 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 
 from alphacore.execution.process_group import signal_process_group
 
-from alphaapollo.task_service.control import operation_views
 from alphaapollo.task_service.display_data import pick, project_run, settings, tool_projection
 from alphaapollo.task_service.errors import RequestError as RequestError
 from alphaapollo.task_service.migrate import MARKER, PENDING, storage_description
 from alphaapollo.task_service.model_binding import LIMITS, LocalModels
-from alphaapollo.task_service.recovery import (
+from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.control import operation_views
+from alphaapollo.task_service.tasks.recovery import (
     execution_lease,
     read_checkpoint,
     supports_boundary,
     validate_resume,
 )
-from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.state import ACTIVE as ACTIVE
+from alphaapollo.task_service.tasks.state import ID as ID
+from alphaapollo.task_service.tasks.state import TERMINAL as TERMINAL
+from alphaapollo.task_service.tasks.state import elapsed as elapsed
+from alphaapollo.task_service.tasks.state import now as now
 from alphaapollo.workflows.config import compose_config_mapping, config_digest, parse_run_config
 from alphaapollo.workflows.local import validate_local_workflow
 from alphaapollo.workflows.setup.composition import validate_composition_config
-
-ID = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
-TERMINAL = {"completed", "failed", "interrupted", "stopped"}
-ACTIVE = {"accepted", "running", "stop_requested", "stopping"}
-
-
-def now():
-    return datetime.now(timezone.utc).isoformat()
 
 
 class TaskService:
@@ -141,7 +136,7 @@ class TaskService:
                         ),
                     }
                     if profile.get("python") is not None:
-                        from alphaapollo.task_service.capabilities import python_recipe
+                        from alphaapollo.task_service.tasks.capabilities import python_recipe
 
                         capability = profile["python"]
                         if not isinstance(capability, dict) or set(capability) != {
@@ -949,15 +944,3 @@ class TaskService:
                             except OSError:
                                 self._storage_failed(job)
                 self._stop_worker(process)
-
-
-def elapsed(task):
-    start = task.get("started_at")
-    if not start:
-        return None
-    end = (
-        datetime.fromisoformat(task["ended_at"]).timestamp()
-        if task.get("ended_at")
-        else time.time()
-    )
-    return max(0, end - datetime.fromisoformat(start).timestamp())

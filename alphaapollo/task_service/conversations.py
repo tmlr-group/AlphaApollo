@@ -12,9 +12,9 @@ from alphaapollo.task_service.conversation_context import DEFAULTS, settings, sn
 from alphaapollo.task_service.display_data import context_projection
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.project_notes import ProjectNotes
-from alphaapollo.task_service.recovery import binding, digest, supports_conversation
-from alphaapollo.task_service.service import ACTIVE, ID, now
 from alphaapollo.task_service.storage import atomic_json, read_json, read_records
+from alphaapollo.task_service.tasks.recovery import binding, digest, supports_conversation
+from alphaapollo.task_service.tasks.state import ACTIVE, ID, now
 from alphaapollo.workflows.config import config_digest, parse_run_config
 from alphaapollo.workflows.setup.environment import _generation_response_message
 
@@ -82,7 +82,7 @@ def validate_history(state, source, recipe, transition=None, *, setup_transition
         validate_setup(state, setup_transition, source, recipe)
         return record["messages"]
     if transition is not None:
-        from alphaapollo.task_service.capabilities import validate_transition
+        from alphaapollo.task_service.tasks.capabilities import validate_transition
 
         validate_transition(state, transition, source, recipe)
         # This explicit permission transition replaces only the system policy.
@@ -524,7 +524,7 @@ class Conversations:
             source = {k: boundary[k] for k in ("task_id", "sha256")}
             stored = read_json(self.service.state / source["task_id"], "request.json")
             if stored["recipe"]["environment"]["type"] == "local_readonly":
-                from alphaapollo.task_service.capabilities import make_transition
+                from alphaapollo.task_service.tasks.capabilities import make_transition
 
                 try:
                     if record.get("python_transition", {}).get("to_binding") != binding(
@@ -713,7 +713,11 @@ class Conversations:
 
     def enable_python(self, record, body):
         """Enabling exposes a tool; it never authorizes or dispatches a program."""
-        from alphaapollo.task_service.capabilities import make_transition, normalized, python_recipe
+        from alphaapollo.task_service.tasks.capabilities import (
+            make_transition,
+            normalized,
+            python_recipe,
+        )
 
         ids = self.tasks(record)
         head = ids[-1] if ids else None

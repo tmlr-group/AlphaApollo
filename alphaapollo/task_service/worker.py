@@ -8,10 +8,10 @@ import time
 from pathlib import Path
 
 from alphaapollo.reasoning.agents.model.local import diagnose_exception
-from alphaapollo.task_service.control import TaskControl
 from alphaapollo.task_service.progress import ProgressJournal
-from alphaapollo.task_service.recovery import binding, supports_boundary, validate_resume
 from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.control import TaskControl
+from alphaapollo.task_service.tasks.recovery import binding, supports_boundary, validate_resume
 from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import parse_run_config
@@ -61,7 +61,7 @@ def main():
             if conversation["binding"] != binding(request["recipe"], ""):
                 raise ValueError("Conversation identity changed after admission")
             if conversation.get("python_transition"):
-                from alphaapollo.task_service.capabilities import validate_transition
+                from alphaapollo.task_service.tasks.capabilities import validate_transition
 
                 validate_transition(
                     folder.parent,

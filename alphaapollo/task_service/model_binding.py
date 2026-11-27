@@ -20,8 +20,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from alphaapollo.reasoning.agents.model.local import file_sha256
-from alphaapollo.task_service.recovery import digest
 from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.recovery import digest
 
 LIMITS = {"cache_mib": (0, 2048), "idle_seconds": (0, 3600)}
 DEFAULTS = {"cache_mib": 512, "idle_seconds": 300}

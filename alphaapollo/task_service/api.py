@@ -12,9 +12,10 @@ from urllib.parse import parse_qs
 from alphaapollo.task_service.display_data import artifact_projection, context_projection
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.migrate import application_directory
-from alphaapollo.task_service.recovery import supports_conversation
-from alphaapollo.task_service.service import TaskService, elapsed
+from alphaapollo.task_service.service import TaskService
 from alphaapollo.task_service.storage import MAX_FILE_BYTES, read_bytes, read_json
+from alphaapollo.task_service.tasks.recovery import supports_conversation
+from alphaapollo.task_service.tasks.state import elapsed
 
 WORKBENCH_API_VERSION = 1
 

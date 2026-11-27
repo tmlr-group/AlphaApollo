@@ -17,17 +17,17 @@ from alphacore.generation.base import (
 )
 
 import alphaapollo.workflows.setup.runtime as runtime
-from alphaapollo.task_service.control import TaskControl, operation_views
 from alphaapollo.task_service.errors import RequestError
-from alphaapollo.task_service.recovery import (
+from alphaapollo.task_service.service import TaskService
+from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.control import TaskControl, operation_views
+from alphaapollo.task_service.tasks.recovery import (
     binding,
     digest,
     execution_lease,
     read_checkpoint,
     validate_resume,
 )
-from alphaapollo.task_service.service import TaskService
-from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.tool_execution.tools.readonly import ReadOnlyWorkspaceExecutor
 from alphaapollo.workflows import WorkflowInput, run_workflow
@@ -231,7 +231,7 @@ def test_boundary_storage_failure_stops_before_next_request(boundary, monkeypatc
     control = TaskControl(child, time.monotonic() + 30)
     control.boundary_binding = binding(raw, "Read notes.txt")
     monkeypatch.setattr(
-        "alphaapollo.task_service.control.atomic_json",
+        "alphaapollo.task_service.tasks.control.atomic_json",
         lambda *a: (_ for _ in ()).throw(OSError("disk full")),
     )
     with pytest.raises(OSError, match="disk full"):
@@ -444,7 +444,7 @@ def test_write_counter_preserved_and_ambiguous_effect_never_replayed(
 def test_core_identity_is_bound_and_changed_provider_refuses_resume(
     boundary, monkeypatch, provider
 ):
-    import alphaapollo.task_service.recovery as recovery
+    import alphaapollo.task_service.tasks.recovery as recovery
 
     folder, raw, checkpoint, observed = boundary
     core = checkpoint["binding"]["components"][provider]

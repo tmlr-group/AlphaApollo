@@ -10,16 +10,16 @@ import pytest
 from alphacore.generation.base import BackendCapabilities, GenerationBackend, GenerationResponse
 
 import alphaapollo.workflows.setup.runtime as runtime
-from alphaapollo.task_service.control import TaskControl
 from alphaapollo.task_service.conversations import (
     bound_history,
     completed_history,
     validate_history,
 )
 from alphaapollo.task_service.errors import RequestError
-from alphaapollo.task_service.recovery import binding
 from alphaapollo.task_service.service import TaskService
 from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.control import TaskControl
+from alphaapollo.task_service.tasks.recovery import binding
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import config_digest, parse_run_config
 

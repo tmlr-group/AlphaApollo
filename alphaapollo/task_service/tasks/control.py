@@ -62,7 +62,7 @@ class TaskControl(RunControl):
         ):
             return
         from alphaapollo.reasoning.agents.evidence import _agent_turn_record, json_value
-        from alphaapollo.task_service.recovery import digest
+        from alphaapollo.task_service.tasks.recovery import digest
 
         canonical = _agent_turn_record(turn)
         calls = canonical["generation_response"]["tool_calls"]
