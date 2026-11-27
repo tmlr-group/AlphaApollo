@@ -14,10 +14,11 @@
 
 """Shared, benchmark-neutral mechanics for the pinned OpenPI adapters.
 
-LIBERO and RoboCasa keep their benchmark-specific input projections and
-transforms in their public adapter modules. This module owns only the
-identical boundary mechanics: provenance validation, artifact decoding,
-action-shape validation, and result construction.
+LIBERO, RoboCasa, and VLABench keep their benchmark-specific input projections,
+camera rules, and transforms in their public adapter modules. This module owns
+only the identical boundary mechanics: provenance validation, base adapter and
+identity contracts, artifact decoding, quaternion and action-shape validation,
+and result construction.
 """
 
 from __future__ import annotations
@@ -25,8 +26,9 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from dataclasses import asdict, dataclass
 from io import BytesIO
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 import numpy as np
 from alphacore.artifacts.schemas import ArtifactRef, require_json_value
@@ -37,19 +39,24 @@ from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
     RobotAction,
     RobotCameraRole,
+    RobotImageOrientation,
 )
 from alphaapollo.domains.robotics.runtime.evidence import occurrence, record_service_receipt
 
 __all__ = [
     "ArtifactLoader",
+    "OpenPIAdapterBase",
     "OpenPIAdapterFactory",
     "OpenPIAdapterIdentity",
+    "OpenPIAdapterIdentityBase",
     "OpenPIAdapterProtocol",
     "QUATERNION_NORM_TOLERANCE",
     "decode_openpi_image",
     "image_dependencies",
     "numeric_vector",
+    "require_unit_quaternion",
     "validate_openpi_actions",
+    "validated_png_camera_ref",
     "validated_policy_provenance",
 ]
 
@@ -70,9 +77,7 @@ class OpenPIAdapterIdentity(Protocol):
     source_image_size: int
     policy_image_size: int
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the immutable identity as JSON-compatible data."""
-        ...
+    def to_dict(self) -> dict[str, Any]: ...
 
 
 # Preserve the former OpenPI-specific import as an alias of the public contract.
@@ -82,12 +87,28 @@ OpenPIAdapterProtocol = PublicVLAAdapter
 class OpenPIAdapterFactory(Protocol):
     """Construct one benchmark adapter around a long-lived VLA policy."""
 
-    def __call__(
-        self,
-        *,
-        policy: VLAPolicy,
-        load_artifact: ArtifactLoader,
-    ) -> PublicVLAAdapter: ...
+    def __call__(self, *, policy: VLAPolicy, load_artifact: ArtifactLoader) -> PublicVLAAdapter: ...
+
+
+@dataclass(frozen=True, slots=True)
+class OpenPIAdapterIdentityBase:
+    """Immutable compatibility identity fields shared by pinned OpenPI adapters."""
+
+    schema_version: int
+    provider: str
+    model_type: str
+    openpi_source_revision: str
+    policy_config: str
+    native_action_chunk_size: int
+    native_action_dim: int
+    source_image_size: int
+    policy_image_size: int
+    adapter_revision: str
+    image_transform_revision: str
+    action_extraction_revision: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 def _plain_json(value: Any) -> Any:
@@ -109,23 +130,6 @@ def _json_mapping(value: object, *, path: str, error_type: ErrorType) -> dict[st
     return copied
 
 
-def _require_compatibility_value(
-    identity: Mapping[str, Any],
-    *,
-    key: str,
-    expected: str,
-    path: str,
-    error_type: ErrorType,
-    benchmark_name: str,
-) -> None:
-    actual = identity.get(key)
-    if actual != expected:
-        raise error_type(
-            f"{path}.{key} must be {expected!r} for the {benchmark_name} OpenPI adapter, "
-            f"got {actual!r}"
-        )
-
-
 def validated_policy_provenance(
     value: object,
     *,
@@ -135,70 +139,58 @@ def validated_policy_provenance(
     error_type: ErrorType,
     benchmark_name: str,
 ) -> dict[str, Any]:
-    """Validate the identity fields shared by both pinned OpenPI adapters."""
+    """Validate the identity fields shared by the pinned OpenPI adapters."""
 
     provenance = _json_mapping(value, path="$.policy_provenance", error_type=error_type)
-    expected = provenance.get("expected")
-    if not isinstance(expected, Mapping):
-        raise error_type("$.policy_provenance.expected must be a mapping")
-    _require_compatibility_value(
-        expected,
-        key="openpi_source_revision",
-        expected=source_revision,
-        path="$.policy_provenance.expected",
-        error_type=error_type,
-        benchmark_name=benchmark_name,
+    checks = (
+        ("openpi_source_revision", source_revision, False),
+        ("policy_config", policy_config, False),
+        ("model_type", model_type, True),
     )
-    _require_compatibility_value(
-        expected,
-        key="policy_config",
-        expected=policy_config,
-        path="$.policy_provenance.expected",
-        error_type=error_type,
-        benchmark_name=benchmark_name,
-    )
-    if "model_type" in expected:
-        _require_compatibility_value(
-            expected,
-            key="model_type",
-            expected=model_type,
-            path="$.policy_provenance.expected",
-            error_type=error_type,
-            benchmark_name=benchmark_name,
-        )
 
+    def _check_section(section: object, path: str) -> None:
+        if not isinstance(section, Mapping):
+            raise error_type(f"{path} must be a mapping")
+        for key, expected_value, optional in checks:
+            if optional and key not in section:
+                continue
+            actual = section.get(key)
+            if actual != expected_value:
+                raise error_type(
+                    f"{path}.{key} must be {expected_value!r} for the {benchmark_name} "
+                    f"OpenPI adapter, got {actual!r}"
+                )
+
+    _check_section(provenance.get("expected"), "$.policy_provenance.expected")
     server_reported = provenance.get("server_reported")
     if not isinstance(server_reported, Mapping):
         raise error_type("$.policy_provenance.server_reported must be a mapping")
-    server_identity = server_reported.get("alphaapollo")
-    if not isinstance(server_identity, Mapping):
-        raise error_type("$.policy_provenance.server_reported.alphaapollo must be a mapping")
-    _require_compatibility_value(
-        server_identity,
-        key="openpi_source_revision",
-        expected=source_revision,
-        path="$.policy_provenance.server_reported.alphaapollo",
-        error_type=error_type,
-        benchmark_name=benchmark_name,
+    _check_section(
+        server_reported.get("alphaapollo"),
+        "$.policy_provenance.server_reported.alphaapollo",
     )
-    _require_compatibility_value(
-        server_identity,
-        key="policy_config",
-        expected=policy_config,
-        path="$.policy_provenance.server_reported.alphaapollo",
-        error_type=error_type,
-        benchmark_name=benchmark_name,
-    )
-    if "model_type" in server_identity:
-        _require_compatibility_value(
-            server_identity,
-            key="model_type",
-            expected=model_type,
-            path="$.policy_provenance.server_reported.alphaapollo",
-            error_type=error_type,
-            benchmark_name=benchmark_name,
-        )
     return provenance
+
+
+def validated_png_camera_ref(
+    view: Any,
+    *,
+    label: str,
+    expected_orientation: RobotImageOrientation,
+    benchmark_name: str,
+    error_type: ErrorType,
+) -> ArtifactRef:
+    """Validate a public RGB view's orientation and PNG media type before loading."""
+    if view.orientation is not expected_orientation:
+        actual = None if view.orientation is None else view.orientation.value
+        raise error_type(
+            f"{label} artifact orientation must be {expected_orientation.value!r} for the pinned "
+            f"{benchmark_name} transform, got {actual!r}"
+        )
+    ref = view.artifact_ref
+    if ref.type != "image/png":
+        raise error_type(f"{label} artifact must be image/png, got {ref.type!r}")
+    return ref
 
 
 def image_dependencies(adapter_name: str) -> tuple[Any, Any]:
@@ -277,11 +269,7 @@ def decode_openpi_image(
 
 
 def numeric_vector(
-    value: object,
-    *,
-    shape: tuple[int, ...],
-    path: str,
-    error_type: ErrorType,
+    value: object, *, shape: tuple[int, ...], path: str, error_type: ErrorType
 ) -> np.ndarray:
     if value is None:
         raise error_type(f"{path} is required")
@@ -294,6 +282,16 @@ def numeric_vector(
     if not np.isfinite(array).all():
         raise error_type(f"{path} must contain only finite values")
     return array
+
+
+def require_unit_quaternion(
+    quaternion: np.ndarray, *, path: str, error_type: ErrorType, message: str | None = None
+) -> np.ndarray:
+    """Reject non-unit quaternions instead of silently renormalizing backend faults."""
+    norm = float(np.linalg.norm(quaternion))
+    if abs(norm - 1.0) > QUATERNION_NORM_TOLERANCE:
+        raise error_type(message or f"{path} must be a unit quaternion, got norm {norm!r}")
+    return quaternion
 
 
 def validate_openpi_actions(
@@ -378,7 +376,8 @@ def iterate_openpi_result(
     if not isinstance(prompt, str) or not prompt.strip():
         raise protocol_error("prompt must be a non-empty string")
 
-    with occurrence("adapter", adapter=adapter_identity.to_dict(), prompt=prompt) as adapter_scope:
+    identity = adapter_identity.to_dict()
+    with occurrence("adapter", adapter=identity, prompt=prompt) as adapter_scope:
         inputs, input_evidence = prepare_inputs(observation, prompt)
         if adapter_scope is not None:
             adapter_scope.journal.update(
@@ -432,7 +431,6 @@ def iterate_openpi_result(
                 adapter_scope.parent_id, output=output_evidence, stage="decoded"
             )
 
-    identity = adapter_identity.to_dict()
     inference_evidence = {
         "schema_version": 1,
         "policy": dict(policy_provenance),
@@ -469,3 +467,112 @@ def iterate_openpi_result(
         model=model_type,
         metadata=inference_evidence,
     )
+
+
+class OpenPIAdapterBase:
+    """Shared OpenPI adapter lifecycle: provenance binding, image decoding, and chunk validation."""
+
+    _benchmark_name: ClassVar[str]
+    _identity: OpenPIAdapterIdentity
+    _compatibility_error: ClassVar[ErrorType]
+    _protocol_error: ClassVar[ErrorType]
+    _evidence_error: ClassVar[ErrorType]
+    _camera_slots: ClassVar[tuple[tuple[RobotCameraRole, str], ...]]
+    _require_task_session_for_harness: ClassVar[bool] = False
+
+    def __init__(self, *, policy: VLAPolicy, load_artifact: ArtifactLoader) -> None:
+        self._bind_policy(policy=policy, load_artifact=load_artifact)
+
+    def _bind_policy(
+        self,
+        *,
+        policy: VLAPolicy,
+        load_artifact: ArtifactLoader,
+        resolve_identity: Callable[[], OpenPIAdapterIdentity] | None = None,
+    ) -> None:
+        if not isinstance(policy, VLAPolicy):
+            raise TypeError("policy must implement VLAPolicy")
+        if not callable(load_artifact):
+            raise TypeError("load_artifact must be callable")
+        policy_provenance = getattr(policy, "provenance", None)
+        if not isinstance(policy_provenance, Mapping):
+            raise self._compatibility_error("the OpenPI policy must expose its provenance mapping")
+        if resolve_identity is not None:
+            self._identity = resolve_identity()
+        self._policy = policy
+        self._load_artifact = load_artifact
+        self._policy_provenance = validated_policy_provenance(
+            policy_provenance,
+            source_revision=self._identity.openpi_source_revision,
+            policy_config=self._identity.policy_config,
+            model_type=self._identity.model_type,
+            error_type=self._compatibility_error,
+            benchmark_name=self._benchmark_name,
+        )
+
+    def infer(self, *, observation: PublicRobotObservation, prompt: str) -> VLAResult:
+        return resolve_prediction(
+            self.iter_infer(observation=observation, prompt=prompt, require_harness=False),
+            self._policy,
+        )
+
+    def iter_infer(
+        self, *, observation: PublicRobotObservation, prompt: str, require_harness: bool = True
+    ):
+        """Run once and return the complete pinned native action chunk.
+
+        Execution budgets, replanning, deadlines, and backend steps belong to the evaluator.
+        """
+        return iterate_openpi_result(
+            require_harness=require_harness,
+            require_task_session=require_harness and self._require_task_session_for_harness,
+            policy_provenance=self._policy_provenance,
+            observation=observation,
+            prompt=prompt,
+            prepare_inputs=self._prepare_inputs,
+            validate_actions=self._validated_actions,
+            adapter_identity=self._identity,
+            model_type=self._identity.model_type,
+            protocol_error=self._protocol_error,
+        )
+
+    def _prepare_inputs(
+        self, observation: PublicRobotObservation, prompt: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        raise NotImplementedError
+
+    @staticmethod
+    def _transform_image(image: np.ndarray) -> np.ndarray:
+        return np.ascontiguousarray(image)
+
+    def _build_policy_inputs(
+        self, *, selected: Mapping[RobotCameraRole, ArtifactRef], state: np.ndarray, prompt: str
+    ) -> dict[str, Any]:
+        image_decoder, image_tools = image_dependencies(type(self).__name__)
+        inputs: dict[str, Any] = {
+            slot: decode_openpi_image(
+                ref=selected[role],
+                role=role,
+                load_artifact=self._load_artifact,
+                image_decoder=image_decoder,
+                image_tools=image_tools,
+                source_image_size=self._identity.source_image_size,
+                policy_image_size=self._identity.policy_image_size,
+                transform=self._transform_image,
+                evidence_error=self._evidence_error,
+                protocol_error=self._protocol_error,
+            )
+            for role, slot in self._camera_slots
+        }
+        inputs["observation/state"] = state
+        inputs["prompt"] = prompt
+        return inputs
+
+    @classmethod
+    def _validated_actions(cls, output: Mapping[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
+        return validate_openpi_actions(
+            output,
+            action_dim=cls._identity.native_action_dim,
+            chunk_size=cls._identity.native_action_chunk_size,
+            error_type=cls._protocol_error,
+        )
