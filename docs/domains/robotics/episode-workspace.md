@@ -69,7 +69,7 @@ no information channel:
   connection.
 - `entities.jsonl`: one line per `locate` call whose public result is
   `measured`: `seq`, `sim_step`, `call_id`, `query` (segment queries),
-  `obs` (the `obs/call_N` the frames came from), and the public SceneRef fields
+  `obs` (the `obs/call_N` the frames came from), and the public geometry reference fields
   `ref_id`, `frame`, `point_m`, `uncertainty_m`, `cameras`, `method`,
   `issued_step`. `obs` (and a receipt's `obs_before`) is null when the robot
   has moved since the last frames were stored; the directory it names may later

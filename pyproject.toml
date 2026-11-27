@@ -199,7 +199,7 @@ include-package-data = true
 "alphaapollo.workflows" = ["decision_assets/*.cjs"]
 "alphaapollo.domains.robotics" = ["robodojo_detail_descriptions.json"]
 "alphaapollo.domains.robotics.skills" = ["*/SKILL.md", "*/scripts/*.py"]
-"alphaapollo.domains.robotics.runtime" = ["versions.json", "scene_ref.schema.json"]
+"alphaapollo.domains.robotics.runtime" = ["versions.json"]
 "alphaapollo.domains.robotics.runtime.backends.robodojo" = [
     "rdsim_hostenv.requirements.txt",
     "rdsim_site/sitecustomize.py",

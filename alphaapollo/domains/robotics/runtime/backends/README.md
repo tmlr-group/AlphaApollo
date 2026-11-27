@@ -1,0 +1,62 @@
+# Robotics Runtime Backends
+
+Simulator backends and harness adapters for RoboDojo and non-RoboDojo benchmarks.
+
+`__init__.py` is a lazy facade (`__getattr__`) so selecting one backend does not
+import unrelated benchmark packages. Release inclusion is tracked in
+[`scripts/release/robodojo_release_scope.yaml`](../../../../../scripts/release/robodojo_release_scope.yaml).
+
+## Module map
+
+### RoboDojo Release Core (`robodojo/`)
+
+Included in a RoboDojo release:
+
+| Module | Owns |
+| --- | --- |
+| `robodojo/__init__.py` | Public backend facade (`RoboDojoBackend`, `connect_robodojo`, `ROBODOJO_REVISION`, `validate_robodojo_task`). |
+| `robodojo/adapter.py` | `RobotBackend` over a serialized RoboDojo task stream with no motion replay. |
+| `robodojo/capture.py` | Bounds RoboDojo camera capture resources across soft resets without bypassing pose randomization. |
+| `robodojo/control.py` | Dual-arm action validation and acknowledged native control. |
+| `robodojo/geometry.py` | Metric depth and optical calibration from single-slot tiled RGB capture. |
+| `robodojo/grasp_geometry.py` | Pinned ARX-X5 pad geometry (`X5_GRASP_GEOMETRY`). |
+| `robodojo/kinematics.py` | Robot-only ARX-X5 pose-to-joint damped least-squares solver for `control_arm`. |
+| `robodojo/monocular.py` | Monocular metric depth estimation from RGB + calibration + proprioception. |
+| `robodojo/motion_policy.py` | Candidate target-step profiles and reset-scoped EEF return declarations. |
+| `robodojo/observation.py` | Native camera and measured dual-arm observation projection. |
+| `robodojo/protocol.py` | Bounded data-only transport protocol for the isolated native harness worker. |
+| `robodojo/rpc.py` | Socket RPC client for Apollo's serialized native harness worker. |
+| `robodojo/session.py` | Task-scoped worker process lifecycle with per-episode evidence. |
+| `robodojo/worker.py` | Isolated native RoboDojo benchmark worker process serving serial Apollo RPC. |
+| `robodojo/rdsim_launch.py` | Launches the RoboDojo harness worker inside a verified `rd-sim` container environment. |
+| `robodojo/rdsim_hostenv.py`, `rdsim_hostenv.requirements.txt` | Builds and validates the host Python environment for `rd-sim` runs. |
+| `robodojo/rdsim_site/sitecustomize.py` | In-container source attestation hook activated via `RDSIM_ATTEST`. |
+
+### Shared Framework (kept in RoboDojo release)
+
+| Module | Owns |
+| --- | --- |
+| `__init__.py` | Lazy re-export facade for all benchmark backends and Core remote/recording helpers. |
+| `harness.py` | Shared pinned harness loading and single-owner simulator session lifecycle. |
+| `fake.py` | Deterministic in-memory backend for contract tests and local integration. |
+
+### Dev Diagnostics (`robodojo/` offline parity & replay)
+
+Kept for offline host parity and deterministic trace replay checks:
+
+| Module | Owns |
+| --- | --- |
+| `robodojo/rdsim_agent_check.py` | Cross-host agent-path parity check replayed through `rd-sim`. |
+| `robodojo/rdsim_agent/rdverify_agent.py`, `agent_replay_v1.json` | In-container agent-path replay entrypoint and trace fixture for `rd-sim replay`. |
+| `robodojo/replay_compare.py` | Step-by-step comparison of two RoboDojo episodes replaying the same native action sequence. |
+
+### Non-RoboDojo Benchmarks (excluded from RoboDojo release)
+
+Active and tested on `main`, but excluded when cutting a RoboDojo-only release:
+
+| Package / Module | Benchmark | Owns |
+| --- | --- | --- |
+| `libero/` | LIBERO & LIBERO-Pro | Official OpenPI LIBERO/LIBERO-Pro adapter, contracts, control, depth/observation projection, model cache, protocol, recording, runtime, and task validation. |
+| `robocasa/` | RoboCasa365 | Official OpenPI RoboCasa adapter, mobile/arm control, initialization, observation projection, protocol, and runtime. |
+| `vlabench/` | VLABench | VLABench adapter, observation projection, protocol, recording, and runtime (lazy simulator import). |
+| `../body.py` | RoboCasa365 / mobile base | Mobile base and torso command schemas used only by RoboCasa and `control_body`/`review`. |

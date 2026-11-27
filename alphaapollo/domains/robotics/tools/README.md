@@ -2,9 +2,14 @@
 
 Domain-specific robotics tools for RoboDojo and general manipulation episodes.
 
+`__init__.py` is a lazy facade (`__getattr__`) so importing
+`alphaapollo.domains.robotics.tools.default_toolset` does not eagerly load
+non-RoboDojo tool families. Release inclusion is tracked in
+[`scripts/release/robodojo_release_scope.yaml`](../../../../scripts/release/robodojo_release_scope.yaml).
+
 ## Module map
 
-### Default RoboDojo toolset (`default_toolset.py` facade)
+### RoboDojo Release Core (`default_toolset.py` facade)
 
 `default_toolset.py` is the stable public facade for the RoboDojo v1.2.4 / P1 default
 toolset (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`, and opt-in
@@ -21,8 +26,34 @@ toolset (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`, and 
 | `_default_toolset/motion.py` | `move`, `grasp`, `release`, and `wait` execution, post-release departure, reach checks, interpolation, and gripper settling. |
 | `_default_toolset/toolset.py` | Episode-bound `DefaultToolset` lifecycle, `observe`, gated `vla_act` segmented execution and gripper-intent resync, turn text projection, and image selection. |
 
-### Other tools in this package
+### Shared Framework (kept in RoboDojo release)
 
-- `catalog.py`, `executor.py`, `observations.py`, `primitives.py` (with `_primitives/`),
-  `control_arm.py`, `control_body.py`, `inspection.py`, `mcp.py`, `navigation.py`,
-  `perception.py`, `review.py`, `vla.py`, `serving/`.
+Used by RoboDojo agentic/served recipes (`robodojo_fast10_agentic.yaml`,
+`robodojo_pi05_agentic.yaml`, `robodojo_general_served.yaml`,
+`robodojo_default_toolset_programs_vla_gpt.yaml`) as well as other benchmarks:
+
+| Module | Owns |
+| --- | --- |
+| `__init__.py` | Lazy re-export facade preserving the package import surface without eager cross-benchmark imports. |
+| `_shared.py` | Shared argument validation, JSON schema helpers, public observation payloads, and runtime failure formatting. |
+| `catalog.py` | `FINISH_SPEC` and executable/environment robotics tool declarations. |
+| `executor.py` | `RoboticsToolExecutor` capability enforcement and `build_robotics_tool_executors` handler binding. |
+| `vla.py` | `vla_act` execution (`VLAActTool`, `VLAProvider`, `VLAStallPolicy`). |
+| `control_arm.py` | `control_arm` bounded direct end-effector pose control (`DirectPoseTool`). |
+| `inspection.py` | Read-only state/camera inspection tools (`view_env_state`, `view_camera_meta`, `back_project`). |
+| `observations.py` | Observation-history tools (`inspect_image`, `review_history`). |
+
+### Non-RoboDojo Benchmarks (excluded from RoboDojo release)
+
+Active and tested on `main` for LIBERO, RoboCasa365, VLABench, and standalone VLA
+review, but excluded when cutting a RoboDojo-only release:
+
+| Module | Owns |
+| --- | --- |
+| `control_body.py` | Mobile base and torso control (`control_body`, RoboCasa365). |
+| `navigation.py` | Waypoint mobile base navigation (`navigate_to`, RoboCasa365). |
+| `perception.py` | External segmentation and detection tools (`segment`, `detect_objects`). |
+| `primitives.py`, `_primitives/` | Decomposed motion primitives (`move_to`, `retreat`, `rotate_wrist`, `set_gripper`). |
+| `review.py` | Episode-scoped propose/review/execute VLA proposal wrapper (`vla_review`). |
+| `mcp.py` | Streamable HTTP MCP client adapters for external perception/VLA servers. |
+| `serving/` (`sam3.py`) | Packaged SAM3 perception server (`alphaapollo-sam3` / `robotics-services` extra). |

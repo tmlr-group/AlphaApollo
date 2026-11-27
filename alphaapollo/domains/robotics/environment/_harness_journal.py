@@ -33,7 +33,7 @@ _CALL_DIR = re.compile(r"call_\d+")
 # Distinct error kinds kept in evidence; repeats only raise a count.
 _MAX_ERROR_KINDS = 32
 _EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png"}
-# Public SceneRef fields of a measured locate result kept in entities.jsonl.
+# Public geometry reference fields of a measured locate result kept in entities.jsonl.
 _ENTITY_FIELDS = ("ref_id", "frame", "point_m", "uncertainty_m", "cameras", "method", "issued_step")
 
 

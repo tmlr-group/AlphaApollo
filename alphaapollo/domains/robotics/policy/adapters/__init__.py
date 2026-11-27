@@ -12,54 +12,48 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Benchmark adapters for provider-neutral VLA policies."""
+"""Lazy benchmark adapters facade for provider-neutral VLA policies.
+
+Benchmark-specific adapters resolve on demand so importing one adapter (for
+example ``robodojo_openpi``) never eagerly loads unrelated benchmark adapters
+or optional evaluation providers.
+"""
+
+from __future__ import annotations
 
 from importlib import import_module
+from typing import Any
 
-from alphaapollo.domains.robotics.policy.adapters.libero_openpi import (
-    LIBERO_OPENPI_ADAPTER_IDENTITY,
-    LiberoOpenPIAdapter,
-    LiberoOpenPIAdapterError,
-    LiberoOpenPIAdapterIdentity,
-    LiberoOpenPICompatibilityError,
-    LiberoOpenPIEvidenceError,
-    LiberoOpenPIProtocolError,
-)
-from alphaapollo.domains.robotics.policy.adapters.robocasa_openpi import (
-    ROBOCASA_OPENPI_ADAPTER_IDENTITY,
-    RoboCasaOpenPIAdapter,
-    RoboCasaOpenPIAdapterError,
-    RoboCasaOpenPIAdapterIdentity,
-    RoboCasaOpenPICompatibilityError,
-    RoboCasaOpenPIEvidenceError,
-    RoboCasaOpenPIProtocolError,
-)
+_EXPORTS: dict[str, str] = {
+    "VLABENCH_OPENPI_ADAPTER_IDENTITY": "vlabench_openpi",
+    "VLABenchOpenPIAdapter": "vlabench_openpi",
+    "LIBERO_OPENPI_ADAPTER_IDENTITY": "libero_openpi",
+    "LiberoOpenPIAdapter": "libero_openpi",
+    "LiberoOpenPIAdapterError": "libero_openpi",
+    "LiberoOpenPIAdapterIdentity": "libero_openpi",
+    "LiberoOpenPICompatibilityError": "libero_openpi",
+    "LiberoOpenPIEvidenceError": "libero_openpi",
+    "LiberoOpenPIProtocolError": "libero_openpi",
+    "ROBOCASA_OPENPI_ADAPTER_IDENTITY": "robocasa_openpi",
+    "RoboCasaOpenPIAdapter": "robocasa_openpi",
+    "RoboCasaOpenPIAdapterError": "robocasa_openpi",
+    "RoboCasaOpenPIAdapterIdentity": "robocasa_openpi",
+    "RoboCasaOpenPICompatibilityError": "robocasa_openpi",
+    "RoboCasaOpenPIEvidenceError": "robocasa_openpi",
+    "RoboCasaOpenPIProtocolError": "robocasa_openpi",
+}
 
-__all__ = [
-    "VLABENCH_OPENPI_ADAPTER_IDENTITY",
-    "VLABenchOpenPIAdapter",
-    "LIBERO_OPENPI_ADAPTER_IDENTITY",
-    "LiberoOpenPIAdapter",
-    "LiberoOpenPIAdapterError",
-    "LiberoOpenPIAdapterIdentity",
-    "LiberoOpenPICompatibilityError",
-    "LiberoOpenPIEvidenceError",
-    "LiberoOpenPIProtocolError",
-    "ROBOCASA_OPENPI_ADAPTER_IDENTITY",
-    "RoboCasaOpenPIAdapter",
-    "RoboCasaOpenPIAdapterError",
-    "RoboCasaOpenPIAdapterIdentity",
-    "RoboCasaOpenPICompatibilityError",
-    "RoboCasaOpenPIEvidenceError",
-    "RoboCasaOpenPIProtocolError",
-]
+__all__ = list(_EXPORTS)
 
 
-def __getattr__(name: str):
-    # This benchmark adapter uses Diana's evaluation protocol. Importing another
-    # policy must not acquire that optional provider as a package side effect.
-    if name in {"VLABENCH_OPENPI_ADAPTER_IDENTITY", "VLABenchOpenPIAdapter"}:
-        value = getattr(import_module(f"{__name__}.vlabench_openpi"), name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def __getattr__(name: str) -> Any:
+    submodule = _EXPORTS.get(name)
+    if submodule is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f"{__name__}.{submodule}"), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
