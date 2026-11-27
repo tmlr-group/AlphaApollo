@@ -281,6 +281,32 @@ def test_one_round_uses_native_terminal_selection(tmp_path, monkeypatch):
     assert "revise" not in {step.id for step in parsed.workflow.steps}
 
 
+@pytest.mark.parametrize("reason", ["external_error", "timeout", "cancelled", "final", "truncated"])
+def test_ale_checks_solver_termination_before_judging(tmp_path, monkeypatch, reason):
+    config, events = setup_run(tmp_path, monkeypatch, "ale_bench", repeats=1)
+    raw = yaml.safe_load(config.read_text())
+    raw["environment"] = {"type": "none"}
+    raw["runtimes"]["solver"] = {
+        "type": "external",
+        "options": {
+            "agent": "fake",
+            "model": "fixture",
+            "session": {"answer": "int main() {}", "termination_reason": reason},
+        },
+    }
+    config.write_text(yaml.safe_dump(raw))
+
+    status = main(["--config", str(config), "--quiet"])
+    if reason in {"final", "truncated"}:
+        assert status == 0
+        assert events.count(("verify", "task-1")) == 1
+    else:
+        assert status == 1
+        (path,) = (config.parent / "runs").rglob("result.json")
+        assert f"solver ended with {reason}" in json.loads(path.read_text())["error"]
+        assert ("verify", "task-1") not in events
+
+
 def test_official_evidence_survives_repeated_run_reporting(tmp_path, monkeypatch):
     config, _ = setup_run(tmp_path, monkeypatch, "horizon_math", iterative=True)
     assert main(["--config", str(config), "--quiet"]) == 0
@@ -403,7 +429,12 @@ def test_ale_preparation_copies_only_public_images(tmp_path):
     assert not list(output.rglob("data.json"))
 
 
-def test_native_final_selection_enforces_source_budget_and_terminal_boundary(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "candidate_metadata", [{}, {"candidate_termination_reason": "workspace_submission"}]
+)
+def test_native_final_selection_enforces_source_budget_and_terminal_boundary(
+    tmp_path, monkeypatch, candidate_metadata
+):
     from dataclasses import replace
 
     from alphaapollo.domains.math.verification.native import PreparedMathVerifier
@@ -419,8 +450,15 @@ def test_native_final_selection_enforces_source_budget_and_terminal_boundary(tmp
         candidate="source",
         candidate_ref="agent-1",
         problem="Problem 1",
-        metadata={"task_id": "task-1", "workflow_step_id": "verify"},
+        metadata={"task_id": "task-1", "workflow_step_id": "verify", **candidate_metadata},
     )
+    interrupted = replace(
+        request,
+        request_id="interrupted",
+        metadata={**request.metadata, "candidate_termination_reason": "timeout"},
+    )
+    with pytest.raises(RuntimeError, match="solver ended with timeout"):
+        verifier.verify_batch([request, interrupted])
     public = verifier.verify(request)
     with pytest.raises(ValueError, match="budget"):
         verifier.verify(replace(request, request_id="extra"))

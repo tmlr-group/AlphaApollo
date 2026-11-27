@@ -123,6 +123,13 @@ class PreparedMathVerifier(Verifier):
         return request.candidate_ref
 
     def verify_batch(self, requests):
+        if self._benchmark == "ale_bench":
+            # Validate the batch before an official judge runs or consumes a round.
+            requests = tuple(requests)
+            for request in requests:
+                reason = request.metadata.get("candidate_termination_reason")
+                if reason in ("external_error", "timeout", "cancelled"):
+                    raise RuntimeError(f"ALE solver ended with {reason} for {request.request_id}")
         results = []
         for request in requests:
             key = self._key(request)
