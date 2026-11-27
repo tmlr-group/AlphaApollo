@@ -170,18 +170,26 @@ class ServedExternalSession:
             },
         )
         cancelled_at: float | None = None
-        while not done.exists():
+        while True:
+            has_done = done.exists()
             now = time.monotonic()
-            if cancelled_at is None and cancel is not None and cancel.is_set():
-                cancelled_at = now
-            # The relay appends a call only after its step returns, so after the
-            # Environment ends, wait briefly for the agent's own stop report:
-            # it proves every stepping call has been recorded.
-            if cancelled_at is not None and now - cancelled_at >= self._drain_s:
-                return self._outcome(events, None, "cancelled")
-            if now >= own_deadline:
-                return self._outcome(events, None, "timeout")
-            time.sleep(self._poll_s)
+            if cancelled_at is None:
+                if now >= deadline:
+                    return self._outcome(events, None, "timeout")
+                if has_done:
+                    break
+                if cancel is not None and cancel.is_set():
+                    cancelled_at = now
+            else:
+                if has_done:
+                    break
+                # The relay appends a call only after its step returns, so after the
+                # Environment ends, wait briefly for the agent's own stop report:
+                # it proves every stepping call has been recorded.
+                if now - cancelled_at >= self._drain_s:
+                    return self._outcome(events, None, "cancelled")
+            wait_until = deadline if cancelled_at is None else cancelled_at + self._drain_s
+            time.sleep(min(self._poll_s, wait_until - now))
         report = json.loads(done.read_text(encoding="utf-8"))
         if not isinstance(report, Mapping) or report.get("schema") != SERVED_SCHEMA:
             raise ValueError("served agent report has an unsupported schema")
