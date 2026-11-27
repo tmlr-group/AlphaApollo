@@ -705,7 +705,11 @@ def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prom
     if expected_protocol == "workflow_control_v4":
         assert wf_spec.workflow_control.active_orchestration_enabled is True
         assert wf_spec.workflow_control.vla_escalation is True
-        assert wf_spec.workflow_control.active_stall_recovery is True
+        assert wf_spec.workflow_control.active_stall_recovery is False
+        assert wf_spec.workflow_control.empty_carry_guard is False
+        assert wf_spec.workflow_control.motion_fault_guard is False
+        assert wf_spec.workflow_control.defer_guard is False
+        assert wf_spec.workflow_control.empty_transit_guard is False
     else:
         assert wf_spec.workflow_control == WorkflowControlConfig()
         assert wf_spec.workflow_control.active_orchestration_enabled is False

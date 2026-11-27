@@ -635,6 +635,51 @@ def test_v4_active_stall_recovery_vertical_lift_and_home_reset_escalation() -> N
         is None
     )
 
+    # Holding-arm guard: active stall recovery MUST NEVER auto-lift an arm holding an object
+    # (prevents ripping held covers/tiles off targets during tight placement contact stalls).
+    ctrl_hold = WorkflowTelemetryController(cfg)
+    ctrl_hold.reset(
+        instruction=_OFFICIAL_DESCRIPTIONS["cover_blocks"],
+        initial_arms={
+            "left": {
+                "pose": [0.0, 0.25, 0.35, 0, 0, 0],
+                "home_pose": [0.0, 0.25, 0.35, 0, 0, 0],
+                "opening_m": 0.08,
+            },
+            "right": {"pose": work_pose, "home_pose": home_right, "opening_m": 0.045},
+        },
+        max_episode_steps=800,
+    )
+    ctrl_hold.after_tool(
+        "grasp",
+        {"arms": ["right"]},
+        {"stop_reason": "reached", "arms": {"right": {"contact": True, "opening_m": 0.045}}},
+        steps_used=10,
+        remaining_steps=790,
+    )
+    for st in (25, 40):
+        ctrl_hold.after_tool(
+            "move",
+            {"targets": [{"arm": "right", "pose": [0.22, -0.15, 0.10, 0.0, 1.5708, 0.0]}]},
+            {
+                "stop_reason": "stalled",
+                "steps_used": 15,
+                "arms": {
+                    "right": {
+                        "pose": work_pose,
+                        "opening_m": 0.045,
+                        "position_error_m": 0.05,
+                    }
+                },
+            },
+            steps_used=st,
+            remaining_steps=800 - st,
+        )
+    assert (
+        ctrl_hold.plan_active_orchestration(steps_used=40, remaining_steps=760, vla_available=False)
+        is None
+    )
+
 
 def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
     tmp_path: Path, monkeypatch
@@ -1322,6 +1367,159 @@ def test_v4_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path)
     finally:
         env_b.close()
         ep_b.close()
+
+
+def test_v43_symbolic_tasks_match_baseline_byte_for_byte(tmp_path: Path) -> None:
+    """Workflow V4.3 (vla_escalation=True, passive guards=False, active_stall_recovery=False)
+    produces byte-for-byte identical observations on symbolic tasks (T3/T5/T10) compared to
+    Workflow OFF baseline: 0 pushes, 0 unrequested moves, 0 vla_act calls.
+    """
+    v43_cfg = parse_workflow_control_config(
+        {
+            "enabled": True,
+            "empty_carry_guard": False,
+            "motion_fault_guard": False,
+            "defer_guard": False,
+            "empty_transit_guard": False,
+            "vla_escalation": True,
+            "active_stall_recovery": False,
+            "vla_chunk_actions": 100,
+            "max_escalations": 1,
+        }
+    )
+    assert v43_cfg is not None
+    assert v43_cfg.active_orchestration_enabled is True
+    assert v43_cfg.protocol_version == WORKFLOW_CONTROL_V4_VERSION
+
+    for task_id in ("arrange_largest_number", "classify_objects", "cover_blocks"):
+        instruction = _OFFICIAL_DESCRIPTIONS[task_id]
+        obs_by_mode: dict[str, list[str]] = {"off": [], "v43": []}
+        for mode in ("off", "v43"):
+            sub = tmp_path / f"parity_{task_id}_{mode}"
+            sub.mkdir()
+            _rpc, episode = _scripted(sub)
+            vla = _ScriptedVLAExecutor(episode, steps_per_call=2)
+            toolset = dt.DefaultToolset(episode, vla=vla, vla_task_instruction=task_id)
+            executors = {tid: toolset for tid in dt.EXECUTABLE_TOOL_IDS}
+            png = _png()
+            robot = RobotEnvironment(
+                episode=episode,
+                instruction=dt.task_message(instruction),
+                task_id=task_id,
+                benchmark="robodojo",
+                tool_bridge=ExecutorToolBridge(
+                    RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+                ),
+                catalog=ToolCatalog((*dt.TOOL_SPECS, dt.VLA_ACT_GATED_SPEC, dt.FINISH_SPEC)),
+                max_episode_steps=400,
+                max_turns=20,
+                deadline_monotonic=None,
+                tool_timeout_s=30,
+                load_artifact=lambda _ref, _png=png: _png,
+                toolset=toolset,
+                toolset_finish_spec=dt.FINISH_SPEC,
+            )
+            env: Any = robot
+            if mode == "v43":
+                robot.configure_workflow_control(v43_cfg)
+                env = WorkflowV4Environment(robot, robot=robot)
+            try:
+                env.init(
+                    EnvironmentContext(
+                        session_id=f"parity-{task_id}-{mode}",
+                        actor="solver",
+                        task_id=task_id,
+                        user_prompt=dt.task_message(instruction),
+                        task_payload={},
+                    )
+                )
+                # Exercise missed grasps, empty carries, releases, and waits that previously
+                # triggered V3.2 passive pushes or V4.2 active stall recovery.
+                actions = [
+                    ("grasp", {"arms": ["right"]}),
+                    ("grasp", {"arms": ["right"]}),
+                    ("grasp", {"arms": ["right"]}),
+                    ("release", {"arms": ["right"]}),
+                    ("wait", {"steps": 2}),
+                ]
+                for idx, (tool_name, args) in enumerate(actions):
+                    tr = env.step(
+                        {
+                            "id": f"p-{idx}",
+                            "type": "function",
+                            "function": {"name": tool_name, "arguments": json.dumps(args)},
+                        }
+                    )
+                    obs_by_mode[mode].append(tr.observation)
+                assert len(vla.calls) == 0
+                if mode == "v43":
+                    wc = robot.execution_evidence["workflow_control"]
+                    assert wc["counts"]["push_hints"] == 0
+                    assert wc["counts"]["v4_vla_escalations"] == 0
+                    assert wc["counts"]["v4_stall_recoveries"] == 0
+            finally:
+                env.close()
+                episode.close()
+        assert obs_by_mode["v43"] == obs_by_mode["off"], task_id
+
+
+def test_v43_merge_handback_preserves_non_json_bash_stdout(tmp_path: Path) -> None:
+    """When handback runs after a plain-text (non-JSON) turn such as bash/programs stdout,
+    _merge_handback preserves the triggering stdout verbatim instead of overwriting it.
+    """
+    from alphaapollo.tool_execution.environments import EnvironmentTransition
+
+    cfg = WorkflowControlConfig(vla_escalation=True, active_stall_recovery=False)
+    env, robot, episode = _make_v4_env(
+        tmp_path / "bash_hb",
+        task_id="build_tower",
+        instruction=_OFFICIAL_DESCRIPTIONS["build_tower"],
+        config=cfg,
+        vla=None,
+    )
+    try:
+        env.init(
+            EnvironmentContext(
+                session_id="v43-bash-hb",
+                actor="solver",
+                task_id="build_tower",
+                user_prompt=dt.task_message(_OFFICIAL_DESCRIPTIONS["build_tower"]),
+                task_payload={},
+            )
+        )
+        bash_stdout = "COORDS left=(-0.12, -0.10, 0.80)\nPROGRAM_OK"
+        trig = EnvironmentTransition(
+            observation=bash_stdout,
+            reward=0.0,
+            done=False,
+            success=None,
+            response_format_valid=True,
+            env_action_valid=True,
+            termination_reason=None,
+            metadata={"episode_steps_used": 0, "turns_used": 1},
+        )
+        last = EnvironmentTransition(
+            observation=json.dumps({"steps_remaining": 900, "arms": {}}),
+            reward=0.0,
+            done=False,
+            success=None,
+            response_format_valid=True,
+            env_action_valid=True,
+            termination_reason=None,
+            metadata={"episode_steps_used": 100, "turns_used": 1},
+        )
+        merged = env._merge_handback(
+            trig,
+            last,
+            orig_feedback=None,
+            summary={"action": "vla_escalation_handback", "stop_reason": "vla_no_motion"},
+        )
+        assert bash_stdout in merged.observation
+        assert "[workflow_v4]" in merged.observation
+        assert "900" in merged.observation
+    finally:
+        env.close()
+        episode.close()
 
 
 def test_v4_orchestrator_has_no_cross_private_environment_imports() -> None:

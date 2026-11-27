@@ -324,6 +324,10 @@ class WorkflowTelemetryController:
         ):
             for arm_name in ("left", "right"):
                 state = self._arms[arm_name]
+                # Never auto-lift an arm holding an object (e.g. tight placement or
+                # covering contact stalls); only recover empty arms stuck in singularity.
+                if state.holding or state.holding_thin:
+                    continue
                 if state.consecutive_severe_stalls < V4_RECOVERY_SEVERE_STALL_TRIGGER:
                     continue
                 if (steps_used - state.last_severe_stall_step) > V4_RECOVERY_STALL_RECENCY_STEPS:
@@ -338,11 +342,8 @@ class WorkflowTelemetryController:
                     steps_used - state.last_vertical_recovery_step
                     <= V4_RECOVERY_HOME_RESET_WINDOW_STEPS
                 )
-                is_empty = not state.holding and not state.holding_thin
                 has_home = state.home_pose is not None or state.home_xyz is not None
-                mode = (
-                    "home_reset" if (recently_lifted and is_empty and has_home) else "vertical_lift"
-                )
+                mode = "home_reset" if (recently_lifted and has_home) else "vertical_lift"
                 return {
                     "kind": "stall_recovery",
                     "arm": arm_name,
@@ -350,7 +351,7 @@ class WorkflowTelemetryController:
                     "current_pose": list(state.pose),
                     "home_pose": list(state.home_pose) if state.home_pose is not None else None,
                     "home_xyz": list(state.home_xyz) if state.home_xyz is not None else None,
-                    "holding": state.holding or state.holding_thin,
+                    "holding": False,
                 }
 
         return None

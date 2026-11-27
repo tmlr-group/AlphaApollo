@@ -241,6 +241,24 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                         base_obs[key] = deepcopy(latest_obs[key])
             base_obs["workflow_v4"] = deepcopy(dict(summary))
             merged_text = format_observation(base_obs)
+        elif trigger_transition.observation and trigger_transition.observation.strip():
+            # Preserve non-JSON triggering tool output (e.g. bash/programs stdout) verbatim
+            # and append fresh post-orchestration state + workflow_v4 summary.
+            footer: dict[str, Any] = {"workflow_v4": deepcopy(dict(summary))}
+            if latest_obs is not None:
+                for key in (
+                    "arms",
+                    "steps_remaining",
+                    "seconds_remaining",
+                    "remaining_steps",
+                    "episode_steps_used",
+                    "remaining_time_s",
+                ):
+                    if key in latest_obs:
+                        footer[key] = deepcopy(latest_obs[key])
+            merged_text = (
+                f"{trigger_transition.observation}\n\n[workflow_v4]\n{format_observation(footer)}"
+            )
         elif latest_obs is not None:
             latest_obs["workflow_v4"] = deepcopy(dict(summary))
             merged_text = format_observation(latest_obs)
@@ -615,6 +633,24 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
     # ------------------------------------------------------------------
     # BaseEnvironment forwarding contract (mirrors IdleFallbackEnvironment)
     # ------------------------------------------------------------------
+    @property
+    def state(self) -> EnvironmentState:
+        return self._environment.state
+
+    @property
+    def session(self) -> Any:
+        return getattr(self._environment, "session", None)
+
+    @property
+    def execution_evidence(self) -> dict[str, Any]:
+        return self._environment.execution_evidence
+
+    def current_input(self) -> EnvironmentInitResult:
+        return self._environment.current_input()
+
+    def last_image_blocks(self) -> tuple[Mapping[str, Any], ...]:
+        return self._environment.last_image_blocks()
+
     def tool_specs(self) -> tuple[Any, ...]:
         return self._environment.tool_specs()
 
