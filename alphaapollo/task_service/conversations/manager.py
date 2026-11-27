@@ -581,7 +581,7 @@ class Conversations:
         return self.view(record)
 
     def use_current_setup(self, record, body):
-        from alphaapollo.task_service.setup_transition import make_setup
+        from alphaapollo.task_service.conversations.transitions import make_setup
 
         ids = self.tasks(record)
         head = ids[-1] if ids else None

@@ -18,10 +18,10 @@ OWNERS = {
     "notes": "conversations.notes",
     "tasks.progress": "tasks.progress",
     "projection": "display_data",
-    "python_evidence": "python_evidence",
+    "conversations.evidence": "conversations.evidence",
     "tasks.recovery": "tasks.recovery",
     "service": "service",
-    "setup_transition": "setup_transition",
+    "conversations.transitions": "conversations.transitions",
     "storage": "storage",
     "tasks.worker": "tasks.worker",
 }

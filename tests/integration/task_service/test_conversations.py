@@ -461,7 +461,7 @@ def test_steering_byte_bound_is_checked_before_persistence_or_stop(
 
 
 def test_legacy_history_requires_explicit_current_setup_binding(conversation):
-    from alphaapollo.task_service.setup_transition import make_setup, validate_setup
+    from alphaapollo.task_service.conversations.transitions import make_setup, validate_setup
 
     store, raw, _ = conversation
     folder = store.service.state / "first"

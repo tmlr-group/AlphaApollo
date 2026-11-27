@@ -43,7 +43,7 @@ def completed_history(folder):
             or result["termination_reason"] != "final"
         ):
             raise ValueError("Boundary is incomplete or requires operation reconciliation.")
-        from alphaapollo.task_service.python_evidence import validate_operations
+        from alphaapollo.task_service.conversations.evidence import validate_operations
 
         validate_operations(folder, result, stored["recipe"])
         messages = request["messages"] + [_generation_response_message(SimpleNamespace(**response))]
@@ -65,7 +65,7 @@ def validate_history(state, source, recipe, transition=None, *, setup_transition
     if record["sha256"] != source["sha256"]:
         raise ValueError("Committed history changed; follow-up refused.")
     if setup_transition is not None:
-        from alphaapollo.task_service.setup_transition import validate_setup
+        from alphaapollo.task_service.conversations.transitions import validate_setup
 
         if transition is not None:
             raise ValueError("Apply setup and permission changes at separate completed boundaries.")

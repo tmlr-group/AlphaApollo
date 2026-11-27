@@ -73,7 +73,7 @@ def main():
                     request["recipe"],
                 )
             if conversation.get("setup_transition"):
-                from alphaapollo.task_service.setup_transition import validate_setup
+                from alphaapollo.task_service.conversations.transitions import validate_setup
 
                 validate_setup(
                     folder.parent,
