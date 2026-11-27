@@ -1,6 +1,7 @@
 """Composed P1 toolsets: programs x {vla, single_view, single_view_vla} and B1 VLA flags."""
 
 import hashlib
+import json
 from dataclasses import replace
 
 import pytest
@@ -34,6 +35,7 @@ class FakePolicy:
             kind="eef_pose", arguments={"targets": targets}, provenance={"provider": "fake-vla"}
         )
         return VLAResult(actions=(action,) * min(4, request.max_actions), provider="fake-vla")
+
 
 P1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
 P1_VLA = dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID
@@ -120,8 +122,6 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
     expected_vla_behavior = replace(
         dt.V1_2_4_BEHAVIOR,
         vla_keep_policy_grip=True,
-        vla_native_instruction=True,
-        vla_phase_interrupts=True,
     )
     for vla in (P1_VLA, P1_SV_VLA):
         assert dt.toolset_behavior(vla) == expected_vla_behavior
@@ -566,7 +566,7 @@ def test_vla_hold_act_enforces_context_max_steps_without_budget_overrun(rig, bud
     resp = tools.execute(
         ToolRequest(call_id="t", tool_id="vla_act", arguments={"max_actions": 50}), ctx
     )
-    receipt = dt.json.loads(resp.stdout)
+    receipt = json.loads(resp.stdout)
     assert resp.exit_code == 0, receipt
     assert receipt["steps_used"] == budget
     assert episode.status().episode_steps_used - before == budget
@@ -610,7 +610,7 @@ def test_vla_hold_act_propagates_timeout_and_returns_clean_timeout_on_segment_2(
     resp = tools.execute(
         ToolRequest(call_id="t", tool_id="vla_act", arguments={"max_actions": 50}), ctx
     )
-    receipt = dt.json.loads(resp.stdout)
+    receipt = json.loads(resp.stdout)
     assert resp.exit_code == 0, receipt
     assert receipt["stop_reason"] == "timeout"
     assert receipt["steps_used"] == dt.VLA_HOLD_CHECK_ACTIONS
@@ -668,8 +668,6 @@ def test_vla_hold_act_episode_terminal_and_partial_final_segment_not_masked_by_n
     # Case D: P1_SV_VLA combines single-view locate + gated VLA behavior
     sv_vla_behavior = dt.toolset_behavior(P1_SV_VLA)
     assert sv_vla_behavior.locate_several is True
-    assert sv_vla_behavior.vla_native_instruction is True
-    assert sv_vla_behavior.vla_phase_interrupts is True
     assert sv_vla_behavior.vla_keep_policy_grip is True
     assert ExecutionContext(session_id="s").max_steps is None
     assert ToolRequest(call_id="t", tool_id="vla_act", arguments={}).tool_id == "vla_act"
