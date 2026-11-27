@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from alphaapollo.domains.math.answers.equivalence import math_equal
 from alphaapollo.reasoning.verification.answers import answers_equivalent, normalize_final_answer
 
 # ---- normalize_final_answer: one class of noise per test ----
@@ -117,3 +120,25 @@ def test_none_and_empty_never_equivalent() -> None:
     assert not answers_equivalent("204", None)
     assert not answers_equivalent("", "")
     assert not answers_equivalent("  ", "204")
+
+
+@pytest.mark.parametrize(
+    ("candidate", "reference", "expected"),
+    [
+        ("1e400", "2e400", False),
+        ("1e400", "1.00001e400", True),
+        ("1e-400", "2e-400", False),
+        ("1e-400", "1.00001e-400", True),
+        ("0", "1e-400", False),
+        ("-1e400", "1e400", False),
+        ("9999", "10000", True),
+        ("9998.9999", "10000", False),
+        ("-9999", "-10000", True),
+        ("-9998.9999", "-10000", False),
+    ],
+)
+def test_tolerant_math_comparison_preserves_magnitude(candidate, reference, expected):
+    assert math_equal(candidate, reference) is expected
+    assert math_equal(reference, candidate) is expected
+    # Approximate matches must never widen consensus voting's exact comparison.
+    assert answers_equivalent(candidate, reference) is False

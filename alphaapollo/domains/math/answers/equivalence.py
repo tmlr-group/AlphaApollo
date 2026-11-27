@@ -11,15 +11,14 @@ Symbolic equivalence is deliberately absent here: it needs an optional
 dependency and a subprocess guard, so it lives in ``symbolic`` and is tried only
 after all of these have failed.
 
-Rational comparison is exact. Floating point is used only in step 3, with a
-relative tolerance, and never to decide that two *exact* forms differ.
+Rational comparison is exact. Step 3 applies its relative tolerance in the
+same rational domain, avoiding floating-point overflow and underflow.
 """
 
 from __future__ import annotations
 
 import re
 from fractions import Fraction
-from math import isclose
 
 from alphacore.text import ANSWER_PREFIX_RE, strip_presentation
 
@@ -115,7 +114,8 @@ def numerically_equal(left: str, right: str, *, tolerant: bool = False) -> bool:
         return True
     if not tolerant:
         return False
-    return isclose(float(left_value), float(right_value), rel_tol=RELATIVE_TOLERANCE)
+    tolerance = Fraction(str(RELATIVE_TOLERANCE))
+    return abs(left_value - right_value) <= tolerance * max(abs(left_value), abs(right_value))
 
 
 def _members(value: str) -> list[object] | None:
