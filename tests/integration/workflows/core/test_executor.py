@@ -390,18 +390,29 @@ def test_stateful_verifier_can_select_a_prior_branch_candidate() -> None:
             {"source": "revise", "target": "finish"},
         ],
     }
-    candidates = iter(("public champion", "later regression"))
+    outcomes = iter((("public champion", "truncated"), ("later regression", "external_error")))
+
+    class RevisingRuntime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            (task,) = tasks
+            source, reason = next(outcomes)
+            return [AgentResult(task_id=task.task_id, final_text=source, termination_reason=reason)]
+
     verifier = ChampionSelectingVerifier()
 
     result = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(raw)),
-        runtimes={"runtime": FakeRuntime(lambda _task: next(candidates))},
+        runtimes={"runtime": RevisingRuntime()},
         verifiers={"judge": verifier},
     ).run(WorkflowInput(input_id="select", problem="P"))
 
     assert isinstance(result.output, VerificationResult)
     assert result.output.candidate == "public champion"
     assert result.output.candidate_ref == verifier.champion_ref
+    assert [batch[0].metadata["candidate_termination_reason"] for batch in verifier.batches] == [
+        "truncated",
+        "truncated",
+    ]
     assert [batch[0].candidate for batch in verifier.batches] == [
         "public champion",
         "public champion",

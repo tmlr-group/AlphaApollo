@@ -529,6 +529,7 @@ class WorkflowExecutor:
         candidate_result = _candidate_result(slot, step.candidate_from)
         metadata = _invocation_metadata(slot, step.id, iteration, self.workflow.name)
         if candidate_result is not None:
+            metadata["candidate_termination_reason"] = candidate_result.termination_reason
             artifact = candidate_result.metadata.get("candidate_artifact")
             if artifact is not None:
                 metadata["candidate_artifact"] = artifact
@@ -539,6 +540,8 @@ class WorkflowExecutor:
                 and runtime_seconds >= 0
             ):
                 metadata["candidate_runtime_seconds"] = float(runtime_seconds)
+        else:
+            metadata.pop("candidate_termination_reason", None)
         return VerificationRequest(
             request_id=request_id,
             problem=slot.workflow_input.problem,
@@ -980,6 +983,7 @@ def _select_verification_candidate(
         output = item.output
         if isinstance(output, AgentResult) and output.task_id == selected_ref:
             metadata = dict(request.metadata)
+            metadata["candidate_termination_reason"] = output.termination_reason
             metadata.pop("candidate_artifact", None)
             artifact = output.metadata.get("candidate_artifact")
             if artifact is not None:
