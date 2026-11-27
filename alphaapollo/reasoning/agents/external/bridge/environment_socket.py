@@ -28,6 +28,16 @@ from typing import Any
 from alphacore.execution.tools.mcp_content import mcp_content_block, mcp_content_blocks
 from alphacore.generation.base import GenerationResponse, ToolCall
 
+from alphaapollo.reasoning.agents.external.bridge import _socket_json
+from alphaapollo.reasoning.agents.external.bridge._socket_json import (
+    MessageTooLargeError as _MessageTooLargeError,
+)
+from alphaapollo.reasoning.agents.external.bridge._socket_json import (
+    receive_json as _receive_json,
+)
+from alphaapollo.reasoning.agents.external.bridge._socket_json import (
+    send_json as _send_json,
+)
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
 __all__ = [
@@ -38,17 +48,12 @@ __all__ = [
 ]
 
 ENVIRONMENT_SOCKET_NAME = ".alphaapollo-environment.json"
-_MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 _CLOSE_TIMEOUT_S = 2.0
 _TERMINATED_GUIDANCE = (
     "The episode has ended and this environment will not accept further tool calls. "
     "Retrying will fail identically. Stop calling tools now and end your turn with "
     "a brief final message."
 )
-
-
-class _MessageTooLargeError(ValueError):
-    """One framed bridge message exceeded the bounded wire contract."""
 
 
 class RuntimeEnvironmentSocket:
@@ -351,7 +356,7 @@ class RuntimeEnvironmentSocket:
                     _error_response(
                         "environment_bridge_response_too_large",
                         "Environment bridge response exceeds the size limit",
-                        max_message_bytes=_MAX_MESSAGE_BYTES,
+                        max_message_bytes=_socket_json.MAX_MESSAGE_BYTES,
                     ),
                 )
             except BaseException:  # noqa: BLE001 - the fatal action state is already recorded
@@ -722,33 +727,3 @@ def normalize_environment_transition(value: Any) -> EnvironmentTransition:
         raw_observation=getattr(value, "raw_observation", None),
         executed_action=getattr(value, "executed_action", None),
     )
-
-
-def _send_json(connection: socket.socket, value: Any) -> None:
-    payload = bytearray()
-    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
-    for chunk in encoder.iterencode(value):
-        encoded = chunk.encode("utf-8")
-        if len(payload) + len(encoded) + 1 > _MAX_MESSAGE_BYTES:
-            raise _MessageTooLargeError("Environment bridge message exceeds the size limit")
-        payload.extend(encoded)
-    payload.append(ord("\n"))
-    connection.sendall(payload)
-
-
-def _receive_json(connection: socket.socket) -> dict[str, Any]:
-    payload = bytearray()
-    while b"\n" not in payload:
-        chunk = connection.recv(min(65536, _MAX_MESSAGE_BYTES + 1 - len(payload)))
-        if not chunk:
-            break
-        payload.extend(chunk)
-        if len(payload) > _MAX_MESSAGE_BYTES:
-            raise ValueError("Environment bridge message exceeds the size limit")
-    line, separator, trailing = bytes(payload).partition(b"\n")
-    if not separator or trailing:
-        raise ValueError("Environment bridge requires exactly one JSON line")
-    value = json.loads(line)
-    if not isinstance(value, dict):
-        raise TypeError("Environment bridge message must be a JSON object")
-    return value

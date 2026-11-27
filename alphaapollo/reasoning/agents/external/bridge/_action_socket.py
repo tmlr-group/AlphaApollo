@@ -19,7 +19,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-_MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+from alphaapollo.reasoning.agents.external.bridge import _socket_json
+from alphaapollo.reasoning.agents.external.bridge._socket_json import (
+    receive_json as _receive_json,
+)
+
 _CLOSE_TIMEOUT_S = 2.0
 
 
@@ -140,24 +144,6 @@ def _error_response(code: str, message: str, **details: Any) -> dict[str, Any]:
 
 def _send_json(connection: socket.socket, value: Any) -> None:
     payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
-    if len(payload) > _MAX_MESSAGE_BYTES:
+    if len(payload) > _socket_json.MAX_MESSAGE_BYTES:
         raise ValueError("Environment bridge message exceeds the size limit")
     connection.sendall(payload)
-
-
-def _receive_json(connection: socket.socket) -> dict[str, Any]:
-    payload = bytearray()
-    while b"\n" not in payload:
-        chunk = connection.recv(min(65536, _MAX_MESSAGE_BYTES + 1 - len(payload)))
-        if not chunk:
-            break
-        payload.extend(chunk)
-        if len(payload) > _MAX_MESSAGE_BYTES:
-            raise ValueError("Environment bridge message exceeds the size limit")
-    line, separator, trailing = bytes(payload).partition(b"\n")
-    if not separator or trailing:
-        raise ValueError("Environment bridge requires exactly one JSON line")
-    value = json.loads(line)
-    if not isinstance(value, dict):
-        raise TypeError("Environment bridge message must be a JSON object")
-    return value

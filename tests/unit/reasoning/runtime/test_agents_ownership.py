@@ -26,6 +26,7 @@ LEAVES = (
     "external.agents.fake",
     "external.agents.pi",
     "external.bridge._action_socket",
+    "external.bridge._socket_json",
     "external.bridge.environment_socket",
     "external.bridge.local_tools",
     "external.bridge.mcp_config",

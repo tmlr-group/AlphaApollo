@@ -161,5 +161,6 @@ persisted Episode evidence; old records keep unavailable values for new boundari
 `agents/external/bridge/local_tools.py` owns catalog resolution and executor
 routing shared by direct MCP and the Runtime-owned tool endpoint.
 `tool_socket.py` owns the latter's execution and cleanup; `_action_socket.py`
-provides the authenticated serial transport shared with `environment_socket.py`.
+provides its authenticated serial transport. `_socket_json.py` owns the bounded
+JSON-line framing shared with `environment_socket.py`.
 Only candidate responses reach the evaluator in `final_response_with_tools` mode.
