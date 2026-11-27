@@ -1,0 +1,17 @@
+# Opt-in Skill V2 (executable parametric rigid_skills) composed on top of the
+# champion P1 + MoGe-2 (single-view) + VLA recipe (GPT via Pi).
+# Inherits the exact toolset ID, relay limits, MoGe-2 locate service, and Pi0.5 VLA
+# deployment without adding any new toolset ID or modifying the base champion recipe.
+defaults:
+  - robodojo_default_toolset_programs_single_view_vla_gpt
+  - _self_
+
+driver:
+  options:
+    workspace:
+      skills:
+        enabled: true
+        mode: inline
+        names: [rigid_skills]
+execution:
+  run_id: robodojo-default-toolset-programs-single-view-vla-skill-v2-gpt

@@ -123,11 +123,7 @@ Skills are task-independent procedures with scripts that you can run or adapt.
 Read a skill's SKILL.md before you use it for the first time."""
 
 _V1_SKILLS_INLINE = """## Skills
-Follow each skill below in your bash heredoc programs whenever its trigger applies
-(already on PYTHONPATH). Keep P1's batched bash style: when the place target is known,
-append carry, place, release, and retreat right after the lift check in the same
-heredoc (or run carry + place + release + retreat as one bash heredoc instead of single
-move/release turns)."""
+Python helpers mounted on PYTHONPATH for bash programs (prefer them for matching rigid operations):"""
 
 _V1_2_1_PICK = """## Pick, carry, place
 1. Open the gripper. Move above the object, about 0.10 m higher than the grasp
