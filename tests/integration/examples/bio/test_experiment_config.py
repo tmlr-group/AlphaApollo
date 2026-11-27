@@ -278,7 +278,7 @@ def test_gene_run_config_requires_prediction_only_for_target_scoring(tmp_path: P
     checkpoint.parent.mkdir(parents=True)
     checkpoint.write_bytes(b"test checkpoint")
     binding = load_state_model_binding(
-        REPO / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+        REPO / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     )
     model_spec = binding.model_spec.model_copy(
         update={"checkpoint_sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest()}
@@ -601,7 +601,7 @@ def test_gene_run_config_rejects_inference_budget_that_cannot_cover_rounds(
 
 
 def test_all_packaged_state_bindings_match_their_perturbhd_dataset() -> None:
-    bindings = REPO / "alphaapollo/configs/bio/state/models"
+    bindings = REPO / "alphaapollo/configs/domains/bio/state/models"
 
     for path in sorted(bindings.glob("state-*.yaml")):
         binding = load_state_model_binding(path)
@@ -613,7 +613,7 @@ def test_all_packaged_state_bindings_match_their_perturbhd_dataset() -> None:
 
 def test_state_binding_rejects_a_different_perturbhd_context() -> None:
     binding = load_state_model_binding(
-        REPO / "alphaapollo/configs/bio/state/models/state-fewshot-hepg2.yaml"
+        REPO / "alphaapollo/configs/domains/bio/state/models/state-fewshot-hepg2.yaml"
     )
 
     with pytest.raises(ValueError, match="model context does not match"):

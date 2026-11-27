@@ -204,7 +204,7 @@ class _Manager:
 def _binding():
     root = Path(__file__).resolve().parents[5]
     return load_state_model_binding(
-        root / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+        root / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     )
 
 

@@ -175,7 +175,7 @@ def test_builder_mapping_selection_reaches_preparation(
     )
     state_python.chmod(0o755)
     arguments = tmp_path / "preparation-args.json"
-    binding = ROOT / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+    binding = ROOT / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     for name, value in {
         "STATE_RUNTIME_DIR": runtime,
         "STATE_MODEL_DIR": model,

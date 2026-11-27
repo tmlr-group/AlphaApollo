@@ -180,7 +180,7 @@ def test_non_integer_seed_is_rejected(tmp_path: Path) -> None:
 def test_packaged_k562_binding_loads() -> None:
     repo_root = Path(__file__).resolve().parents[5]
     binding = load_state_model_binding(
-        repo_root / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+        repo_root / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     )
 
     assert binding.model_spec.id == "state-fewshot-k562"
@@ -194,7 +194,7 @@ def test_packaged_k562_binding_loads() -> None:
 
 def _inventory_bindings() -> list[Path]:
     repo_root = Path(__file__).resolve().parents[5]
-    return sorted((repo_root / "alphaapollo/configs/bio/state/models").glob("state-*.yaml"))
+    return sorted((repo_root / "alphaapollo/configs/domains/bio/state/models").glob("state-*.yaml"))
 
 
 @pytest.mark.parametrize("binding_path", _inventory_bindings(), ids=lambda p: p.stem)

@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 _ROOT = Path(__file__).resolve().parents[2]
 _FREEZE = _ROOT / "examples/bio/minicell/freeze.json"
-_BINDINGS = _ROOT / "alphaapollo/configs/bio/state/models"
+_BINDINGS = _ROOT / "alphaapollo/configs/domains/bio/state/models"
 _ARMS = ("agent_only", "agent_state")
 
 

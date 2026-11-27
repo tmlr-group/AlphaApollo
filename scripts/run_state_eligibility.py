@@ -19,7 +19,7 @@ from alphaapollo.domains.bio.runtime.state_eligibility import (
 )
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-_DEFAULT_BINDINGS_ROOT = _REPOSITORY_ROOT / "alphaapollo/configs/bio/state/models"
+_DEFAULT_BINDINGS_ROOT = _REPOSITORY_ROOT / "alphaapollo/configs/domains/bio/state/models"
 _REPORT_NAME = "state-eligibility-report.json"
 
 
