@@ -132,12 +132,15 @@ record those gaps; a passing CPU suite does not certify those integrations.
 Unqualified `python -m pytest -q` still selects every test and requires all of
 the corresponding optional dependencies.
 
-`install/setup.sh` currently verifies with unqualified `pytest -q`; its default
-`dev` extra does not satisfy that whole-suite command. For CPU development use
-the explicit setup above, or pass `--alpha-wheelhouse "$ALPHA_WHEELHOUSE"`
-from the verified fetch output, keeping `PIP_CONSTRAINT` exported,
-with `--extras dev,bio --skip-verify` to create the environment, then install
-the harness and run the listed checks.
+`install/setup.sh` verifies dependency consistency with `pip check` and imports
+the base execution API by default. It does not run the whole test suite or
+qualify the selected optional runtime. Add `--verify-fast` with `--extras dev-light`
+(or a provisioned superset) to run the existing offline development checks;
+`--skip-verify` explicitly omits these installation checks.
+For CPU development, pass the verified `--alpha-wheelhouse "$ALPHA_WHEELHOUSE"`,
+keep `PIP_CONSTRAINT` exported, select `--extras dev,bio`, install the pinned
+harness, and run the CPU commands above. Learning and real-provider checks retain
+their separate environments.
 
 Run the applicable checks in the [validation guide](development/validation.md)
 before landing. Record the candidate revision, operating system, Python version,

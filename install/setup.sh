@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 #
-# install/setup.sh -- create a virtualenv able to run the AlphaApollo test
-# suite and a workflow.
+# install/setup.sh -- install an AlphaApollo profile and verify base imports.
 #
 # pyproject.toml is the single source of truth for dependencies. This script
 # reads capability dependencies from the selected extras. Private Alpha providers
@@ -12,6 +11,7 @@
 #   ./install/setup.sh --alpha-wheel /approved/alphacore-0.1.0-py3-none-any.whl --extras api
 #   ./install/setup.sh --alpha-wheelhouse /approved/wheels --extras test
 #   Add --hf-mirror for CN hosts where huggingface.co is unreachable.
+#   Default verification checks dependencies and base API imports, not tests.
 #   Add --skip-verify to install only, or --extras dev-light --verify-fast.
 #   --alpha-wheel FILE may be repeated; --alpha-wheelhouse DIR scans its *.whl.
 #   Supply each provider once. Extras select which supplied providers are installed.
@@ -286,7 +286,7 @@ fi
 # commands that satisfies both -- the conflict is real, not a resolver artifact.
 #
 # The resolution this project actually uses is to NOT depend on latex2sympy2 at
-# all: alphaapollo/integrations/diana/grading/math/symbolic.py translates the LaTeX subset
+# all: alphadiana.scorer.math.symbolic translates the LaTeX subset
 # these benchmarks produce locally, and says so in its module docstring. So
 # antlr4 4.9.x arrives purely as hydra-core/omegaconf's own dependency and
 # nothing ever contests it. pyproject.toml correspondingly has no latex2sympy2
@@ -304,7 +304,7 @@ if "${PIP[@]}" show latex2sympy2 >/dev/null 2>&1; then
   die "latex2sympy2 is installed. It pins antlr4-python3-runtime==4.7.2 and breaks
         every Hydra compose with 'ANTLR runtime and generated code versions disagree'.
         This project deliberately does not use it -- see the module docstring in
-        alphaapollo/integrations/diana/grading/math/symbolic.py. Uninstall it."
+        alphadiana.scorer.math.symbolic. Uninstall it."
 fi
 
 ANTLR_VER="$("$VPY" - <<'PY'
@@ -337,31 +337,19 @@ PY
 # --------------------------------------------------------------------------
 
 if [ "$SKIP_VERIFY" -eq 1 ]; then
-  log "--skip-verify given; stopping before the test suite."
-elif [ "$VERIFY_FAST" -eq 1 ]; then
-  "$VPY" scripts/check_dev.py
+  log "--skip-verify given; stopping before installation checks."
 else
-  # Verify the way a user runs it -- with the venv activated. The workspace
-  # tools shell out to a bare `python`, which on hosts that ship only
-  # `python3` exists solely as $VENV_DIR/bin/python. Calling pytest by
-  # absolute path without this leaves the venv off PATH and 19 workspace-tool
-  # tests fail with "/bin/sh: python: command not found".
   export PATH="$VENV_DIR/bin:$PATH"
   export VIRTUAL_ENV="$VENV_DIR"
-  log "importing the package and the workflow entry point"
-  "$VPY" -c 'import alphaapollo, alphaapollo.workflows.main as m; print("alphaapollo", alphaapollo.__version__ if hasattr(alphaapollo,"__version__") else "(no __version__)", "workflow entry:", m.__name__)'
+  log "checking installed dependencies"
+  "${PIP[@]}" check
+  log "importing the base execution API"
+  "$VPY" -c 'import alphaapollo; from alphaapollo.execution import execute_problem; print("alphaapollo", alphaapollo.__version__, "base execution API imports passed")'
 
-  if "$VPY" -c 'import pytest' 2>/dev/null; then
-    log "running the test suite"
-    # Not `set -e`-fatal on its own line: report the count, then exit non-zero
-    # so a red suite cannot be mistaken for a good install.
-    if "$VENV_DIR/bin/pytest" -q; then
-      log "test suite passed"
-    else
-      die "test suite failed -- the install completed but this tree is not green."
-    fi
+  if [ "$VERIFY_FAST" -eq 1 ]; then
+    "$VPY" scripts/check_dev.py
   else
-    warn "pytest not present in the '$EXTRAS' extra; skipping the suite. Use --extras dev or test."
+    log "installation checks passed; CPU, model and simulator qualification are separate."
   fi
 fi
 

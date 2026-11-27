@@ -224,3 +224,73 @@ def test_inspector_preserves_missing_usage_and_detects_duplicate_trajectories(tm
     report = inspect(tmp_path, tmp_path / "inputs.jsonl")
     assert "duplicate trajectory identities" in report["execution_issues"]
     assert report["rows"][0]["responses"][0]["usage"] is None
+
+
+def _run_install_verification(tmp_path, *, skip="0", fast="0", fail=False):
+    import os
+
+    interpreter = tmp_path / "python"
+    calls = tmp_path / "calls.jsonl"
+    interpreter.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.environ['VERIFY_CALLS'], 'a') as stream:\n"
+        "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "raise SystemExit(7 if os.environ.get('VERIFY_FAIL') == '1' else 0)\n"
+    )
+    interpreter.chmod(0o755)
+    source = (ROOT / "install/setup.sh").read_text()
+    start = source.index('if [ "$SKIP_VERIFY" -eq 1 ]; then')
+    end = source.index(
+        "\n# --------------------------------------------------------------------------", start
+    )
+    shell = (
+        'set -euo pipefail\nlog() { printf "%s\\n" "$*"; }\n'
+        'PIP=("$VPY" -m pip)\n' + source[start:end]
+    )
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "VPY": str(interpreter),
+            "VENV_DIR": str(tmp_path),
+            "SKIP_VERIFY": skip,
+            "VERIFY_FAST": fast,
+            "VERIFY_CALLS": str(calls),
+            "VERIFY_FAIL": "1" if fail else "0",
+        },
+    )
+    commands = (
+        [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+    )
+    return result, commands
+
+
+def test_default_install_verification_checks_dependencies_and_base_api(tmp_path):
+    result, commands = _run_install_verification(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert commands[0] == ["-m", "pip", "check"]
+    assert len(commands) == 2 and commands[1][0] == "-c"
+    assert "from alphaapollo.execution import execute_problem" in commands[1][1]
+    assert "qualification are separate" in result.stdout
+
+
+def test_install_verification_stops_on_dependency_failure(tmp_path):
+    result, commands = _run_install_verification(tmp_path, fail=True)
+    assert result.returncode == 7
+    assert commands == [["-m", "pip", "check"]]
+    assert "installation checks passed" not in result.stdout
+
+
+def test_fast_install_verification_runs_the_existing_development_checks(tmp_path):
+    result, commands = _run_install_verification(tmp_path, fast="1")
+    assert result.returncode == 0, result.stderr
+    assert commands[-1] == ["scripts/check_dev.py"]
+
+
+def test_skipped_install_verification_runs_no_checks(tmp_path):
+    result, commands = _run_install_verification(tmp_path, skip="1")
+    assert result.returncode == 0, result.stderr
+    assert commands == []
