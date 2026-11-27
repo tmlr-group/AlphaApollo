@@ -20,11 +20,13 @@ Current source command, test, development and Learning extras require Core CLI
 0.2.1 or newer in the supported 0.2 series. The OpenPI serving parser must retain
 explicit `--policy-seed 0` and `--policy-rng-advance`; Core CLI 0.2.0 cannot do so.
 A historical approved combination containing CLI 0.2.0 remains suitable for
-reproduction, but cannot satisfy these current source extras. The draft consumer
-manifests in this PR select CLI 0.2.1; their adoption and exact artifact gates
-remain pending. Select a reviewed combination with a matching registry/offline
-bundle as described in the [source profile instructions](guides/environments/package-combinations.md#explicit-source-development).
-An independently built CLI candidate is not an approved provider combination.
+reproduction, but cannot satisfy these current source extras. The checked-in
+[delivery manifest](../artifacts/combination.json) and
+[CI manifest](../artifacts/ci-combination.json) are both approved and select CLI
+0.2.1. Use the [source profile instructions](guides/environments/package-combinations.md#explicit-source-development)
+to select an approved combination and verify its matching registry and wheel
+bundle. Independently built CLI candidates need combination review before use
+as approved providers.
 
 For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` and export
 `PIP_CONSTRAINT` using that procedure in a fresh environment. Keep only the
