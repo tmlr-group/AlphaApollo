@@ -1,6 +1,6 @@
 defaults:
   - runtime@runtimes.solver: alphaapollo
-  - environment: circle_packing
+  - math/environment@environment: circle_packing
   - math/preset@workflow: adaevolve
   - _self_
 
