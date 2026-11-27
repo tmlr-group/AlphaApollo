@@ -35,7 +35,7 @@ def test_busy_idempotency_content_conflict_and_child_cleanup(service, monkeypatc
     original = subprocess.Popen
 
     def launch(args, **kwargs):
-        assert args[1:4] == ["-I", "-m", "alphaapollo.task_service.worker"]
+        assert args[1:4] == ["-I", "-m", "alphaapollo.task_service.tasks.worker"]
         process = original([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
         launched.append(process)
         return process

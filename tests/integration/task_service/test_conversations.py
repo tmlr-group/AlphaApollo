@@ -367,7 +367,7 @@ raise SystemExit(130)
 """
 
     def launch(args, **kwargs):
-        if args[1:4] != ["-I", "-m", "alphaapollo.task_service.worker"]:
+        if args[1:4] != ["-I", "-m", "alphaapollo.task_service.tasks.worker"]:
             return original(args, **kwargs)
         child = original([sys.executable, "-c", code, args[4]], **kwargs)
         children.append(child)

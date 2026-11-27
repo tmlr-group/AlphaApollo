@@ -100,7 +100,7 @@ def test_stop_receipt_does_not_certify_native_descendant_cleanup(tmp_path, monke
     import os
     from types import SimpleNamespace
 
-    import alphaapollo.task_service.worker as worker
+    import alphaapollo.task_service.tasks.worker as worker
 
     root, folder = tmp_path / "workspace", tmp_path / "task"
     root.mkdir()

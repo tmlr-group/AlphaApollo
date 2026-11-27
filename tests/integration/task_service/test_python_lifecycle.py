@@ -115,7 +115,7 @@ def test_runtime_inspection_uses_remaining_deadline(monkeypatch):
 
 
 def test_worker_does_not_certify_cleanup_when_cancelled_removal_fails(tmp_path, monkeypatch):
-    import alphaapollo.task_service.worker as worker
+    import alphaapollo.task_service.tasks.worker as worker
 
     control = TaskControl(tmp_path, time.monotonic() + 30)
     atomic_json(

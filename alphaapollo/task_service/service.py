@@ -531,7 +531,7 @@ class TaskService:
                             sys.executable,
                             "-I",
                             "-m",
-                            "alphaapollo.task_service.worker",
+                            "alphaapollo.task_service.tasks.worker",
                             str(folder),
                             str(os.getpid()),
                             str(lease.fileno()),

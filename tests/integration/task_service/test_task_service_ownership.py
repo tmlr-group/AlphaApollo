@@ -23,7 +23,7 @@ OWNERS = {
     "service": "service",
     "setup_transition": "setup_transition",
     "storage": "storage",
-    "worker": "worker",
+    "tasks.worker": "tasks.worker",
 }
 
 
