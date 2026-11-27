@@ -95,11 +95,22 @@ def place_poses(
         )
     ):
         raise ValueError("xy_offset must be two finite numbers (dx, dy)")
-    for name, val in (("obj_h", obj_h), ("depth", depth), ("yaw", yaw), ("clearance", clearance)):
+    for name, val in (
+        ("obj_h", obj_h),
+        ("depth", depth),
+        ("yaw", yaw),
+        ("clearance", clearance),
+        ("set_margin", set_margin),
+    ):
         if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
             raise ValueError(f"{name} must be finite")
-    if float(obj_h) <= 0.0 or float(depth) < 0.0 or float(clearance) < 0.02:
-        raise ValueError("obj_h must be > 0, depth >= 0, clearance >= 0.02")
+    if (
+        float(obj_h) <= 0.0
+        or float(depth) < 0.0
+        or float(clearance) < 0.02
+        or float(set_margin) < 0.0
+    ):
+        raise ValueError("obj_h must be > 0, depth >= 0, clearance >= 0.02, set_margin >= 0")
 
     tx = sx - float(xy_offset[0])
     ty = sy - float(xy_offset[1])
@@ -108,11 +119,22 @@ def place_poses(
     poses: dict[str, list[float]] = {}
 
     def _to_pose6(vec: Sequence[float], default_yaw: float) -> list[float]:
-        if len(vec) == 3:
-            return [float(vec[0]), float(vec[1]), float(vec[2]), 0.0, DOWN_PITCH, default_yaw]
-        if len(vec) >= 6:
-            return [float(v) for v in vec[:6]]
-        raise ValueError("pose must have 3 or 6 finite numbers")
+        if (
+            not isinstance(vec, Sequence)
+            or isinstance(vec, (str, bytes))
+            or len(vec) not in (3, 6)
+            and len(vec) < 6
+        ):
+            raise ValueError("pose must have 3 or 6 finite numbers")
+        vals = list(vec[:6]) if len(vec) >= 6 else list(vec)
+        if any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+            for v in vals
+        ):
+            raise ValueError("pose must have 3 or 6 finite numbers")
+        if len(vals) == 3:
+            return [float(vals[0]), float(vals[1]), float(vals[2]), 0.0, DOWN_PITCH, default_yaw]
+        return [float(v) for v in vals]
 
     if cur_pose is not None:
         cur6 = _to_pose6(cur_pose, float(yaw))

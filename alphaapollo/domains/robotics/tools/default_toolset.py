@@ -1906,7 +1906,8 @@ def system_prompt(
 
 _SKILLS_SECTION = re.compile(re.escape(_V1_SKILLS) + r"(?:\n- [^\n]+)+\n\n")
 _INLINE_SKILLS_SECTION = re.compile(
-    re.escape(_V1_SKILLS_INLINE) + r"\n\n### [^\n]+(?:(?!\n## )[\s\S])*\n\n"
+    re.escape(_V1_SKILLS_INLINE)
+    + r"\n\n### [^\n]+(?:(?!\n## )[\s\S])*\n\n(?=## Pick, carry, place)"
 )
 
 

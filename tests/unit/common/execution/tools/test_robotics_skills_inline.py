@@ -221,10 +221,57 @@ def test_opt_in_names_validation():
     assert skill_files(SKILLS_ROOT, names=["pick_and_place"]) == skill_files(SKILLS_ROOT)
     with pytest.raises(ValueError, match="no skills"):
         discover_skills(SKILLS_ROOT, names=["nonexistent_skill"])
+    with pytest.raises(ValueError, match="no skills"):
+        discover_skills(SKILLS_ROOT, names=["../pick_and_place"])
     with pytest.raises(ValueError, match="non-empty list"):
         discover_skills(SKILLS_ROOT, names=[])
     with pytest.raises(ValueError, match="non-empty list"):
         discover_skills(SKILLS_ROOT, names=["pick_and_place", "pick_and_place"])
+    with pytest.raises(ValueError, match="non-empty list"):
+        discover_skills(SKILLS_ROOT, names=123)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="non-empty list"):
+        discover_skills(SKILLS_ROOT, names=[{"a": 1}])  # type: ignore[list-item]
+
+
+def test_inline_skills_fenced_h2_and_identity_validation(tmp_path):
+    bad_dir = tmp_path / "fenced_h2"
+    bad_dir.mkdir()
+    (bad_dir / "SKILL.md").write_text(
+        "---\nname: fenced_h2\ndescription: Has fenced H2.\n---\n\n```python\n## comment\n```\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="raw '## '"):
+        inline_skills(tmp_path, names=["fenced_h2"])
+    with pytest.raises(ValueError, match="raw '## '"):
+        skills_identity(tmp_path, names=["fenced_h2"], mode="inline")
+
+    empty_dir = tmp_path / "empty_body"
+    empty_dir.mkdir()
+    (empty_dir / "SKILL.md").write_text(
+        "---\nname: empty_body\ndescription: Empty body.\n---\n\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="non-empty"):
+        skills_identity(tmp_path, names=["empty_body"], mode="inline")
+
+
+def test_is_system_prompt_anchors_inline_skills_before_pick_and_supports_composed_p1():
+    p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
+    base = dt.system_prompt(p1)
+    injected = base.replace(
+        "\n\n## Finish",
+        f"\n\n{dt._V1_SKILLS_INLINE}\n\n### evil\nsmuggled\n\n## Finish",
+    )
+    assert not dt.is_system_prompt(p1, injected)
+
+    card = dt.InlineSkill(name="demo", description="d", content="Body line.")
+    for composed in (
+        dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+        dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+        dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+    ):
+        prompt = dt.system_prompt(composed, skills=[card])
+        assert dt.is_system_prompt(composed, prompt)
 
 
 def test_episode_workspace_shell_env_adds_skill_scripts_only_when_mounted(tmp_path):
@@ -236,6 +283,12 @@ def test_episode_workspace_shell_env_adds_skill_scripts_only_when_mounted(tmp_pa
     ws_off._files = {"robokit/README.md": "x"}
     ws_off._robot = SimpleNamespace(container_environment={"PYTHONPATH": "/opt/robot"})
     assert ws_off._shell_environment() == {"PYTHONPATH": "/opt/robot"}
+
+    # A skill named "scripts" with only SKILL.md must NOT false-match "/scripts/".
+    ws_false = PodmanEpisodeWorkspaceExecutor.__new__(PodmanEpisodeWorkspaceExecutor)
+    ws_false._files = {"skills/scripts/SKILL.md": "y"}
+    ws_false._robot = SimpleNamespace(container_environment={"PYTHONPATH": "/opt/robot"})
+    assert ws_false._shell_environment() == {"PYTHONPATH": "/opt/robot"}
 
     ws_on = PodmanEpisodeWorkspaceExecutor.__new__(PodmanEpisodeWorkspaceExecutor)
     ws_on._files = {
@@ -255,13 +308,18 @@ def test_p1_default_system_prompt_sha256_matches_origin_main():
     identity = dt.toolset_identity(p1)
     assert identity["toolset"] == p1
     assert identity["skills"] == []
-    assert "## Skills" not in dt.system_prompt(p1)
-    # Recompute manually to ensure deterministic structure.
+    prompt = dt.system_prompt(p1)
+    assert "## Skills" not in prompt
+    # Pinned byte-exact SHA-256 of origin/main's P1 default system prompt.
+    assert (
+        hashlib.sha256(prompt.encode()).hexdigest()
+        == "951d30538822991eda56eb9d2e2347ccb083c5b0c6fa5425a4a39b462baca3e3"
+    )
     texts = {tool_id: spec.description for tool_id, spec in dt.SPECS_BY_TOOLSET[p1].items()}
     blob = json.dumps(
         {
             "tools": texts,
-            "system_prompt": dt.system_prompt(p1),
+            "system_prompt": prompt,
             "general_tools": list(dt.GENERAL_TOOL_IDS),
             "skills": [],
             "version": "v1.2.4",

@@ -51,9 +51,9 @@ def _narrow_side_yaw(pts: list[tuple[float, float, float]]) -> float:
     """Gripper yaw whose finger-closing axis (local +y) spans the object's narrow side.
 
     The gripper's local +y points along ``(-sin(yaw), cos(yaw))`` in world XY when
-    ``roll=0, pitch=pi/2``. Setting ``yaw = atan2(dy, dx)`` aligns local +x with the
-    principal long axis ``(dx, dy)``, so the fingers close perpendicular to it (across
-    the narrow side).
+    ``roll=0, pitch=pi/2`` (with local +z along ``(cos(yaw), sin(yaw))`` and local +x
+    straight down). Setting ``yaw = atan2(dy, dx)`` aligns local +z with the principal
+    long axis ``(dx, dy)``, so the fingers close perpendicular to it (across the narrow side).
     """
 
     if len(pts) < 2:
@@ -110,9 +110,22 @@ def grasp_frame(
     cy = sum(p[1] for p in pts) / len(pts)
     top_z = sum(p[2] for p in pts) / len(pts)
 
-    heading = _narrow_side_yaw(pts) if yaw is None else float(yaw)
-    if not math.isfinite(heading):
-        raise ValueError("yaw must be finite")
+    for name, val in (
+        ("table_z", table_z),
+        ("clearance", clearance),
+        ("lift", lift),
+        ("z_margin", z_margin),
+    ):
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+            raise ValueError(f"{name} must be finite")
+    if float(clearance) < 0.02 or float(lift) <= 0.0:
+        raise ValueError("clearance must be >= 0.02 and lift must be > 0")
+    if yaw is None:
+        heading = _narrow_side_yaw(pts)
+    else:
+        if isinstance(yaw, bool) or not isinstance(yaw, (int, float)) or not math.isfinite(yaw):
+            raise ValueError("yaw must be finite")
+        heading = float(yaw)
 
     obj_h = max(MIN_OBJ_HEIGHT_M, top_z - float(table_z))
     raw_depth = min(MAX_GRASP_DEPTH_M, max(MIN_GRASP_DEPTH_M, 0.45 * obj_h))

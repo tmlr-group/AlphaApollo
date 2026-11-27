@@ -718,9 +718,10 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         env = {} if self._robot is None else dict(self._robot.container_environment)
         skill_dirs = sorted(
             {
-                f"/workspace/{path.rsplit('/', 1)[0]}"
+                f"/workspace/{parts[0]}/{parts[1]}/{parts[2]}"
                 for path in self._files
-                if path.startswith("skills/") and "/scripts/" in path
+                for parts in (path.split("/"),)
+                if len(parts) == 4 and parts[0] == "skills" and parts[2] == "scripts"
             }
         )
         if skill_dirs:

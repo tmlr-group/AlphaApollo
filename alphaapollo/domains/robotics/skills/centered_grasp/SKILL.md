@@ -13,9 +13,10 @@ for stage, prof in (("approach", "approach"), ("grasp", "precision")):
     r = move(targets=[{"arm": arm, "pose": g[stage]}], profile=prof)
     err = r["arms"][arm].get("position_error_m")
     if r["stop_reason"] != "reached" and not (stage == "grasp" and r["stop_reason"] == "stalled" and err is not None and err <= 0.015):
-        move(targets=[{"arm": arm, "pose": g["approach"]}]); print("stop", stage, r["stop_reason"]); raise SystemExit(0)
+        if stage == "grasp": move(targets=[{"arm": arm, "pose": g["approach"]}])
+        print("stop", stage, r["stop_reason"]); raise SystemExit(0)
 c = grasp(arms=[arm])
-l = move(targets=[{"arm": arm, "pose": g["lift"]}], profile="precision") if c["arms"][arm]["contact"] else None
+l = move(targets=[{"arm": arm, "pose": g["lift"]}], profile="precision") if c["stop_reason"] in ("completed", "settled") and c["arms"][arm]["contact"] else None
 if not l or l["stop_reason"] != "reached" or l["arms"][arm]["opening_m"] <= 0.004 or (c["arms"][arm]["opening_m"] - l["arms"][arm]["opening_m"]) >= 0.003:
     release(arms=[arm]); move(targets=[{"arm": arm, "pose": g["approach"]}]); print("grasp_fail"); raise SystemExit(0)
 print("held", g["obj_h"], g["depth"], g["yaw"])

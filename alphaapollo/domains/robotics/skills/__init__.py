@@ -52,18 +52,23 @@ def _demote_top_headings(body: str) -> str:
     """Demote # / ## headings outside fenced code blocks so inline bodies never emit H2."""
 
     out: list[str] = []
-    in_fence = False
+    fence_char = ""
+    fence_len = 0
     for line in body.split("\n"):
         stripped = line.lstrip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
-            out.append(line)
-            continue
-        if not in_fence:
+        if not fence_char:
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                ch = stripped[0]
+                run = len(stripped) - len(stripped.lstrip(ch))
+                fence_char, fence_len = ch, run
+                out.append(line)
+                continue
             match = _TOP_HEADING.match(line)
             if match:
                 out.append(f"#### {match.group(2)}")
                 continue
+        elif stripped.startswith(fence_char * fence_len) and not stripped.strip(fence_char).strip():
+            fence_char, fence_len = "", 0
         out.append(line)
     return "\n".join(out)
 
@@ -78,7 +83,13 @@ def _manuals(root: Path, names: Sequence[str] | None) -> list[Path]:
     manuals = sorted(Path(root).glob("*/SKILL.md"))
     if names is None:
         return [manual for manual in manuals if manual.parent.name not in OPT_IN_SKILLS]
-    if isinstance(names, (str, bytes)) or not names or len(set(names)) != len(names):
+    if (
+        not isinstance(names, Sequence)
+        or isinstance(names, (str, bytes))
+        or not names
+        or any(not isinstance(name, str) for name in names)
+        or len(set(names)) != len(names)
+    ):
         raise ValueError("names must be a non-empty list of distinct skill names")
     by_name = {manual.parent.name: manual for manual in manuals}
     missing = [name for name in names if name not in by_name]
@@ -141,7 +152,12 @@ def inline_skills(
         name, description, body = _validated_manual(manual)
         if not body:
             raise ValueError(f"{manual.parent.name}/SKILL.md: inline skill body must be non-empty")
-        entries.append((name, description, _demote_top_headings(body)))
+        rendered = _demote_top_headings(body)
+        if rendered.startswith("## ") or "\n## " in rendered:
+            raise ValueError(
+                f"{manual.parent.name}/SKILL.md: inline skill body must not contain raw '## ' lines"
+            )
+        entries.append((name, description, rendered))
     return entries
 
 
@@ -156,7 +172,10 @@ def skills_identity(
     if mode not in SKILLS_MODES:
         raise ValueError(f"skills mode must be one of {list(SKILLS_MODES)}, got {mode!r}")
     files = skill_files(root, names=names)
-    selected = [name for name, _ in discover_skills(root, names=names)]
+    if mode == "inline":
+        selected = [name for name, _, _ in inline_skills(root, names=names)]
+    else:
+        selected = [name for name, _ in discover_skills(root, names=names)]
     payload = {"mode": mode, "names": selected, "files": files}
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")

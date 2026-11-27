@@ -163,6 +163,25 @@ def test_helpers_reject_bad_inputs(bad_pts):
         place_poses(bad_pts, obj_h=0.04, depth=0.02, yaw=0.0)
 
 
+def test_helpers_reject_non_finite_or_invalid_options():
+    pt = [0.0, 0.0, 0.80]
+    for bad in (float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            grasp_frame(pt, yaw=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            grasp_frame(pt, clearance=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            place_poses(pt, obj_h=0.04, set_margin=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        place_poses(pt, obj_h=0.04, set_margin=-0.01)
+    with pytest.raises(ValueError):
+        place_poses(pt, obj_h=0.04, cur_pose="123")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        place_poses(pt, obj_h=0.04, cur_pose=[0.0, 0.0, float("nan")])
+    with pytest.raises(ValueError):
+        place_poses(pt, obj_h=0.04, park=[0.0, 0.0, True])  # type: ignore[list-item]
+
+
 # -- card constraints: token budget, zero task leakage, opt-in isolation -----
 
 
@@ -218,10 +237,25 @@ def test_card_a_snippet_runs_on_fake_robot_and_stops_on_failures(tmp_path):
     assert calls_sl[-2]["tool"] == "release" and calls_sl[-1]["tool"] == "move"
     assert len(calls_sl) <= 32
 
-    # Failure 3: descent stalled > 1.5 cm -> backs off and stops without grasping.
+    # Failure 3: descent stalled > 1.5 cm -> backs off to approach and stops without grasping.
     done_st, calls_st = _run_snippet(tmp_path, setup + snippet, scenario={"move": {"2": "stalled"}})
     assert done_st.returncode == 0 and "stop grasp stalled" in done_st.stdout
     assert "grasp" not in [c["tool"] for c in calls_st]
+    assert [c["tool"] for c in calls_st] == ["observe", "move", "move", "move"]
+
+    # Failure 4: approach unreachable -> stops immediately WITHOUT repeating failed approach pose.
+    done_ap, calls_ap = _run_snippet(
+        tmp_path, setup + snippet, scenario={"move": {"1": "unreachable"}}
+    )
+    assert done_ap.returncode == 0 and "stop approach unreachable" in done_ap.stdout
+    assert [c["tool"] for c in calls_ap] == ["observe", "move"]
+
+    # Initially closed gripper (holding): observe triggers release before approach.
+    done_cl, calls_cl = _run_snippet(
+        tmp_path, setup + snippet, scenario={"holding": ["left"], "gripper_settles": True}
+    )
+    assert done_cl.returncode == 0 and done_cl.stdout.strip().startswith("held 0.04")
+    assert [c["tool"] for c in calls_cl] == ["observe", "release", "move", "move", "grasp", "move"]
 
 
 def test_card_b_snippet_runs_on_fake_robot_and_stops_on_failures(tmp_path):
