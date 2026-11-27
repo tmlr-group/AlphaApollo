@@ -1,6 +1,6 @@
 defaults:
   - robodojo_pi05_harness
-  - override /robotics/profiles@evaluation_profile: robodojo/official_v1
+  - override /domains/robotics/profiles@evaluation_profile: robodojo/official_v1
   - _self_
 
 # Official metadata must be prepared with panel=official and the checkpoint's

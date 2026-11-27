@@ -50,7 +50,7 @@ def official_config(tmp_path, monkeypatch):
         output_format="jsonl",
         official_full=True,
     )
-    profile_path = Path("alphaapollo/configs/robotics/profiles/robodojo/official_v1.yaml")
+    profile_path = Path("alphaapollo/configs/domains/robotics/profiles/robodojo/official_v1.yaml")
     profile = yaml.safe_load(profile_path.read_text())
     return dict(
         version=2,

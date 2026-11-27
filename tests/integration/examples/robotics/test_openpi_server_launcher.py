@@ -139,7 +139,7 @@ def test_openpi_pin_consumers_match_the_gitlink() -> None:
         assert recipe["options"]["expected"]["openpi_source_revision"] == revision, name
     profile = yaml.safe_load(
         (
-            REPOSITORY_ROOT / "alphaapollo/configs/robotics/profiles/libero/openpi_pi05_v1.yaml"
+            REPOSITORY_ROOT / "alphaapollo/configs/domains/robotics/profiles/libero/openpi_pi05_v1.yaml"
         ).read_text()
     )
     assert profile["authority_revision"] == revision

@@ -58,13 +58,13 @@ ROBOTICS_CONFIG_VERSION = 2
 _ROBOTICS_EXECUTION_SCOPES = frozenset({"diagnostic", "formal"})
 _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES = MappingProxyType(
     {
-        "openpi_pi05_libero_v1": ("robotics/profiles/libero/openpi_pi05_v1.yaml"),
-        "liberopro_native_v1": ("robotics/profiles/liberopro_native_v1.yaml"),
-        "libero_lifelong_v1": ("robotics/profiles/libero/libero_lifelong_v1.yaml"),
-        "robocasa365_v1": ("robotics/profiles/robocasa/robocasa365_v1.yaml"),
-        "robodojo_panel60_v1": ("robotics/profiles/robodojo/panel60_v1.yaml"),
-        "robodojo_official_v1": ("robotics/profiles/robodojo/official_v1.yaml"),
-        "vlabench_track1_openpi_v1": ("robotics/profiles/vlabench/track1_openpi_v1.yaml"),
+        "openpi_pi05_libero_v1": ("domains/robotics/profiles/libero/openpi_pi05_v1.yaml"),
+        "liberopro_native_v1": ("domains/robotics/profiles/liberopro_native_v1.yaml"),
+        "libero_lifelong_v1": ("domains/robotics/profiles/libero/libero_lifelong_v1.yaml"),
+        "robocasa365_v1": ("domains/robotics/profiles/robocasa/robocasa365_v1.yaml"),
+        "robodojo_panel60_v1": ("domains/robotics/profiles/robodojo/panel60_v1.yaml"),
+        "robodojo_official_v1": ("domains/robotics/profiles/robodojo/official_v1.yaml"),
+        "vlabench_track1_openpi_v1": ("domains/robotics/profiles/vlabench/track1_openpi_v1.yaml"),
     }
 )
 

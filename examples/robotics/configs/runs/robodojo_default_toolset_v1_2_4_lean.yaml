@@ -17,7 +17,7 @@ defaults:
   - robotics/evaluation
   - robotics/environment@environment: robodojo
   - /shared/runtime@runtimes.robot_agent: external
-  - override /robotics/profiles@evaluation_profile: robodojo/fast10_v1
+  - override /domains/robotics/profiles@evaluation_profile: robodojo/fast10_v1
   - _self_
 
 dataset:
