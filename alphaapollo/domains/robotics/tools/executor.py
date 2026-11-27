@@ -228,35 +228,20 @@ class RoboticsToolExecutor:
             raise first_error
 
 
-def build_robotics_tool_executors(
+_PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
+_INSPECTION_TOOL_IDS = frozenset({"view_env_state", "view_camera_meta", "back_project"})
+_PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
+_BODY_TOOL_IDS = frozenset({"control_body", "navigate_to"})
+
+
+def _validate_builder_inputs(
     *,
     episode: RobotEpisode,
-    tool_ids: Sequence[str] | None = None,
-    vla_provider: VLAProvider | None = None,
-    perception_provider: PerceptionProvider | None = None,
-    perception_capabilities: PerceptionCapabilities | None = None,
-    perception_provider_identity: Mapping[str, Any] | None = None,
-    vla_default_max_actions: int = 25,
-    vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
-    vla_action_receipts: bool = False,
-    vla_min_actions: int | None = None,
-    vla_deadline_monotonic: float | None = None,
-    vla_stall_policy: VLAStallPolicy | None = None,
-    overrides: Mapping[str, ToolExecutor] | None = None,
-) -> Mapping[str, ToolExecutor]:
-    """Build only granted executable handlers, sharing each tool family's instance.
-
-    Omitting ``tool_ids`` preserves the legacy full executable catalog and its
-    required VLA and perception providers. Explicit grants may also contain
-    ``finish`` and observation tools: RobotEnvironment handles those directly,
-    so they never appear in this mapping. An empty sequence builds nothing.
-
-    ``overrides`` supplies already-bound handlers for granted executable IDs,
-    such as one reviewed-control instance shared by two action tools. Provider
-    requirements and VLA limits apply only to handlers built here. This function
-    never acquires providers or changes the Episode; after successful binding,
-    RoboticsToolExecutor owns handler cleanup, including shared overrides.
-    """
+    tool_ids: Sequence[str] | None,
+    overrides: Mapping[str, ToolExecutor] | None,
+    perception_capabilities: PerceptionCapabilities | None,
+) -> tuple[tuple[str, ...], dict[str, ToolExecutor]]:
+    """Validate grant IDs, pre-bound overrides, episode, and optional perception capabilities."""
 
     executable_ids = set(ROBOTICS_EXECUTABLE_TOOL_IDS)
     if tool_ids is None:
@@ -290,15 +275,30 @@ def build_robotics_tool_executors(
 
         if not isinstance(perception_capabilities, PerceptionCapabilities):
             raise TypeError("perception_capabilities must be PerceptionCapabilities")
+    return granted, supplied
 
-    pending = (set(granted) & executable_ids) - set(supplied)
-    perception_ids = pending & {"segment", "detect_objects"}
-    inspection_ids = pending & {
-        "view_env_state",
-        "view_camera_meta",
-        "back_project",
-    }
-    primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist"}
+
+def _build_pending_executors(
+    pending: set[str],
+    *,
+    episode: RobotEpisode,
+    grounded: bool,
+    vla_provider: VLAProvider | None,
+    perception_provider: PerceptionProvider | None,
+    perception_capabilities: PerceptionCapabilities | None,
+    perception_provider_identity: Mapping[str, Any] | None,
+    vla_default_max_actions: int,
+    vla_max_actions_limit: int,
+    vla_action_receipts: bool,
+    vla_min_actions: int | None,
+    vla_deadline_monotonic: float | None,
+    vla_stall_policy: VLAStallPolicy | None,
+) -> dict[str, ToolExecutor]:
+    """Validate required providers up front and instantiate each pending tool family."""
+
+    perception_ids = pending & _PERCEPTION_TOOL_IDS
+    inspection_ids = pending & _INSPECTION_TOOL_IDS
+    primitive_ids = pending & _PRIMITIVE_TOOL_IDS
     # Check every missing dependency before constructing even an unrelated
     # family. The caller still owns all supplied providers on validation failure.
     if "vla_act" in pending and not isinstance(vla_provider, VLAProvider):
@@ -317,11 +317,9 @@ def build_robotics_tool_executors(
         if perception_capabilities is None:
             perception_capabilities = PerceptionCapabilities()
 
-    # back_project needs simulator depth; its grant selects the grounded
-    # ablation contract for primitives and VLA receipts.
-    grounded = tool_ids is not None and "back_project" in granted
+    built: dict[str, ToolExecutor] = {}
     if "vla_act" in pending:
-        supplied["vla_act"] = VLAActTool(
+        built["vla_act"] = VLAActTool(
             provider=vla_provider,
             episode=episode,
             default_max_actions=vla_default_max_actions,
@@ -339,32 +337,41 @@ def build_robotics_tool_executors(
             capabilities=perception_capabilities,
             provider_config_identity=perception_provider_identity,
         )
-        supplied.update({tool_id: perception for tool_id in perception_ids})
+        built.update({tool_id: perception for tool_id in perception_ids})
     if inspection_ids:
         inspection = InspectionTools(episode=episode)
-        supplied.update({tool_id: inspection for tool_id in inspection_ids})
+        built.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
         from alphaapollo.domains.robotics.tools.primitives import PrimitiveTools
 
         primitives = PrimitiveTools(
             episode=episode,
-            allow_target_ref=grounded and "back_project" in granted,
+            allow_target_ref=grounded,
             grounded=grounded,
         )
-        supplied.update({tool_id: primitives for tool_id in primitive_ids})
+        built.update({tool_id: primitives for tool_id in primitive_ids})
     if "control_arm" in pending:
-        supplied["control_arm"] = DirectPoseTool(episode=episode)
+        built["control_arm"] = DirectPoseTool(episode=episode)
     if "control_body" in pending:
         from alphaapollo.domains.robotics.tools.control_body import DirectBodyTool
 
-        supplied["control_body"] = DirectBodyTool(episode=episode)
+        built["control_body"] = DirectBodyTool(episode=episode)
     if "navigate_to" in pending:
         from alphaapollo.domains.robotics.tools.navigation import NavigateToTool
 
-        supplied["navigate_to"] = NavigateToTool(episode)
-    bound = {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
+        built["navigate_to"] = NavigateToTool(episode)
+    return built
+
+
+def _build_action_requirements(
+    bound: Mapping[str, ToolExecutor],
+    *,
+    vla_provider: VLAProvider | None,
+) -> dict[str, RobotActionRequirements]:
+    """Derive pre-handler action capability requirements for bound executable tools."""
+
     action_requirements: dict[str, RobotActionRequirements] = {}
-    body_bound = {"control_body", "navigate_to"} & bound.keys()
+    body_bound = _BODY_TOOL_IDS & bound.keys()
     if body_bound:
         from alphaapollo.domains.robotics.tools.control_body import (
             CONTROL_BODY_ACTION_REQUIREMENTS,
@@ -372,18 +379,7 @@ def build_robotics_tool_executors(
 
         for tool_id in body_bound:
             action_requirements[tool_id] = CONTROL_BODY_ACTION_REQUIREMENTS
-    primitive_bound = (
-        primitive_ids
-        | (
-            set(supplied)
-            & {
-                "set_gripper",
-                "retreat",
-                "move_to",
-                "rotate_wrist",
-            }
-        )
-    ) & bound.keys()
+    primitive_bound = _PRIMITIVE_TOOL_IDS & bound.keys()
     if primitive_bound:
         from alphaapollo.domains.robotics.tools.primitives import PRIMITIVE_ACTION_REQUIREMENTS
 
@@ -406,8 +402,69 @@ def build_robotics_tool_executors(
                 source="reviewed control_arm",
             )
         action_requirements["control_arm"] = requirements
+    return action_requirements
+
+
+def build_robotics_tool_executors(
+    *,
+    episode: RobotEpisode,
+    tool_ids: Sequence[str] | None = None,
+    vla_provider: VLAProvider | None = None,
+    perception_provider: PerceptionProvider | None = None,
+    perception_capabilities: PerceptionCapabilities | None = None,
+    perception_provider_identity: Mapping[str, Any] | None = None,
+    vla_default_max_actions: int = 25,
+    vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
+    vla_action_receipts: bool = False,
+    vla_min_actions: int | None = None,
+    vla_deadline_monotonic: float | None = None,
+    vla_stall_policy: VLAStallPolicy | None = None,
+    overrides: Mapping[str, ToolExecutor] | None = None,
+) -> Mapping[str, ToolExecutor]:
+    """Build only granted executable handlers, sharing each tool family's instance.
+
+    Omitting ``tool_ids`` preserves the legacy full executable catalog and its
+    required VLA and perception providers. Explicit grants may also contain
+    ``finish`` and observation tools: RobotEnvironment handles those directly,
+    so they never appear in this mapping. An empty sequence builds nothing.
+
+    ``overrides`` supplies already-bound handlers for granted executable IDs,
+    such as one reviewed-control instance shared by two action tools. Provider
+    requirements and VLA limits apply only to handlers built here. This function
+    never acquires providers or changes the Episode; after successful binding,
+    RoboticsToolExecutor owns handler cleanup, including shared overrides.
+    """
+
+    granted, supplied = _validate_builder_inputs(
+        episode=episode,
+        tool_ids=tool_ids,
+        overrides=overrides,
+        perception_capabilities=perception_capabilities,
+    )
+    pending = (set(granted) & set(ROBOTICS_EXECUTABLE_TOOL_IDS)) - set(supplied)
+    # back_project needs simulator depth; its grant selects the grounded
+    # ablation contract for primitives and VLA receipts.
+    grounded = tool_ids is not None and "back_project" in granted
+    supplied.update(
+        _build_pending_executors(
+            pending,
+            episode=episode,
+            grounded=grounded,
+            vla_provider=vla_provider,
+            perception_provider=perception_provider,
+            perception_capabilities=perception_capabilities,
+            perception_provider_identity=perception_provider_identity,
+            vla_default_max_actions=vla_default_max_actions,
+            vla_max_actions_limit=vla_max_actions_limit,
+            vla_action_receipts=vla_action_receipts,
+            vla_min_actions=vla_min_actions,
+            vla_deadline_monotonic=vla_deadline_monotonic,
+            vla_stall_policy=vla_stall_policy,
+        )
+    )
+    bound = {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
     return _RoboticsToolBindings(
         bound,
         episode=episode,
-        action_requirements=action_requirements,
+        action_requirements=_build_action_requirements(bound, vla_provider=vla_provider),
     )
