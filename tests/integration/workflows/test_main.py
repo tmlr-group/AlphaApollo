@@ -1100,7 +1100,7 @@ def test_shipped_presets_inherit_run_config_runtime_models(
 ) -> None:
     declared_answer = "Reasoning complete. Final answer: 42"
     raw = _run_mapping(tmp_path)
-    preset = Path(workflow_main.__file__).parents[1] / "configs" / "preset" / preset_name
+    preset = Path(workflow_main.__file__).parents[1] / "configs" / "shared" / "preset" / preset_name
     raw["workflow"] = str(preset)
     solver_options = raw["runtimes"]["solver"]["options"]  # type: ignore[index]
     solver_options["model"] = "solver-from-run-config"

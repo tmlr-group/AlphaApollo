@@ -114,7 +114,7 @@ def test_only_complete_math_search_methods_are_packaged() -> None:
     assert not (EXAMPLE_ROOT / "gepa_native.yaml").exists()
     assert not (EXAMPLE_ROOT / "evox.yaml").exists()
     assert not list(
-        (REPOSITORY_ROOT / "alphaapollo/configs/preset/search/skydiscover").glob("*.yaml")
+        (REPOSITORY_ROOT / "alphaapollo/configs/shared/preset/search/skydiscover").glob("*.yaml")
     )
 
     packaged = importlib.resources.files("alphaapollo.configs").joinpath("math/preset")

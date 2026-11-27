@@ -6,7 +6,7 @@ defaults:
   # (three AIME 2026 problems, 3/3 correct, 0 tool calls). This preset is
   # `vanilla_reasoning` with the four solver roles told what they hold; vanilla
   # keeps its own prompts so the comparison stays a comparison.
-  - override preset@workflow: bash_reasoning
+  - override /shared/preset@workflow: bash_reasoning
   - _self_
 
 dataset:

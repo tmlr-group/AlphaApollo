@@ -767,7 +767,7 @@ def _shipped_preset_mapping(tmp_path: Path, preset: str, *, verdict: str) -> dic
 
     raw = _mapping(tmp_path)
     raw["workflow"] = str(
-        Path(cell_module.__file__).parents[1] / "configs" / "preset" / f"{preset}.yaml"
+        Path(cell_module.__file__).parents[1] / "configs" / "shared" / "preset" / f"{preset}.yaml"
     )
     raw["runtimes"]["solver"]["options"]["backend"]["options"]["text"] = (
         "Reasoning complete. Final answer: <answer>\\boxed{917}</answer>"
@@ -1147,7 +1147,7 @@ def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty(
 def test_shipped_ensemble_separates_a_comma_answer_from_a_scalar_vote() -> None:
     from importlib.resources import as_file, files
 
-    recipe = files("alphaapollo").joinpath("configs/preset/vanilla_ensemble.yaml")
+    recipe = files("alphaapollo").joinpath("configs/shared/preset/vanilla_ensemble.yaml")
     with as_file(recipe) as path:
         ensemble = load_workflow_config(path).ensemble
     assert ensemble is not None

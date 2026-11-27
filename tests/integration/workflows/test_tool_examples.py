@@ -102,12 +102,12 @@ def test_aime26_variants_override_the_general_base_directly() -> None:
     assert raw["vanilla"]["defaults"] == ["workflow", "_self_"]
     assert raw["tool"]["defaults"] == [
         "workflow",
-        {"override preset@workflow": "python_code_reasoning"},
+        {"override /shared/preset@workflow": "python_code_reasoning"},
         "_self_",
     ]
     assert raw["cli"]["defaults"] == [
         "workflow",
-        {"override preset@workflow": "bash_reasoning"},
+        {"override /shared/preset@workflow": "bash_reasoning"},
         "_self_",
     ]
     assert list(config_dir.glob("*/*.yaml")) == []

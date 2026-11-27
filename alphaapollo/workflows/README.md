@@ -43,7 +43,7 @@ memory storage lives in Core. The former `resources`, `records`, `persistence`
 and `visualize` forwarding modules are removed; see the
 [breaking migration guide](../../docs/migrations/canonical-only-4.0.md).
 
-Reusable topology presets live in `alphaapollo/configs/preset/` beside the
+Reusable topology presets live in `alphaapollo/configs/shared/preset/` beside the
 other Hydra config groups, rather than inside the execution package.
 
 `config.py` owns configuration models and parser/binding compatibility. `graph.py`

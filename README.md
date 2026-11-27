@@ -219,7 +219,7 @@ flowchart TB
   environments, tools, inputs, budgets, and output storage. Hydra presets cover
   single-solver, tool-using, and ensemble runs. The graph validates branch
   targets and requires bounded cycles before execution. [Workflow reference](alphaapollo/workflows/README.md) ·
-  [Presets](alphaapollo/configs/preset/)
+  [Presets](alphaapollo/configs/shared/preset/)
 
 ### 2. Execute a role turn by turn
 

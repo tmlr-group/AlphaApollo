@@ -1,7 +1,7 @@
 # General Workflow composition root. Task-specific datasets, scoring inputs,
 # model profiles, and output directories belong in examples or downstream configs.
 defaults:
-  - preset@workflow: vanilla_reasoning
+  - /shared/preset@workflow: vanilla_reasoning
   - /shared/dataset@dataset: default
   - /shared/runtime@runtimes.solver: alphaapollo
   - /shared/runtime@runtimes.verifier_runtime: alphaapollo_verifier

@@ -5,7 +5,7 @@ defaults:
   # told the protocol cannot reach it and this condition measures what vanilla
   # measures. This preset is `vanilla_reasoning` with the four solver roles
   # told how to write the block.
-  - override preset@workflow: python_code_reasoning
+  - override /shared/preset@workflow: python_code_reasoning
   - _self_
 
 dataset:
