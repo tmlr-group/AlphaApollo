@@ -78,9 +78,10 @@ For a small local model and diagnostics, follow
 
 The optional [local Alpha workbench](guides/environments/alpha-workbench.md) uses
 the `web` extra with the approved provider constraints. It installs the
-independent `alphacore-gui` application and packaged browser assets. End users need no Node build. Frontend development
-dependencies and their lockfile now live in `AlphaCore/apps/gui/frontend`;
-use the Core GUI developer instructions for frontend builds.
+independent `alphacore-gui` application and packaged browser assets. End users need
+no Node build. Workbench browser-check dependencies and their lockfile live in
+`AlphaCore/alphacore/interfaces/gui/browser-tests`; use the Core GUI developer
+instructions for browser checks and the separate evaluation frontend.
 The canonical launcher is `alpha-workbench`; `python -m alphacore_gui`
 forwards the same arguments. Dataset and optimization extras install the
 independent Diana and Hebe providers. Provision the approved private wheel set
