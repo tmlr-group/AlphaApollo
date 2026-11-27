@@ -4,12 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
-from importlib import resources
 from typing import Any
 
-import yaml
-
-from alphaapollo.prompts import PromptSpec
+from alphaapollo.prompts import PromptSpec, load_prompt_bundle
 
 
 @dataclass(frozen=True)
@@ -48,8 +45,7 @@ class BioPromptConfig:
 
     @classmethod
     def from_mapping(cls, overrides: object = None) -> BioPromptConfig:
-        resource = resources.files("alphaapollo.configs").joinpath("domains", "bio", "prompts.yaml")
-        defaults = yaml.safe_load(resource.read_text(encoding="utf-8"))
+        defaults = load_prompt_bundle("domains.bio.ranking")
         if overrides is not None:
             if not isinstance(overrides, Mapping):
                 raise ValueError("Bio prompts must be a mapping")

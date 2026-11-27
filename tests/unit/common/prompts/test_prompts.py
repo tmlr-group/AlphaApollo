@@ -204,6 +204,12 @@ def test_domain_bundles_do_not_share_mutable_values() -> None:
     assert second["skills"]["grasping.md"][0] == expected
 
 
+def test_domain_bundle_does_not_relax_the_role_template_schema() -> None:
+    assert load_prompt_bundle("domains.bio.ranking")["evidence_only_instruction"]
+    with pytest.raises(PromptConfigError, match="unknown keys"):
+        resolve_prompt("domains.bio.ranking")
+
+
 def test_domain_bundles_observe_updated_packaged_instructions(tmp_path, monkeypatch) -> None:
     from alphaapollo.prompts import resolver
 
