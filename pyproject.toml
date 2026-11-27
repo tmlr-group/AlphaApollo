@@ -217,7 +217,7 @@ include-package-data = true
     "domains/software/flashinfer_bench/pi-runtime/*.json",
 ]
 "alphaapollo.domains.bio.runtime" = ["json/*.json"]
-"alphaapollo.records.trajectory" = ["json/*.json"]
+"alphaapollo.records.trajectory" = ["schemas/*.json"]
 "alphaapollo.prompts" = [
     "README.md",
     "shared/*.yaml",

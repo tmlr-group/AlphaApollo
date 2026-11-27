@@ -73,7 +73,7 @@ def test_packaged_schema_matches_record_model():
 
     schema = (
         importlib.resources.files("alphaapollo.records.trajectory")
-        .joinpath("json/trajectory_event.json")
+        .joinpath("schemas/trajectory_event.json")
         .read_bytes()
     )
     assert json.loads(schema) == TrajectoryEvent.model_json_schema()

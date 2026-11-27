@@ -54,7 +54,8 @@ def _package_schema_directory(package: str) -> Path:
     module_path = getattr(module, "__file__", None)
     if module_path is None:
         raise RuntimeError(f"package {package} has no filesystem location")
-    return Path(module_path).with_name("json")
+    directory = "schemas" if package == "alphaapollo.records.trajectory" else "json"
+    return Path(module_path).with_name(directory)
 
 
 def schema_resource_directory(owner: SchemaOwner) -> Path:
