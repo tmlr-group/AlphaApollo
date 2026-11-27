@@ -1,4 +1,6 @@
-AlphaApollo Architecture Foundation
+AlphaApollo
+
+Third-party notices
 
 The Environment lifecycle contract is adapted from work by:
 

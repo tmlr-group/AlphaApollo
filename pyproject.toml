@@ -7,7 +7,7 @@ name = "alphaapollo"
 version = "4.0.0.dev0"
 description = "Clean architecture foundation for AlphaApollo"
 license = "Apache-2.0"
-license-files = ["LICENSE", "Notice.txt"]
+license-files = ["LICENSE", "NOTICE.txt"]
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
