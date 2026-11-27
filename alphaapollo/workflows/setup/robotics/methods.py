@@ -130,6 +130,8 @@ class _AgentMethodSpec:
     toolset_skills: tuple[tuple[str, str], ...] | None = None
     locate_service: str | None = None
     model_image_format: str | None = None
+    workflow_control: Any | None = None
+    physical_form_routing: Any | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -519,9 +521,10 @@ def _workspace_options(
         resolved["robot_cli"] = robot_cli
     if shell is not None:
         resolved["shell"] = shell
-    if _workspace_skills(options):
+    skills = _workspace_skills(options)
+    if skills:
         # Absent when off, so earlier configurations resolve exactly as before.
-        resolved["skills"] = True
+        resolved["skills"] = skills
     if tools is not None:
         granted = [tool for tool in SHELL_TOOL_IDS if tool in set(tools)]
         if granted and shell is None:
@@ -567,27 +570,58 @@ def _shell_options(value: object, file_tools: str) -> dict[str, Any] | None:
 
 # Skills are programs: they need the container shell to run and the robot entry to act.
 WORKSPACE_SKILLS_REQUIRE = ("shell", "robot_cli")
+WORKSPACE_SKILLS_MODES = ("pull", "inline")
 
 
-def _workspace_skills(options: Mapping[str, Any]) -> bool:
-    """Whether the read-only skills directory is mounted and listed in the prompt."""
+def _workspace_skills(options: Mapping[str, Any]) -> bool | dict[str, Any]:
+    """Validated ``driver.options.workspace.skills`` selection.
+
+    Returns ``False`` when off, ``True`` for legacy pull mode with default skills
+    (preserving earlier resolved options), or a dict carrying ``mode`` (and optional
+    ``names``) when inline mode or explicit skill selection is requested.
+    """
 
     skills = _closed_options(
         options.get("skills", {}),
-        allowed={"enabled"},
+        allowed={"enabled", "mode", "names"},
         required=set(),
         where="driver.options.workspace.skills",
     )
     enabled = skills.get("enabled", False)
     if type(enabled) is not bool:
         raise ConfigError("driver.options.workspace.skills.enabled must be a boolean")
-    for name in WORKSPACE_SKILLS_REQUIRE if enabled else ():
+    mode = skills.get("mode", "pull")
+    if not isinstance(mode, str) or mode not in WORKSPACE_SKILLS_MODES:
+        raise ConfigError(
+            "driver.options.workspace.skills.mode must be one of "
+            f"{list(WORKSPACE_SKILLS_MODES)}"
+        )
+    names = skills.get("names")
+    if names is not None:
+        if (
+            isinstance(names, (str, bytes))
+            or not isinstance(names, Sequence)
+            or not names
+            or any(not isinstance(item, str) or not item for item in names)
+            or len(set(names)) != len(names)
+        ):
+            raise ConfigError(
+                "driver.options.workspace.skills.names must be a non-empty list of distinct strings"
+            )
+    if not enabled:
+        return False
+    for name in WORKSPACE_SKILLS_REQUIRE:
         entry = options.get(name)
         if not isinstance(entry, Mapping) or entry.get("enabled") is not True:
             raise ConfigError(
                 f"driver.options.workspace.skills requires driver.options.workspace.{name}.enabled"
             )
-    return enabled
+    if mode == "pull" and names is None:
+        return True
+    resolved: dict[str, Any] = {"mode": mode}
+    if names is not None:
+        resolved["names"] = list(names)
+    return resolved
 
 
 def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -660,15 +694,40 @@ def _with_conversation_header(runtime_spec, toolset):
     )
 
 
-def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...] | None:
-    """The (name, one-line description) of each skill a validated workspace mounts.
-
-    The toolset lists them in its system prompt. Which skills exist is decided by the
-    skills package, not here.
-    """
+def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
+    """Skills passed to ``default_toolset.system_prompt`` for a validated workspace."""
 
     if workspace is None or not workspace.get("skills"):
         return None
+    skills_opt = workspace["skills"]
+    if skills_opt is True:
+        try:
+            from alphaapollo.domains.robotics.skills import discover_skills
+        except ImportError as exc:
+            raise ConfigError(
+                "driver.options.workspace.skills is enabled, but this build has no "
+                "alphaapollo.domains.robotics.skills.discover_skills to list them"
+            ) from exc
+        return tuple((str(name), str(description)) for name, description in discover_skills())
+    mode = skills_opt.get("mode", "pull")
+    names = skills_opt.get("names")
+    if mode == "inline":
+        try:
+            from alphaapollo.domains.robotics.skills import inline_skills
+            from alphaapollo.domains.robotics.tools.default_toolset import InlineSkill
+        except ImportError as exc:
+            raise ConfigError(
+                "driver.options.workspace.skills mode='inline' requires "
+                "alphaapollo.domains.robotics.skills.inline_skills"
+            ) from exc
+        try:
+            entries = inline_skills(names=names)
+        except ValueError as exc:
+            raise ConfigError(f"driver.options.workspace.skills: {exc}") from exc
+        return tuple(
+            InlineSkill(str(name), str(description), str(body))
+            for name, description, body in entries
+        )
     try:
         from alphaapollo.domains.robotics.skills import discover_skills
     except ImportError as exc:
@@ -676,7 +735,11 @@ def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[tuple[str, str
             "driver.options.workspace.skills is enabled, but this build has no "
             "alphaapollo.domains.robotics.skills.discover_skills to list them"
         ) from exc
-    return tuple((str(name), str(description)) for name, description in discover_skills())
+    try:
+        entries = discover_skills(names=names)
+    except ValueError as exc:
+        raise ConfigError(f"driver.options.workspace.skills: {exc}") from exc
+    return tuple((str(name), str(description)) for name, description in entries)
 
 
 def workspace_shell_tools(workspace: Mapping[str, Any] | None) -> PiShellTools | None:
@@ -836,6 +899,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "toolset",
             "locate_service",
             "model_image_format",
+            "workflow_control",
+            "physical_form_routing",
         },
         required=(
             {"runtime"}
@@ -1000,6 +1065,43 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         effective_system_prompt = system_prompt(effective_system_prompt, prompt_layers, granted)
     elif "read_robotics_skill" in granted:
         raise ConfigError("read_robotics_skill requires opt-in L4")
+    workflow_control = None
+    if "workflow_control" in driver_options:
+        from alphaapollo.domains.robotics.environment.workflow_control import (
+            parse_workflow_control_config,
+        )
+
+        try:
+            workflow_control = parse_workflow_control_config(driver_options["workflow_control"])
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+    physical_form_routing = None
+    if "physical_form_routing" in driver_options:
+        from alphaapollo.domains.robotics.environment.physical_form_routing import (
+            parse_physical_form_routing_config,
+        )
+
+        try:
+            physical_form_routing = parse_physical_form_routing_config(
+                driver_options["physical_form_routing"]
+            )
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        if physical_form_routing is not None and not physical_form_routing.allow_vla_fallback:
+            if physical_form_routing.mode == "vla_tool_hint" and "vla_act" not in granted:
+                raise ConfigError(
+                    "driver.options.physical_form_routing mode 'vla_tool_hint' with "
+                    "allow_vla_fallback=false requires vla_act"
+                )
+            if (
+                physical_form_routing.mode == "vla_direct"
+                and config.deployment is None
+                and config.policy is None
+            ):
+                raise ConfigError(
+                    "driver.options.physical_form_routing mode 'vla_direct' with "
+                    "allow_vla_fallback=false requires a configured VLA deployment or policy"
+                )
     spec = _AgentMethodSpec(
         runtime_spec=runtime_spec,
         system_prompt=effective_system_prompt,
@@ -1025,6 +1127,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         toolset_skills=toolset_skills,
         locate_service=driver_options.get("locate_service"),
         model_image_format=driver_options.get("model_image_format"),
+        workflow_control=workflow_control,
+        physical_form_routing=physical_form_routing,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -1666,12 +1770,26 @@ def _agent_method_identity(
     if spec.toolset is not None:
         from alphaapollo.domains.robotics.tools import default_toolset
 
+        vla_direct_routing = (
+            spec.physical_form_routing is not None
+            and spec.physical_form_routing.mode == "vla_direct"
+        )
         if spec.toolset in default_toolset.VLA_TOOLSET_IDS:
             # The toolset's own vla_act bound, and the policy that answers it.
             method_identity["max_vla_actions"] = default_toolset.VLA_MAX_ACTIONS
             method_identity["vla_service"] = _vla_service_identity(config, vla_service_identity)
+        elif vla_direct_routing and (
+            vla_service_identity is not None
+            or config.deployment is not None
+            or config.policy is not None
+        ):
+            method_identity["vla_service"] = _vla_service_identity(config, vla_service_identity)
         elif vla_service_identity is not None:
             raise ValueError("a VLA service identity is only recorded with a vla_act toolset")
+    if spec.workflow_control is not None:
+        method_identity["workflow_control"] = spec.workflow_control.identity()
+    if spec.physical_form_routing is not None:
+        method_identity["physical_form_routing"] = spec.physical_form_routing.identity()
     if spec.task_requirements:
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()
@@ -1732,10 +1850,18 @@ def _agent_method_identity(
             # Programs can act on the robot: a different method from the same tools.
             method_identity["workspace"]["robot_cli"] = robot_cli
         if spec.workspace.get("skills"):
-            # The mounted skill files are part of the method: a changed skill is another one.
+            # The mounted skill files and injection mode are part of the method.
             from alphaapollo.domains.robotics.skills import skills_identity
 
-            method_identity["workspace"]["skills"] = skills_identity()
+            skills_opt = spec.workspace["skills"]
+            method_identity["workspace"]["skills"] = (
+                skills_identity()
+                if skills_opt is True
+                else skills_identity(
+                    names=skills_opt.get("names"),
+                    mode=skills_opt.get("mode", "pull"),
+                )
+            )
     if pi_configured_default:
         method_identity.update(
             agent="pi",
@@ -1849,11 +1975,16 @@ def _build_robotics_workflow_method(
         locate_service_identity = SingleViewClient(single_agent.locate_service).health()
     vla_service = vla_service_identity = None
     shared_vla = _shared_vla_deployment(config)
+    vla_direct_routing = (
+        single_agent is not None
+        and single_agent.physical_form_routing is not None
+        and single_agent.physical_form_routing.mode == "vla_direct"
+    )
     if (
         single_agent is not None
         and single_agent.toolset is not None
         and shared_vla is not None
-        and "vla_act" in tool_ids
+        and ("vla_act" in tool_ids or vla_direct_routing)
     ):
         from alphaapollo.domains.robotics.policy.serving.robodojo import shared_policy_identity
 
@@ -1861,11 +1992,12 @@ def _build_robotics_workflow_method(
         vla_service_identity = shared_policy_identity(
             port=shared_vla["port"], checkpoint_sha256=shared_vla["checkpoint_sha256"]
         )
-        vla_service = {
-            "port": shared_vla["port"],
-            "checkpoint_sha256": shared_vla["checkpoint_sha256"],
-            "identity": vla_service_identity,
-        }
+        if "vla_act" in tool_ids:
+            vla_service = {
+                "port": shared_vla["port"],
+                "checkpoint_sha256": shared_vla["checkpoint_sha256"],
+                "identity": vla_service_identity,
+            }
     session = session_type(
         adapter=adapter,
         load_artifact=load_artifact,
@@ -1926,6 +2058,31 @@ def _build_robotics_workflow_method(
         )
         if workspace_spec.tool_id in capabilities.workspace_tool_ids
     )
+    environment_factory = session.environment_factory
+    if single_agent is not None and (
+        single_agent.workflow_control is not None or single_agent.physical_form_routing is not None
+    ):
+        wf_control_cfg = single_agent.workflow_control
+        pf_routing_cfg = single_agent.physical_form_routing
+        vla_available = (
+            adapter is not None
+            if (pf_routing_cfg is not None and pf_routing_cfg.mode == "vla_direct")
+            else (adapter is not None or "vla_act" in tool_ids)
+        )
+
+        def _configured_environment_factory(task: Any) -> Any:
+            env = session.environment_factory(task)
+            robot = _unwrap_robot_environment(env)
+            if robot is not None:
+                if wf_control_cfg is not None:
+                    robot.configure_workflow_control(wf_control_cfg)
+                if pf_routing_cfg is not None:
+                    robot.configure_physical_form_routing(
+                        pf_routing_cfg, vla_available=vla_available
+                    )
+            return env
+
+        environment_factory = _configured_environment_factory
     runtimes: dict[str, Any] = {}
     formats = verifier_resources._fake_verifier_formats(verifier_specs)
     runtime_identities: dict[str, Any] = {}
@@ -1934,7 +2091,7 @@ def _build_robotics_workflow_method(
             _with_conversation_header(
                 spec.runtimes[name], single_agent.toolset if single_agent else None
             ),
-            environment_factory=session.environment_factory,
+            environment_factory=environment_factory,
             verifier_formats=formats.get(name, {}),
             tools=tuple(specs[tool].to_openai_tool() for tool in selected),
         )
@@ -1975,6 +2132,9 @@ def _build_robotics_workflow_method(
         runtimes,
         branch_index=workflow_replica_index,
         single_agent=single_agent is not None,
+        physical_form_routing=(
+            single_agent.physical_form_routing if single_agent is not None else None
+        ),
     )
     verifiers: dict[str, object] = {}
     for name, verifier_spec in verifier_specs.items():
@@ -2080,6 +2240,19 @@ def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
             json.dumps(_jsonable(memory.persistent_config), sort_keys=True).encode("utf-8")
         ).hexdigest()
     return identity
+
+
+def _unwrap_robot_environment(env: Any) -> Any:
+    """Locate the underlying ``RobotEnvironment`` inside finish/idle wrappers."""
+
+    current = env
+    for _ in range(6):
+        if current is None:
+            return None
+        if hasattr(current, "configure_workflow_control"):
+            return current
+        current = getattr(current, "_environment", None)
+    return None
 
 
 def _region_identifier(single_agent):

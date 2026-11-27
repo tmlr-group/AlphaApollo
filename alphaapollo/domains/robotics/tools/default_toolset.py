@@ -1498,6 +1498,13 @@ _V1_SKILLS = """## Skills
 Skills are task-independent procedures with scripts that you can run or adapt.
 Read a skill's SKILL.md before you use it for the first time."""
 
+_V1_SKILLS_INLINE = """## Skills
+Follow each skill below in your bash heredoc programs whenever its trigger applies
+(already on PYTHONPATH). Keep P1's batched bash style: when the place target is known,
+append carry, place, release, and retreat right after the lift check in the same
+heredoc (or run carry + place + release + retreat as one bash heredoc instead of single
+move/release turns)."""
+
 _V1_PICK = """## Pick, carry, place
 1. Open the gripper. Move above the object, about 0.10 m higher than the grasp
    height. Turn to the grasp orientation while still above the object, not during
@@ -1679,13 +1686,53 @@ SKILLS_DIRECTORY = "skills"
 _SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
-def normalize_skills(
-    skills: Sequence[tuple[str, str]] | None,
-) -> tuple[tuple[str, str], ...]:
-    """Validated (name, one-line description) pairs, in the order given."""
+@dataclass(frozen=True)
+class InlineSkill:
+    """One skill rendered inline inside the ``## Skills`` system-prompt section."""
 
-    pairs = []
+    name: str
+    description: str
+    content: str
+
+
+SkillSpec = tuple[str, str] | InlineSkill
+
+
+def normalize_skills(
+    skills: Sequence[SkillSpec] | None,
+) -> tuple[SkillSpec, ...]:
+    """Validated pull ``(name, description)`` pairs or ``InlineSkill`` cards, in order."""
+
+    entries: list[SkillSpec] = []
+    inline_flags: set[bool] = set()
     for entry in skills or ():
+        if isinstance(entry, InlineSkill):
+            inline_flags.add(True)
+            name, description, content = entry.name, entry.description, entry.content
+            if not isinstance(name, str) or not _SKILL_NAME.fullmatch(name):
+                raise ValueError(f"skill name {name!r} must be letters, digits, '_' or '-'")
+            if (
+                not isinstance(description, str)
+                or not description.strip()
+                or description != description.strip()
+                or "\n" in description
+                or "\r" in description
+            ):
+                raise ValueError(f"skill {name!r} needs a one-line description without padding")
+            if (
+                not isinstance(content, str)
+                or not content.strip()
+                or content != content.strip()
+                or "\r" in content
+                or content.startswith("## ")
+                or "\n## " in content
+            ):
+                raise ValueError(
+                    f"inline skill {name!r} needs non-empty content without H2 headings or padding"
+                )
+            entries.append(entry)
+            continue
+        inline_flags.add(False)
         if isinstance(entry, (str, bytes)) or len(entry) != 2:
             raise ValueError("each skill must be a (name, description) pair")
         name, description = entry
@@ -1699,19 +1746,30 @@ def normalize_skills(
             or "\r" in description
         ):
             raise ValueError(f"skill {name!r} needs a one-line description without padding")
-        pairs.append((name, description))
-    names = [name for name, _ in pairs]
+        entries.append((name, description))
+    if len(inline_flags) > 1:
+        raise ValueError("cannot mix pull and inline skills in one prompt")
+    names = [entry.name if isinstance(entry, InlineSkill) else entry[0] for entry in entries]
     if len(set(names)) != len(names):
         raise ValueError("skill names must be unique")
-    return tuple(pairs)
+    return tuple(entries)
 
 
-def skills_text(skills: Sequence[tuple[str, str]]) -> str:
-    """One prompt line per skill: its name, where its SKILL.md is, what it is for."""
+def skills_text(skills: Sequence[SkillSpec]) -> str:
+    """Prompt body for pull skills (one index line each) or inline skill cards."""
 
+    normalized = normalize_skills(skills)
+    if not normalized:
+        return ""
+    if isinstance(normalized[0], InlineSkill):
+        return "\n\n".join(
+            f"### {entry.name}\n{entry.content}"
+            for entry in normalized
+            if isinstance(entry, InlineSkill)
+        )
     return "\n".join(
         f"- {name} ({SKILLS_DIRECTORY}/{name}/SKILL.md): {description}"
-        for name, description in normalize_skills(skills)
+        for name, description in normalized  # type: ignore[misc]
     )
 
 
@@ -1828,7 +1886,7 @@ def _vla_lines(toolset: str) -> bool | str:
 
 def _build_prompt(
     workspace: str,
-    skills: Sequence[tuple[str, str]] | None,
+    skills: Sequence[SkillSpec] | None,
     general_tools: bool,
     *,
     vla: bool | str = False,
@@ -1844,7 +1902,8 @@ def _build_prompt(
         vla_text = _VLA_LINES if vla else ""
     else:
         raise TypeError("vla must be a boolean or a non-empty string")
-    listed = skills_text(skills or ())
+    normalized = normalize_skills(skills)
+    listed = skills_text(normalized)
     if listed and not general_tools:
         raise ValueError("skills are read and run with the general tools; grant them too")
     sections = [
@@ -1859,7 +1918,10 @@ def _build_prompt(
     if general_tools:
         sections.append(workspace)
     if listed:
-        sections.append(f"{_V1_SKILLS}\n{listed}")
+        if isinstance(normalized[0], InlineSkill):
+            sections.append(f"{_V1_SKILLS_INLINE}\n\n{listed}")
+        else:
+            sections.append(f"{_V1_SKILLS}\n{listed}")
     sections += [f"{pick}\n{vla_text}" if vla_text else pick, _V1_RECOVER, _V1_FINISH]
     return "\n\n".join(sections)
 
@@ -1920,6 +1982,10 @@ def system_prompt(
 
 
 _SKILLS_SECTION = re.compile(re.escape(_V1_SKILLS) + r"(?:\n- [^\n]+)+\n\n")
+_INLINE_SKILLS_SECTION = re.compile(
+    re.escape(_V1_SKILLS_INLINE)
+    + r"\n\n### [^\n]+(?:(?!\n## )[\s\S])*\n\n(?=## Pick, carry, place)"
+)
 
 
 def is_system_prompt(toolset: str, text: str) -> bool:
@@ -1951,10 +2017,13 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         build = partial(build_system_prompt_v1_1, vla=toolset in VLA_TOOLSET_IDS)
     if text == build(general_tools=False):
         return True
+    base = build()
     if toolset == TOOLSET_GENERAL_V1_2_4_ID:
-        return text == build()
-    # Any skill list is accepted: the skills are installed outside this module.
-    return _SKILLS_SECTION.sub("", text, count=1) == build()
+        return text == base
+    # Any pull or inline skill list is accepted: the skills live outside this module.
+    if _SKILLS_SECTION.sub("", text, count=1) == base:
+        return True
+    return _INLINE_SKILLS_SECTION.sub("", text, count=1) == base
 
 
 def validate_general_tool_ids(
@@ -2043,7 +2112,21 @@ def toolset_identity(
             "sha256": hashlib.sha256(blob.encode()).hexdigest(),
         }
     granted = list(GENERAL_TOOL_IDS) if general_tools else []
-    listed = [list(pair) for pair in normalize_skills(skills)]
+    normalized = normalize_skills(skills)
+    listed = [
+        {
+            "mode": "inline",
+            "name": entry.name,
+            "description": entry.description,
+            "content": entry.content,
+        }
+        if isinstance(entry, InlineSkill)
+        else list(entry)
+        for entry in normalized
+    ]
+    skill_names = [
+        entry.name if isinstance(entry, InlineSkill) else entry[0] for entry in normalized
+    ]
     if toolset in V1_TOOLSET_IDS:
         version = TOOLSET_V1_VERSION
     elif toolset in V1_2_TOOLSET_IDS:
@@ -2061,7 +2144,7 @@ def toolset_identity(
         "version": version,
         "sha256": hashlib.sha256(blob.encode()).hexdigest(),
         "general_tools": granted,
-        "skills": [name for name, _ in listed],
+        "skills": skill_names,
     }
 
 

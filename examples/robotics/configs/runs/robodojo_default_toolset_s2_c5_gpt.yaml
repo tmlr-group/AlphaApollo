@@ -1,0 +1,17 @@
+# S2 control arm: C5 stage skills (grasp_and_lift, place_and_retreat with fixed
+# --object-height/--grasp-depth passing, return_home) packaged in inline mode on P1.
+# Does not add any new toolset ID.
+defaults:
+  - robodojo_default_toolset_gpt
+  - _self_
+
+driver:
+  options:
+    workspace:
+      skills:
+        enabled: true
+        mode: inline
+        names:
+          - c5_stage_skills
+execution:
+  run_id: robodojo-default-toolset-s2-c5-gpt
