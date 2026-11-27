@@ -20,3 +20,7 @@ prune docs/development
 prune install/robotics-robodojo
 prune .agents
 prune .github
+
+# These implementation packages remain public; their deployment notes do not.
+exclude alphaapollo/domains/robotics/policy/serving/openpi/README.md
+exclude alphaapollo/domains/robotics/tools/serving/README.md
