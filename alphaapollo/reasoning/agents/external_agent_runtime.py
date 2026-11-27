@@ -121,6 +121,15 @@ def _report_deferred_environment_close(outcome: Future[Any]) -> None:
         logger.exception("deferred Environment cleanup failed after bridge close timeout")
 
 
+@dataclass(eq=False, slots=True)
+class _PendingEnvironmentCleanup:
+    """One Environment socket or deferred close that still needs its workspace."""
+
+    socket: Any
+    close_future: Future[Any] | None = None
+    environment: Any = None
+
+
 def _plain_json_mapping(value: Any, *, name: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise TypeError(f"{name} must be a mapping")
@@ -1050,7 +1059,9 @@ class ExternalAgentRuntime(AgentRuntime):
         self._reused_sessions: dict[tuple[str, str, int], ExternalAgentSession] = {}
         self._tool_cleanup_lock = threading.Lock()
         self._pending_tool_sockets: set[Any] = set()
+        self._pending_environment_cleanups: set[_PendingEnvironmentCleanup] = set()
         self._pending_workspace_cleanups: list[tuple[set[Any], Callable[[], None]]] = []
+        self._active_workspace_cleanups: set[threading.Event] = set()
 
     def configure_workspace_hooks(
         self,
@@ -1113,7 +1124,7 @@ class ExternalAgentRuntime(AgentRuntime):
         workspaces, cleanup_workspaces = self._prepare_workspaces(materialized)
         sessions: list[ExternalAgentSession] = []
         environments: list[Any] = []
-        tool_sockets: list[Any] = []
+        cleanup_blockers: list[Any] = []
         environments_lock = threading.Lock()
         primary_error: BaseException | None = None
         try:
@@ -1222,7 +1233,7 @@ class ExternalAgentRuntime(AgentRuntime):
                     if self._tool_bridge_factory is not None:
                         tool_socket = self._tool_bridge_factory(workspaces[index])
                         with environments_lock:
-                            tool_sockets.append(tool_socket)
+                            cleanup_blockers.append(tool_socket)
                     started = time.perf_counter()
                     outcome = _run_external_session(
                         session,
@@ -1344,6 +1355,7 @@ class ExternalAgentRuntime(AgentRuntime):
                         except BaseException as exc:  # noqa: BLE001 - preserve primary error
                             cleanup_errors.append(exc)
                     if environment is not None:
+                        environment_close: Future[Any] | None = None
                         try:
                             if environment_socket is None:
                                 environment.close()
@@ -1354,14 +1366,26 @@ class ExternalAgentRuntime(AgentRuntime):
                                 # A stopped bridge runs the callback synchronously. An
                                 # in-flight bridge owns the callback from here and will
                                 # close the Environment after its last call returns.
-                                if not environment_socket.is_alive:
+                                if environment_close.done() and not environment_socket.is_alive:
                                     environment_close.result()
                                 else:
-                                    environment_close.add_done_callback(
-                                        _report_deferred_environment_close
+                                    pending_env = self._defer_environment_cleanup(
+                                        environment_socket, environment_close
                                     )
+                                    with environments_lock:
+                                        cleanup_blockers.append(pending_env)
                         except BaseException as exc:  # noqa: BLE001 - preserve primary error
                             cleanup_errors.append(exc)
+                            if (
+                                environment_socket is not None
+                                and environment_close is None
+                                and environment_socket.is_alive
+                            ):
+                                pending_env = self._defer_environment_cleanup(
+                                    environment_socket, environment=environment
+                                )
+                                with environments_lock:
+                                    cleanup_blockers.append(pending_env)
                     if cleanup_errors and execution_error is None:
                         raise cleanup_errors[0]
 
@@ -1374,7 +1398,7 @@ class ExternalAgentRuntime(AgentRuntime):
             raise
         finally:
             errors = _close_all(sessions)
-            self._cleanup_workspace_after_tools(tool_sockets, cleanup_workspaces)
+            self._cleanup_workspace_after_tools(cleanup_blockers, cleanup_workspaces)
             # A cleanup failure must never mask the failure that caused it.
             if errors and primary_error is None:
                 raise errors[0]
@@ -1638,11 +1662,109 @@ class ExternalAgentRuntime(AgentRuntime):
             with self._tool_cleanup_lock:
                 self._pending_tool_sockets.discard(owner)
 
+    def _active_cleanup_blockers_locked(self) -> set[Any]:
+        return self._pending_tool_sockets | self._pending_environment_cleanups
+
+    def _pop_ready_workspace_cleanups_locked(
+        self,
+    ) -> tuple[list[Callable[[], None]], threading.Event | None]:
+        active = self._active_cleanup_blockers_locked()
+        ready: list[Callable[[], None]] = []
+        waiting: list[tuple[set[Any], Callable[[], None]]] = []
+        for owners, cleanup in self._pending_workspace_cleanups:
+            remaining = owners & active
+            if remaining:
+                waiting.append((remaining, cleanup))
+            else:
+                ready.append(cleanup)
+        self._pending_workspace_cleanups = waiting
+        if not ready:
+            return ready, None
+        done = threading.Event()
+        self._active_workspace_cleanups.add(done)
+        return ready, done
+
+    def _run_ready_workspace_cleanups(
+        self,
+        ready: Sequence[Callable[[], None]],
+        done: threading.Event | None,
+    ) -> list[BaseException]:
+        if not ready:
+            return []
+        # A reusable-workspace callback takes _workspace_lock; run it outside
+        # _tool_cleanup_lock to avoid reversing ownership lock order.
+        errors: list[BaseException] = []
+        try:
+            for cleanup in ready:
+                try:
+                    cleanup()
+                except BaseException as exc:  # noqa: BLE001 - retain failed cleanup callbacks
+                    errors.append(exc)
+                    with self._tool_cleanup_lock:
+                        self._pending_workspace_cleanups.append((set(), cleanup))
+        finally:
+            if done is not None:
+                with self._tool_cleanup_lock:
+                    self._active_workspace_cleanups.discard(done)
+                done.set()
+        return errors
+
+    def _defer_environment_cleanup(
+        self,
+        environment_socket: Any,
+        close_future: Future[Any] | None = None,
+        *,
+        environment: Any = None,
+    ) -> _PendingEnvironmentCleanup:
+        pending = _PendingEnvironmentCleanup(
+            socket=environment_socket,
+            close_future=close_future,
+            environment=environment,
+        )
+        with self._tool_cleanup_lock:
+            self._pending_environment_cleanups.add(pending)
+        if close_future is not None:
+
+            def _complete(outcome: Future[Any]) -> None:
+                try:
+                    _report_deferred_environment_close(outcome)
+                finally:
+                    self._finish_deferred_environment_cleanup(pending)
+
+            close_future.add_done_callback(_complete)
+        return pending
+
+    def _finish_deferred_environment_cleanup(self, pending: _PendingEnvironmentCleanup) -> None:
+        with self._tool_cleanup_lock:
+            self._pending_environment_cleanups.discard(pending)
+            ready, done = self._pop_ready_workspace_cleanups_locked()
+        for exc in self._run_ready_workspace_cleanups(ready, done):
+            logger.error(
+                "deferred workspace cleanup failed after Environment close",
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+
+    def _retry_environment_cleanup(self, pending: _PendingEnvironmentCleanup) -> None:
+        if pending.socket is not None:
+            pending.socket.close()
+        if pending.close_future is not None:
+            if not pending.close_future.done():
+                raise RuntimeError("deferred Environment cleanup is still in flight")
+            with self._tool_cleanup_lock:
+                self._pending_environment_cleanups.discard(pending)
+            return
+        try:
+            if pending.environment is not None:
+                pending.environment.close()
+        finally:
+            with self._tool_cleanup_lock:
+                self._pending_environment_cleanups.discard(pending)
+
     def _cleanup_workspace_after_tools(
         self, owners: Sequence[Any], cleanup: Callable[[], None]
     ) -> None:
         with self._tool_cleanup_lock:
-            pending = set(owners) & self._pending_tool_sockets
+            pending = set(owners) & self._active_cleanup_blockers_locked()
             if pending:
                 self._pending_workspace_cleanups.append((pending, cleanup))
                 return
@@ -1652,31 +1774,26 @@ class ExternalAgentRuntime(AgentRuntime):
         # A failed close must retain its owner even when another exception is
         # primary. Retry before endpoint reuse, and on every Runtime.close().
         with self._tool_cleanup_lock:
-            pending = tuple(self._pending_tool_sockets)
+            pending_tools = tuple(self._pending_tool_sockets)
+            pending_environments = tuple(self._pending_environment_cleanups)
         errors: list[BaseException] = []
-        for owner in pending:
+        for owner in pending_tools:
             try:
                 self._close_tool_socket(owner)
             except BaseException as exc:  # noqa: BLE001 - collect remaining cleanup failures
                 errors.append(exc)
-        with self._tool_cleanup_lock:
-            ready = []
-            waiting = []
-            for owners, cleanup in self._pending_workspace_cleanups:
-                if owners & self._pending_tool_sockets:
-                    waiting.append((owners, cleanup))
-                else:
-                    ready.append(cleanup)
-            self._pending_workspace_cleanups = waiting
-        # A reusable-workspace callback takes _workspace_lock; run it outside
-        # _tool_cleanup_lock to avoid reversing ownership lock order.
-        for cleanup in ready:
+        for pending in pending_environments:
             try:
-                cleanup()
-            except BaseException as exc:  # noqa: BLE001 - retain failed cleanup callbacks
+                self._retry_environment_cleanup(pending)
+            except BaseException as exc:  # noqa: BLE001 - collect remaining cleanup failures
                 errors.append(exc)
-                with self._tool_cleanup_lock:
-                    self._pending_workspace_cleanups.append((set(), cleanup))
+        with self._tool_cleanup_lock:
+            in_flight = tuple(self._active_workspace_cleanups)
+        for event in in_flight:
+            event.wait()
+        with self._tool_cleanup_lock:
+            ready, done = self._pop_ready_workspace_cleanups_locked()
+        errors.extend(self._run_ready_workspace_cleanups(ready, done))
         return errors
 
     def terminate(self, reason: str = "workflow_shutdown") -> None:
