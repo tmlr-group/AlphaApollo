@@ -87,7 +87,7 @@ class ModelProcesses:
             if wake:
                 # The pinned backend wakes for /tokenize; this is an empty
                 # tokenization request, not a fake answer or generation probe.
-                from alphaapollo.task_service.conversations.context import TokenMeter
+                from alphaapollo.task_service.models.tokens import TokenMeter
 
                 options = entry["profiles"][0]["runtimes"]["solver"]["options"]["backend"][
                     "options"
