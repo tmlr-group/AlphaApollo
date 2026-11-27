@@ -22,7 +22,6 @@ Included in a RoboDojo release:
 | `robodojo/grasp_geometry.py` | Pinned ARX-X5 pad geometry (`X5_GRASP_GEOMETRY`). |
 | `robodojo/kinematics.py` | Robot-only ARX-X5 pose-to-joint damped least-squares solver for `control_arm`. |
 | `robodojo/monocular.py` | Monocular metric depth estimation from RGB + calibration + proprioception. |
-| `robodojo/motion_policy.py` | Candidate target-step profiles and reset-scoped EEF return declarations. |
 | `robodojo/observation.py` | Native camera and measured dual-arm observation projection. |
 | `robodojo/protocol.py` | Bounded data-only transport protocol for the isolated native harness worker. |
 | `robodojo/rpc.py` | Socket RPC client for Apollo's serialized native harness worker. |

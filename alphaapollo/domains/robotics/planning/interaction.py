@@ -605,17 +605,6 @@ class ControllerBackendProxy:
             raise RuntimeError("gripper capability discovery changed episode state")
         return result
 
-    def motion_declaration(self):
-        """Read reset-scoped motion facts without unrecorded native steps."""
-        self._require_initialized()
-        self._interaction.raise_if_fatal()
-        before = self.status()
-        read = getattr(self._interaction._backend, "motion_declaration", None)
-        result = read() if callable(read) else None
-        if self.status() != before:
-            raise RuntimeError("motion declaration discovery changed episode state")
-        return result
-
     def grasp_geometry(self):
         """Read optional robot facts without permitting unrecorded physical steps."""
         self._require_initialized()

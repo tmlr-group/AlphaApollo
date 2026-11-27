@@ -41,57 +41,6 @@ class Control:
             semantics.update({NUMERIC_GRIPPER_COMMAND_ACTION, NUMERIC_GRIPPER_EEF_ACTION})
         return RobotActionCapabilities(ACTION_LAYOUT, frozenset(semantics))
 
-    def motion_declaration(self):
-        """Candidate target-step profiles and explicitly reset-scoped return routes."""
-        from alphaapollo.domains.robotics.runtime.backends.robodojo.motion_policy import (
-            reset_return_checks,
-            reset_return_routes,
-            target_step_profiles,
-        )
-        from alphaapollo.domains.robotics.runtime.motion_declaration import MotionDeclaration
-        from alphaapollo.domains.robotics.runtime.motion_intent import (
-            ControlPointContract,
-            MotionContract,
-            SemanticAxes,
-        )
-
-        geometry = self.grasp_geometry()
-        if geometry is None:
-            return None
-        axes = SemanticAxes(
-            geometry.approach_axis_local,
-            geometry.jaw_axis_local,
-            geometry.up_world,
-            geometry.preferred_forward_world,
-        )
-        return MotionDeclaration(
-            MotionContract(
-                geometry.profile_id + ".target_step_policy.candidate.v1",
-                geometry.arm_names,
-                profiles=target_step_profiles(),
-                until_kinds=frozenset({"reached", "max_steps"}),
-            ),
-            {
-                name: ControlPointContract("environment_origin", name, point, axes)
-                for name, point in (
-                    ("eef_link", (0, 0, 0)),
-                    ("grasp_control_point", geometry.tool_point_local_m),
-                )
-            },
-            episode_generation=self._episode_id,
-            robot_identity=geometry.profile_id,
-            geometry_identity=geometry.profile_id,
-            orientation_converter=geometry.orientation,
-            scoped_home_routes=reset_return_routes(getattr(self, "_motion_reset_reference", None)),
-            recovery_check_reader=lambda route, observation: reset_return_checks(
-                getattr(self, "_motion_reset_reference", None),
-                generation=self._episode_id,
-                route=route,
-                observation=observation,
-                native_step=self.steps_used,
-            ),
-        )
-
     def gripper_command_specs(self):
         """ARX-X5 adapter declaration; no meter calibration is inferred from geometry."""
         self.observe()

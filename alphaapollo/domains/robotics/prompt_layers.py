@@ -268,20 +268,6 @@ def robot_card(episode, observation):
                 "eef_link": [0, 0, 0],
                 "grasp_control_point": list(geometry.tool_point_local_m),
             }
-    if callable(getattr(episode, "motion_declaration", None)):
-        try:
-            from alphaapollo.domains.robotics.runtime.motion_declaration import (
-                read_motion_declaration,
-            )
-
-            declaration = read_motion_declaration(episode)
-        except (ImportError, ValueError, TypeError, RuntimeError, AttributeError):
-            declaration = None
-        if declaration is not None:
-            card["control_points"] = {
-                name: {"frame": point.frame, "tool_point_local_m": list(point.tool_point_local_m)}
-                for name, point in declaration.control_points.items()
-            }
     read = getattr(episode, "gripper_command_specs", None)
     if caps is not None and callable(read):
         try:

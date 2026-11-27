@@ -408,11 +408,6 @@ class BackendRobotEpisode:
             self._last_action = action
             return public_transition
 
-    def motion_declaration(self):
-        self._require_active("motion_declaration")
-        read = getattr(self._backend, "motion_declaration", None)
-        return read() if callable(read) else None
-
     def gripper_command_specs(self):
         """Read explicit reset-scoped native command encodings without stepping."""
         from alphaapollo.domains.robotics.runtime.gripper_commands import gripper_channels

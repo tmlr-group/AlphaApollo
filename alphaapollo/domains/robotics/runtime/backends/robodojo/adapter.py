@@ -46,7 +46,6 @@ class RoboDojoBackend(Control, Observation):
         self._status = RobotEpisodeStatus(False, False, None, None, 0)
         self._finished = False
         self._gripper_command_protocol = None
-        self._motion_reset_reference = None
 
     def _request(self, op, *, before_dispatch=None, **args):
         if self._closed or self._poisoned:
@@ -176,16 +175,6 @@ class RoboDojoBackend(Control, Observation):
                 ):
                     raise ValueError("RoboDojo worker did not verify the prepared evaluation case")
             self._observation = self._convert_observation(raw)
-            from alphaapollo.domains.robotics.runtime.backends.robodojo.motion_policy import (
-                capture_reset_reference,
-            )
-
-            self._motion_reset_reference = capture_reset_reference(
-                self._observation,
-                generation=self._episode_id,
-                geometry=self.grasp_geometry(),
-                native_step=self.steps_used,
-            )
             return RobotResetResult(
                 self._observation,
                 info={
