@@ -13,6 +13,9 @@ compute-budget and metering implementation regressions are in its
 `tests/unit/search/prompt/test_metering.py`; Apollo retains the consumer checks.
 GEPA engine regressions live in Hebe's `tests/unit/text_opt_methods/gepa/test_engine.py`;
 Apollo's capability contract is in `integration/applications/optimization/test_gepa_transport.py`.
+The ComBEE consumer tests in `integration/applications/optimization/test_combee_generation_transport.py`
+cover Apollo transport capabilities, concurrent map calls and persisted budget state;
+Hebe's strategy unit tests remain in `tests/unit/text_opt_methods/gepa/reflection/test_combee.py`.
 
 Run tests using the selected documented dependency profile. Optional native stacks,
 model credentials and GPU/container profiles must be reported as selected, skipped
