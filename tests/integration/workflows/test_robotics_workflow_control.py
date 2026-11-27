@@ -644,19 +644,28 @@ def test_vla_direct_with_adapter_none_and_vla_act_tool_records_vla_unavailable(
 
 
 @pytest.mark.parametrize(
-    ("recipe_name", "base_recipe", "expected_toolset", "has_vla"),
+    ("recipe_name", "base_recipe", "expected_toolset", "has_vla", "expected_protocol"),
     [
         (
             "robodojo_default_toolset_programs_single_view_workflow_gpt.yaml",
             "robodojo_default_toolset_programs_single_view_gpt.yaml",
             dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
             False,
+            "workflow_control_v3_2",
         ),
         (
             "robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml",
             "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
             dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
             True,
+            "workflow_control_v3_2",
+        ),
+        (
+            "robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml",
+            "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
+            dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+            True,
+            "workflow_control_v4",
         ),
     ],
 )
@@ -669,6 +678,7 @@ def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prom
     base_recipe: str,
     expected_toolset: str,
     has_vla: bool,
+    expected_protocol: str,
 ) -> None:
     if has_vla:
         monkeypatch.setenv("APOLLO_ROBODOJO_CHECKPOINT_SHA256", "d" * 64)
@@ -689,10 +699,16 @@ def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prom
     assert wf_spec.toolset == base_spec.toolset == expected_toolset
     assert wf_spec.system_prompt == base_spec.system_prompt
     assert wf_spec.capabilities.runtime_tool_ids == base_spec.capabilities.runtime_tool_ids
-    assert wf_spec.workflow_control == WorkflowControlConfig()
     wf_identity = wf_spec.workflow_control.identity()
-    assert wf_identity["protocol"] == "workflow_control_v3_2"
+    assert wf_identity["protocol"] == expected_protocol
     assert len(wf_identity["implementation_sha256"]) == 16
+    if expected_protocol == "workflow_control_v4":
+        assert wf_spec.workflow_control.active_orchestration_enabled is True
+        assert wf_spec.workflow_control.vla_escalation is True
+        assert wf_spec.workflow_control.active_stall_recovery is True
+    else:
+        assert wf_spec.workflow_control == WorkflowControlConfig()
+        assert wf_spec.workflow_control.active_orchestration_enabled is False
     assert wf_spec.physical_form_routing == PhysicalFormRoutingConfig(
         mode="advisory", publish_in_observation=False, allow_vla_fallback=True
     )

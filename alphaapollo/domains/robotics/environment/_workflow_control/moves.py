@@ -181,6 +181,7 @@ def _evaluate_grip_slip(
                 steps_used=steps_used,
                 allow_trigger=False,
             )
+            ctrl._note_open_loop_fault(weight=2)
     return slip_push
 
 
@@ -214,6 +215,8 @@ def _evaluate_unreachable_move(
         )
         state.consecutive_unreachable += 1
         state.consecutive_stalls = 0
+        state.consecutive_severe_stalls = 0
+        ctrl._note_open_loop_fault(weight=1)
         if single_arm and not is_near_home(state, target_pose[:3]):
             state.last_fault_pose = target_pose
             state.last_fault_kind = "unreachable"
@@ -259,12 +262,14 @@ def _evaluate_stalled_move(
     targets: Mapping[str, Pose6],
     arms_block: Mapping[str, Any],
     pre_poses: Mapping[str, Pose6 | None],
+    move_steps: Any,
     steps_used: int,
 ) -> dict[str, Any] | None:
     single_arm = len(targets) == 1
     defer_push: dict[str, Any] | None = None
     repeat_candidate: tuple[str, float] | None = None
     consec_candidate: tuple[str, float] | None = None
+    recorded_stall_steps = False
     for arm, target_pose in targets.items():
         entry = arms_block.get(arm)
         if not isinstance(entry, Mapping):
@@ -277,12 +282,14 @@ def _evaluate_stalled_move(
             or err <= _STALL_POS_ERROR_M
         ):
             ctrl._arms[arm].consecutive_stalls = 0
+            ctrl._arms[arm].consecutive_severe_stalls = 0
             continue
         state = ctrl._arms[arm]
         if _is_intentional_contact_press(state, pre_poses.get(arm), target_pose):
             # Expected contact stall during intentional pressing/pushing with a
             # non-holding closed/narrow gripper; do not count toward DEFER/stalls.
             state.consecutive_stalls = 0
+            state.consecutive_severe_stalls = 0
             continue
 
         is_repeat = (
@@ -292,6 +299,20 @@ def _evaluate_stalled_move(
             and _is_repeat_fault_target(state, target_pose, kind="stalled")
         )
         state.consecutive_stalls += 1
+        if err > SEVERE_STALL_POS_ERROR_M and not is_near_home(state, target_pose[:3]):
+            state.consecutive_severe_stalls += 1
+            ctrl._note_open_loop_fault(weight=1)
+        else:
+            state.consecutive_severe_stalls = 0
+        if (
+            not recorded_stall_steps
+            and not isinstance(move_steps, bool)
+            and isinstance(move_steps, (int, float))
+            and math.isfinite(move_steps)
+            and move_steps > 0
+        ):
+            ctrl._note_stall_steps(int(move_steps))
+            recorded_stall_steps = True
         if (
             single_arm
             and err > SEVERE_STALL_POS_ERROR_M
@@ -353,6 +374,7 @@ def _reset_progress_on_non_fault_move(
                 and state.pose is not None
                 and dist3(pre[:3], state.pose[:3]) >= PROGRESS_RESET_TRAVEL_M
             ):
+                state.consecutive_severe_stalls = 0
                 state.clear_last_fault()
 
 
@@ -451,6 +473,7 @@ def evaluate_after_move(
             targets=targets,
             arms_block=arms_block,
             pre_poses=pre_poses,
+            move_steps=move_steps,
             steps_used=steps_used,
         )
 

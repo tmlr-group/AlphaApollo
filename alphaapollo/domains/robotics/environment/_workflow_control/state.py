@@ -94,6 +94,7 @@ class ArmState:
     empty_grasp_step: int = -999
     consecutive_unreachable: int = 0
     consecutive_stalls: int = 0
+    consecutive_severe_stalls: int = 0
     last_fault_pose: Pose6 | None = None
     last_fault_kind: str | None = None
     last_fault_age: int = 999
@@ -101,6 +102,8 @@ class ArmState:
     release_action: int = -999
     release_step: int = -999
     post_release_empty_moves: int = 0
+    last_recovery_step: int = -999
+    last_vertical_recovery_step: int = -999
 
     def clear_last_fault(self) -> None:
         self.last_fault_pose = None
@@ -110,6 +113,7 @@ class ArmState:
     def clear_faults(self) -> None:
         self.consecutive_unreachable = 0
         self.consecutive_stalls = 0
+        self.consecutive_severe_stalls = 0
         self.clear_last_fault()
 
     def clear_empty_grasp(self) -> None:

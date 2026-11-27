@@ -128,6 +128,7 @@ def record_step(
     allowed_tool_ids: frozenset[str] | None = None,
     workflow_scope: Mapping[str, Any] | None = None,
     external_rejection: bool = False,
+    consume_turn: bool = True,
 ) -> EnvironmentTransition:
     """Record the actual Environment invocation without changing its outcome."""
 
@@ -149,6 +150,7 @@ def record_step(
             allowed_tool_ids=allowed_tool_ids,
             evidence=evidence,
             external_rejection=external_rejection,
+            consume_turn=consume_turn,
         )
     except BaseException as exc:
         evidence["completion"] = "raised"

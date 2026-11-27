@@ -213,6 +213,9 @@ def init_environment(env: Any, context: EnvironmentContext) -> EnvironmentInitRe
                     if isinstance(initial_view, Mapping)
                     else None,
                 )
+                set_budget = getattr(env._workflow_control, "set_step_budget", None)
+                if callable(set_budget):
+                    set_budget(env._max_episode_steps)
             except Exception as exc:  # noqa: BLE001 - control plane must fail open
                 handle_workflow_control_error(env, "reset", exc)
         observation_text = format_observation(initial_view)

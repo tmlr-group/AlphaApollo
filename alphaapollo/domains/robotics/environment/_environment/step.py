@@ -89,8 +89,8 @@ def _record_normalization_evidence(env: Any, projected: Any, evidence: dict[str,
     env._execution_ledger.publish(evidence)
 
 
-def _pre_dispatch_budget_stop(env: Any) -> str | None:
-    if env._max_turns is not None and env._turns_used >= env._max_turns:
+def _pre_dispatch_budget_stop(env: Any, *, consume_turn: bool = True) -> str | None:
+    if consume_turn and env._max_turns is not None and env._turns_used >= env._max_turns:
         return TERMINATION_TURNS
     if env._remaining_steps() == 0:
         return TERMINATION_STEPS
@@ -154,6 +154,7 @@ def _resolve_post_tool_workflow(
     workflow_pause: dict[str, Any] | None,
     workflow_push: dict[str, Any] | None,
     is_relayed: bool,
+    is_orchestrated: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     if program is not None and (
         program.workflow_pause is not None or program.workflow_push is not None
@@ -177,14 +178,19 @@ def _resolve_post_tool_workflow(
                 tool_section.get("result"), Mapping
             ):
                 receipt = tool_section["result"]
+        after_kwargs: dict[str, Any] = {
+            "steps_used": env._steps_used,
+            "remaining_steps": env._remaining_steps(),
+            "is_relayed": is_relayed,
+        }
+        if is_orchestrated:
+            after_kwargs["is_orchestrated"] = True
         try:
             post_pause, post_push = env._workflow_control.after_tool(
                 request.tool_id,
                 request.arguments,
                 receipt if isinstance(receipt, Mapping) else None,
-                steps_used=env._steps_used,
-                remaining_steps=env._remaining_steps(),
-                is_relayed=is_relayed,
+                **after_kwargs,
             )
         except Exception as exc:  # noqa: BLE001 - control plane must fail open
             handle_workflow_control_error(env, "after_tool", exc)
@@ -272,8 +278,10 @@ def _dispatch_projected_action(
     evidence: dict[str, Any],
     external_rejection: bool,
     is_relayed: bool,
+    consume_turn: bool = True,
 ) -> _DispatchResult:
-    env._turns_used += 1
+    if consume_turn:
+        env._turns_used += 1
     image_blocks: tuple[Mapping[str, Any], ...] | None = None
     workflow_pause: dict[str, Any] | None = None
     if isinstance(projected, ToolError):
@@ -325,6 +333,7 @@ def _assemble_turn_payload(
     status: Any,
     evidence: dict[str, Any],
     is_relayed: bool,
+    is_orchestrated: bool = False,
 ) -> dict[str, Any]:
     payload = build_observation_payload(
         env,
@@ -350,6 +359,7 @@ def _assemble_turn_payload(
         workflow_pause=dispatch.workflow_pause,
         workflow_push=None,
         is_relayed=is_relayed,
+        is_orchestrated=is_orchestrated,
     )
     for key, value in (("workflow_pause", workflow_pause), ("workflow_push", workflow_push)):
         if value is not None:
@@ -399,6 +409,7 @@ def execute_step(
     allowed_tool_ids: frozenset[str] | None,
     evidence: dict[str, Any],
     external_rejection: bool = False,
+    consume_turn: bool = True,
 ) -> EnvironmentTransition:
     """Validate/dispatch, snapshot the Episode, then publish one turn.
 
@@ -413,7 +424,9 @@ def execute_step(
     env._pending_action_feedback = env._last_action_feedback = None
     scope = evidence.get("scope")
     origin = scope.get("origin") if isinstance(scope, Mapping) else None
-    is_relayed = isinstance(origin, Mapping) and origin.get("via") == "bash"
+    via = origin.get("via") if isinstance(origin, Mapping) else None
+    is_relayed = via == "bash"
+    is_orchestrated = via == "workflow_v4"
 
     try:
         projected = project_model_action(action)
@@ -424,7 +437,7 @@ def execute_step(
     _record_normalization_evidence(env, projected, evidence)
 
     # Check existing budgets before consuming another structured decision.
-    budget_stop = _pre_dispatch_budget_stop(env)
+    budget_stop = _pre_dispatch_budget_stop(env, consume_turn=consume_turn)
     if budget_stop is not None:
         evidence.update(disposition="budget_rejected", rejection_reason=budget_stop)
         env._execution_ledger.publish(evidence)
@@ -444,6 +457,7 @@ def execute_step(
             evidence=evidence,
             external_rejection=external_rejection,
             is_relayed=is_relayed,
+            consume_turn=consume_turn,
         )
         if projected is not None
         else _DispatchResult()
@@ -474,7 +488,15 @@ def execute_step(
         return fail_episode(env, exc, request=dispatch.request, outcome=dispatch.outcome)
 
     payload = _assemble_turn_payload(
-        env, action, projected, dispatch, observation, status, evidence, is_relayed
+        env,
+        action,
+        projected,
+        dispatch,
+        observation,
+        status,
+        evidence,
+        is_relayed,
+        is_orchestrated=is_orchestrated,
     )
     return _finalize_turn_transition(
         env,
