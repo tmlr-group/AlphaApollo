@@ -13,7 +13,6 @@ EXAMPLES = Path(__file__).resolve().parents[3] / "examples"
 def test_math_memory_seed_keeps_its_manifest_base(tmp_path):
     recipe = EXAMPLES / "math/circle_packing/configs/topk.yaml"
     raw = compose_config_mapping(recipe)
-    raw["workflow"] = compose_config_mapping(recipe.parent / raw["workflow"])
     seed = tmp_path / "initial_program.py"
     seed.write_text("def constructor(): return ()")
     raw["memory"]["options"]["initial_program_path"] = seed.name
