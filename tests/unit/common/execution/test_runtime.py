@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from threading import Barrier, Event
 from typing import Any
 
 import pytest
@@ -308,6 +310,39 @@ def test_runtime_session_reuses_one_backend_until_idempotent_close() -> None:
 
     assert session.closed is True
     assert backend.release_count == 1
+
+
+def test_concurrent_session_calls_share_one_backend_and_execute_in_parallel() -> None:
+    acquiring = Event()
+    second_acquire = Event()
+    together = Barrier(2)
+
+    class ConcurrentBackend(RecordingBackend):
+        def exec(self, command: str) -> ToolCallRecord:
+            together.wait(timeout=3)
+            return super().exec(command)
+
+    class SlowManager(RecordingManager):
+        def acquire(self, kind: str, **kwargs: Any) -> RecordingBackend:
+            backend = super().acquire(kind, **kwargs)
+            if len(self.calls) == 1:
+                acquiring.set()
+                second_acquire.wait(0.2)
+            else:
+                second_acquire.set()
+            return backend
+
+    manager = SlowManager(ConcurrentBackend())
+    with _runtime(manager).open_session(_context()) as session, ThreadPoolExecutor(2) as pool:
+        first = pool.submit(session.invoke, _python_request(call_id="first"))
+        assert acquiring.wait(3)
+        second = pool.submit(session.invoke, _python_request(call_id="second"))
+        for future in (first, second):
+            result = future.result(timeout=4)
+            assert isinstance(result, ToolCallRecord) and result.exit_code == 0
+
+    assert len(manager.calls) == 1
+    assert manager.backend.release_count == 1
 
 
 def test_runtime_session_applies_per_call_timeouts_without_reacquiring() -> None:

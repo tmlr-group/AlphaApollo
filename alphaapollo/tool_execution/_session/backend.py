@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from threading import Lock
 from typing import Any, Protocol
 
 from alphacore.execution.tools.schemas import ToolCallRecord
@@ -128,6 +129,7 @@ class _SessionSandboxManager:
         self._backend: SandboxBackend | None = None
         self._configuration: tuple[str, dict[str, Any]] | None = None
         self._closed = False
+        self._acquire_lock = Lock()
 
     @property
     def closed(self) -> bool:
@@ -165,25 +167,26 @@ class _SessionSandboxManager:
                 **{key: value for key, value in stable_kwargs.items() if key != "tool_id"},
             },
         )
-        if self._backend is None:
-            self._backend = self._delegate.acquire(
-                kind,
-                network=network,
-                **stable_kwargs,
-            )
-            self._configuration = configuration
-        elif configuration != self._configuration:
-            raise RuntimeError("sandbox configuration changed within execution session")
+        with self._acquire_lock:
+            if self._backend is None:
+                self._backend = self._delegate.acquire(
+                    kind,
+                    network=network,
+                    **stable_kwargs,
+                )
+                self._configuration = configuration
+            elif configuration != self._configuration:
+                raise RuntimeError("sandbox configuration changed within execution session")
 
-        if isinstance(self._backend, StreamingSandboxBackend):
-            return _BorrowedStreamingSandboxBackend(
+            if isinstance(self._backend, StreamingSandboxBackend):
+                return _BorrowedStreamingSandboxBackend(
+                    self._backend,
+                    timeout_seconds=execution_timeout,
+                )
+            return _BorrowedSandboxBackend(
                 self._backend,
                 timeout_seconds=execution_timeout,
             )
-        return _BorrowedSandboxBackend(
-            self._backend,
-            timeout_seconds=execution_timeout,
-        )
 
     def close(self) -> None:
         """Release the owned backend once; failed cleanup remains retryable."""
