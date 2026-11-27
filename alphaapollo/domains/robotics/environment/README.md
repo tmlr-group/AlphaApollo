@@ -11,7 +11,11 @@ it has no backend access. Tool schemas live in
 | Module | Owns |
 | --- | --- |
 | `environment.py` | Episode lifecycle, request authorization, budgets, dispatch order, and terminal decisions. |
-| `projection.py` | Public feedback text, action projection, and model-visible images. |
+| `projection.py` | Thin stable facade re-exporting public projection APIs from `_projection/`. |
+| `_projection/messages.py` | Model action normalization and multimodal turn/continuation message assembly. |
+| `_projection/observation.py` | Public observation allowlist, direct-pose proprioception, action-feedback attachment, and JSON formatting. |
+| `_projection/tool_results.py` | Fail-closed tool-result allowlists, failure redaction, payload byte budgeting, review proposal and overlay checks. |
+| `_projection/images.py` | Image artifact loading, decode-bomb limits, orientation correction, cropping, and inline/aggregate size budgets. |
 | `_recording.py` | Event payloads and isolation of recording failures. |
 | `_observation_tools.py` | Bounded public observation history and read-only image requests. |
 
