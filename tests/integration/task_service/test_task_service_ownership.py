@@ -16,7 +16,7 @@ OWNERS = {
     "migrate": "migrate",
     "models": "model_binding",
     "notes": "project_notes",
-    "progress": "progress",
+    "tasks.progress": "tasks.progress",
     "projection": "display_data",
     "python_evidence": "python_evidence",
     "tasks.recovery": "tasks.recovery",

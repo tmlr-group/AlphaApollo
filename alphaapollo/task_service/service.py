@@ -17,12 +17,13 @@ from pathlib import Path
 
 from alphacore.execution.process_group import signal_process_group
 
-from alphaapollo.task_service.display_data import pick, project_run, settings, tool_projection
+from alphaapollo.task_service.display_data import pick, settings
 from alphaapollo.task_service.errors import RequestError as RequestError
 from alphaapollo.task_service.migrate import MARKER, PENDING, storage_description
 from alphaapollo.task_service.model_binding import LIMITS, LocalModels
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.task_service.tasks.control import operation_views
+from alphaapollo.task_service.tasks.projections import project_run, tool_projection
 from alphaapollo.task_service.tasks.recovery import (
     execution_lease,
     read_checkpoint,
@@ -742,7 +743,7 @@ class TaskService:
                 raise RequestError("unknown_task", "Task not found in configured projects.", 404)
             if detail:
                 item["evidence"] = evidence
-                from alphaapollo.task_service.progress import progress_view
+                from alphaapollo.task_service.tasks.progress import progress_view
 
                 item["progress"] = (
                     progress_view(self.state / task_id) if task_id in self.jobs else None

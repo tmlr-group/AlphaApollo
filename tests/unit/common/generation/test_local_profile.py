@@ -219,9 +219,9 @@ def test_bounded_sampler_admits_local_profile(raw, endpoint, tmp_path):
 def test_optional_manifest_preserves_completed_history_and_recovery(
     raw, endpoint, tmp_path, monkeypatch, initial
 ):
-    from alphaapollo.task_service.display_data import project_run
     from alphaapollo.task_service.service import TaskService
     from alphaapollo.task_service.storage import atomic_json
+    from alphaapollo.task_service.tasks.projections import project_run
 
     state = tmp_path / "state"
     folder = state / "saved"

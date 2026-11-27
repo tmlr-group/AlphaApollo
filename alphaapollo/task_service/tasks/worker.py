@@ -8,9 +8,9 @@ import time
 from pathlib import Path
 
 from alphaapollo.reasoning.agents.model.local import diagnose_exception
-from alphaapollo.task_service.progress import ProgressJournal
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.task_service.tasks.control import TaskControl
+from alphaapollo.task_service.tasks.progress import ProgressJournal
 from alphaapollo.task_service.tasks.recovery import binding, supports_boundary, validate_resume
 from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows import WorkflowInput, run_workflow

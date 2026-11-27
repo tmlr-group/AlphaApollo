@@ -780,7 +780,7 @@ def test_workspace_and_session_stay_owned_until_pending_tool_settles():
 
 
 def test_task_view_projects_v2_call_outcomes():
-    from alphaapollo.task_service.display_data import tool_projection
+    from alphaapollo.task_service.tasks.projections import tool_projection
 
     with fixture() as (bridge, _, _, _):
         env = ParallelToolEnvironment(tool_bridge=bridge)

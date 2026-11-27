@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.task_service.progress import ProgressJournal, progress_view
+from alphaapollo.task_service.tasks.progress import ProgressJournal, progress_view
 from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.tool_execution.tools.readonly import ReadOnlyWorkspaceExecutor
@@ -170,7 +170,7 @@ def test_context_binding_pagination_and_genuine_tool_failure(workspace):
 
 
 def test_delivery_failure_is_visible_without_changing_canonical_execution(workspace, monkeypatch):
-    import alphaapollo.task_service.progress as progress
+    import alphaapollo.task_service.tasks.progress as progress
 
     root, _ = workspace
     journal = ProgressJournal(root)
@@ -188,7 +188,7 @@ def test_delivery_failure_is_visible_without_changing_canonical_execution(worksp
 
 
 def test_tool_projection_does_not_join_mismatched_tools_or_leak_sensitive_fields():
-    from alphaapollo.task_service.display_data import tool_arguments, tool_projection
+    from alphaapollo.task_service.tasks.projections import tool_arguments, tool_projection
 
     response = {
         "tool_calls": [
