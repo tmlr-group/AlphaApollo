@@ -48,3 +48,11 @@ class ModelActions:
                 if profile.get("model_id") == model_id:
                     profile["settings"] = settings(profile["recipe"])
             return result
+
+
+def read_collection(service):
+    return service.model_inventory()
+
+
+def mutate(service, parts, body):
+    return service.model_action(parts[3], parts[4], body)

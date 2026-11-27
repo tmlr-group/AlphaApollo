@@ -13,6 +13,7 @@ from alphaapollo.task_service.conversations import api as conversation_api
 from alphaapollo.task_service.conversations.views import context_projection
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.migrate import application_directory
+from alphaapollo.task_service.models import api as model_api
 from alphaapollo.task_service.service import TaskService
 from alphaapollo.task_service.storage import MAX_FILE_BYTES, read_bytes, read_json
 from alphaapollo.task_service.tasks.projections import artifact_projection
@@ -83,7 +84,7 @@ def read_resource(
             },
         }
     elif path == "/api/v1/models":
-        result = service.model_inventory()
+        result = model_api.read_collection(service)
     elif path == "/api/v1/tasks":
         result = {"tasks": service.inventory()}
     elif path == "/api/v1/conversations":
@@ -125,7 +126,7 @@ def mutate_resource(service: TaskService, path: str, body: object) -> ResourceRe
     """Apply one authenticated request through the existing business services."""
     action, conversation_route, model_route, parts = validate_mutation_route(path)
     if model_route:
-        model = service.model_action(parts[3], parts[4], body)
+        model = model_api.mutate(service, parts, body)
         return ResourceResponse(200, {"api_version": 1, "model": model})
     if conversation_route:
         conversation = conversation_api.mutate(service, parts, body)
