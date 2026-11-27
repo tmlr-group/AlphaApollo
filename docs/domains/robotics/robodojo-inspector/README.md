@@ -79,7 +79,7 @@ curl -fsS http://127.0.0.1:8765/api/health
 # 期望输出：{"ok":true,"service":"robodojo-inspector"}
 ```
 
-> **为什么前端更新免重启？** `web/index.html`、`web/app.js`、`web/styles.css` 每次请求都会直接从磁盘读取并返回 `Cache-Control: no-store, no-cache, must-revalidate`；而 `server.py` 改动后会由上面的 `.path` 单元在 ~1 秒内自动重启服务。
+> **为什么前端更新免重启？** `web/index.html`、`web/app.js`、`web/styles.css` 每次请求都会直接从磁盘读取并返回 `Cache-Control: no-store, no-cache, must-revalidate`；而 `server.py` 改动后会由上面的 `.path` 单元在 ~1 秒内自动重启服务（若也希望监听 `_inspector/` 内部模块更新，可在 `[Path]` 段额外追加 `PathModified=<REPO_DIR>/docs/domains/robotics/robodojo-inspector/_inspector`）。
 
 ---
 
@@ -196,3 +196,26 @@ python3 docs/domains/robotics/robodojo-inspector/server.py --host 127.0.0.1 --po
   - `Planner 上下文`：Markdown 排版渲染 `CONTEXT.md` 与 `System Prompt`，`本轮完整消息栈 (Messages)` 支持按轮折叠、高亮本轮新增与按含图/异常筛选。
   - `统计与异常诊断`：全量 Tool Call 调用统计（区分模型直调与 `+k 中继` 次数）、**程序化控制与中继指标面板（`P_consistency`、`S-0` 漏斗、`S-1a` / `S-1b` 程序比、`S-2` 停止归因与拒绝分布、`S-3` 单程序动作数、`M-5t` 每次成功搬运模型轮数）**、Skills 挂载与读取/执行统计、长距离 `>8cm` 的 `precision` 搬运与异常轮次一键定位。
 - **快捷键**：`Space` 播放/暂停 · `←` / `→` 单步前进后退 · `[` / `]` 切换上/下一轮 · `Esc` 关闭宽屏阅读或放大视图。
+
+---
+
+## 4. Module map
+
+`server.py` is the supported CLI entry point and public import facade (compatible with direct execution `python3 server.py`, isolated mode `python3 -I server.py`, and `importlib.util.spec_from_file_location`). Internal implementations live under `_inspector/`:
+
+```text
+robodojo-inspector/
+├── server.py                      # Thin CLI entry point and public re-export facade
+├── _inspector/
+│   ├── constants.py               # Domain constants, regexes, thresholds, root resolution, scalar helpers
+│   ├── kinematics.py              # 3D quaternion math, skeleton/rigid-body extraction, step entries, rigid transport truth
+│   ├── actions.py                 # Tool call summaries, locate overlays, receipt indexing, program turn parsing
+│   ├── program_metrics.py         # P_consistency, S-0..S-3, and M-5t program telemetry
+│   ├── diagnostics.py             # Tool inventory, skill usage stats, and anomaly detection
+│   ├── turn_context.py            # Multimodal planner turn message stack reconstruction
+│   ├── loaders.py                 # Read-only disk loaders for episode.json, native worker, and workspace artifacts
+│   ├── episode_parser.py          # Turn/step timeline parsing and /api/episode payload assembly
+│   ├── catalog.py                 # Thread-safe read-only TrajectoryCatalog, discovery, and mtime-aware LRU cache
+│   └── http_server.py             # HTTP/1.1 handler, routes, gzip JSON, and optional Pillow JPEG streaming cache
+└── web/                           # Zero-build static frontend (index.html, app.js, styles.css)
+```
