@@ -24,7 +24,7 @@ A historical approved combination containing CLI 0.2.0 remains suitable for
 reproduction, but cannot satisfy these current source extras. The checked-in
 [delivery manifest](../artifacts/combination.json) and
 [CI manifest](../artifacts/ci-combination.json) are both approved and select CLI
-0.2.1. Use the [source profile instructions](guides/environments/package-combinations.md#explicit-source-development)
+0.2.2 in `mac-arm64-core-layout-20261127`. Use the [source profile instructions](guides/environments/package-combinations.md#explicit-source-development)
 to select an approved combination and verify its matching registry and wheel
 bundle. Independently built CLI candidates need combination review before use
 as approved providers.
