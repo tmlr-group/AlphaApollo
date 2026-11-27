@@ -47,39 +47,11 @@ if TYPE_CHECKING:
     )
 
 
-_OPENPI_SERVICE_FILES: dict[str, str] = {
-    "_MANAGED_OPENPI_LAUNCHER": "serve_openpi_server.sh",
-    "_MANAGED_OPENPI_RUNTIME": "_openpi_runtime.sh",
-    "_MANAGED_OPENPI_SERVER": "openpi_policy_server.py",
-}
-
-
 def _openpi_service_root() -> Path:
-    override = globals().get("_OPENPI_SERVICE_ROOT")
-    if override is not None:
-        return override
+    # The service is excluded from RoboDojo release cuts; resolve it only when used.
     from alphaapollo.domains.robotics.policy.serving.openpi import SERVICE_ROOT
 
     return SERVICE_ROOT
-
-
-def _openpi_service_file(attr_name: str) -> Path:
-    override = globals().get(attr_name)
-    if override is not None:
-        return override
-    return _openpi_service_root() / _OPENPI_SERVICE_FILES[attr_name]
-
-
-def __getattr__(name: str) -> Any:
-    if name == "_OPENPI_SERVICE_ROOT":
-        return _openpi_service_root()
-    if name in _OPENPI_SERVICE_FILES:
-        return _openpi_service_file(name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | {"_OPENPI_SERVICE_ROOT"} | set(_OPENPI_SERVICE_FILES))
 
 
 def _openpi_adapter_for_benchmark(
@@ -475,7 +447,7 @@ def _start_managed_openpi(
     environment["ALPHAAPOLLO_OPENPI_SOURCE"] = str(
         Path(deployment.source_checkout).expanduser().resolve()
     )
-    command = ["bash", str(_openpi_service_file("_MANAGED_OPENPI_LAUNCHER"))]
+    command = ["bash", str(_openpi_service_root() / "serve_openpi_server.sh")]
     extra = []
     if deployment.cuda_visible_devices is not None:
         environment["CUDA_VISIBLE_DEVICES"] = deployment.cuda_visible_devices
@@ -492,7 +464,7 @@ def _start_managed_openpi(
         command = [
             str(runtime / "bin/python"),
             "-I",
-            str(_openpi_service_file("_MANAGED_OPENPI_SERVER")),
+            str(_openpi_service_root() / "openpi_policy_server.py"),
         ]
         extra = [
             "--benchmark",
@@ -549,9 +521,9 @@ def _start_managed_openpi(
 def _managed_openpi_code_identity() -> dict[str, str]:
     identity: dict[str, str] = {}
     for label, path in (
-        ("launcher_content_sha256", _openpi_service_file("_MANAGED_OPENPI_LAUNCHER")),
-        ("runtime_content_sha256", _openpi_service_file("_MANAGED_OPENPI_RUNTIME")),
-        ("server_content_sha256", _openpi_service_file("_MANAGED_OPENPI_SERVER")),
+        ("launcher_content_sha256", (_openpi_service_root() / "serve_openpi_server.sh")),
+        ("runtime_content_sha256", (_openpi_service_root() / "_openpi_runtime.sh")),
+        ("server_content_sha256", (_openpi_service_root() / "openpi_policy_server.py")),
     ):
         if not path.is_file():
             raise ConfigError(f"fixed OpenPI service file is missing: {path}")
