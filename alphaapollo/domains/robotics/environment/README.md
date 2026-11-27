@@ -34,7 +34,13 @@ it has no backend access. Tool schemas live in
 | `physical_form_routing.py` | Opening physical-form routing from task instruction text alone. |
 | `robot_relay.py` | Lets a program in the episode container call the robot through `RobotEnvironment`. |
 | `script_requests.py` | Bounded script-request routing through `RobotEnvironment`. |
-| `workflow_control.py` | Deterministic telemetry workflow control plane for robotics episodes. |
+| `workflow_control.py` | Thin stable facade re-exporting workflow-control config and controller APIs from `_workflow_control/`. |
+| `_workflow_control/config.py` | Protocol version, package implementation digest, tuned thresholds, `WorkflowControlConfig`, and `parse_workflow_control_config`. |
+| `_workflow_control/state.py` | Pure pose/angle geometry, receipt status checks, `ArmState`, telemetry ingestion, and arm window expiry. |
+| `_workflow_control/clusters.py` | `RegionFaultTracker` time-windowed XY fault clustering, progress resets, and DEFER cooldown gating. |
+| `_workflow_control/messages.py` | Token-bounded Push payload formatters for all workflow-control anomaly events. |
+| `_workflow_control/moves.py` | Decomposed post-move evaluation pipeline (empty-carry, grip-slip, unreachable, stalled, reached progress, and empty-transit). |
+| `_workflow_control/controller.py` | `WorkflowTelemetryController` episode lifecycle, `before_tool`/`after_tool` routing, and non-move tool handlers. |
 
 `step()` follows one pipeline: normalize the action, check existing budgets,
 validate and dispatch a structured request, snapshot the Episode, select feedback,

@@ -1,0 +1,130 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Configuration, provenance digest, and tuned telemetry thresholds for workflow control."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.domains.robotics.environment.robot_relay import STALL_TOLERANCE_M
+
+WORKFLOW_CONTROL_VERSION = "workflow_control_v3_2"
+
+
+def _compute_implementation_sha256() -> str:
+    """Hash all implementation modules in ``_workflow_control`` for provenance."""
+
+    digest = hashlib.sha256()
+    package_dir = Path(__file__).resolve().parent
+    for path in sorted(package_dir.glob("*.py")):
+        digest.update(path.name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
+WORKFLOW_CONTROL_IMPLEMENTATION_SHA256 = _compute_implementation_sha256()
+
+# Threshold provenance: tuned iteratively on RoboDojo layout 0-1 episodes
+# (default 400-1000 step budgets) across V1-V3.2.
+GRASP_HOLD_MIN_OPENING_M = 0.008
+GRIP_SLIP_MAX_OPENING_M = 0.003
+GRIP_SLIP_MIN_DROP_M = 0.006
+GRIP_SLIP_MIN_TRAVEL_M = 0.025
+EMPTY_CARRY_LATERAL_M = 0.04
+LIFT_CHECK_MIN_DZ_M = 0.02
+EMPTY_CARRY_UPWARD_MAX_M = 0.12
+EMPTY_GRASP_EXPIRE_ACTIONS = 3
+EMPTY_GRASP_EXPIRE_STEPS = 40
+CLOSED_JAW_PRESS_MAX_OPENING_M = 0.005
+VERTICAL_PRESS_MAX_OPENING_M = 0.015
+VERTICAL_PRESS_MAX_LATERAL_M = 0.02
+VERTICAL_PRESS_MIN_DOWN_DZ_M = 0.005
+_STALL_POS_ERROR_M = STALL_TOLERANCE_M
+SEVERE_STALL_POS_ERROR_M = 0.03
+REPEAT_FAULT_POS_M = 0.015
+REPEAT_FAULT_ANGLE_RAD = 0.1745  # ~10 degrees
+PROGRESS_RESET_TRAVEL_M = 0.02
+CONSEC_UNREACH_COOLDOWN_ACTIONS = 4
+CONSEC_UNREACH_COOLDOWN_STEPS = 30
+DEFER_CLUSTER_RADIUS_M = 0.10
+DEFER_RESET_RADIUS_M = 0.12
+DEFER_MIN_FAILURES = 3
+DEFER_CONSECUTIVE_GRASP_FAILURES = 2
+DEFER_WINDOW_ACTIONS = 12
+DEFER_WINDOW_STEPS = 150
+DEFER_COOLDOWN_ACTIONS = 8
+DEFER_COOLDOWN_STEPS = 60
+RELEASED_RECENTLY_EXPIRE_ACTIONS = 4
+RELEASED_RECENTLY_EXPIRE_STEPS = 60
+EMPTY_TRANSIT_MIN_TRAVEL_M = 0.06
+EMPTY_TRANSIT_MIN_REMAINING_STEPS = 150
+EMPTY_TRANSIT_COOLDOWN_STEPS = 100
+EMPTY_TRANSIT_MAX_HINTS = 3
+HOME_PROXIMITY_M = 0.06
+
+_GUARD_KEYS = (
+    "empty_carry_guard",
+    "motion_fault_guard",
+    "defer_guard",
+    "empty_transit_guard",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowControlConfig:
+    """Validated opt-in configuration for deterministic telemetry workflow controls."""
+
+    empty_carry_guard: bool = True
+    motion_fault_guard: bool = True
+    defer_guard: bool = True
+    empty_transit_guard: bool = True
+
+    def identity(self) -> dict[str, Any]:
+        return {
+            "protocol": WORKFLOW_CONTROL_VERSION,
+            "implementation_sha256": WORKFLOW_CONTROL_IMPLEMENTATION_SHA256,
+            "empty_carry_guard": self.empty_carry_guard,
+            "motion_fault_guard": self.motion_fault_guard,
+            "defer_guard": self.defer_guard,
+            "empty_transit_guard": self.empty_transit_guard,
+        }
+
+
+def parse_workflow_control_config(
+    raw: Any, *, where: str = "driver.options.workflow_control"
+) -> WorkflowControlConfig | None:
+    """Validate ``driver.options.workflow_control``; return ``None`` when disabled."""
+
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return WorkflowControlConfig()
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{where} must be a boolean or mapping")
+    allowed = {"enabled", *_GUARD_KEYS}
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise ValueError(f"{where} has unsupported option(s): {', '.join(unknown)}")
+    enabled = raw.get("enabled", True)
+    if type(enabled) is not bool:
+        raise ValueError(f"{where}.enabled must be a boolean")
+    if not enabled:
+        return None
+    flags: dict[str, bool] = {}
+    for key in _GUARD_KEYS:
+        value = raw.get(key, True)
+        if type(value) is not bool:
+            raise ValueError(f"{where}.{key} must be a boolean")
+        flags[key] = value
+    if not any(flags.values()):
+        return None
+    return WorkflowControlConfig(**flags)
