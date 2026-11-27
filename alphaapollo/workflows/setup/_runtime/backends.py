@@ -161,16 +161,6 @@ def _validate_openai_compatible_backend_options(
         or max_concurrency < 1
     ):
         raise ConfigError(f"{where}.options.max_concurrency must be a positive int")
-    canonical_type_fn = _facade_override(
-        "_canonical_openai_backend_type", _canonical_openai_backend_type
-    )
-    if return_token_ids and canonical_type_fn() is None:
-        raise ConfigError(
-            f"{where}.options.return_token_ids=true requires the canonical "
-            "OpenAICompatibleGenerationBackend from #189; the legacy backend cannot "
-            "return token-native generation data"
-        )
-
     options.update(
         api_key=options.get("api_key", "EMPTY"),
         max_retries=max_retries,
