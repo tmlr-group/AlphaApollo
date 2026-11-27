@@ -196,7 +196,7 @@ import sys
 from pathlib import Path
 
 from alphahebe.artifacts.model import ModelCheckpoint
-from alphahebe.integrations.huggingface import load_checkpoint
+from alphahebe.integrations.bindings.huggingface import load_checkpoint
 
 root = Path(sys.argv[1])
 job = root / "job"

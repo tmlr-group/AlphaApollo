@@ -48,7 +48,8 @@ def test_dpo_config_resolves_without_touching_verl_dataclass_namespaces():
 @pytest.mark.parametrize("namespace", ["alphahebe", "alphaapollo"])
 def test_main_entry_dispatches_dpo(monkeypatch, namespace):
     import verl.trainer.sft_trainer as sft_trainer
-    from alphahebe.backends.verl import dpo, provenance
+    from alphahebe.backends.verl.offline import dpo
+    from alphahebe.backends.verl.runtime import provenance
 
     called = {}
     order = []
@@ -85,7 +86,7 @@ def test_main_entry_dispatches_dpo(monkeypatch, namespace):
 
 def test_main_entry_defaults_to_verl_native_sft(monkeypatch):
     import verl.trainer.sft_trainer as sft_trainer
-    from alphahebe.backends.verl import provenance
+    from alphahebe.backends.verl.runtime import provenance
 
     called = {}
     order = []
@@ -114,7 +115,8 @@ def test_main_entry_defaults_to_verl_native_sft(monkeypatch):
 @pytest.mark.parametrize("algorithm", ["dpo", "sft"])
 def test_refused_runtime_admission_prevents_device_and_training_dispatch(monkeypatch, algorithm):
     import verl.trainer.sft_trainer as sft_trainer
-    from alphahebe.backends.verl import dpo, provenance
+    from alphahebe.backends.verl.offline import dpo
+    from alphahebe.backends.verl.runtime import provenance
 
     failure = RuntimeError("fixture pinned-runtime admission refused")
     order = []

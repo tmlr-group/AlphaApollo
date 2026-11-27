@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import pytest
 import torch
-from alphahebe.backends.verl.preference_dataset import (
+from alphahebe.backends.verl.offline.preference_dataset import (
     REF_CHOSEN_COLUMN,
     REF_REJECTED_COLUMN,
     PairedPreferenceCollator,

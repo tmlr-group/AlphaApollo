@@ -20,7 +20,7 @@ def case(tmp_path, monkeypatch):
     transformers = pytest.importorskip("transformers", reason="optional HF export profile")
     pytest.importorskip("alphahebe", reason="optional Hebe consumer")
     pytest.importorskip("alphadiana", reason="optional Diana training scorer")
-    from alphahebe.integrations.huggingface import capture_checkpoint
+    from alphahebe.integrations.bindings.huggingface import capture_checkpoint
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace

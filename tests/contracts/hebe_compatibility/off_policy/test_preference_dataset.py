@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 import torch
-from alphahebe.backends.verl.preference_dataset import (
+from alphahebe.backends.verl.offline.preference_dataset import (
     REF_CHOSEN_COLUMN,
     REF_REJECTED_COLUMN,
     PairedPreferenceCollator,
@@ -15,7 +15,7 @@ from alphahebe.backends.verl.preference_dataset import (
     reference_metadata_path,
     tokenizer_fingerprint,
 )
-from alphahebe.backends.verl.prepare_dpo_reference import completion_logps_from_logits
+from alphahebe.backends.verl.offline.prepare_dpo_reference import completion_logps_from_logits
 
 
 class FakeChatTokenizer:
