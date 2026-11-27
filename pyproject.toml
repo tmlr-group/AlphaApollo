@@ -165,7 +165,6 @@ math-regina = ["regina>=7.4,<8"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
-search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 # The packaged SAM3 perception server and Robotics MCP provider adapter.
 # Model and MCP dependencies load only when the service/provider is started.
 # SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
