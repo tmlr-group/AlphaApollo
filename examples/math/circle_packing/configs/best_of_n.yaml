@@ -1,7 +1,7 @@
 defaults:
   - /shared/runtime@runtimes.solver: alphaapollo
-  - math/environment@environment: circle_packing
-  - math/preset@workflow: best_of_n
+  - domains/math/environment@environment: circle_packing
+  - domains/math/preset@workflow: best_of_n
   - _self_
 
 version: 1
