@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def test_domain_defaults_leave_input_and_output_beside_operator_recipe(tmp_path: Path) -> None:
     raw = compose_config_mapping(ROOT / "examples/math/ale_bench/config.yaml")
     raw.pop("workflow")
-    raw["defaults"] = [{"/math/ale_bench@workflow": "one_shot"}, "_self_"]
+    raw["defaults"] = [{"/domains/math/ale_bench@workflow": "one_shot"}, "_self_"]
     raw["dataset"]["path"] = "inputs/tasks.jsonl"
     raw["output"]["directory"] = "outputs"
     source = tmp_path / "run.yaml"
