@@ -20,7 +20,7 @@ import pytest
         "store",
         "recorder.contracts",
         "recorder.episode",
-        "_recorder.replay",
+        "recorder.replay",
         "recorder.sanitize",
         "recorder.sinks",
     ],

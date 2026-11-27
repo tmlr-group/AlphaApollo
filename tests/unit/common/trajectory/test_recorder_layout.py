@@ -4,9 +4,9 @@ import importlib
 
 from alphaapollo.records import trajectory
 from alphaapollo.records.trajectory import recorder
-from alphaapollo.records.trajectory._recorder.replay import EnvironmentTrajectoryReader
 from alphaapollo.records.trajectory.recorder.contracts import EnvironmentCapture
 from alphaapollo.records.trajectory.recorder.episode import EpisodeRecorder
+from alphaapollo.records.trajectory.recorder.replay import EnvironmentTrajectoryReader
 from alphaapollo.records.trajectory.recorder.sinks import TrajectoryEnvironmentEventSink
 
 

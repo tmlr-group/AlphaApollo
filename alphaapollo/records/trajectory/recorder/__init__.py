@@ -5,13 +5,6 @@
 
 """Stable imports for episode recording and environment capture read-back."""
 
-from alphaapollo.records.trajectory._recorder.replay import (
-    EnvironmentCaptureRecord,
-    EnvironmentReplayStep,
-    EnvironmentTrajectoryError,
-    EnvironmentTrajectoryReader,
-    EnvironmentTrajectoryView,
-)
 from alphaapollo.records.trajectory.recorder.contracts import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -21,6 +14,13 @@ from alphaapollo.records.trajectory.recorder.contracts import (
     TrajectoryCaptureStore,
 )
 from alphaapollo.records.trajectory.recorder.episode import EpisodeRecorder
+from alphaapollo.records.trajectory.recorder.replay import (
+    EnvironmentCaptureRecord,
+    EnvironmentReplayStep,
+    EnvironmentTrajectoryError,
+    EnvironmentTrajectoryReader,
+    EnvironmentTrajectoryView,
+)
 from alphaapollo.records.trajectory.recorder.sanitize import (
     SensitiveEnvironmentInputError,
     build_capture_envelope,
