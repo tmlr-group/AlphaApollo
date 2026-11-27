@@ -21,7 +21,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.workflows.config import ConfigError, MemoryConfig, _jsonable
 from alphaapollo.workflows.setup.robotics._methods.specs import (
     _AgentMethodSpec,

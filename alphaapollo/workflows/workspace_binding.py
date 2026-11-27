@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
-from alphaapollo.records.values import _freeze_json_mapping, _thaw_json
+from alphaapollo.records._json import _freeze_json_mapping, _thaw_json
 from alphaapollo.workflows.config import ConfigError, RunConfig
 
 WorkspaceHook = Callable[[AgentTask, Path], None]

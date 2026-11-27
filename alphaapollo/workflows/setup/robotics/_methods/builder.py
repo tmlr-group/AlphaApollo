@@ -21,7 +21,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.records.values import _freeze_json_mapping, _thaw_json
+from alphaapollo.records._json import _freeze_json_mapping, _thaw_json
 from alphaapollo.tool_execution.tools.episode_workspace import EPISODE_SPECS
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.setup import runtime as runtime_resources

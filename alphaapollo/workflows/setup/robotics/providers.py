@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.domains.robotics.runtime import RobotActionComponent, RobotActionLayout
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

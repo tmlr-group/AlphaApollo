@@ -31,7 +31,7 @@ from alphaapollo.domains.robotics.planning.evaluator import RunScopedVLAAdapter
 from alphaapollo.domains.robotics.planning.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

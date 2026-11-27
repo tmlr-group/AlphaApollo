@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.records._json import _freeze_json_mapping
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -42,7 +43,6 @@ from alphaapollo.records.trajectory.metrics import (
     reduce_trajectory_evidence,
     refresh_trajectory_metrics,
 )
-from alphaapollo.records.values import _freeze_json_mapping
 
 if TYPE_CHECKING:
     from alphaapollo.workflows.data import Cell

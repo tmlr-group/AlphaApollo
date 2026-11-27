@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.workflows.config import load_run_config, load_workflow_config
 from alphaapollo.workflows.setup.composition import validate_composition_config
 

@@ -35,7 +35,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     ENVIRONMENT_MODES,
     FINAL_RESPONSE_MODES,
 )
-from alphaapollo.records.values import _freeze_json_mapping, _thaw_json
+from alphaapollo.records._json import _freeze_json_mapping, _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

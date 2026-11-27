@@ -28,7 +28,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     FINAL_RESPONSE_MODES,
     ExternalAgentRuntime,
 )
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.tool_execution.environments.registry import _WEBSHOP_RETIRED
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig
 from alphaapollo.workflows.environment_binding import (
