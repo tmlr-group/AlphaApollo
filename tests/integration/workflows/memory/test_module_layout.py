@@ -36,6 +36,7 @@ _PACKAGE_MODULES = (
     "alphaapollo.workflows.setup.robotics.memory",
     "alphaapollo.workflows.memory.verification",
     "alphaapollo.workflows.memory._journal",
+    "alphaapollo.workflows.memory._math_records",
     "alphaapollo.workflows.memory.math",
 )
 

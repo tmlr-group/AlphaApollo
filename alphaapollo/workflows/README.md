@@ -330,6 +330,9 @@ MathMemory (`adapter: math`) uses SkyDiscover's per-run search population for
 context selection and does not recall earlier runs. It rejects `cross_run: true`
 before constructing resources. Keep `cross_run: false` to use same-run
 checkpoints and resume, persistent evidence writes, and scratchpad hooks.
+The [candidate lifecycle](memory/math.py) and [checkpoint record codec](memory/_math_records.py)
+have separate owners; the shared [journal reader](memory/_journal.py) handles
+JSONL framing and crash-tail recovery.
 
 The dedicated Robotics application runs an episode loop and reaches memory through `setup/robotics/memory.py` instead of the
 Workflow executor: one session per run, scoped to the benchmark task
