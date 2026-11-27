@@ -222,9 +222,8 @@ def test_the_stall_tolerance_is_the_pick_and_place_skills():
     distance = f"{robot_relay.STALL_TOLERANCE_M * 100:g} cm"
     assert distance == "1.5 cm"
     assert f"stalled more than {distance} from" in " ".join(ROBOT_STOP_GUIDE.split())
-    assert (
-        f"stalled more than {distance} from"
-        in " ".join(dt.system_prompt(dt.DEFAULT_TOOLSET_ID).split())
+    assert f"stalled more than {distance} from" in " ".join(
+        dt.system_prompt(dt.DEFAULT_TOOLSET_ID).split()
     )
 
 

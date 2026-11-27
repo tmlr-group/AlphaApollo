@@ -1254,9 +1254,7 @@ def test_robot_environment_grasp_vla_act_move_resyncs_telemetry(tmp_path: Path) 
                 "type": "function",
                 "function": {
                     "name": "vla_act",
-                    "arguments": json.dumps(
-                        {"max_actions": 5}
-                    ),
+                    "arguments": json.dumps({"max_actions": 5}),
                 },
             }
         )

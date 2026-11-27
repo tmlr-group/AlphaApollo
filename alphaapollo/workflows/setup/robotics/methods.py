@@ -550,8 +550,7 @@ def _workspace_skills(options: Mapping[str, Any]) -> bool | dict[str, Any]:
     mode = skills.get("mode", "pull")
     if not isinstance(mode, str) or mode not in WORKSPACE_SKILLS_MODES:
         raise ConfigError(
-            "driver.options.workspace.skills.mode must be one of "
-            f"{list(WORKSPACE_SKILLS_MODES)}"
+            f"driver.options.workspace.skills.mode must be one of {list(WORKSPACE_SKILLS_MODES)}"
         )
     names = skills.get("names")
     if names is not None:

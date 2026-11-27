@@ -131,9 +131,7 @@ def health_service():
     server.server_close()
 
 
-def _single_view_raw(
-    prepared, url, toolset=default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID
-):
+def _single_view_raw(prepared, url, toolset=default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID):
     raw = deepcopy(prepared.raw)
     raw["deployment"] = None
     raw["environment"]["options"]["backend"]["options"]["enable_calibration"] = True
@@ -328,9 +326,7 @@ def test_toolset_refuses_clashing_options_and_invalid_grants(
     with pytest.raises(ConfigError, match="system_prompt"):
         _validate(changed(("driver", "options", "system_prompt"), "x"))
     with pytest.raises(ConfigError, match="depth"):
-        _validate(
-            changed(("environment", "options", "backend", "options", "enable_depth"), True)
-        )
+        _validate(changed(("environment", "options", "backend", "options", "enable_depth"), True))
     for extra in ("ls", "grep", "find"):
         with pytest.raises(ConfigError, match=rf"does not grant \['{extra}'\]"):
             _validate(changed(tools, [*V1_GRANT, extra]))
