@@ -1,8 +1,7 @@
 # Mini_Cell baseline operators
 
-These operators publish the code behind the completed independent baselines in
-[#530](https://github.com/tmlr-group/AlphaApollo/issues/530). They reuse
-the Mini_Cell axes and evaluator identity from [the frozen experiment](../README.md).
+These operators publish the code behind the completed independent Mini_Cell baselines.
+They reuse the Mini_Cell axes and evaluator identity from [the frozen experiment](../README.md).
 Importing a module or opening its help does not start training.
 
 ## Entry points

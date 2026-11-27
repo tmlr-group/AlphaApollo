@@ -111,6 +111,3 @@ return valid predictions for the complete candidate axis. Archive predictions an
 their hashes before grading. Report paired method scores for the same tasks.
 Grade top-2% hits within these 100 candidates, with a five-gene selection budget.
 One repeat serves a quick test; use additional repeats for variability estimates.
-
-[Validation record](VALIDATION.md) records the completed real-data exports,
-source identities, test results and execution status.

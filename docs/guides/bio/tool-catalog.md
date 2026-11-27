@@ -5,12 +5,10 @@ Last reviewed: 2026-10-03
 The optional [`bio_kg_query`](knowledge-graphs.md) tool provides task-bound KG
 retrieval. It requires explicit candidate bindings and is disabled by default.
 
-Xuan approved #507's grants, integration and readiness review and waived the
-additional reviewer and source-disposition gates. #507 is closed, and the
-six-tool first-release bundle is Ready. Runtime source access and configured
-KEGG permission checks remain enforced. #587 is closed; its
-[mapper evaluation report](https://github.com/tmlr-group/AlphaApollo/issues/530#issuecomment-5966830168)
-contains the frozen scoring and all 50 Hallmark results.
+The six-tool Phase-A first-release bundle (`response_matrix_inspect`,
+`feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich`,
+and `bio_retrieve`) is ready for opt-in use. Runtime source access and
+configured KEGG permission checks remain enforced.
 
 This catalog binds Apollo's model-tool contract to a survey of agent frameworks, software, and data connectors. It names each system's surface, call path, and data. It then states which parts Apollo can use. An entry records a candidate, not approval or implementation.
 
@@ -24,13 +22,13 @@ Public tool IDs name biological tasks, not packages. The catalog keeps four deci
 
 ## Phase-A execution evidence (2026-10-03)
 
-Tracked by #507 and PR #590; owner: @ZYM66. These results cover the opt-in bundle,
-not registered evaluation grants. `Passed (constructed)` is execution evidence,
-not admission of a biological task or proof of scientific understanding.
+These results cover the opt-in six-tool bundle, not registered evaluation
+grants. `Passed (constructed)` is execution evidence, not admission of a
+biological task or proof of scientific understanding.
 
 A subsequent registered Pi session using DeepSeek completed all six tools on
-constructed inputs; see [the review validation record](tool-bundle-review-validation.md).
-The captured-task release gate remains separate from model execution.
+constructed inputs. The captured-task release gate remains separate from model
+execution.
 
 | Tool execution evidence | Native reference | Actual image | Two-run scientific replay | Captured task | Registered-session model gate |
 | --- | --- | --- | --- | --- | --- |
@@ -48,8 +46,7 @@ analysis result bound with the configured observation budget.
 Its retained K562 matrix has 125 candidates,
 1,008 cells and 2,000 named genes; the original manifest and matrix hashes match.
 The bundle preserves its 49-set Hallmark profile and uses two prepared PubMed
-records for PPIA. The [validation record](tool-bundle-review-validation.md) names
-the current image/config/snapshot digests and model-execution status.
+records for PPIA.
 The registered GPT-5.6 Sol/medium captured model check passed all six tools in
 170.81 seconds, including the default DE request and its pathway artifact handoff.
 
@@ -62,31 +59,31 @@ At that checkpoint, matching capture inputs had not been established. The
 
 ### Canonical capability-readiness table (2026-10-03)
 
-| Phase / capability | Designation | Implementation / evidence | Release disposition | Owner |
-| --- | --- | --- | --- | --- |
-| A: response_matrix_inspect | Required | #590; `response_matrix.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
-| A: feature_lookup | Required | #590; `analysis.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
-| A: anndata_qc | Required | #590; `analysis.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
-| A: differential_expression | Required | #590; `analysis.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
-| A: pathway_enrich | Required | #590; `analysis.py`; captured/native/replay/model and same-run DE lineage checks above | Ready — Xuan acceptance | @ZYM66 |
-| A: bio_retrieve | Required | #320 through #590; `retrieval.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
-| B: PubMed snapshot acquisition | Required by A retrieval | #320, incorporated by #590; `build_evidence_snapshot.py`; captured two-record snapshot verified | Ready — Xuan acceptance | @ZYM66 |
-| B: UniProt, STRING, Open Targets, Reactome, GO, HPA, KEGG online evidence | Optional research source expansion | `database_retrieval.py`, `database_sources.py`, `functional_sources.py`; startup checks, cache/rate/retry tests | Research opt-in only; source and captured-task admission pending; KEGG also requires configured permission | @ZYM66 |
-| B: Identifiers.org, Ensembl/GENCODE, Europe PMC | Deferred | Source-specific task and snapshot contracts required | Ungrantable | @ZYM66 |
-| B: GEO, SRA/ENA, CELLxGENE Census/HCA, OmicsPred, PGS Catalog | Deferred | Metadata/manifest contracts and bounded bulk worker required | Ungrantable | @ZYM66 |
-| B: ClinVar, gnomAD, GWAS Catalog, ChEMBL, PubChem | Deferred | Namespace, units, release, evidence type and source policy required | Ungrantable | @ZYM66 |
-| B: ENCODE, DepMap, GDC/cBioPortal, PRIDE, MetaboLights | Deferred | Pinned study/sample/reference universe required | Ungrantable | @ZYM66 |
-| C: cell_state_embed, cell_state_cluster, marker_genes, gene_set_score, response_similarity | Deferred | Captured axes, fixed recipes, native parity and replay required | Ungrantable | @ZYM66 |
-| D: cell_type_annotate, cell_composition_compare | Deferred | Context-compatible annotation reference and replicate design required | Ungrantable | @ZYM66 |
-| D: trajectory_infer, gene_program_discover, cell_cell_communication, regulatory_network_infer | Deferred | Reviewed roots/priors/references and stability gates required | Ungrantable | @ZYM66 |
-| E: latent_state_encode, scvi_bayes DE | Deferred | Frozen checkpoint, registry, gene/context compatibility and dependency approval required | Ungrantable | @ZYM66 |
-| F: Scrublet; PyDESeq2/DESeq2/edgeR; Pertpy/MAGeCK; scVelo/CellRank; LIANA+/CellPhoneDB/pySCENIC/decoupler; spatial, genomics, protein/docking intake | Deferred | Task-specific child scope, licenses, reference and cost review required | Ungrantable | @ZYM66 |
-| Chemistry: compound_profile, compound_similarity | Optional; outside required A bundle | Existing chemistry adapters and isolated image | Separate task-specific admission | @ZYM66 |
-| Research: hypothesis_loop_v1 | Independent #596 delivery; outside #507's six-tool gate | Locked journal, round identity, exact claims and configurable attempts implemented; live scout + two allocations passed | Required boundary-review approvals pending | @ZYM66 |
+| Phase / capability | Designation | Implementation / evidence | Release disposition |
+| --- | --- | --- | --- |
+| A: response_matrix_inspect | Required | `response_matrix.py`; captured/native/replay/model checks above | Ready |
+| A: feature_lookup | Required | `analysis.py`; captured/native/replay/model checks above | Ready |
+| A: anndata_qc | Required | `analysis.py`; captured/native/replay/model checks above | Ready |
+| A: differential_expression | Required | `analysis.py`; captured/native/replay/model checks above | Ready |
+| A: pathway_enrich | Required | `analysis.py`; captured/native/replay/model and same-run DE lineage checks above | Ready |
+| A: bio_retrieve | Required | `retrieval.py`; captured/native/replay/model checks above | Ready |
+| B: PubMed snapshot acquisition | Required by A retrieval | `build_evidence_snapshot.py`; captured two-record snapshot verified | Ready |
+| B: UniProt, STRING, Open Targets, Reactome, GO, HPA, KEGG online evidence | Optional research source expansion | `database_retrieval.py`, `database_sources.py`, `functional_sources.py`; startup checks, cache/rate/retry tests | Research opt-in only; source and captured-task admission pending; KEGG also requires configured permission |
+| B: Identifiers.org, Ensembl/GENCODE, Europe PMC | Deferred | Source-specific task and snapshot contracts required | Ungrantable |
+| B: GEO, SRA/ENA, CELLxGENE Census/HCA, OmicsPred, PGS Catalog | Deferred | Metadata/manifest contracts and bounded bulk worker required | Ungrantable |
+| B: ClinVar, gnomAD, GWAS Catalog, ChEMBL, PubChem | Deferred | Namespace, units, release, evidence type and source policy required | Ungrantable |
+| B: ENCODE, DepMap, GDC/cBioPortal, PRIDE, MetaboLights | Deferred | Pinned study/sample/reference universe required | Ungrantable |
+| C: cell_state_embed, cell_state_cluster, marker_genes, gene_set_score, response_similarity | Deferred | Captured axes, fixed recipes, native parity and replay required | Ungrantable |
+| D: cell_type_annotate, cell_composition_compare | Deferred | Context-compatible annotation reference and replicate design required | Ungrantable |
+| D: trajectory_infer, gene_program_discover, cell_cell_communication, regulatory_network_infer | Deferred | Reviewed roots/priors/references and stability gates required | Ungrantable |
+| E: latent_state_encode, scvi_bayes DE | Deferred | Frozen checkpoint, registry, gene/context compatibility and dependency approval required | Ungrantable |
+| F: Scrublet; PyDESeq2/DESeq2/edgeR; Pertpy/MAGeCK; scVelo/CellRank; LIANA+/CellPhoneDB/pySCENIC/decoupler; spatial, genomics, protein/docking intake | Deferred | Task-specific child scope, licenses, reference and cost review required | Ungrantable |
+| Chemistry: compound_profile, compound_similarity | Optional; outside required A bundle | Existing chemistry adapters and isolated image | Separate task-specific admission |
+| Research: hypothesis_loop_v1 | Independent delivery; outside the six-tool gate | Locked journal, round identity, exact claims and configurable attempts implemented; live scout + two allocations passed | Required boundary-review approvals pending |
 
 Online research evidence uses `bio_database_retrieve`. The first-release
 `bio_retrieve` contract remains offline and snapshot-bound. Both require explicit
-task bindings and neither belongs to `CORE_BIO_TOOL_IDS`. Registered #474/#483
+task bindings and neither belongs to `CORE_BIO_TOOL_IDS`. Registered
 evaluation grants remain unchanged.
 
 ## 1. Upstream capability review
@@ -346,7 +343,7 @@ Before implementation, the task binding assigns each candidate package to one of
 | Snapshot-backed knowledge connector | CELLxGENE Census, UniProt, Reactome, ClinVar, gnomAD, GWAS Catalog, Open Targets, ChEMBL, PubChem, AlphaFold DB | Query a task-approved snapshot or retain the bounded response and query digest; do not call live response drift exact replay |
 | Workflow/adapter factory | Paper2Agent, nf-core, Snakemake-generated workflows | May propose an adapter and tests, but is not itself model-callable and cannot self-approve the generated tool |
 
-[`biomedical-database-catalog.md`](biomedical-database-catalog.md) owns the reviewed source list, official access methods, license boundaries, and minimum provenance fields for knowledge connectors. Section 2 owns the framework inventory, data coverage, and call examples. This document governs model-visible contracts and execution acceptance.
+Connector source lists, official access methods, license boundaries, and minimum provenance fields are governed per reviewed connector. Section 2 owns the framework inventory, data coverage, and call examples. This document governs model-visible contracts and execution acceptance.
 
 The intake queue plans capabilities. It grants no acceptance or dependency authorization:
 
@@ -371,7 +368,7 @@ Every accepted tool obeys all of these rules:
 1. Model-visible arguments are task-visible candidate/feature IDs, bounded semantic options, or artifact IDs returned by earlier visible tools.
 2. The task binding, not the model, supplies matrix paths, reference cells, gene sets, databases, preprocessing recipes, random seeds, backend names, model/checkpoint paths, device IDs, and dependency environments.
 3. Large matrices, embeddings, graphs, and per-cell tables remain content-addressed artifacts. Model-visible `data` contains bounded summaries plus new artifact references.
-4. Each result records input digests, backend package/version, method/profile revision, random seed, coverage/dispositions, duration/cost, captured/constructed status, and Ruiqiu's sandbox receipt.
+4. Each result records input digests, backend package/version, method/profile revision, random seed, coverage/dispositions, duration/cost, captured/constructed status, and the sandbox receipt.
 5. Return `tool_unavailable` for a missing optional dependency, `invalid_arguments` for malformed input, and `invalid_tool_input` for incompatible artifacts or task bindings. Keep backend failure and malformed output distinct. Do not report any of these states as a biological `no_match`.
 6. The global catalog may contain all accepted tools, but a run grants the task's small bundle. An unconfigured optional tool is absent from the Agent allowlist.
 7. Every tool declares one execution class from section 3, an `exact` or `numerical` execution replay class, and whether the scientific-stability gate from section 5 applies. A backend with undeclared nondeterminism, mutable external data, or an unresolved reference is not grantable.
@@ -573,11 +570,10 @@ flowchart LR
 
 This graph defines model-view closure. A visible upstream tool must produce each required artifact ID. The initial prompt can expose the frozen task/candidate vocabulary and the first response-manifest ID. It cannot inject later artifact IDs.
 
-## 9. Implementation ownership and acceptance
+## 9. Implementation boundaries and acceptance
 
-- Ruiqiu owns the shared sandbox contract, sandboxed `state_predict`, response manifest/matrix, and reference `response_matrix_inspect` binding.
-- Yiming owns the domain adapters and strict schemas in `inspection.py`, `analysis.py`, `structure.py`, `annotation.py`, `dynamics.py`, and the concrete scvi-tools adapter in `specialist.py`. These modules invoke Ruiqiu's fixed binding runner. Process and container launch stay outside these modules.
-- Yiming can develop `BIO-PR-21/22/23` schemas, algorithms, and deterministic fake-backed tests in parallel with `BIO-PR-11`. [`yiming-tool-handoff.md`](yiming-tool-handoff.md) defines the constructed H5AD, manifest, DE, retrieval, specialist, and negative-fixture contracts.
+- The shared sandbox layer owns the sandbox contract, sandboxed `state_predict`, response manifest/matrix handling, and the reference `response_matrix_inspect` binding.
+- Domain adapters and strict schemas live in `inspection.py`, `analysis.py`, `structure.py`, `annotation.py`, `dynamics.py`, and the concrete scvi-tools adapter in `specialist.py`. These modules invoke the fixed sandbox binding runner; process and container launch stay outside these modules.
 - `scientific.py` remains the catalog, allowlist, and dispatch authority. The new modules do not own MCP registration, artifact grants, candidate resolution, or ranking acceptance.
 
 Each tool must pass strict-schema, model-view closure, artifact-kind/grant, candidate coverage, determinism, non-finite/duplicate output, missing dependency, timeout, provenance, sandbox receipt, and MCP round-trip tests. At least one external-model trace must call the tool from the initial context and prior visible results. A constructed fixture tests shape. Production acceptance requires a captured VC-derived artifact and a statement of the biological claims it cannot support.

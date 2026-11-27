@@ -56,7 +56,7 @@ candidates may use shared TRAIN/database evidence and have no implied STATE
 score. Context, split-leakage, input, projection, license and saved-readout checks
 still apply.
 
-The formal recipe requires a [saved Diana readout decision](https://github.com/tmlr-group/AlphaDiana/blob/main/docs/bio-state-readout-precheck.md).
+The formal recipe requires a saved Diana readout decision (see AlphaDiana's bio-state readout precheck documentation).
 Configuration, STATE budgets and grading use 64-cell quanta, recipe version 3 and
 preflight/prediction lock version 2. Older recipes and locks require explicit
 migration and new evidence; scientific execution requires a reviewed plan and

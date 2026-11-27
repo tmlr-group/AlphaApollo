@@ -28,7 +28,7 @@ entry is `python -m examples.bio.minicell.allocation.grade`.
 ## 1. Obtain the inputs and execution access
 
 Obtain the retained input package from the study owner before preparation.
-PR #601 does not contain the cell files, historical bundle or protected TEST data.
+The repository does not contain the cell files, historical bundle or protected TEST data.
 The owner must supply a team-accessible package location, its file/hash inventory,
 an available analysis image, and the provider endpoint/identity. These locations
 have not been verified for a second operator. Do not substitute generated cells
@@ -69,10 +69,8 @@ The analysis image owns its separate analysis dependencies.
 
 ```bash
 set -euo pipefail
-git clone https://github.com/tmlr-group/AlphaApollo.git allocation-checkout
+git clone <alphaapollo-repo-url> allocation-checkout
 cd allocation-checkout
-git fetch origin pull/601/head
-git switch --detach FETCH_HEAD
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]' \
@@ -280,8 +278,8 @@ The requested Agent-without-STATE versus Agent+STATE contrast is absent from thi
 runner and cannot be obtained from its A/T comparison.
 Accept complete, auditable measurements regardless
 of the sign of the Agent's gain. Include costs, failures and actual tool use with
-the metric report. Historical engineering checks are recorded in `VALIDATION.md`;
-they do not stand in for these matrix completion gates.
+the metric report. Historical engineering checks do not stand in for these
+matrix completion gates.
 
 ## Failure handling
 

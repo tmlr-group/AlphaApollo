@@ -1,6 +1,6 @@
 # Apollo-Bio Self-Evolving Discovery Design
 
-> Historical reference: This design records the pre-#652 Bio layout. Its scientific contracts remain reference material; its directory diagrams are superseded. Commands, paths, environment claims, and test
+> Historical reference: This design records an earlier Bio layout. Its scientific contracts remain reference material; its directory diagrams are superseded. Commands, paths, environment claims, and test
 > counts below describe that earlier state, not acceptance of the current release.
 > Use [current installation](../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
 > for the supported package boundaries.
@@ -22,9 +22,9 @@ to optimize an isolated model metric.
    public benchmark. Apollo-Bio changes the solution method, not the task.
 2. **Agent decides; tools provide evidence.** The reasoning model owns hypotheses, tool selection, and
    proposal revisions. STATE and other tools never become experimental truth.
-3. **One authority per concept.** This file owns task/system contracts; `plan.md` owns implementation
-   state; task manifests own candidates/revisions; ToolCatalog owns callable tools; evaluators own
-   metrics; accepted head owns the current strategy.
+3. **One authority per concept.** This file owns task/system contracts; task manifests own
+   candidates/revisions; ToolCatalog owns callable tools; evaluators own metrics; accepted head owns
+   the current strategy.
 4. **Mutable strategy, frozen scientific boundary.** Evolution may change evidence synthesis, ranking,
    calibration, and acquisition policy. It may not change STATE weights, candidate universe, labels,
    splits, metrics, or test policy.
@@ -342,8 +342,6 @@ tests/
 docs/guides/bio/
 ├── README.md                                            [current]
 ├── design.md                                            [current]
-├── plan.md                                              [current]
-├── ownership.md                                         [current]
 ├── benchmarks/d1.md                                    [BIO-PR-10]
 └── assets/current-ui.png                               [current]
 ```
@@ -369,13 +367,10 @@ Boundaries:
    Reusable preparation, execution, evolution, tool, evaluation, or frontend contracts cannot be
    implemented in the example package.
 
-This is structurally aligned with
-[Robotics issue #252](https://github.com/tmlr-group/AlphaApollo/issues/252): it reuses
+This is structurally aligned with the shared AlphaApollo workflow architecture: it reuses
 `WorkflowExecutor` and `AgentRuntime`, keeps domain execution/tools below the composition root, and
 keeps the runnable workflow in `examples`. Generic trajectory storage is not yet integrated;
 `demo_run.json` remains the explicit compatibility output.
-
-Planned files, owners, dependencies, and dates are authoritative in [`ownership.md`](ownership.md).
 
 ### 4.2 Authority and trust boundaries
 
@@ -428,9 +423,6 @@ flowchart TB
 | Evolution state | parent, accepted head, rollback, replay | evaluator mutation or labels |
 | Protected evaluator | exact-index scoring and aggregate receipt | ranking generation and Agent memory |
 | Test-once coordinator | locked bundle, atomic claim, final receipt | feedback for subsequent rounds |
-
-All sprint PRs target `apollo-bio`; merge dependencies in `ownership.md` describe integration order,
-not direct merges to `main`.
 
 ### 4.3 One-round runtime sequence
 
@@ -1239,5 +1231,3 @@ The maintained renderer is now `examples/basic/replay/ui/` from main. Its BIO ad
 live replay adds round selection, STATE evidence, aggregate metrics, accepted/rejected state, and
 LLM trajectory without creating a second frontend. Future BIO UI work extends that adapter and
 shared renderer.
-
-Implementation status and missing runtime evidence are authoritative in [`plan.md`](plan.md).

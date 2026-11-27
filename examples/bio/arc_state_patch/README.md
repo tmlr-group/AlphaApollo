@@ -1,8 +1,8 @@
 # arc-state 0.11.1 batch-manifest patch
 
-This directory contains the reviewed third-party runtime patch used by the
-STATE parity work (#395). It modifies the pinned `arc-state` CLI at the shared
-batch-construction boundary, exactly as required by #395:
+This directory contains the reviewed third-party runtime patch used for
+STATE parity. It modifies the pinned `arc-state` CLI at the shared
+batch-construction boundary:
 
 - `state tx predict --write-batch-manifest <path>` records the exact ordered
   target/control obs-name pairing, native batch indices, batch boundaries,

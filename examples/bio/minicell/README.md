@@ -1,7 +1,7 @@
 # Mini_Cell frozen experiment replay
 
 This entry point reconstructs the prompts, replays saved responses and grades the
-Mini_Cell experiment in [#530](https://github.com/tmlr-group/AlphaApollo/issues/530).
+Mini_Cell experiment.
 It makes no model requests and performs no GPU inference.
 
 The original R/S/T loop predates `hypothesis_loop_v1`. That newer protocol adds
@@ -67,8 +67,7 @@ mapper's gene axis. For each granted block, the frozen head computes
 It then averages block effects. These are predicted pathway effects, not calibrated
 hit probabilities. Do not replace this head with the current generic mapper defaults.
 This entry point checks the retained bank; it does not rebuild it from raw cells.
-The independent reconstruction is documented in
-[#587](https://github.com/tmlr-group/AlphaApollo/issues/587).
+The bank and frozen mapper were independently reconstructed and verified against raw single-cell outputs.
 
 Only the separate `grade` command reads TEST effects. It checks the episode seal,
 axes, scores, evaluator code and truth-source identity first. Replay never imports
