@@ -282,9 +282,7 @@ class _Runner:
         stage_steps = 0
         for _ in range(calls):
             if self.ended:
-                result = {
-                    "stop_reason": "episode_ended" if self.episode_ended else "action_limit"
-                }
+                result = {"stop_reason": "episode_ended" if self.episode_ended else "action_limit"}
                 break
             if int(_SESSION["actions"]) >= self.max_actions:
                 self.ended = True
@@ -481,9 +479,7 @@ def pick(
     if cur_opening is not None and MIN_HELD_OPENING_M < cur_opening < OPEN_THRESHOLD_M:
         # Gripper is partially closed (likely holding an object); refuse to blindly drop it.
         ref = (
-            obs
-            if obs is not None
-            else {"stop_reason": "already_holding", "arms": {arm_id: cached}}
+            obs if obs is not None else {"stop_reason": "already_holding", "arms": {arm_id: cached}}
         )
         return run.fail(
             "observe",
@@ -606,9 +602,7 @@ def place(
     yaw_arg = None if yaw is None else _require_number("yaw", yaw, -2 * math.pi, 2 * math.pi)
     clearance_f = _require_number("clearance", clearance, 0.02, 0.30)
     margin_f = _require_number("set_margin", set_margin, 0.0, 0.03)
-    retreat_f = (
-        None if retreat_z is None else _require_number("retreat_z", retreat_z, 0.5, 1.5)
-    )
+    retreat_f = None if retreat_z is None else _require_number("retreat_z", retreat_z, 0.5, 1.5)
     park_spec = _require_park(park)
     budget = _require_max_actions(max_actions)
 
@@ -686,9 +680,7 @@ def place(
     if park_spec is not None:
         if park_spec is True:
             park_pose = (
-                list(home_pose)
-                if isinstance(home_pose, list) and len(home_pose) == 6
-                else None
+                list(home_pose) if isinstance(home_pose, list) and len(home_pose) == 6 else None
             )
         elif len(park_spec) == 3:
             park_pose = [park_spec[0], park_spec[1], park_spec[2], 0.0, DOWN_PITCH, yaw_f]

@@ -71,9 +71,7 @@ _ANSWER_DECLARATION_RE = re.compile(
 )
 _NUMBER_ATOM = r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
 _INFIX_OP = r"(?:\*\*|[+\-*/^×÷−]|\\(?:times|div|cdot)\b)"
-_NUMERIC_EXPR_RE = re.compile(
-    rf"{_NUMBER_ATOM}(?:[ \t]*{_INFIX_OP}[ \t]*{_NUMBER_ATOM})*"
-)
+_NUMERIC_EXPR_RE = re.compile(rf"{_NUMBER_ATOM}(?:[ \t]*{_INFIX_OP}[ \t]*{_NUMBER_ATOM})*")
 _LEADING_WRAP_CHARS = "$*`'\""
 _TRAILING_WRAP_CHARS = "$`'\""
 _SENTENCE_PUNCT = ".,;:!?"
