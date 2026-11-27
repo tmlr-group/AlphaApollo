@@ -357,6 +357,16 @@ RELEASE_MIN_STEPS = GRIPPER_MIN_STEPS + math.ceil(
 VLA_DEFAULT_ACTIONS = 50  # policy actions (one control step each) per vla_act call
 VLA_MAX_ACTIONS = 100
 VLA_INSTRUCTION_MAX_CHARS = 300
+# Phase interrupts & policy grip preservation (ToolBehavior.vla_phase_interrupts /
+# vla_keep_policy_grip): run the policy in segments of one fast10 re-prediction (10
+# actions), detect a lifted grasp at 4 cm, keep partial closes below 0.9 of the open
+# range (Pi0.5 grasps at 0.52-0.73), and stop on no_motion after 3 consecutive still
+# segments (< 1 cm motion on both hands).
+VLA_HOLD_CHECK_ACTIONS = 10
+VLA_HOLD_LIFT_M = 0.04
+VLA_GRIP_CLOSING_FRACTION = 0.9
+VLA_STALL_SEGMENT_M = 0.01
+VLA_STALL_SEGMENTS = 3
 # Reported poses within this angle of fingers-straight-down/up use the vertical form.
 VERTICAL_SNAP_RAD = PROFILES["precision"]["tol_rad"]
 LOCATE_MIN_RAY_ANGLE_DEG = 1.0
@@ -976,6 +986,50 @@ VLA_ACT_SPEC = ToolSpec(
     parameters=_schema({"instruction": {"type": "string"}, "max_actions": {"type": "integer"}}),
     source=_V1_SOURCE,
 )
+_VLA_WHEN = """When to use: for a manipulation that the policy can do from the images alone, for
+example the whole task or one step of it, when doing it with move, grasp and release
+takes many calls or keeps failing. For a precise placement at a measured point, use
+move, grasp and release."""
+_VLA_CALL = f"""Call: {{"max_actions": {VLA_DEFAULT_ACTIONS}}} or {{"instruction": "<one short step>", "max_actions": {VLA_DEFAULT_ACTIONS}}}"""
+_VLA_TIMEOUT_LINE = '- "timeout": the time ran out.'
+_VLA_HOLDING_LINE = (
+    '\n- "holding": the policy closed holding_arm\'s gripper and raised that hand at least'
+    + f" {round(VLA_HOLD_LIFT_M * 100)} cm"
+    "\n  since; check its wrist image for what it holds. Later moves keep the policy's grip."
+)
+_VLA_WHEN_GATED = """When to use: ONLY for continuous non-pick-and-place tasks such as pushing, pressing,
+or manipulating soft, deformable material (cloth, fabric, flexible sheets) where the
+whole task runs better as continuous closed-loop motion from images. Do NOT use
+vla_act for rigid pick-and-place, sorting, stacking, or covering rigid objects — even
+after an unreachable move or missed grasp, recover with locate, move, grasp and
+release."""
+_VLA_INSTRUCTION_BULLET = VLA_ACT_DESCRIPTION[
+    VLA_ACT_DESCRIPTION.index("- instruction: optional.") : VLA_ACT_DESCRIPTION.index(
+        "- max_actions:"
+    )
+]
+assert _VLA_WHEN in VLA_ACT_DESCRIPTION and _VLA_CALL in VLA_ACT_DESCRIPTION
+assert _VLA_TIMEOUT_LINE in VLA_ACT_DESCRIPTION
+VLA_ACT_GATED_SPEC = ToolSpec(
+    tool_id=VLA_TOOL_ID,
+    description=VLA_ACT_DESCRIPTION.replace(_VLA_WHEN, _VLA_WHEN_GATED)
+    .replace(_VLA_CALL, f'Call: {{"max_actions": {VLA_DEFAULT_ACTIONS}}}')
+    .replace(
+        _VLA_INSTRUCTION_BULLET,
+        "- The policy always gets the task's own short instruction (you do not see it).\n",
+    )
+    .replace(
+        _VLA_TIMEOUT_LINE,
+        _VLA_TIMEOUT_LINE
+        + _VLA_HOLDING_LINE
+        + '\n- "no_motion": both hands moved less than 1 cm for '
+        + f"{VLA_STALL_SEGMENTS * VLA_HOLD_CHECK_ACTIONS} steps; check the images to see"
+        + " whether the task is done, the policy paused between phases (call vla_act again),"
+        + " or an arm is stuck.",
+    ),
+    parameters=_schema({"max_actions": {"type": "integer"}}),
+    source=_V1_SOURCE,
+)
 SPECS_BY_TOOLSET[TOOLSET_V1_1_VLA_ID] = {**V1_SPECS_BY_ID, VLA_TOOL_ID: VLA_ACT_SPEC}
 
 # v1.2: move and grasp keep v1's text except one paragraph each.
@@ -1215,7 +1269,7 @@ for _toolset in (
     SPECS_BY_TOOLSET[_toolset] = SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID]
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_VLA_ID] = {
     **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID],
-    VLA_TOOL_ID: VLA_ACT_SPEC,
+    VLA_TOOL_ID: VLA_ACT_GATED_SPEC,
 }
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID] = {
     **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_ID],
@@ -1223,7 +1277,7 @@ SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID] = {
 }
 SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID] = {
     **SPECS_BY_TOOLSET[TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID],
-    VLA_TOOL_ID: VLA_ACT_SPEC,
+    VLA_TOOL_ID: VLA_ACT_GATED_SPEC,
 }
 
 # ---------------------------------------------------------------------------
@@ -1605,6 +1659,11 @@ _V1_2_4_PROGRAMS_WORKSPACE_BY_TOOLSET = {
 # The two lines a vla_act toolset adds, at the end of "## Pick, carry, place" (as in v0).
 _VLA_LINES = """vla_act lets a learned policy attempt the task or one step of it; it reports no
 result, so check the images and measure again before you continue by hand."""
+_VLA_LINES_GATED = """For continuous non-pick-and-place tasks (such as pushing, pressing or folding soft,
+deformable material), delegate the task to vla_act from the initial state in
+consecutive calls (max_actions: 100) and inspect the images after each call; do not
+mix manual move/grasp on deformable material unless finishing or clearing. For rigid
+pick-and-place tasks, do not call vla_act — stay on locate, move, grasp and release."""
 
 _V1_RECOVER = """## Recover
 - After "stalled" or "unreachable", do not push to a lower target and do not repeat
@@ -1768,14 +1827,15 @@ def build_system_prompt_v1_2_4_programs(
     *,
     general_tools: bool = True,
     forced: bool = False,
-    vla: bool = False,
+    vla: bool | str = False,
 ) -> str:
     """The prompt of a toolset in V1_2_4_PROGRAMS_TOOLSET_IDS (P1, or P3 when ``forced``).
 
     v1.2.4's prompt with the P1 or P3 "Workspace and programs" section and the line that
     splits the pick steps into two programs. ``vla`` adds the vla_act lines at the end of
-    "## Pick, carry, place". Without the general tools there are no programs, so the
-    prompt is v1.2.4's (plus the vla_act lines when ``vla`` is true).
+    "## Pick, carry, place" (True for the plain lines, or an explicit text block). Without
+    the general tools there are no programs, so the prompt is v1.2.4's (plus the vla_act
+    lines when ``vla`` is set).
     """
 
     if general_tools is False:
@@ -1815,16 +1875,33 @@ def build_system_prompt_general(
     )
 
 
+def _vla_lines(toolset: str) -> bool | str:
+    if toolset in (
+        TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+        TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+    ):
+        return _VLA_LINES_GATED
+    return toolset in VLA_TOOLSET_IDS
+
+
 def _build_prompt(
     workspace: str,
     skills: Sequence[SkillSpec] | None,
     general_tools: bool,
     *,
-    vla: bool = False,
+    vla: bool | str = False,
     pick: str = _V1_PICK,
 ) -> str:
     if type(general_tools) is not bool:
         raise TypeError("general_tools must be a boolean")
+    if isinstance(vla, str):
+        if not vla.strip() or vla != vla.strip():
+            raise ValueError("vla lines must be non-empty without padding")
+        vla_text = vla
+    elif type(vla) is bool:
+        vla_text = _VLA_LINES if vla else ""
+    else:
+        raise TypeError("vla must be a boolean or a non-empty string")
     normalized = normalize_skills(skills)
     listed = skills_text(normalized)
     if listed and not general_tools:
@@ -1845,7 +1922,7 @@ def _build_prompt(
             sections.append(f"{_V1_SKILLS_INLINE}\n\n{listed}")
         else:
             sections.append(f"{_V1_SKILLS}\n{listed}")
-    sections += [f"{pick}\n{_VLA_LINES}" if vla else pick, _V1_RECOVER, _V1_FINISH]
+    sections += [f"{pick}\n{vla_text}" if vla_text else pick, _V1_RECOVER, _V1_FINISH]
     return "\n\n".join(sections)
 
 
@@ -1895,7 +1972,7 @@ def system_prompt(
             skills,
             general_tools=general_tools,
             forced=toolset == TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
-            vla=toolset in VLA_TOOLSET_IDS,
+            vla=_vla_lines(toolset),
         )
     if toolset in V1_2_1_TOOLSET_IDS:
         return build_system_prompt_v1_2_1(skills, general_tools=general_tools)
@@ -1932,7 +2009,7 @@ def is_system_prompt(toolset: str, text: str) -> bool:
         build = partial(
             build_system_prompt_v1_2_4_programs,
             forced=toolset == TOOLSET_V1_2_4_PROGRAMS_FORCED_ID,
-            vla=toolset in VLA_TOOLSET_IDS,
+            vla=_vla_lines(toolset),
         )
     elif toolset in V1_2_1_TOOLSET_IDS:
         build = build_system_prompt_v1_2_1
@@ -2261,6 +2338,13 @@ class ToolBehavior:
     # grasp with contact, until its release) gives opening_change_since_grasp_m and
     # slip_suspected, and every move result gives position_residual_m per moved arm.
     grip_watch: bool = False
+    # Keep a partial gripper close commanded by the policy for later move calls.
+    vla_keep_policy_grip: bool = False
+    # vla_act has no instruction: the policy always gets the task's own instruction.
+    vla_native_instruction: bool = False
+    # vla_act runs in segments and ends at a phase event: a hand holds something lifted
+    # ("holding") or both hands stand still ("no_motion").
+    vla_phase_interrupts: bool = False
 
 
 V1_2_1_BEHAVIOR = ToolBehavior(
@@ -2274,6 +2358,12 @@ V1_2_2_BEHAVIOR = replace(
 )
 V1_2_3_BEHAVIOR = replace(V1_2_2_BEHAVIOR, move_depart_after_release=True)
 V1_2_4_BEHAVIOR = replace(V1_2_3_BEHAVIOR, locate_several=True)
+V1_2_4_VLA_GATED_BEHAVIOR = replace(
+    V1_2_4_BEHAVIOR,
+    vla_keep_policy_grip=True,
+    vla_native_instruction=True,
+    vla_phase_interrupts=True,
+)
 BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_1_ID: V1_2_1_BEHAVIOR,
     TOOLSET_V1_2_2_ID: V1_2_2_BEHAVIOR,
@@ -2283,9 +2373,9 @@ BEHAVIOR_BY_TOOLSET = {
     TOOLSET_V1_2_4_TIME_PACE_ID: replace(V1_2_4_BEHAVIOR, time_pace=True),
     TOOLSET_V1_2_4_PROGRAMS_ID: V1_2_4_BEHAVIOR,
     TOOLSET_V1_2_4_PROGRAMS_FORCED_ID: V1_2_4_BEHAVIOR,
-    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: V1_2_4_VLA_GATED_BEHAVIOR,
     TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: V1_2_4_BEHAVIOR,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: V1_2_4_VLA_GATED_BEHAVIOR,
     TOOLSET_GENERAL_V1_2_4_ID: V1_2_4_BEHAVIOR,
 }
 
@@ -3827,6 +3917,12 @@ class DefaultToolset:
     def _vla_act(self, request, context):
         args = request.arguments
         instruction = args.get("instruction")
+        if instruction is not None and self.behavior.vla_native_instruction:
+            raise _ModelError(
+                "bad_argument",
+                "vla_act takes no instruction in this toolset; the policy always gets the "
+                "task's own instruction",
+            )
         if instruction is None:
             instruction = self._vla_task_instruction
         elif (
@@ -3845,6 +3941,8 @@ class DefaultToolset:
                 "bad_argument",
                 f"max_actions = {max_actions!r} must be an integer from 1 to {VLA_MAX_ACTIONS}",
             )
+        if self.behavior.vla_phase_interrupts:
+            return self._vla_hold_act(request, context, instruction, max_actions)
         sub = ToolRequest(
             call_id=request.call_id,
             tool_id=VLA_TOOL_ID,
@@ -3891,12 +3989,153 @@ class DefaultToolset:
             private_error=response.stdout or response.stderr or "",
         )
 
+    def _vla_hold_act(self, request, context, instruction: str, max_actions: int):
+        total_timeout = (
+            context.effective_timeout_s() if hasattr(context, "effective_timeout_s") else None
+        )
+        step_budget = (
+            context.effective_max_steps()
+            if hasattr(context, "effective_max_steps")
+            else getattr(context, "max_steps", None)
+        )
+        deadline = None if total_timeout is None else time.monotonic() + float(total_timeout)
+        used, reason, holding = 0, "max_actions", None
+        lowest: dict[str, float] = {}
+        observation = self.episode.observe()
+        self._note_holds(observation, lowest)
+        hands = {arm: tuple(observation.arms[arm].end_effector_position_m) for arm in ARMS}
+        still = 0
+        while used < max_actions:
+            rem_steps = None if step_budget is None else step_budget - used
+            if rem_steps is not None and rem_steps <= 0:
+                reason = "no_steps_left"
+                break
+            rem_timeout = None if deadline is None else deadline - time.monotonic()
+            if rem_timeout is not None and rem_timeout <= 0:
+                reason = "timeout"
+                break
+            segment = min(VLA_HOLD_CHECK_ACTIONS, max_actions - used)
+            if rem_steps is not None:
+                segment = min(segment, rem_steps)
+            sub = ToolRequest(
+                call_id=request.call_id,
+                tool_id=VLA_TOOL_ID,
+                arguments={"instruction": instruction, "max_actions": segment},
+            )
+            sub_context = context
+            if isinstance(context, ExecutionContext):
+                sub_context = replace(
+                    context,
+                    timeout_s=rem_timeout if deadline is not None else context.timeout_s,
+                    max_steps=rem_steps if step_budget is not None else context.max_steps,
+                )
+            response = self._vla.execute(sub, sub_context)
+            try:
+                raw = json.loads(response.stdout or "{}")
+            except ValueError:
+                raw = {}
+            raw = raw if isinstance(raw, Mapping) else {}
+            if response.exit_code != 0:
+                steps = raw.get("actions_executed", raw.get("simulator_steps_executed"))
+                error = str(raw.get("error") or "the policy call failed").splitlines()[0][:200]
+                if (
+                    used > 0
+                    and not raw.get("progress_uncertain")
+                    and (steps is None or steps == 0)
+                    and deadline is not None
+                    and (
+                        "timeout budget exhausted" in error.lower()
+                        or (time.monotonic() >= deadline and "timeout" in error.lower())
+                    )
+                ):
+                    reason = "timeout"
+                    break
+                self._resync_gripper_intent()
+                observation = self.episode.observe()
+                receipt: dict[str, Any] = {
+                    "error": f"policy_failed: {error}",
+                    "arms": self._arms_block(observation),
+                }
+                if raw.get("progress_uncertain") or type(steps) is not int:
+                    receipt["executed"] = "unknown"
+                    receipt["note"] = "Some policy steps may have run. Observe before acting again."
+                else:
+                    receipt["executed"] = used + steps > 0
+                    receipt["steps_used"] = used + steps
+                return ToolsetResponse(
+                    request,
+                    receipt,
+                    failed=True,
+                    cameras=list(CAMERAS),
+                    private_error=response.stdout or response.stderr or "",
+                )
+            steps = int(raw.get("actions_executed") or 0)
+            used += steps
+            sub_reason = str(raw.get("stop_reason"))
+            observation = self.episode.observe()
+            if sub_reason == "episode_terminal":
+                reason = "episode_ended"
+                break
+            holding = self._note_holds(observation, lowest)
+            if holding is not None:
+                reason = "holding"
+                break
+            if sub_reason != "action_limit" or steps < segment:
+                reason = self._VLA_STOP_REASONS.get(sub_reason, sub_reason)
+                break
+            if steps == VLA_HOLD_CHECK_ACTIONS:
+                now = {arm: tuple(observation.arms[arm].end_effector_position_m) for arm in ARMS}
+                moved = max(math.dist(now[arm], hands[arm]) for arm in ARMS)
+                hands = now
+                still = still + 1 if moved < VLA_STALL_SEGMENT_M else 0
+                if still >= VLA_STALL_SEGMENTS:
+                    reason = "no_motion"
+                    break
+        self._resync_gripper_intent()
+        observation = self.episode.observe()
+        receipt = self._action_receipt(
+            observation, executed=used > 0, stop_reason=reason, steps_used=used
+        )
+        if holding is not None:
+            receipt["holding_arm"] = holding
+        return ToolsetResponse(request, receipt, cameras=list(CAMERAS))
+
+    def _note_holds(self, observation: Any, lowest: dict[str, float]) -> str | None:
+        commands: Mapping[str, float] = {}
+        specs: dict[str, Any] = {}
+        try:
+            commands = dict(self.episode.native_gripper_commands())
+            specs = {spec.end_effector: spec for spec in self.episode.gripper_command_specs()}
+        except Exception:  # noqa: BLE001 - without commands nothing counts as held
+            return None
+        held = None
+        for arm in ARMS:
+            fraction = self._command_fraction(specs.get(arm), commands.get(arm))
+            closed = fraction is not None and fraction < VLA_GRIP_CLOSING_FRACTION
+            if not closed or self._opening(observation, arm) <= CONTACT_MIN_OPENING_M:
+                lowest.pop(arm, None)
+                continue
+            z = float(observation.arms[arm].end_effector_position_m[2])
+            lowest[arm] = min(lowest.get(arm, z), z)
+            if held is None and z - lowest[arm] >= VLA_HOLD_LIFT_M:
+                held = arm
+        return held
+
+    @staticmethod
+    def _command_fraction(spec: Any, value: float | None) -> float | None:
+        if spec is None or value is None or not getattr(spec, "fractional", False):
+            return None
+        span = spec.raw_open - spec.raw_closed
+        return None if span == 0 else (float(value) - spec.raw_closed) / span
+
     def _resync_gripper_intent(self) -> None:
         """Keep each gripper as the policy last commanded it, for later move calls.
 
         The last acknowledged native gripper command decides; without one, the
         measured opening does (the same rule as at the start of the episode). A
-        partial opening set by release no longer applies after the policy ran.
+        partial opening set by release no longer applies after the policy ran,
+        unless ``vla_keep_policy_grip`` preserves a partial close commanded by the
+        policy.
         """
 
         commands: Mapping[str, float] = {}
@@ -3914,6 +4153,12 @@ class DefaultToolset:
             else:
                 self._closed[arm] = float(observation.arms[arm].gripper_opening) < 0.5
             self._partial.pop(arm, None)
+            if self.behavior.vla_keep_policy_grip:
+                # Keep a partial close the policy commanded, so later moves hold it as is.
+                fraction = self._command_fraction(spec, value)
+                if fraction is not None and 0 < fraction < VLA_GRIP_CLOSING_FRACTION:
+                    self._closed[arm] = True
+                    self._partial[arm] = fraction
         self._grip_reference.clear()
 
     def _wait(self, request, *, deadline, remaining_steps):
