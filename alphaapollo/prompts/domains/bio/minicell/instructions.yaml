@@ -1,0 +1,1 @@
+scope: "The cell line is K562, and the experimental perturbations are CRISPRi gene knockdowns. The test set is the fixed Mini_Cell subset of 100 perturbations; for this test set, the top 2% criterion applies within the listed 100 test genes. The training examples below are a separate reference set.\n\n"

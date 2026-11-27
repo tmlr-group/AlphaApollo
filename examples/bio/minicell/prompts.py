@@ -1,17 +1,12 @@
 """Build the official score prompt with the frozen Mini_Cell scope paragraph."""
 
-from pathlib import Path
-
 import numpy as np
+
+from alphaapollo.prompts import load_prompt_bundle, prompt_resource
 
 from .assets import frozen, require
 
-ADDITION = (
-    "The cell line is K562, and the experimental perturbations are CRISPRi gene knockdowns. "
-    "The test set is the fixed Mini_Cell subset of 100 perturbations; for this test set, "
-    "the top 2% criterion applies within the listed 100 test genes. "
-    "The training examples below are a separate reference set.\n\n"
-)
+ADDITION = load_prompt_bundle("domains.bio.minicell.instructions")["scope"]
 
 
 def build_prompt(train, pheno):
@@ -37,7 +32,9 @@ def build_prompt(train, pheno):
     rows = ["gene,effect_size,is_hit"]
     for row in train.sort_values("mean_diff", ascending=False).itertuples():
         rows.append(f"{row.pert},{row.mean_diff:.4f},{int(row.mean_diff >= threshold)}")
-    template = Path(__file__).with_name("score.txt").read_text(encoding="utf-8")
+    template = prompt_resource("domains.bio.minicell.score", suffix=".txt").read_text(
+        encoding="utf-8"
+    )
     original = template.format(
         pheno_name=pheno.replace("_", " ").title(),
         hit_frac_pct=2,

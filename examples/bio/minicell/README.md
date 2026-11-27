@@ -127,7 +127,7 @@ One engineering-set run does not establish significance or performance on a hold
 | File | Responsibility |
 | --- | --- |
 | `assets.py` | Hash checks and sealed episode identity |
-| `prompts.py`, `score.txt` | TRAIN-only prompt construction and score contract |
+| `prompts.py`, [packaged score template](../../../alphaapollo/prompts/domains/bio/minicell/score.txt) | TRAIN-only prompt construction and score contract |
 | `bank.py` | Frozen mapper, next-block grants and bounded diagnostics |
 | `replay.py` | Historical R/S/T prompts, tool schemas and six-stage replay |
 | `grade.py` | Private TEST join and pinned native evaluation |
