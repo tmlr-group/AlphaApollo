@@ -1023,11 +1023,17 @@ class AgentEpisode:
             (kit / "robokit").mkdir()
             (kit / "robokit/README.md").write_text(readme, encoding="utf-8")
             files = {"robokit/README.md": readme}
-            if options.get("skills"):
+            skills_opt = options.get("skills")
+            if skills_opt:
                 # Read-only at /workspace/skills, like the README beside it.
                 from alphaapollo.domains.robotics.skills import skill_files
 
-                for name, text in skill_files().items():
+                selected_files = (
+                    skill_files()
+                    if skills_opt is True
+                    else skill_files(names=skills_opt.get("names"))
+                )
+                for name, text in selected_files.items():
                     (kit / name).parent.mkdir(parents=True, exist_ok=True)
                     (kit / name).write_text(text, encoding="utf-8")
                     files[name] = text
