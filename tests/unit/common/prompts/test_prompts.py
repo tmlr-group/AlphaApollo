@@ -15,16 +15,12 @@ from alphaapollo.prompts import (
 )
 
 _CURRENT_RESOURCES = {
-    "domains.math.bash.proposer": "resources.roles.bash_proposer",
     "domains.robotics.vla_first": "resources.roles.robotics_c2",
-    "domains.math.bash.reviser": "resources.roles.bash_reviser",
-    "domains.math.bash.finalizer": "resources.roles.bash_finalizer",
     "domains.math.python_code.finalizer": "resources.roles.python_code_finalizer",
     "domains.math.python_code.reviser": "resources.roles.python_code_reviser",
     "domains.math.ensemble.finalizer": "resources.roles.ensemble_finalizer",
     "domains.math.ensemble.proposer": "resources.roles.ensemble_proposer",
     "domains.math.ensemble.reviser": "resources.roles.ensemble_reviser",
-    "domains.math.bash.problem_analyst": "resources.roles.bash_problem_analyst",
     "domains.math.python_code.problem_analyst": "resources.roles.python_code_problem_analyst",
     "domains.math.python_code.proposer": "resources.roles.python_code_proposer",
 }
@@ -38,11 +34,11 @@ _CONSUMER_VARIABLES = (
     ("resources.roles.robotics_c2", "user_template", "render_user", {"problem"}),
     ("shared.model_default", "user_template", "render_user", {"problem"}),
     ("shared.problem_analyst", "user_template", "render_user", {"problem"}),
-    ("resources.roles.bash_problem_analyst", "user_template", "render_user", {"problem"}),
+    ("domains.math.bash.problem_analyst", "user_template", "render_user", {"problem"}),
     ("resources.roles.python_code_problem_analyst", "user_template", "render_user", {"problem"}),
     ("domains.math.vanilla.proposer", "user_template", "render_user", {"problem", "candidate"}),
     ("resources.roles.ensemble_proposer", "user_template", "render_user", {"problem", "candidate"}),
-    ("resources.roles.bash_proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("domains.math.bash.proposer", "user_template", "render_user", {"problem", "candidate"}),
     (
         "resources.roles.python_code_proposer",
         "user_template",
@@ -68,7 +64,7 @@ _CONSUMER_VARIABLES = (
         {"problem", "candidate", "feedback"},
     ),
     (
-        "resources.roles.bash_reviser",
+        "domains.math.bash.reviser",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
@@ -92,7 +88,7 @@ _CONSUMER_VARIABLES = (
         {"problem", "candidate", "feedback"},
     ),
     (
-        "resources.roles.bash_finalizer",
+        "domains.math.bash.finalizer",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},

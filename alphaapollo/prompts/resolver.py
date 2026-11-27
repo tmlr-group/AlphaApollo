@@ -23,10 +23,10 @@ _PROMPT_REF = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\Z")
 
 # Keep published IDs stable for existing configs, recordings and memory digests.
 _ROLE_RESOURCES = {
-    "roles.bash_finalizer": "resources.roles.bash_finalizer",
-    "roles.bash_problem_analyst": "resources.roles.bash_problem_analyst",
-    "roles.bash_proposer": "resources.roles.bash_proposer",
-    "roles.bash_reviser": "resources.roles.bash_reviser",
+    "roles.bash_finalizer": "domains.math.bash.finalizer",
+    "roles.bash_problem_analyst": "domains.math.bash.problem_analyst",
+    "roles.bash_proposer": "domains.math.bash.proposer",
+    "roles.bash_reviser": "domains.math.bash.reviser",
     "roles.ensemble_finalizer": "resources.roles.ensemble_finalizer",
     "roles.ensemble_proposer": "resources.roles.ensemble_proposer",
     "roles.ensemble_reviser": "resources.roles.ensemble_reviser",
