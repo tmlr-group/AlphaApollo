@@ -14,6 +14,7 @@ import alphaapollo.task_service.models.manager as models
 from alphaapollo.reasoning.agents.model.local import file_sha256
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.models import config as model_config
+from alphaapollo.task_service.models import processes as model_processes
 from alphaapollo.task_service.tasks.recovery import execution_lease
 from alphaapollo.workflows.config import compose_config_mapping
 
@@ -258,14 +259,14 @@ def test_inherited_backend_options_cannot_expand_local_scope(monkeypatch):
 
 def test_closed_during_checksum_never_spawns(manager, monkeypatch):
     owner, _, _ = manager
-    checksum = models.file_sha256
+    checksum = model_processes.file_sha256
 
     def close_during_hash(path):
         if str(path) == owner.entries["small"]["spec"]["artifact_path"]:
             owner.closed.set()
         return checksum(path)
 
-    monkeypatch.setattr(models, "file_sha256", close_during_hash)
+    monkeypatch.setattr(model_processes, "file_sha256", close_during_hash)
     owner._operate(owner.entries["small"], "load")
     assert owner.entries["small"]["process"] is None
     assert not (owner.root / "small/launch.json").exists()
