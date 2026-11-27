@@ -19,9 +19,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.agents.external.bridge import _socket_json
 from alphaapollo.reasoning.agents.external.bridge._socket_json import (
     receive_json as _receive_json,
+)
+from alphaapollo.reasoning.agents.external.bridge._socket_json import (
+    send_json as _send_json,
 )
 
 _CLOSE_TIMEOUT_S = 2.0
@@ -140,10 +142,3 @@ class ActionSocket:
 
 def _error_response(code: str, message: str, **details: Any) -> dict[str, Any]:
     return {"error": {"code": code, "message": message, **details}}
-
-
-def _send_json(connection: socket.socket, value: Any) -> None:
-    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
-    if len(payload) > _socket_json.MAX_MESSAGE_BYTES:
-        raise ValueError("Environment bridge message exceeds the size limit")
-    connection.sendall(payload)
