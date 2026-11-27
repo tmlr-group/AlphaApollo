@@ -224,7 +224,7 @@ This policy is the authority for classification, validation, and authorization r
 
 Development skills live in the repository-root `.agents/skills/`. **Do not install them into Diana's `alphadiana/harness/skills/` or Hebe's `alphahebe/skills/`; those are product runtime capabilities.** Installing development workflows does not require scientific submodule initialization or authorize runtime dependency-pin upgrades.
 
-Apollo is the current maintenance source. Diana/Hebe each use a class B adoption change to synchronize pinned versions of the seven entries, shared references, and guide, recording the source commit. Do not copy entry points without their references. During the later refactor, move the shared bundle into AlphaCore with stable names and usage, without a separate tooling repository. Maintain command appendices locally rather than using the wrong environment for textual consistency. Execute the target repository's adopted version, not a machine-specific absolute path or floating online document.
+AlphaCore maintains the seven shared development workflows and their references. Apollo loads the exact Core revision recorded in [the bundle manifest](../.agents/core-skills.json) through [its local entries](SKILLS.md). Diana/Hebe each use a class B adoption change to synchronize pinned versions of the entries, shared references, and guide, recording the source commit. Load entry points together with their references and use the target repository's own policy, validation commands, and adopted versions.
 
 ## 11 Adoption and the two-week check
 

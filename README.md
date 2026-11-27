@@ -6,10 +6,16 @@
 <p align="center"><strong>Deep agentic reasoning for math, software, biology, and robotics.</strong></p>
 
 <p align="center">
-  <a href="#how-it-fits-together">Architecture</a> ·
-  <a href="#domain-systems">Domains</a> ·
+  <a href="docs/INSTALL.md">Installation</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="docs/README.md">Documentation</a> ·
+  <a href="docs/architecture/interfaces.md">Public interfaces</a> ·
+  <a href="#develop-and-validate">Development</a>
+</p>
+
+<p align="center">
+  <a href="#how-it-fits-together">Architecture</a> ·
+  <a href="#domain-systems">Domains</a> ·
   <a href="https://alphaapollo.org/">Website</a> ·
   <a href="https://arxiv.org/abs/2510.06261v2">Paper</a>
 </p>
@@ -290,7 +296,6 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 │   ├── robotics/         Planning, policy, and simulator recipes
 │   ├── integrations/     Optional provider compositions
 │   └── training_export/  Authorized native-token capture and SFT handoff
-├── config/               Checkout-side validation profiles
 ├── install/              Environment and robotics image setup
 ├── scripts/              Wheel, workbench, model, and domain validation
 ├── tests/                Unit, contract, and integration tests
