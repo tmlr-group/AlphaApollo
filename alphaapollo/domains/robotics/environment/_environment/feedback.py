@@ -125,7 +125,7 @@ def select_step_images(
     budget_overrun: bool,
     steps_exhausted: bool,
     outcome: ToolResponse | ToolError | None,
-    program: tuple[Any, ...] | None,
+    program_ran: bool,
     request: ToolRequest | None,
     image_blocks: tuple[Mapping[str, Any], ...] | None,
 ) -> tuple[Mapping[str, Any], ...]:
@@ -134,7 +134,7 @@ def select_step_images(
     proposal_only = is_review_proposal(outcome)
     if done or budget_overrun or steps_exhausted or proposal_only:
         return ()
-    if program is not None:
+    if program_ran:
         # The program moved the robot: attach the scene as it left it.
         if env._toolset is not None:
             return env._toolset.image_blocks(observation, None, env._load_artifact)

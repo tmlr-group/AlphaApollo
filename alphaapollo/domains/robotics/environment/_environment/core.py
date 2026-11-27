@@ -47,7 +47,10 @@ from alphaapollo.domains.robotics.environment._environment.setup import (
     wire_feedback_and_prompt_layers,
     wire_workspace_and_relay,
 )
-from alphaapollo.domains.robotics.environment._environment.step import execute_step
+from alphaapollo.domains.robotics.environment._environment.step import (
+    ProgramActionResult,
+    execute_step,
+)
 from alphaapollo.domains.robotics.environment._recording import RobotEventRecorder
 from alphaapollo.domains.robotics.environment.feedback_budget import FeedbackBudget
 from alphaapollo.domains.robotics.environment.projection import (
@@ -166,6 +169,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._recorder = RobotEventRecorder(event_sink or NullEnvironmentEventSink())
         self._episode_execution_id = episode_execution_id
         self._environment_execution_id = str(uuid4())
+        # One relay result per owning workspace call, consumed by the step pipeline.
+        self._program_calls: dict[str, ProgramActionResult] = {}
         wire_workspace_and_relay(
             self,
             readonly_workspace=readonly_workspace,
@@ -319,7 +324,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         """The robot relay reports the actions a program relayed during one tool call."""
 
         if actions > 0:
-            self._program_calls[call_id] = (actions, terminal, workflow_pause, workflow_push)
+            self._program_calls[call_id] = ProgramActionResult(
+                actions, terminal, workflow_pause, workflow_push
+            )
 
     def last_image_blocks(self) -> tuple[Mapping[str, Any], ...]:
         """Model-visible image blocks of the step that just returned."""

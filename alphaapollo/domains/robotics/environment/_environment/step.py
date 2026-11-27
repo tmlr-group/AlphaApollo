@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 from alphaapollo.domains.robotics.environment._environment.dispatch import (
@@ -46,6 +47,16 @@ from alphaapollo.domains.robotics.environment.projection import project_model_ac
 from alphaapollo.domains.robotics.runtime.evidence import execution_scope
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.base import EnvironmentState, EnvironmentTransition
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramActionResult:
+    """Relay activity consumed by the workspace call's enclosing environment step."""
+
+    actions: int
+    terminal: EnvironmentTransition | None
+    workflow_pause: dict[str, Any] | None
+    workflow_push: dict[str, Any] | None
 
 
 def _record_normalization_evidence(env: Any, projected: Any, evidence: dict[str, Any]) -> None:
@@ -132,15 +143,17 @@ def _resolve_post_tool_workflow(
     payload: Mapping[str, Any],
     request: ToolRequest | None,
     outcome: ToolResponse | ToolError | None,
-    program: tuple[Any, ...] | None,
+    program: ProgramActionResult | None,
     workflow_pause: dict[str, Any] | None,
     workflow_push: dict[str, Any] | None,
     is_relayed: bool,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    if program is not None and (program[2] is not None or program[3] is not None):
-        workflow_pause = program[2]
+    if program is not None and (
+        program.workflow_pause is not None or program.workflow_push is not None
+    ):
+        workflow_pause = program.workflow_pause
         if workflow_pause is None:
-            workflow_push = program[3]
+            workflow_push = program.workflow_push
         return workflow_pause, workflow_push
     if (
         env._workflow_control is not None
@@ -197,10 +210,7 @@ def execute_step(
     outcome: ToolResponse | ToolError | None = None
     call_id: str | None = None
     image_blocks: tuple[Mapping[str, Any], ...] | None = None
-    program: (
-        tuple[int, EnvironmentTransition | None, dict[str, Any] | None, dict[str, Any] | None]
-        | None
-    ) = None
+    program: ProgramActionResult | None = None
     workflow_pause: dict[str, Any] | None = None
     workflow_push: dict[str, Any] | None = None
     scope = evidence.get("scope")
@@ -288,15 +298,15 @@ def execute_step(
                 evidence["disposition"] = "dispatch_returned"
                 program = env._program_calls.pop(request.call_id, None)
                 if program is not None:
-                    evidence["program_actions"] = program[0]
+                    evidence["program_actions"] = program.actions
                     # The program's own steps used these; this call is not an action.
                     env._pending_action_feedback = None
                     env._last_action_feedback = None
                 env._execution_ledger.publish(evidence)
             except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode
                 return fail_episode(env, exc, request=request, outcome=outcome)
-            if program is not None and program[1] is not None:
-                return end_after_program(env, program[1], request=request, outcome=outcome)
+            if program is not None and program.terminal is not None:
+                return end_after_program(env, program.terminal, request=request, outcome=outcome)
             if session.state is not EnvironmentState.ACTIVE:
                 return end_after_program(
                     env,
@@ -320,7 +330,7 @@ def execute_step(
             budget_overrun=budget_overrun,
             steps_exhausted=steps_exhausted,
             outcome=outcome,
-            program=program,
+            program_ran=program is not None,
             request=request,
             image_blocks=image_blocks,
         )

@@ -331,10 +331,6 @@ def wire_workspace_and_relay(
     if workspace_compaction_guide is not None and env._harness is None:
         raise ValueError("workspace_compaction_guide requires an episode workspace")
     env._compaction_guide = workspace_compaction_guide
-    # Opt-in robot module: programs in the workspace container act through a
-    # relay (robot_relay.py). The bash call that ran a program reports here how
-    # many actions it relayed, any terminal transition, and any workflow pause/push.
-    env._program_calls = {}
     env._workflow_control = None
     env._physical_form_routing_config = None
     env._physical_form_routing_vla_available = False
