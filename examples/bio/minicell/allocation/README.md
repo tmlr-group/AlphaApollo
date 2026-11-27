@@ -92,7 +92,8 @@ python -m examples.bio.minicell.allocation check \
 ```
 
 `configure` uses the `Config` model in `config.py` to create and validate the resolved JSON.
-Required identity fields are hashes of `bank/manifest.json`, `instruction.txt`,
+Required identity fields are hashes of `bank/manifest.json`, the
+[allocation template](../../../../alphaapollo/prompts/domains/bio/minicell/allocation.txt),
 the pilot-selection receipt and, when used, `cache_dir/retrieval.sqlite3`.
 `planner` requires model, provider identity, total token limit and per-request
 reservation. Unknown fields fail validation. `analysis` uses the existing

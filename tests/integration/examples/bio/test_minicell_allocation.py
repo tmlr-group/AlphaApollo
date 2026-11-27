@@ -2,12 +2,12 @@
 
 import hashlib
 import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from alphaapollo.prompts import prompt_resource
 from examples.bio.minicell.allocation.bank import Bank
 from examples.bio.minicell.allocation.config import Config, read, save, task_matrix
 from examples.bio.minicell.allocation.experiment import (
@@ -78,9 +78,9 @@ def bundle(tmp_path):
     bank = Bank(root, sha(root / "manifest.json"))
     cfg = Config(
         bank_manifest_sha256=sha(root / "manifest.json"),
-        prompt_sha256=sha(
-            Path(__file__).parents[4] / "examples/bio/minicell/allocation/instruction.txt"
-        ),
+        prompt_sha256=hashlib.sha256(
+            prompt_resource("domains.bio.minicell.allocation", suffix=".txt").read_bytes()
+        ).hexdigest(),
         pilot_phenotypes=phenos[:5],
         pilot_selection_sha256="0" * 64,
         planner={

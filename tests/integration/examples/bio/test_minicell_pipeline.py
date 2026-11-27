@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from alphaapollo.prompts import prompt_resource
 from examples.bio.minicell.allocation import audit, pipeline, runtime
 from examples.bio.minicell.allocation.yaml_config import bind_environment, load_yaml
 
@@ -456,7 +457,9 @@ def test_engineering_config_cannot_be_collected_or_scored(bundle, tmp_path):
     raw = cfg.model_dump()
     raw.update(
         engineering_acceptance="tool_integration_v1",
-        acceptance_prompt_sha256=sha(PACKET / "tool_acceptance.txt"),
+        acceptance_prompt_sha256=hashlib.sha256(
+            prompt_resource("domains.bio.minicell.tool_acceptance", suffix=".txt").read_bytes()
+        ).hexdigest(),
     )
     engineering = Config.model_validate(raw)
     assert engineering.identity() != cfg.identity()

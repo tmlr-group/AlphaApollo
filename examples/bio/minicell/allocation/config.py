@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from alphaapollo.domains.bio.tools.database_retrieval import DatabaseRetrievalConfig
+from alphaapollo.prompts import prompt_resource
 from examples.bio.minicell.assets import frozen, sha
 from examples.bio.tool_config import AnalysisToolConfig
 
@@ -90,8 +91,13 @@ class Config(Allocation):
     @model_validator(mode="after")
     def identities(self):
         if self.engineering_acceptance:
-            if self.acceptance_prompt_sha256 != sha(
-                Path(__file__).with_name("tool_acceptance.txt")
+            if (
+                self.acceptance_prompt_sha256
+                != hashlib.sha256(
+                    prompt_resource(
+                        "domains.bio.minicell.tool_acceptance", suffix=".txt"
+                    ).read_bytes()
+                ).hexdigest()
             ):
                 raise ValueError("engineering acceptance prompt changed")
         elif self.acceptance_prompt_sha256 is not None:

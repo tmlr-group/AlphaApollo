@@ -6,6 +6,7 @@ is not a failed episode and can be resumed by the same command.
 """
 
 import fcntl
+import hashlib
 import json
 from collections import Counter
 from dataclasses import asdict
@@ -15,6 +16,7 @@ import numpy as np
 from alphacore.artifacts.schemas import ArtifactRef
 
 from alphaapollo.domains.bio.tools.research_protocol import ResearchJournal, RoundBinding
+from alphaapollo.prompts import prompt_resource
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from examples.bio.adaptive_vc import AdaptiveVCBudget, AdaptiveVCBudgetLedger
 from examples.bio.minicell.assets import require, sha
@@ -158,7 +160,10 @@ def run_episode(config, bank, output, *, phenotype, repeat, arm, planner=None, m
         phenotype in bank.phenotypes and type(repeat) is int and repeat in range(3), "invalid task"
     )
     require(
-        sha(Path(__file__).with_name("instruction.txt")) == config.prompt_sha256,
+        hashlib.sha256(
+            prompt_resource("domains.bio.minicell.allocation", suffix=".txt").read_bytes()
+        ).hexdigest()
+        == config.prompt_sha256,
         "instruction changed",
     )
     if arm in {"T", "A_database"}:
@@ -403,13 +408,16 @@ def _agent_round(
     prompt = (
         bank.prompts[phenotype]
         + "\n\n"
-        + Path(__file__).with_name("instruction.txt").read_text()
+        + prompt_resource("domains.bio.minicell.allocation", suffix=".txt").read_text()
         + "\n"
         + json.dumps(read(context_path))
     )
     if config.engineering_acceptance and index == 1:
-        suffix = Path(__file__).with_name("tool_acceptance.txt")
-        require(sha(suffix) == config.acceptance_prompt_sha256, "acceptance prompt changed")
+        suffix = prompt_resource("domains.bio.minicell.tool_acceptance", suffix=".txt")
+        require(
+            hashlib.sha256(suffix.read_bytes()).hexdigest() == config.acceptance_prompt_sha256,
+            "acceptance prompt changed",
+        )
         prompt += "\n\n" + suffix.read_text(encoding="utf-8")
     messages = [{"role": "user", "content": prompt}]
     for turn in range(config.max_tool_attempts):

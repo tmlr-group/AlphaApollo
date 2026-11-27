@@ -1,5 +1,6 @@
 """Freeze public evidence before an allocation run; never accepts TEST labels."""
 
+import hashlib
 from pathlib import Path
 
 from alphaapollo.domains.bio.tools.database_retrieval import (
@@ -9,6 +10,7 @@ from alphaapollo.domains.bio.tools.database_retrieval import (
 )
 from alphaapollo.domains.bio.tools.database_sources import query_database
 from alphaapollo.domains.bio.tools.retrieval_http import RetrievalUnavailable
+from alphaapollo.prompts import prompt_resource
 from examples.bio.minicell.assets import frozen, require, sha
 
 from .config import Config, read, save
@@ -55,7 +57,9 @@ def configure(
     )
     cfg = Config(
         bank_manifest_sha256=sha(bank / "manifest.json"),
-        prompt_sha256=sha(Path(__file__).with_name("instruction.txt")),
+        prompt_sha256=hashlib.sha256(
+            prompt_resource("domains.bio.minicell.allocation", suffix=".txt").read_bytes()
+        ).hexdigest(),
         pilot_phenotypes=pilot["phenotypes"],
         pilot_selection_sha256=sha(selection),
         planner={
@@ -156,7 +160,10 @@ def warm_cache(config, output):
 def check(config, bank, selection):
     require(sha(bank.root / "manifest.json") == config.bank_manifest_sha256, "bank/config mismatch")
     require(
-        sha(Path(__file__).with_name("instruction.txt")) == config.prompt_sha256,
+        hashlib.sha256(
+            prompt_resource("domains.bio.minicell.allocation", suffix=".txt").read_bytes()
+        ).hexdigest()
+        == config.prompt_sha256,
         "instruction changed",
     )
     require(sha(selection) == config.pilot_selection_sha256, "pilot selection changed")
