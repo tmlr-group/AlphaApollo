@@ -56,7 +56,10 @@ def main():
             control.resume = checkpoint
         conversation = request.get("conversation")
         if conversation:
-            from alphaapollo.task_service.conversations import bound_history, validate_history
+            from alphaapollo.task_service.conversations.history import (
+                bound_history,
+                validate_history,
+            )
 
             if conversation["binding"] != binding(request["recipe"], ""):
                 raise ValueError("Conversation identity changed after admission")

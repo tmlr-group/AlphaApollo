@@ -23,7 +23,7 @@ def portable(recipe):
 
 
 def validate_setup(state, transition, source, recipe):
-    from alphaapollo.task_service.conversations import completed_history
+    from alphaapollo.task_service.conversations.history import completed_history
 
     if (
         not isinstance(transition, dict)

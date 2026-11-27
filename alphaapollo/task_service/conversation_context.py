@@ -44,7 +44,7 @@ def settings(value, maximum):
 
 def snapshot(state, task_ids, config, notes, *, pins=()):
     # Import lazily: Conversations owns validation of existing answer boundaries.
-    from alphaapollo.task_service.conversations import completed_history
+    from alphaapollo.task_service.conversations.history import completed_history
 
     # An advanced head does not release the digests pinned by earlier requests.
     # Read the lineage first so every source is checked before adopting any hash.
@@ -177,7 +177,7 @@ def snapshot(state, task_ids, config, notes, *, pins=()):
 
 
 def validate_snapshot(state, plan):
-    from alphaapollo.task_service.conversations import completed_history
+    from alphaapollo.task_service.conversations.history import completed_history
 
     if digest({k: v for k, v in plan.items() if k != "sha256"}) != plan["sha256"]:
         raise ValueError("Context snapshot digest changed; submit again.")

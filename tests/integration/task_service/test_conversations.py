@@ -10,7 +10,7 @@ import pytest
 from alphacore.generation.base import BackendCapabilities, GenerationBackend, GenerationResponse
 
 import alphaapollo.workflows.setup.runtime as runtime
-from alphaapollo.task_service.conversations import (
+from alphaapollo.task_service.conversations.history import (
     bound_history,
     completed_history,
     validate_history,

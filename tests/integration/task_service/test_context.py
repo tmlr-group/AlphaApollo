@@ -38,7 +38,7 @@ boundary = boundary_fixture
 def test_context_rejects_changed_previously_pinned_ancestor(
     conversation, monkeypatch, branch, pin_kind, mutation
 ):
-    from alphaapollo.task_service.conversations import completed_history
+    from alphaapollo.task_service.conversations.history import completed_history
 
     store, raw, _ = conversation
     store.mutate("a", "context", {**DEFAULTS, "enabled": True})
