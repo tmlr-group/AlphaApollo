@@ -1322,6 +1322,8 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     seen_call_ids: set[str] = set()
     final_text = ""
     settled = False
+    stop_sequence: list[tuple[str, bool]] = []
+    attempted_retry_or_compaction = False
     assistant_identities: list[tuple[str, str]] = []
     identity_errors: list[str] = []
     last_assistant_stop_reason: str | None = None
@@ -1349,6 +1351,21 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             # assistant record describes what the agent produced.
             if isinstance(message, Mapping) and message.get("role") == "assistant":
                 stop_reason = message.get("stopReason")
+                blocks = message.get("content")
+                stop_sequence.append(
+                    (
+                        "assistant",
+                        stop_reason == "stop"
+                        and message.get("rawStopReason") == "stop"
+                        and not message.get("errorMessage")
+                        and isinstance(blocks, list)
+                        and bool(blocks)
+                        and all(
+                            isinstance(block, Mapping) and block.get("type") == "thinking"
+                            for block in blocks
+                        ),
+                    )
+                )
                 last_assistant_stop_reason = (
                     stop_reason.strip()
                     if isinstance(stop_reason, str) and stop_reason.strip()
@@ -1405,6 +1422,10 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                 image_isolation_errors.append(image_isolation_error)
         elif record_type == "compaction_end":
             compactions.append(dict(record))
+        elif record_type in {"compaction_start", "auto_retry_start", "auto_retry_end"}:
+            attempted_retry_or_compaction = True
+        elif record_type == "agent_end":
+            stop_sequence.append(("agent_end", record.get("willRetry") is False))
         elif record_type in {
             "agent_start",
             "turn_start",
@@ -1413,14 +1434,11 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             "message_update",
             "tool_execution_update",
             "queue_update",
-            "agent_end",
-            "compaction_start",
-            "auto_retry_start",
-            "auto_retry_end",
         }:
             continue
         elif record_type == "agent_settled":
             settled = True
+            stop_sequence.append(("agent_settled", record.get("aborted") is False))
         elif record_type == "extension_error":
             metadata["extension_error"] = str(record.get("message") or record.get("error") or "")
             extension_errors.append(dict(record))
@@ -1470,6 +1488,18 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         # pi exits zero on provider rejection with an empty assistant message;
         # reporting that as a successful empty answer would hide the failure.
         metadata["empty_response"] = True
+        output_tokens = usage.get("output")
+        if (
+            stop_sequence == [("assistant", True), ("agent_end", True), ("agent_settled", True)]
+            and not attempted_retry_or_compaction
+            and not (compactions or extension_errors or identity_errors or unhandled)
+            and events
+            and all(event.kind == "reasoning" and event.content.strip() for event in events)
+            and type(output_tokens) is int
+            and output_tokens > 0
+        ):
+            # A workflow may use a separately verified file as its submission.
+            metadata["settled_reasoning_only"] = True
         return ExternalRunOutcome(
             final_text=final_text,
             events=tuple(events),

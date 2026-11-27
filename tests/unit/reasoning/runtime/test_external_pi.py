@@ -100,6 +100,60 @@ def _assistant_message(content: list[dict[str, Any]], **metadata: Any) -> dict[s
     return {"type": "message_end", "message": {"role": "assistant", "content": content, **metadata}}
 
 
+def _settled_reasoning_stream(**message_overrides: Any) -> list[dict[str, Any]]:
+    metadata = {
+        "provider": "test-provider",
+        "model": "test-model",
+        "stopReason": "stop",
+        "rawStopReason": "stop",
+        "usage": {"output": 23},
+    }
+    return [
+        _assistant_message(
+            [{"type": "thinking", "thinking": "The file is ready."}],
+            **(metadata | message_overrides),
+        ),
+        {"type": "agent_end", "willRetry": False},
+        {"type": "agent_settled", "aborted": False},
+    ]
+
+
+def test_reasoning_only_pi_stop_is_still_an_empty_chat_response() -> None:
+    stream = "\n".join(map(json.dumps, _settled_reasoning_stream()))
+    outcome = parse_mode_json(stream)
+    assert outcome.termination_reason == "external_error"
+    assert outcome.final_text == ""
+    assert outcome.provider_metadata["settled_reasoning_only"] is True
+    assert [event.kind for event in outcome.events] == ["reasoning"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["provider", "length", "aborted", "retry", "missing_end", "early_end", "invalid_usage"],
+)
+def test_failed_pi_stops_do_not_offer_a_workspace_submission(failure: str) -> None:
+    records = _settled_reasoning_stream()
+    if failure == "provider":
+        records = _settled_reasoning_stream(
+            stopReason="error", errorMessage="Provider rejected request"
+        )
+    elif failure == "length":
+        records[0]["message"]["rawStopReason"] = "length"
+    elif failure == "aborted":
+        records[-1]["aborted"] = True
+    elif failure == "retry":
+        records.insert(1, {"type": "auto_retry_start"})
+    elif failure == "missing_end":
+        del records[1]
+    elif failure == "invalid_usage":
+        records[0]["message"]["usage"]["output"] = None
+    else:
+        records[0], records[1] = records[1], records[0]
+    outcome = parse_mode_json("\n".join(map(json.dumps, records)))
+    assert outcome.termination_reason == "external_error"
+    assert "settled_reasoning_only" not in outcome.provider_metadata
+
+
 def _tool_result_record(
     call_id: str,
     tool_name: str,
