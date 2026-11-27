@@ -17,13 +17,15 @@ alphaapollo/workflows/
 ├── run.py            # Single-run and resumable scored-cell orchestration
 ├── prepare_math.py   # Math recipe preparation
 ├── robotics.py       # Robotics evaluation API/command
-├── config.py         # Configuration parsing and composition
+├── config.py         # Configuration facade (implementations in _config/)
+├── _config/          # Split workflow/run schema, loading, parsing, and digest helpers
 ├── graph.py          # Route conditions and graph validation
 ├── plans.py          # Immutable execution topology and indexes
 ├── generation_binding.py # Explicit Native model-resource binding to Core
 ├── setup/
 │   ├── composition.py # General resource composition
-│   ├── runtime.py    # Runtime and granted-tool construction
+│   ├── runtime.py    # Runtime and backend facade (implementations in setup/_runtime/)
+│   ├── _runtime/     # Split runtime specs, transport, backends, validation, external sessions, and builders
 │   ├── verifier.py   # Verifier construction
 │   ├── environment.py # Environment factories and response adaptation
 │   ├── lifecycle.py  # Ordered resource cleanup
@@ -48,7 +50,12 @@ removed; import the canonical owners directly.
 Reusable topology presets live in `alphaapollo/configs/shared/preset/` beside the
 other shared Hydra config groups.
 
-`config.py` owns configuration models and parser/binding compatibility. `graph.py`
+`config.py` is the stable facade over `_config/` (`primitives.py`, `schema.py`,
+`run_schema.py`, `loading.py`, `parsing.py`, `identity.py`) for configuration
+models, loading, parsing, and digest compatibility. `setup/runtime.py` is the
+stable facade over `setup/_runtime/` (`specs.py`, `transport.py`, `backends.py`,
+`validation.py`, `external_session.py`, `builder.py`) for runtime validation,
+external session options, and backend construction. `graph.py`
 owns route semantics consumed by both config validation and the executor.
 `plans.py` owns the immutable execution topology; `alphaapollo.records.workflow`
 owns its record models, storage and recovery checkpoints.
