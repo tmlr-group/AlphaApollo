@@ -195,6 +195,15 @@ def test_every_packaged_prompt_has_a_consumer_variable_contract() -> None:
     assert packaged == {case[0] for case in _CONSUMER_VARIABLES}
 
 
+def test_domain_bundles_do_not_share_mutable_values() -> None:
+    first = load_prompt_bundle("domains.robotics.layers")
+    expected = first["skills"]["grasping.md"][0]
+    first["skills"]["grasping.md"][0] = "modified by one consumer"
+
+    second = load_prompt_bundle("domains.robotics.layers")
+    assert second["skills"]["grasping.md"][0] == expected
+
+
 def test_domain_bundles_observe_updated_packaged_instructions(tmp_path, monkeypatch) -> None:
     from alphaapollo.prompts import resolver
 
