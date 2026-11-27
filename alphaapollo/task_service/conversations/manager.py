@@ -6,15 +6,15 @@ evidence. They share the registered filesystem and revalidate its manifest.
 
 import copy
 
-from alphaapollo.task_service.conversation_context import DEFAULTS, settings, snapshot
+from alphaapollo.task_service.conversations.context import DEFAULTS, settings, snapshot
 from alphaapollo.task_service.conversations.history import (
     bound_history,
     completed_history,
     validate_history,
 )
-from alphaapollo.task_service.display_data import context_projection
+from alphaapollo.task_service.conversations.notes import ProjectNotes
+from alphaapollo.task_service.conversations.views import context_projection
 from alphaapollo.task_service.errors import RequestError
-from alphaapollo.task_service.project_notes import ProjectNotes
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.task_service.tasks.recovery import binding, digest, supports_conversation
 from alphaapollo.task_service.tasks.state import ACTIVE, ID, now

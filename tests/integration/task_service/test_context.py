@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.task_service.conversation_context import (
+from alphaapollo.task_service.conversations.context import (
     DEFAULTS,
     ContextGuard,
     packet,
@@ -15,9 +15,9 @@ from alphaapollo.task_service.conversation_context import (
     snapshot,
     validate_snapshot,
 )
-from alphaapollo.task_service.display_data import context_projection
+from alphaapollo.task_service.conversations.notes import ProjectNotes
+from alphaapollo.task_service.conversations.views import context_projection
 from alphaapollo.task_service.errors import RequestError
-from alphaapollo.task_service.project_notes import ProjectNotes
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.task_service.tasks.control import TaskControl
 from alphaapollo.task_service.tasks.recovery import digest

@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from alphaapollo.task_service.conversation_context import DEFAULTS, snapshot, validate_snapshot
+from alphaapollo.task_service.conversations.context import DEFAULTS, snapshot, validate_snapshot
 from alphaapollo.task_service.conversations.history import completed_history, validate_history
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.setup_transition import make_setup, validate_setup

@@ -82,7 +82,7 @@ def main():
                     request["recipe"],
                 )
             if conversation.get("context"):
-                from alphaapollo.task_service.conversation_context import (
+                from alphaapollo.task_service.conversations.context import (
                     ContextGuard,
                     validate_snapshot,
                 )

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from alphaapollo.task_service.display_data import context_projection
+from alphaapollo.task_service.conversations.views import context_projection
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.migrate import application_directory
 from alphaapollo.task_service.service import TaskService
