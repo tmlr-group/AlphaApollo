@@ -6,7 +6,7 @@ from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
-from alphahebe.optimization.control import (
+from alphahebe.optimization.lifecycle import (
     ExecutionEvidence,
     PromptPatch,
     RolePromptTarget,

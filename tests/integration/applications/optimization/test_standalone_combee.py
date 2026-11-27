@@ -11,13 +11,13 @@ import pytest
 
 pytest.importorskip("gepa")
 
+from alphahebe.optimization.lifecycle.budget import ComputeBudget
+from alphahebe.optimization.lifecycle.contracts.prompt import TaskSample
 from alphahebe.optimization.methods.text.gepa.reflection.combee import (
     AlphaHebeComBEEReflectionLM,
     build_reflection_template,
     contextualize_reflection_template,
 )
-from alphahebe.optimization.search.compute import ComputeBudget
-from alphahebe.optimization.search.prompt.sampling import TaskSample
 
 from alphaapollo.integrations.hebe.generation_sampling import GenerationMessageLLM
 from alphaapollo.reasoning.agents.model import (

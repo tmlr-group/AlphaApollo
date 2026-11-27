@@ -7,8 +7,8 @@ import types
 from types import SimpleNamespace
 
 import pytest
-from alphahebe.optimization.search.compute import ComputeBudget
-from alphahebe.optimization.search.prompt.sampling import UnscorableTaskSample
+from alphahebe.optimization.lifecycle.budget import ComputeBudget
+from alphahebe.optimization.lifecycle.contracts.prompt import UnscorableTaskSample
 
 from alphaapollo.reasoning.agents.model import (
     POLICY_SOURCE_REMOTE_ENGINE,

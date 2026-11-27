@@ -20,13 +20,16 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from alphahebe.optimization.search.compute import (
+from alphahebe.optimization.lifecycle._internal.prompt_metering import (
+    MeteredLLM,
+    MeteredTaskSampler,
+)
+from alphahebe.optimization.lifecycle.budget import (
     ComputeBudget,
     ComputeBudgetExceeded,
     ComputeMeter,
 )
-from alphahebe.optimization.search.prompt.metering import MeteredLLM, MeteredTaskSampler
-from alphahebe.optimization.search.prompt.sampling import TaskSample
+from alphahebe.optimization.lifecycle.contracts.prompt import TaskSample
 
 from alphaapollo.integrations.hebe.generation_sampling import GenerationMessageLLM
 
@@ -525,7 +528,7 @@ def test_generation_message_llm_validates_every_batch_response(
     finish_reason: str,
     message: str,
 ) -> None:
-    from alphahebe.optimization.search.prompt.sampling import MessageLLMError
+    from alphahebe.optimization.lifecycle.contracts.prompt import MessageLLMError
 
     from alphaapollo.reasoning.agents.model import GenerationResponse
 
@@ -555,7 +558,7 @@ def test_generation_message_llm_validates_every_batch_response(
 
 
 def test_truncated_reflection_retains_consumed_usage() -> None:
-    from alphahebe.optimization.search.sampling import MessageLLMError
+    from alphahebe.optimization.lifecycle.contracts.generation import MessageLLMError
 
     from alphaapollo.reasoning.agents.model import GenerationResponse
 

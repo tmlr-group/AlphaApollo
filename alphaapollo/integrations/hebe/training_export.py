@@ -40,13 +40,13 @@ def export_authorized_sft(*, trajectories, capture, authorization, checkpoint, o
     from alphadiana.benchmarks.base import BenchmarkTask
     from alphadiana.harness.base import AgentResponse
     from alphadiana.scorer.exact_match import ExactMatchScorer
-    from alphahebe.optimization.methods.model.sft.selection import SFTDataset, SFTSelection
-    from alphahebe.optimization.search.model.sampling import (
+    from alphahebe.optimization.lifecycle.contracts.sampling import (
         SamplingPlan,
         TokenTurn,
         TrainingBatch,
         TrainingSample,
     )
+    from alphahebe.optimization.methods.model.sft.selection import SFTDataset, SFTSelection
 
     content, permit_bytes = _read(trajectories), _read(authorization)
     capture_bytes = _read(capture)

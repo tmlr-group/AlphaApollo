@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock, get_ident
 from typing import Any
 
-from alphahebe.optimization.control import (
+from alphahebe.optimization.lifecycle import (
     ArtifactVersion,
     ExecutionCost,
     PromptCandidateProposal,
@@ -19,11 +19,11 @@ from alphahebe.optimization.control import (
     RolePromptTarget,
     text_digest,
 )
+from alphahebe.optimization.lifecycle.contracts.generation import MessageLLM
+from alphahebe.optimization.lifecycle.contracts.prompt import TaskSample, TaskSampler
+from alphahebe.optimization.lifecycle.evaluation.prompt import PromptScorer
 from alphahebe.optimization.methods.text.registry import OptimizerRegistry, builtin_optimizer_specs
-from alphahebe.optimization.search.prompt.runner import run_prompt_search
-from alphahebe.optimization.search.prompt.sampling import TaskSample, TaskSampler
-from alphahebe.optimization.search.prompt.scoring import PromptScorer
-from alphahebe.optimization.search.sampling import MessageLLM
+from alphahebe.workflows.prompt import run_prompt_search
 
 from alphaapollo.integrations.hebe.adapters.workflow.deadline import trial_control
 from alphaapollo.integrations.hebe.adapters.workflow.runtime import (

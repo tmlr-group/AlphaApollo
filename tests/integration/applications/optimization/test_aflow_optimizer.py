@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from alphahebe.artifacts import ArtifactMutation
-from alphahebe.optimization.control import (
+from alphahebe.optimization.lifecycle import (
     SearchTrialFeedback,
     TrialBudget,
 )

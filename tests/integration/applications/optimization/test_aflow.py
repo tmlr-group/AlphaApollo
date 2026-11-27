@@ -7,12 +7,13 @@ import types
 from pathlib import Path
 
 import pytest
-from alphahebe.optimization.control import (
+from alphahebe.optimization.lifecycle import (
     ArtifactVersion,
     ExecutionEvidence,
     TrialBudget,
     WorkflowOptimizationController,
 )
+from alphahebe.optimization.lifecycle.contracts.generation import MessageLLM
 from alphahebe.optimization.methods.text.aflow import AFlowAdapterError, BoundedExperienceUtils
 from alphahebe.optimization.methods.text.aflow.contracts import AFlowTrialResult
 from alphahebe.optimization.methods.text.aflow.optimizer import AFlowWorkflowOptimizer
@@ -24,7 +25,6 @@ from alphahebe.optimization.methods.text.aflow.upstream import (
     AFlowUpstream,
     run_official_optimizer,
 )
-from alphahebe.optimization.search.sampling import MessageLLM
 
 from alphaapollo.integrations.hebe.adapters.workflow import WorkflowArtifactAdapter
 from alphaapollo.integrations.hebe.adapters.workflow.mutation import (

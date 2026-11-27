@@ -47,8 +47,8 @@ Apollo's adapters use the canonical interfaces provided by Hebe 0.2:
 
 | Responsibility | Python package |
 | --- | --- |
-| Candidate lifecycle and promotion | `alphahebe.optimization.control` |
-| Search budgets, sampling and scoring | `alphahebe.optimization.search` |
+| Candidate lifecycle, budgets and contracts | `alphahebe.optimization.lifecycle` |
+| Prompt search orchestration | `alphahebe.workflows.prompt` |
 | Text optimization methods | `alphahebe.optimization.methods.text` |
 | Model optimization methods | `alphahebe.optimization.methods.model` |
 | Training service entry points | `alphahebe.api` |

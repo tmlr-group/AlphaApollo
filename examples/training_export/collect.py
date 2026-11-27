@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Thread
 
 from alphahebe.artifacts.model import ModelCheckpoint
-from alphahebe.integrations.huggingface import load_checkpoint
+from alphahebe.integrations.bindings.huggingface import load_checkpoint
 
 from alphaapollo.execution import execute_problem
 from alphaapollo.integrations.hebe.training_export import canonical, sha256
