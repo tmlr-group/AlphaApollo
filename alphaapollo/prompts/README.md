@@ -8,7 +8,6 @@ shared by Learning, Reasoning, Workflow composition, and dataset export.
 | Content | Canonical location | Reader |
 | --- | --- | --- |
 | Role system and user prompts | `resources/roles/` | Workflow and dataset export |
-| Environment interaction protocols | `resources/environments/` | Learning and Reasoning adapters |
 | Native tool schemas | `../execution/tools/base.py` | `ToolCatalog` and Workflow composition |
 | Dynamic observations and legal actions | `../environment/` | Environment adapters |
 | Provider message conversion | `../generation/` | Generation backends |
@@ -22,14 +21,14 @@ prompt policy.
 ## Reading prompts
 
 Resource paths define their stable references: for example,
-`resources/environments/search.yaml` is `environments.search`. IDs are not
+`resources/roles/model_default.yaml` is `roles.model_default`. IDs are not
 repeated inside YAML files.
 
 ```python
 from alphaapollo.prompts import resolve_prompt
 
-prompt = resolve_prompt("environments.search")
-initial = prompt.render_user(task_description="What is AlphaApollo?")
+prompt = resolve_prompt("roles.model_default")
+initial = prompt.render_user(problem="What is AlphaApollo?")
 ```
 
 `resolve_prompt()` caches immutable `PromptSpec` records, rejects unknown YAML
@@ -76,13 +75,6 @@ can supply. Built-in resources and consumers have these contracts:
 | --- | --- | --- |
 | Workflow `roles.*` | `user_template` | `branch_index`, `candidate`, `feedback`, `input_id`, `iteration`, `metadata`, `model`, `previous_output`, `problem`, `request_id`, `role`, `tools` |
 | Dataset export with `prompt_ref` | `user_template` | `problem`, `statement` |
-| `environments.alfworld` | initial | `current_observation`, `admissible_actions` |
-| `environments.alfworld` | continuation | `task_description`, `step_count`, `history_length`, `action_history`, `current_observation`, `admissible_actions` |
-| `environments.search` | initial | `task_description` |
-| `environments.search` | continuation | `task_description`, `step_count`, `memory_context` |
-| `environments.sokoban` | initial | `current_observation` |
-| `environments.sokoban` | continuation | `step_count`, `history_length`, `action_history`, `current_step`, `current_observation` |
-| `environments.sokoban` | visual | none |
 
 A referenced resource is rejected if its placeholders exceed its consumer's
 available variables. Contract tests render every variant of every packaged

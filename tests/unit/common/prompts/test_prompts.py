@@ -50,51 +50,6 @@ _CONSUMER_VARIABLES = (
         "render_user",
         {"problem", "candidate", "feedback"},
     ),
-    (
-        "environments.alfworld",
-        "user_template",
-        "render_user",
-        {"current_observation", "admissible_actions"},
-    ),
-    (
-        "environments.alfworld",
-        "continuation_template",
-        "render_continuation",
-        {
-            "task_description",
-            "step_count",
-            "history_length",
-            "action_history",
-            "current_observation",
-            "admissible_actions",
-        },
-    ),
-    ("environments.search", "user_template", "render_user", {"task_description"}),
-    (
-        "environments.search",
-        "continuation_template",
-        "render_continuation",
-        {"task_description", "step_count", "memory_context"},
-    ),
-    (
-        "environments.sokoban",
-        "user_template",
-        "render_user",
-        {"current_observation"},
-    ),
-    (
-        "environments.sokoban",
-        "continuation_template",
-        "render_continuation",
-        {
-            "step_count",
-            "history_length",
-            "action_history",
-            "current_step",
-            "current_observation",
-        },
-    ),
-    ("environments.sokoban", "visual_template", "render_visual", set()),
 )
 
 
