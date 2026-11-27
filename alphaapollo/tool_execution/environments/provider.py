@@ -27,14 +27,13 @@ from alphaapollo.tool_execution.environments.registry import (
     string_choice,
     value_or_default,
 )
-from alphaapollo.tool_execution.environments.search import SearchEnvironment, build_search_envs
 from alphaapollo.tool_execution.environments.sokoban import (
     SokobanEnvironment,
     build_sokoban_envs,
     sokoban_action_text,
 )
 
-_PROMPTS = {name: resolve_prompt(f"environments.{name}") for name in ("search", "sokoban")}
+_PROMPTS = {name: resolve_prompt(f"environments.{name}") for name in ("sokoban",)}
 
 
 class EnvironmentProvider:
@@ -214,14 +213,6 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         context = "\n".join(
             f"Observation: {observation}\nAction: {action}" for observation, action in history
         )
-        if self._name == "search":
-            if init or not history:
-                return prompt.render_user(task_description=self._task)
-            return prompt.render_continuation(
-                task_description=self._task,
-                memory_context=context,
-                step_count=len(self._history),
-            )
         if self._name == "sokoban":
             if init or not history:
                 return prompt.render_user(current_observation=self._observation)
@@ -262,21 +253,6 @@ def make_environment_provider(
     name = str(env_config.env_name).casefold()
     seed = int(env_config.seed) + (0 if is_train else 1000)
     resources = OmegaConf.to_container(env_config.resources_per_worker, resolve=True)
-    if "search" in name:
-        pool = build_search_envs(
-            seed=seed,
-            env_num=env_num,
-            group_n=group_n,
-            is_train=is_train,
-            env_config=env_config,
-        )
-
-        def build(slot: int, payload: Mapping[str, Any]):
-            del payload
-            inner = SearchEnvironment(_NonOwningProxy(pool.sessions[slot]))
-            return _PresentedEnvironment(inner, name="search", env_config=env_config)
-
-        return EnvironmentProvider(pool, build)
     if "sokoban" in name:
         raw_dimensions = value_or_default(OmegaConf.select(env_config, "sokoban.dim_room"), [6, 6])
         if (

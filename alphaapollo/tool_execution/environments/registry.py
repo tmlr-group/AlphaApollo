@@ -99,7 +99,6 @@ _BUILTINS = {
     "circle_packing": ("alphaapollo.domains.math.circle_packing:CirclePackingEnvironment"),
     "default": "alphaapollo.tool_execution.environments.default:DefaultEnvironment",
     "robotics": "alphaapollo.domains.robotics.environment:RobotEnvironment",
-    "search": "alphaapollo.tool_execution.environments.search:SearchEnvironment",
     "sokoban": "alphaapollo.tool_execution.environments.sokoban:SokobanEnvironment",
 }
 _FACTORIES: dict[str, EnvironmentFactory | str] = dict(_BUILTINS)
