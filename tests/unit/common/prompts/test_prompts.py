@@ -118,18 +118,20 @@ def test_model_default_omits_the_system_message() -> None:
     assert prompt.digest(problem="2 + 2") == prompt_digest("", "2 + 2")
 
 
-def test_environment_resource_renders_each_declared_variant() -> None:
-    prompt = resolve_prompt("environments.sokoban")
-
-    assert "Current observation:\nboard" in prompt.render_user(current_observation="board")
-    assert "Step 2 observation" in prompt.render_continuation(
-        step_count=1,
-        history_length=1,
-        action_history="Up",
-        current_step=2,
-        current_observation="board",
+def test_prompt_spec_renders_each_declared_variant() -> None:
+    prompt = PromptSpec.from_mapping(
+        "custom.multimodal",
+        {
+            "version": 1,
+            "user_template": "Observation: {observation}",
+            "continuation_template": "Step {step}: {observation}",
+            "visual_template": "<image>",
+        },
     )
-    assert "<image>" in prompt.render_visual()
+
+    assert prompt.render_user(observation="board") == "Observation: board"
+    assert prompt.render_continuation(step=2, observation="board") == "Step 2: board"
+    assert prompt.render_visual() == "<image>"
 
 
 @pytest.mark.parametrize(("prompt_ref", "template", "renderer", "variables"), _CONSUMER_VARIABLES)
@@ -227,7 +229,12 @@ def test_prompt_mapping_is_strict() -> None:
 
 @pytest.mark.parametrize(
     "prompt_ref",
-    ["missing.prompt", "roles/solver", "Roles.solver", []],
+    [
+        "missing.prompt",
+        "roles/solver",
+        "Roles.solver",
+        [],
+    ],
 )
 def test_resolver_rejects_unknown_or_malformed_references(prompt_ref: object) -> None:
     with pytest.raises(PromptConfigError):
