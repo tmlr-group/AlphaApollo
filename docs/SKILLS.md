@@ -1,6 +1,6 @@
 # Development Skills Guide
 
-AlphaApollo stores its complete development workflow skills and shared references directly in the repository-root `.agents/skills/` directory (no external Core redirect manifest). Read this repository's [AGENTS.md](../AGENTS.md), [DEVELOPMENT.md](DEVELOPMENT.md), and [validation commands](development/validation.md) for local policy, authorization, and checks.
+AlphaApollo stores its complete development workflow skills and shared references directly in the repository-root `.agents/skills/` directory (no external Core redirect manifest). Read this repository's [AGENTS.md](../AGENTS.md), [DEVELOPMENT.md](DEVELOPMENT.md), and [INSTALL.md](INSTALL.md) for local policy, authorization, and checks.
 
 **Choose one primary skill for the task and continue from the existing state.** A small, well-defined fix can start with skill 2 without first creating an issue, opening a PR, or arranging an extra human review. The repository's adopted policy and current server requirements still apply.
 
@@ -47,7 +47,7 @@ The author owns verification and integration. Ordinary changes do not default to
 
 After publishing to main, complete the quick checks below before reporting delivery as complete. A PR-only request stops at the PR. If implementation is delivered but a research experiment remains unfinished, mark only the completed subtask rather than closing the entire research issue.
 
-Example: `$2-implement-and-deliver Fix #123, run the applicable checks, and update the existing PR without merging it.`
+Example: `$2-implement-and-deliver Fix the target issue, run the applicable checks, and update the existing PR without merging it.`
 
 ### 3-review-pr: review a specific change
 
@@ -57,7 +57,7 @@ Verify the actual base and head, diff, call paths, and validation evidence. Sepa
 
 A review-only request ends with findings: do not edit code, publish comments, approve, or merge. When review and integration are both explicitly authorized, satisfy required human approval, final-candidate checks, and server rules, then integrate and verify the actual integrated SHA. Complete already authorized actions without repeated permission requests.
 
-Example: `$3-review-pr Review #456 for recovery and resource-cleanup defects. Report only evidence-backed findings.`
+Example: `$3-review-pr Review the open PR for recovery and resource-cleanup defects. Report only evidence-backed findings.`
 
 ### 4-check-code-quality: inspect source and structure
 
@@ -124,7 +124,7 @@ Handoffs carry requirements, issues, code SHAs, PRs, review findings, and experi
 
 ## Shared references and local layout
 
-[AGENTS.md](../AGENTS.md) keeps essential rules and brief routing; this guide explains usage; [DEVELOPMENT.md](DEVELOPMENT.md) defines policy; the [validation matrix](development/validation.md) supplies commands; [rollout.md](development/rollout.md) tracks adoption records. `.agents/skills/_shared/` holds local references loaded as needed. It has no `SKILL.md` and adds no discoverable workflow.
+[AGENTS.md](../AGENTS.md) keeps essential rules and brief routing; this guide explains usage; [DEVELOPMENT.md](DEVELOPMENT.md) defines policy; [INSTALL.md](INSTALL.md) supplies validation commands. `.agents/skills/_shared/` holds local references loaded as needed. It has no `SKILL.md` and adds no discoverable workflow.
 
 | Previous content | Current local location and purpose |
 | --- | --- |

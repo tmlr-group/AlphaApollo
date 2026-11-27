@@ -41,10 +41,9 @@ alphaapollo/workflows/
 Execution records and durable writes live in `alphaapollo.records`.
 `records/persistence.py` owns result and checkpoint encoding; the orchestration
 runner and Robotics Workflow consume it directly. `data.py` re-exports the
-public writer and recorder without injecting alternate encoders. Generic
-memory storage lives in Core. The former `resources`, `records`, `persistence`
-and `visualize` forwarding modules are removed; see the
-[breaking migration guide](../../docs/migrations/canonical-only-4.0.md).
+public writer and recorder without injecting alternate encoders. Generic memory storage lives in Core. The former `resources`, `records`,
+`persistence`, and `visualize` forwarding modules are removed; import the
+canonical owners directly instead.
 
 Reusable topology presets live in `alphaapollo/configs/shared/preset/` beside the
 other shared Hydra config groups.
@@ -96,10 +95,10 @@ construction and cleanup path, while fake resources keep their separate fixture
 lifecycle. A RoboDojo connection exposes native `infer` directly to the run's
 quarantine adapter; only the episode provider applies replanning and records
 action exposure. Its `AgentEpisodeSession` is referenced as `_session`, distinct
-from the run-scoped resource owner.
-See [the application and migration contract](../../docs/archive/design/robotics-application.md).
+from the run-scoped resource owner. All robotics execution modes share this
+application boundary.
 
-This adapts the shared interfaces from #523/#532 while preserving Robotics's
+This adapts the shared workflow resource interfaces while preserving Robotics's
 external Runtime and Pi configured-default behavior. The optional
 `ExecutionResources.environment_factory` field follows the main interface after
 the original positional fields. MathMemory and Robotics memory retain their domain-specific adapters and
@@ -114,15 +113,15 @@ for wheel and source-checkout entry points and the scope of the LIBERO dependenc
 pins.
 
 Tests that patch implementation details must target their actual `setup`
-module. Shared resource interface changes should be coordinated
-with #532; Robotics-specific changes belong in this package. Public Robotics
+module. Shared resource interface changes should stay coordinated with the
+general workflow setup layer; Robotics-specific changes belong in this package. Public Robotics
 entry points delegate run, Workflow, and ensemble implementation to this package.
 
 ### Reserved fields
 
 `RunRecord.retries_exhausted` is written by nothing today. The reader in
 `report.py` renders "answers produced without ever passing a verifier are not
-clean solves"; the producer was #160's DAG engine, which was retired, and the
+clean solves"; the producer was the retired legacy DAG engine, and the
 canonical `WorkflowExecutor` has not been given a replacement even though
 `_select_transition` is exactly where a `not_passed` budget runs out. It is kept
 rather than deleted so restoring the signal does not also have to restore the
@@ -259,7 +258,7 @@ enables `<python_code>` in the Environment and selects
 trajectory.
 
 Robotics-specific resources live together under
-[`alphaapollo/configs/domains/robotics/`](../configs/robotics/README.md). That guide maps
+[`alphaapollo/configs/domains/robotics/`](../configs/domains/robotics/README.md). That guide maps
 the evaluation root, profiles, deployments, environments, and Workflow presets,
 and documents migration of older Hydra defaults lists.
 
@@ -326,8 +325,8 @@ unaugmented public instruction for Environment initialization, so Robotics'
 task-payload consistency check remains intact. Profiles independently enable semantic recall, lexical
 grep recall, and the per-branch scratchpad; `semantic` preserves the original
 thin-memory path. Omitting the block preserves the existing execution and
-config digest. The contract, journal, Bio modes, and live AIME recipe are
-documented in `docs/archive/design/reasoning-memory.md`.
+config digest. The memory journal, adapters, and recall channels live under
+`alphaapollo/workflows/memory/`.
 
 MathMemory (`adapter: math`) uses SkyDiscover's per-run search population for
 context selection and does not recall earlier runs. It rejects `cross_run: true`
@@ -411,8 +410,8 @@ execute a Python path. This keeps executable-code selection at the application
 boundary while allowing a complete `RunConfig` to configure the registered
 implementation.
 
-Robotics evaluation memory configuration and existing diagnostic evidence are
-described in [the Episode memory handoff](../../docs/archive/design/robotics-episode-memory-handoff.md).
+Robotics evaluation memory configuration is handled by `setup/robotics/memory.py`
+and the `memory` block in the run config.
 
 Robotics offline reporting is available through
 `python -m alphaapollo.workflows.robotics report RUN_DIRECTORY --output REPORT_DIRECTORY`.
@@ -422,8 +421,8 @@ cache loading and Episode readback. It reads each file once and hashes the same
 evidence bytes it validates. Cache loading retains strict path checks and returns
 `None` for rejected records; report/exporter readback explicitly permits relocation
 and retains structured rejection details. `setup/robotics/memory.py` interprets journal
-diagnostics without constructing a session or recovering writes. See the
-[execution readback contract](../../docs/archive/design/robotics-execution-readback.md).
+diagnostics without constructing a session or recovering writes. Offline readback
+verifies record hashes before reporting and surfaces rejected records explicitly.
 
 ## Jev decisions
 

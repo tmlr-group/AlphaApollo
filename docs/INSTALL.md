@@ -122,10 +122,8 @@ a simulator. Node.js 24 is also needed for browser and external-agent bridge tes
 `.[dev]` alone is sufficient only for tests whose optional dependencies are
 already satisfied; it does not provide a whole-repository test environment.
 
-The command above covers non-Learning tests. Run the
-[CPU Learning contracts](development/validation.md#cpu-learning-contracts)
-separately on Linux with Python 3.12 and the
-[Robotics boundary checks](development/validation.md#robotics-boundary)
+The command above covers non-Learning tests. Run the CPU Learning contract
+checks separately on Linux with Python 3.12 and the Robotics boundary checks
 with Python 3.11. Real simulator, live model, GPU training and container
 checks still require their documented runtimes. Use `-ra` to report skipped tests and
 record those gaps; a passing CPU suite does not certify those integrations.
@@ -142,9 +140,9 @@ keep `PIP_CONSTRAINT` exported, select `--extras dev,bio`, install the pinned
 harness, and run the CPU commands above. Learning and real-provider checks retain
 their separate environments.
 
-Run the applicable checks in the [validation guide](development/validation.md)
-before landing. Record the candidate revision, operating system, Python version,
-installation commands, results and unavailable checks.
+Run the applicable test and lint checks above before landing. Record the
+candidate revision, operating system, Python version, installation commands,
+results, and unavailable checks.
 
 ## Isolated wheel validation
 
@@ -172,9 +170,8 @@ installed-package acceptance result.
 
 ## Learning
 
-Use a separate Python 3.12 Linux environment for the
-[CPU Learning contracts](development/validation.md#cpu-learning-contracts).
-These cover the remaining Hebe contracts for offline DPO, the generic HF
+Use a separate Python 3.12 Linux environment for the CPU Learning contract
+checks. These cover the remaining Hebe contracts for offline DPO, the generic HF
 rollout worker, and the Megatron registry.
 The current pinned verl no longer contains `recipe.spin`; DPO parity uses
 the retained official SPIN float64 loss/gradient vectors and their source

@@ -1,371 +1,374 @@
 # Alpha local workbench
 
-> Historical acceptance record: commands and measurements below describe the
-> recorded pre-4.0 baseline. For the current installation and task-service entry
-> points, use [INSTALL](../../INSTALL.md) and the
-> [canonical-only migration](../../migrations/canonical-only-4.0.md).
+The browser workbench runs and inspects local AlphaApollo tasks and multi-turn
+chats on loopback. Run is operational; Evaluate and Improve are explicitly
+unavailable in the local GUI. There is one active worker per state directory,
+no pending job queue, and no remote-provider fallback.
 
+For local model downloads, `llama.cpp` server commands, and lightweight
+development setup, see [local development](mac-local-development.md). For
+approved wheel combinations and installation profiles, see
+[INSTALL.md](../../INSTALL.md).
 
-For current model load/unload controls, automatic sleep and durable chat storage,
-see [Local model management](mac-model-management.md).
-
-The browser workbench starts and inspects independent Apollo tasks. Run is
-operational; Evaluate and Improve are explicitly unavailable. It reuses the
-small local model and YAML recipe from [the profile phase](mac-local-profiles.md).
-There is one active worker, no pending queue, and no remote-provider fallback.
-
-## Baseline and acceptance audit
-
-Implementation baseline: PR #630, `b306def5e23e9f946c1da990901459f398384733`,
-containing PR #629 at `ae56731de1536c16560f0b389ede327a18634f53`.
-Both were open Draft PRs when inspected on 2026-10-29. This implementation
-targets `codex/mac-local-profiles`; retarget after its dependency merges and
-review the remaining diff. Architecture #626 / RFC #627 remain separate.
-
-| Requirement at the initial audit | Existing evidence | Work in this phase |
-| --- | --- | --- |
-| Local execution, limits and identity | Verified single, 120-request experiment, installed-wheel inference | Reuse production `run_workflow` and the same recipe/model/backend |
-| Durable results and trajectories | Canonical JSONL plus `local-run.json`; atomic completed-step checkpoints | Authorized read-only projection; do not infer arbitrary recovery |
-| Existing viewer | Forensic HTML viewer and curated demo workbench, including merged #276 / #255 / #244 | Preserve them; their raw gold/metadata views are unsuitable as this API boundary |
-| Background task ownership / API | Missing | One child, atomic application metadata, idempotency, versioned loopback API |
-| Browser Run / reconnect / comparison | Missing | Browser-native JS/CSS/HTML, authoritative polling snapshots, safe artifact views |
-| Installed GUI | Existing wheel checker, no packaged GUI | Optional `web` extra, packaged assets, independent frontend checks and installed GUI acceptance |
-| Token streaming / confirmed server cancellation | Unavailable in this synchronous adapter | Display lifecycle and elapsed time; expose no Stop, Resume or Steering control |
-
-Related open/closed work was searched using `workbench OR GUI OR viewer OR
-"task service"`. The existing cross-domain demo and trajectory viewer are
-complementary; no prior Draft PR covered this background local Run application.
-
-## Components and evidence ownership
+## Architecture and evidence ownership
 
 ```mermaid
 flowchart LR
-  Web[Browser components] -->|API v1 / polling| API[Loopback HTTP boundary]
+  Web[Browser UI] -->|API v1 / polling| API[Loopback HTTP boundary]
   API --> Tasks[Task admission and atomic metadata]
   Tasks -->|one owned child| Runner[Apollo run_workflow]
-  Runner --> Adapter[Existing production adapter]
-  Adapter --> Model[Existing llama.cpp server]
+  Runner --> Adapter[Production generation adapter]
+  Adapter --> Model[Local llama.cpp server]
   Runner --> Files[Canonical results / trajectories / local-run]
   Files --> Projection[Authorized bounded display projection]
   Projection --> API
 ```
 
-`alphacore_gui/web` contains browser-native assets; no runtime framework,
-CDN or build service is needed. The stdlib HTTP pattern already used by
-`examples/basic/replay/ui/app.py` remains appropriate for this loopback, single-user scope.
-`http.py` owns access checks/routes; `service.py` owns admission and task state;
-`worker.py` calls Apollo's existing runner. `projection.py` selects authorized
-fields, and `storage.py` owns bounded reads/atomic application writes.
+The GUI package (`alphacore-gui`) ships browser-native JavaScript, CSS, and
+HTML assets owned by `AlphaCore/apps/gui` (see
+[package ownership](../../architecture/layout.md)). Installing
+`alphaapollo[web]` requires no Node build. `http.py` owns access checks and
+routes, `service.py` owns admission and task state, `worker.py` runs
+`run_workflow`, `projection.py` selects authorized display fields, and
+`storage.py` owns bounded reads and atomic writes.
 
-Each task directory contains `task.json`, a frozen `request.json`, private
-`worker.log`, optional structured `failure.json`, and the canonical `run/`
-directory. These files are outside Git and readable only through configured
-projects. The task index links to execution artifacts; it does not duplicate
-Apollo's trajectory, configuration-digest or model-identity schema.
-
-This guide records the tasks 12–18 implementation and its historical validation.
-For current behavior, including Stop, recovery and conversations, use
-[the integration audit](mac-integration-audit.md). Historical measurements
-below are not claims about a later build.
-
-For the current chat-first interface, sidebar history, direct follow-ups and
-light/dark Apollo branding, see [the chat experience guide](mac-chat-experience.md).
+Each task directory holds `task.json`, a frozen `request.json`, private
+`worker.log`, optional `failure.json`, and the canonical `run/` directory.
+These files stay outside Git and are exposed only through configured projects.
 
 ## Setup and launch
 
-Reuse the existing development interpreter and model installation. A new
-environment can use the existing installer without changing system Python:
+Install the `web` extra using the approved provider wheels in
+[INSTALL.md](../../INSTALL.md#choose-an-installation). The canonical launcher
+is `alpha-workbench`; `python -I -m alphacore_gui` forwards the same arguments.
+
+Default storage locations:
+
+- macOS: `~/Library/Application Support/AlphaApollo/registry.json` and
+  `~/Library/Application Support/AlphaApollo/tasks/`
+- Linux/other: `$XDG_STATE_HOME/AlphaApollo` (or `~/.local/state/AlphaApollo`)
+
+You can override both paths with `--registry` and `--state`. Start the
+workbench on a fixed loopback port so browser drafts and theme preferences
+remain tied to the same origin:
 
 ```bash
-bash installation.sh --python python3 --venv .venv --extras dev-light --skip-verify
-.venv/bin/python -m pip install -e '.[web]'
-.venv/bin/python -m pip check
-source .venv/bin/activate
-```
-
-Use the verified interpreter rather than assuming `python3` has the right
-architecture. The measured Mac used native arm64 Python 3.14.6; the package's
-Python 3.10+ support policy is unchanged. CPU CI's 3.10/3.13 matrix remains a
-separate check.
-
-Start the existing model with the exact bounded command and startup-manifest
-procedure in [mac-local-profiles.md](mac-local-profiles.md#reuse-and-start-the-verified-server).
-The tested settings are Qwen2.5-0.5B-Instruct Q4_K_M, llama.cpp b11960,
-loopback port 8080, total context 8192 / four slots / 2048 per slot,
-`--n-gpu-layers 99 --threads 4 --predict 256 --seed 0 --timeout 60 --offline`.
-Wait for readiness and keep its immutable `server.json` and startup log.
-
-Create a private operator registry. Set `APOLLO_RECIPE`, `APOLLO_MODEL`,
-`APOLLO_MANIFEST`, and `APOLLO_WORKBENCH_HOME` to the existing recipe, GGUF,
-verified server manifest and a fresh directory outside all checkouts:
-
-```bash
-export APOLLO_RECIPE="$PWD/examples/basic/local_inference/workflow.yaml"
-export APOLLO_MODEL="$HOME/Library/Caches/alphaapollo-local/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-export APOLLO_MANIFEST="$HOME/Library/Caches/alphaapollo-local/evidence/current/server.json"
-export APOLLO_WORKBENCH_HOME="$HOME/Library/Application Support/Alpha/workbench"
-python - <<'PY'
-import json, os
-from pathlib import Path
-home = Path(os.environ['APOLLO_WORKBENCH_HOME'])
-home.mkdir(parents=True, exist_ok=True, mode=0o700)
-profile = dict(id='qwen-local', name='Qwen 2.5 · 0.5B · local',
-               recipe=str(Path(os.environ['APOLLO_RECIPE']).resolve()),
-               artifact_path=str(Path(os.environ['APOLLO_MODEL']).resolve()),
-               server_manifest=str(Path(os.environ['APOLLO_MANIFEST']).resolve()))
-registry = dict(version=1, projects=[dict(id='local', name='Local research',
-                                         profiles=[profile], runs=[])])
-path = home / 'registry.json'
-if path.exists():
-    raise SystemExit('Registry exists; inspect it instead of overwriting it.')
-path.write_text(json.dumps(registry, indent=2))
-path.chmod(0o600)
-PY
-python -m alphacore_gui \
+alpha-workbench --port 8791
+# Or with explicit registry and state paths:
+python -I -m alphacore_gui \
   --registry "$APOLLO_WORKBENCH_HOME/registry.json" \
-  --state "$APOLLO_WORKBENCH_HOME/tasks" --port 8787
+  --state "$APOLLO_WORKBENCH_HOME/tasks" \
+  --port 8791
 ```
 
-Open **http://127.0.0.1:8787**. Omitting `--port` selects a free port and prints
-the actual URL. Use that exact host/port. The page establishes a per-service
-HttpOnly, SameSite=Strict session cookie; credentials are not placed in browser
-storage. There is no externally reachable binding or wildcard CORS.
+Open `http://127.0.0.1:8791` (omitting `--port` selects a free port and prints
+the URL). The server sets a per-port `HttpOnly`, `SameSite=Strict` session
+cookie (`alpha_session_<port>`) so multiple local instances do not collide on
+cookie names. There is no external network binding or wildcard CORS.
 
-Cookie names include the bound port (`alpha_session_<port>`) so opening another
-workbench on the same host does not overwrite the first session. Browser cookies
-remain host-scoped; the port suffix prevents name collisions, not cross-port
-cookie transmission. After upgrading from the unsuffixed cookie, reload `/` on
-each workbench to establish its new session. Stored tasks are unaffected.
+### Operator registry
 
-Select a profile, enter a short input and click **Run task**. Its stable ID is
-also the URL fragment. Reload or return to that URL to reconnect. The next
-explicit **New task** starts an independent task, not a conversation turn.
-Busy errors preserve the input. A failed task can be retried explicitly with
-New task; the failed record remains inspectable.
-
-The operator may register historical directories under a project's `runs`:
+Keep `registry.json` and all referenced paths outside Git (mode `0600`). A
+version-1 registry defines projects, profiles, optional managed models, and
+optional historical run attachments:
 
 ```json
-{"id":"prior","name":"Earlier public run","directory":"/operator/approved/run",
- "artifacts":{"notes":"public-notes.md","plot":"public-plot.png"}}
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "qwen3-4b",
+      "name": "Qwen3 4B · Q4_K_M",
+      "executable": "/absolute/path/to/llama-server",
+      "threads": 4,
+      "gpu_layers": 99,
+      "settings": { "cache_mib": 512, "idle_seconds": 300 }
+    }
+  ],
+  "projects": [
+    {
+      "id": "local",
+      "name": "Local research",
+      "runs": [],
+      "profiles": [
+        {
+          "id": "read",
+          "name": "Qwen3 4B · Read and calculate",
+          "model_id": "qwen3-4b",
+          "recipe": "/absolute/path/to/qwen3_4b_readonly.yaml",
+          "workspace_manifest": "/absolute/path/to/workspace.json",
+          "artifact_path": "/absolute/path/to/Qwen3-4B-Q4_K_M.gguf"
+        }
+      ]
+    }
+  ]
+}
 ```
 
-Paths are configured by the local operator, never accepted from the browser.
-Only register directories and extra text/log/image attachments authorized for
-display. Extra attachments are explicit public-display grants, not automatic
-redaction of arbitrary private text. Canonical JSON/configuration/trajectory
-files are exposed only through authorized projections. Supported extras are
-UTF-8 `.txt`, `.md`, `.log` and PNG; Markdown is rendered as inert readable
-source. Unknown/unsupported/missing files show a bounded error. No arbitrary
-directory browsing or file modification is available.
+For an unmanaged externally started server, omit `models` and `model_id` and
+provide `server_manifest` pointing to the server startup manifest instead.
 
-## Task and API contracts
+To attach historical read-only run directories under a project's `runs`:
 
-`accepted → running → completed | failed | interrupted`. Only the worker's
-settled outcome with complete, matching canonical artifacts establishes
-completion. Transport success, a filename or an exited process alone does not.
-The one-worker scope applies to this state directory/service, not every process
-using the model server. A file lock prevents two services owning the same state.
+```json
+{
+  "id": "prior",
+  "name": "Earlier public run",
+  "directory": "/operator/approved/run",
+  "artifacts": { "notes": "public-notes.md", "plot": "public-plot.png" }
+}
+```
 
-Every submission stores a content hash and idempotency key. The same key/content
-returns the existing task; changed content returns 409. A second active task
-returns `busy` (409), with no queue or hidden inference. Application metadata is
-atomically replaced and fsynced. A persistence failure stops further admission
-and requires storage repair/restart; already-owned children are still reaped.
+Paths are configured by the local operator only and are never accepted from the
+browser. Supported extra attachments are UTF-8 `.txt`, `.md`, `.log`, and PNG
+(rendered as inert readable source or image). Only attach files authorized for
+display.
 
-On controlled shutdown, admission closes, the current child has three seconds
-to settle, then only that child is terminated/reaped (three-second kill fallback).
-The model server is never stopped by the GUI. An orphaned child detects parent
-death and exits. On restart, unresolved accepted/running records become
-`interrupted / outcome_unknown`; they are never replayed and historical PIDs
-are never killed. This is reconciliation, not workflow resume. A disconnected
-client, terminated worker or HTTP timeout does not confirm server-side inference
-cancellation or complete accounting.
+## Chat experience and history
+
+The workbench opens into a chat view with searchable sidebar history and a
+persistent composer below the transcript. Select **New chat**, choose a
+conversation-capable profile (read-only profiles advertise
+`conversation_supported`), and send a message.
+
+- **Enter** sends; **Shift + Enter** inserts a newline. IME composition
+  confirmation does not submit early.
+- Switching chats preserves unsent drafts in browser storage. Theme defaults to
+  system preference with a light/dark sidebar toggle.
+- Profiles that do not support conversations (such as scoped edit/test
+  profiles) run as clearly labeled independent tasks.
+- **Chat details** exposes naming, branching, context/memory settings, exact
+  run configuration, provenance, token usage, canonical artifacts, and run
+  comparison. Clicking **View run details** on an earlier turn inspects that
+  turn's evidence without changing the next-message boundary.
+- If the worker is busy when you send, the message is held as pending; choose
+  **Send pending message** after the active run settles, or **Remove pending
+  input**. Reloading, polling, or reconnecting never dispatches held input.
+- Provenance is strict: changing the application, model, profile, or workspace
+  refuses continuation on old chats while keeping historical turns readable.
+
+## Bounded conversation context and project notes
+
+Independent tasks and existing chats keep their default history behavior. To
+enable bounded context, open **Chat details** and turn on **Context and project
+memory**. Settings are frozen when a turn is applied.
+
+- Server token preflight: every request (including post-tool turns) is
+  counted via the loopback server's non-generating
+  [`/v1/chat/completions/input_tokens`](https://github.com/ggml-org/llama.cpp/blob/b11960/tools/server/README.md#post-v1chatcompletionsinput_tokens-token-counting)
+  endpoint using the server's exact chat template and tool schemas. Counter
+  failure refuses generation rather than guessing counts.
+- Deterministic extractive compaction: when native history exceeds the
+  budget (minus reserved output tokens and a 32-token margin), the workbench
+  extracts original user inputs, tool arguments/results/errors, unverified
+  assistant claims, explicit branch constraints, and selected project notes. No
+  extra model call is made for summarization, raw trajectories remain
+  unchanged, and summary entries link back to source task IDs and digests.
+  Incomplete attempts are marked omitted/unresolved. If the compacted payload
+  still exceeds the budget, admission fails explicitly.
+- Explicit project notes: add notes via **Approve and save**, then select
+  them explicitly and click **Save context settings**. Notes are user-approved
+  context, not verified facts or tool grants. Limits: at most 32 notes per
+  project, 600 characters per note, 8 selected notes, and 600 characters of
+  branch constraints. Notes are isolated per project; branches copy settings at
+  creation and diverge independently. Removing a note blocks future injection;
+  branches that still reference a removed note must deselect it before the next
+  turn.
+
+## Approved Python execution
+
+A registered read-only chat can opt into disposable `run_python` execution with
+explicit per-program approval.
+
+### Local Docker setup
+
+Requires a local Docker daemon and a locally pulled Python image pinned by
+immutable `sha256:` image ID. Remote Docker contexts and mutable tags are
+refused at execution time; Apollo never pulls images automatically.
+
+```bash
+docker info
+docker pull python:3.13-slim
+docker image inspect python:3.13-slim --format '{{.Id}}'
+```
+
+Add the returned immutable ID to the read profile in `registry.json` and
+restart the workbench after active tasks settle:
+
+```json
+"python": {
+  "profile_id": "python",
+  "image": "sha256:<64 lowercase hexadecimal characters>"
+}
+```
+
+### Usage and isolation bounds
+
+In the composer, select **Enable Python · ask before each run** at the latest
+settled answer (with no queued input). Enabling the capability executes
+nothing; it preserves earlier canonical messages, updates the system policy,
+and pins the transition.
+
+Each proposed script appears as literal source in an approval card: **Allow
+this action** authorizes that exact script once, and **Deny this action**
+dispatches nothing. Modified code requires fresh approval. Tool activity shows
+actual stdout, stderr, exit status, and container removal confirmation.
+
+Container enforcement flags (see Docker's
+[container run documentation](https://docs.docker.com/engine/containers/run/)):
+
+- Fresh disposable Linux container with Python standard library only; source
+  capped at 8,192 UTF-8 bytes passed as argv without a shell.
+- No host mounts, Docker socket, caller environment, or network; read-only
+  root, UID/GID 65534, dropped capabilities, and `no-new-privileges`.
+- Resource caps: 256 MiB memory with no extra swap, 1 CPU, 32 processes, 64
+  file descriptors, and 16 MiB each for temporary workspace and `/tmp`.
+- Time and output caps: 10-second execution limit (also bounded by the
+  remaining task deadline and an in-container watchdog), 5-second create/remove
+  budgets, 64 KiB captured output, and 1 KiB stdout/stderr exposed to the model
+  with truncation recorded in the receipt.
+- Stop and timeout force-remove the container. Only confirmed daemon removal
+  marks cleanup complete; lost Docker connectivity leaves an uncertain receipt
+  and prevents automatic replay.
+
+These are container controls, not a guarantee against kernel/runtime escapes or
+a whole-host memory limit. Generated files are discarded after each run.
+
+## Local model controls
+
+Open **Local models & storage** in the sidebar (or click the model status below
+the composer) to load, unload, or adjust prompt cache and idle sleep settings
+for models registered in `registry.json`.
+
+- Auto-load on send: sending a message (or clicking **Send pending
+  message**) automatically loads an unloaded managed model once with a
+  two-minute readiness deadline and continues on readiness. Changing chat or
+  draft while loading stops automatic dispatch without claiming backend
+  cancellation.
+- Cache and idle defaults: 512 MiB prompt cache (accepts 0 to 2,048 MiB; 0
+  disables) and 300 seconds idle sleep (accepts 0 or 5 to 3,600 seconds; 0
+  disables sleep). **Apply and restart model** restarts a loaded server;
+  applying to an unloaded model saves settings for its next start. Note that
+  the cache cap bounds the llama.cpp prompt cache only, not total process or
+  unified memory.
+- Polling and lifecycle: status polls `/props` every two seconds, which
+  neither wakes a sleeping server nor resets its idle timer (see llama.cpp's
+  [sleep contract](https://github.com/ggml-org/llama.cpp/blob/8642541b2/tools/server/README.md#sleeping-on-idle)).
+  Changes and unloads are refused while a task holds the execution lease.
+  Graceful workbench shutdown stops owned model processes; after an unexpected
+  crash, an occupied port is treated as externally managed and never killed by
+  saved PID.
+
+| Status | Meaning |
+| --- | --- |
+| Loaded | Owned process reports expected model path, alias, context, slot count, and build (`is_sleeping: false`). |
+| Sleeping | Owned process reports `is_sleeping: true`; weights and context are unloaded until inference or explicit Load wakes it. |
+| Loading / unloading | Lifecycle transition in progress; duplicate actions and new task admission wait. |
+| Unloaded | No owned process is running and the port is free. |
+| Externally managed | Another process occupies the port; Apollo never adopts, reconfigures, or stops it. |
+| Status unavailable | Readiness could not be confirmed; stale status is not presented as live. |
+
+Serving configuration is recorded immutably under
+`tasks/.models/<id>/serving-<digest>.json` alongside `launch.json` and
+`server.log`.
+
+## Durable storage migration and upgrades
+
+To relocate an existing task state directory into persistent storage, stop the
+workbench, wait for its worker to exit, and run:
+
+```bash
+python -I -m alphaapollo.task_service.migrate \
+  --source "$OLD_STATE" \
+  --destination "$HOME/Library/Application Support/AlphaApollo/tasks"
+```
+
+Migration locks service ownership, rejects symlinks, checks free disk space,
+copies all chats and project memory with owner-only permissions, and verifies
+size and SHA-256 before publishing. The source remains a read-only backup with
+a relocation marker; restarting against a marked source is refused. Also move
+live `registry.json`, workspace manifests, and composed recipes out of `/tmp`,
+while keeping model weights in their existing external cache. Never rewrite
+historical request paths.
+
+After an app upgrade or storage move, strict chat identity refuses automatic
+continuation on older chats. For a settled chat, open **Chat details -> After
+an app upgrade or storage move -> Use current setup** to pin the previous
+trajectory, verify unchanged model artifact, workspace hashes, decoding, tools,
+and Python image, and record the current app/interpreter/manifest without
+executing code or expanding permissions. Remove any held input first; branches
+require their own explicit acceptance.
+
+## Task and API v1 contracts
+
+Task states follow `accepted -> running -> completed | failed | interrupted`.
+Only a settled worker outcome with matching canonical artifacts establishes
+completion. A file lock prevents two services from sharing one state directory.
+
+- Submissions carry a content hash and idempotency key (same key and content
+  returns the existing task; changed content returns 409; a second active task
+  returns `busy` 409).
+- Application metadata is atomically replaced and fsynced. On controlled
+  shutdown, admission closes and the active child has three seconds to settle
+  before termination. On restart, unresolved accepted/running records reconcile
+  to `interrupted / outcome_unknown` without replay.
+- Disconnected clients, worker termination, or HTTP timeouts do not prove
+  server-side inference cancellation or complete token accounting.
 
 | API v1 resource | Contract |
 | --- | --- |
 | `GET /api/v1/bootstrap` | Configured projects/profiles, public effective settings, asset digest, capabilities |
 | `GET /api/v1/tasks` | Bounded per-record summaries in registered collections |
-| `GET /api/v1/tasks/{id}` | Authoritative snapshot, structured failure and projected canonical evidence |
-| `POST /api/v1/tasks` | Exactly `project_id`, `profile_id`, `prompt`, `idempotency_key`; 202 new / 200 duplicate |
-| `GET /api/v1/tasks/{id}/events?after=N` | Ordered persisted lifecycle sequence, cursor and full snapshot; invalid/stale cursor sets `reset` |
+| `GET /api/v1/tasks/{id}` | Authoritative snapshot, structured failure, and projected canonical evidence |
+| `POST /api/v1/tasks` | `project_id`, `profile_id`, `prompt`, `idempotency_key`; 202 new / 200 duplicate |
+| `GET /api/v1/tasks/{id}/events?after=N` | Ordered lifecycle sequence, cursor, and full snapshot (`reset` on stale cursor) |
 | `GET /api/v1/tasks/{id}/artifacts/{reference}` | Task-scoped projected JSON or explicitly registered bounded text/PNG |
 
-JSON envelopes carry `api_version: 1`; errors have a stable code and safe
-message. Unknown versions/routes fail explicitly. The frontend uses replacement
-snapshots, so repeated events never append duplicates. One sequential polling
-loop backs off to ten seconds and stops after six consecutive failures, exposing
-Reconnect. Connection state never substitutes for task state.
+JSON envelopes carry `api_version: 1`. Security boundaries:
 
-Host must equal the bound loopback authority. State changes also require exact
-Origin, session cookie, JSON MIME and `X-Alpha-Request: 1`. Duplicate framing/
-security headers, transfer encoding, foreign origins and extra request fields
-are rejected before admission. No command, endpoint, executable or path override
-is accepted. All display text uses DOM text nodes; CSP rejects inline scripts
-and embedding. Artifact reads reject symlinks in every path component and
-nonregular files, and cap reads at 2 MiB. Result/trajectory sets are capped at
-128 records and 128 turns per trajectory; oversized/unknown evidence is marked
-unavailable rather than publishing partial accounting as a complete total.
+- `Host` must match the bound loopback authority; state-changing requests also
+  require exact `Origin`, session cookie, JSON content type, and
+  `X-Alpha-Request: 1`.
+- Foreign origins, duplicate framing/security headers, and extra request fields
+  are rejected before admission. Display text uses DOM text nodes and CSP
+  rejects inline scripts and embedding.
+- Artifact reads reject symlinks and non-regular files and cap reads at 2 MiB;
+  result/trajectory projections cap at 128 records and 128 turns.
+- Usage counters come from canonical generation responses; missing counters
+  stay `null`. Comparison highlights differing inputs/settings/models without
+  calling a model or synthesizing an evaluation score.
 
-The composer caps input at 4,000 characters and one input per task. It reuses
-the validated profile's limits: one turn, 128 output tokens, concurrency one,
-60-second request timeout and zero retries by default. Profile ceilings from
-the preceding phase remain unchanged. There is no unified-memory sandbox or
-global server concurrency enforcement.
+## Validation
 
-Usage comes from canonical generation responses. Missing counters remain null.
-Task wall time is the service lifecycle duration; request service time is not
-TTFT. Model quality is not inferred from completion or text-only reward values.
-Comparison highlights differing recorded inputs/settings/models; it never calls
-the model or invents an authoritative evaluation score. No formal Diana
-measurement is available in this local inference recipe.
-
-## References inspected
-
-Checked 2026-10-29, with upstream heads recorded before implementation:
-
-- Pi `f14813e96510a7cf7562a120e809c6a134af073d`: [RPC](https://github.com/earendil-works/pi/blob/f14813e96510a7cf7562a120e809c6a134af073d/packages/coding-agent/docs/rpc.md)
-  separates commands, acknowledgements and lifecycle events; acceptance is not
-  settled completion. Its [SDK](https://github.com/earendil-works/pi/blob/f14813e96510a7cf7562a120e809c6a134af073d/packages/coding-agent/docs/sdk.md)
-  reinforces authoritative completed messages. Here, submission acknowledgements
-  and task snapshots are distinct; Apollo retains its own runner.
-- DeepSeek Harness `f3803c96974ad4a94195fb97e5c637e9c2a3afe3`:
-  [architecture](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/docs/architecture.md)
-  distinguishes durable session facts from transient agent activity. This
-  workbench persists lifecycle facts and displays only recorded execution evidence.
-  Its [desktop overview](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/apps/desktop/README.md)
-  motivates keeping web presentation independent of a future native carrier.
-
-No upstream code, assets, agent loop or plugin ecosystem was copied.
-
-## Validation and installed distribution
+Run offline backend and frontend checks from a development environment:
 
 ```bash
 python scripts/check_dev.py
 python -m pytest -q tests/integration/task_service
-# Set this to the independent Core checkout's GUI source directory.
+# Frontend checks run in the reviewed AlphaCore/apps/gui checkout:
 cd "$ALPHA_CORE_GUI_SOURCE/frontend"
 pnpm install --frozen-lockfile
 pnpm run check
 pnpm run build
 pnpm test
-# Explicit live browser acceptance; existing model and workbench must be running.
-node live.mjs http://127.0.0.1:8787 "$APOLLO_WORKBENCH_HOME/browser-evidence" real
 ```
 
-The GUI source and lockfile are owned by `AlphaCore/apps/gui`. Install
-`alphaapollo[web]` for the packaged application and use `alpha-workbench`.
-The old Python launcher forwards unchanged arguments; existing
-`node frontend/live.mjs ...` calls use the [compatibility driver](../../architecture/layout.md).
-
-Frontend development uses Node 24, pnpm 11.25.0 and separately locked Playwright/
-Prettier. Tests launch installed Chrome in an isolated profile. Browser fixture
-tests need neither Python nor a model server. The source is browser-native
-JavaScript; build checks validate syntax, DOM references, safe rendering
-primitives and asset identity. There is no TypeScript/transpilation step.
-Production assets are explicitly packaged with setuptools; installing Apollo
-never invokes Node.
+For installed-wheel verification (using verified wheel paths and SHA-256 hashes
+from the approved combination manifest):
 
 ```bash
-python scripts/check_wheel.py --web --live \
-  --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL" --gui-wheel "$GUI_WHEEL" \
-  --artifact-path "$APOLLO_MODEL" --server-manifest "$APOLLO_MANIFEST"
+python scripts/check_wheel.py --web \
+  --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL" --gui-wheel "$GUI_WHEEL"
+# Add --live --artifact-path "$APOLLO_MODEL" --server-manifest "$APOLLO_MANIFEST"
+# to run a real local inference check against a running loopback server.
 ```
 
-Use the three wheel artifacts and SHA256 values from the validated combination
-manifest. This prints a disposable directory outside all checkouts, records the wheel
-checksum, checks fake and real CLI workflows, starts/authenticates the installed
-workbench, verifies packaged assets/origins, and tests a separate base-only
-environment without OpenAI/training dependencies. Optional `--constraints`
-reuses the previous environment's frozen dependency record.
+For end-to-end model lifecycle checks (load, idle sleep, wake, settings
+restart, unload) against a dedicated test registry on unused ports:
 
-For installed **GUI** acceptance, copy the registry into that disposable
-directory, point `recipe` at its copied `workflow.yaml`, and use its copied
-server manifest. Start with its `venv/bin/python -I -m alphacore_gui`
-from outside every checkout, using a fresh state directory and port. Run
-`node frontend/live.mjs http://127.0.0.1:PORT EVIDENCE_DIR wheel` against that URL.
-This submits through real browser controls; a direct server probe or the CLI
-wheel test alone does not establish GUI acceptance.
+```bash
+python scripts/check_model_lifecycle.py \
+  --registry "$TEST_REGISTRY" --output "$EVIDENCE/live"
+```
 
-Fixture tests, endpoint probes, real browser runs and installed-wheel browser
-runs are reported separately. Raw task files, machine provenance, logs and
-screenshots stay outside Git. The broad CPU/Learning/Robotics/Bio suites remain
-separate and their requirements are unchanged.
-
-## Measured acceptance on this Mac mini
-
-Tasks **12–18 are complete for the documented single-user local scope**.
-Final application code was measured at clean
-`df07ba84ccf3d4dadc04c0ac4079ad6929f6ef87`; subsequent changes only add
-artifact tests and this summary. Earlier `ce7e2211` measurements are retained
-but superseded for the changed UI. The final asset SHA-256 is
-`66af1ff466912f646e6fbbb8dc2334eb6abf7b60c28207de49b07eb2d4a11433`.
-
-Actual machine: Apple M4 Mac mini, 16 GiB, native arm64, macOS 26.5.2;
-Python 3.14.6, Node 24.22.1, pnpm 11.25.0, Playwright 1.64.1. The existing
-Qwen2.5-0.5B-Instruct Q4_K_M artifact and llama.cpp b11960 / `8642541b2`
-were reused. Startup logs confirm Apple M4 Metal and 25/25 layers offloaded;
-the device caption labels this as a startup-log observation. Initial process
-to readiness was 0.843 s; controlled recovery was 0.429 s, with filesystem
-cache uncontrolled. Canonical model identity still distinguishes declared,
-locally verified and server-reported fields, with no weight attestation.
-
-| Check | Observed result |
-| --- | --- |
-| Fast suite | 306 tests plus lint/format/CLI/resources/fake workflow and dependency checks; 18.85 s |
-| Focused backend/API coverage | 51 tests: origins/headers, invalid input, busy/idempotency, lifecycle, persistence errors, artifact bounds/privacy and missing evidence |
-| Independent browser fixture tests | 5 passed, 9.4 s: safe rendering, comparison, stale selection, reload/close/disconnect, input preservation, narrow layout and PNG display |
-| Real browser Run | Three final tasks completed through production Apollo; reload while running and close/reopen retained the same ID |
-| Failure and recovery | Task-owned model stopped deliberately; visible `transport` failure with unavailable usage; same model restarted and final three real tasks succeeded |
-| Restart/history | Prior completed tasks remained readable; an explicitly labeled unresolved-worker fixture became interrupted without replay |
-| Base isolation / installed GUI | Fresh base install imports/CLI without OpenAI or training packages; clean `[web]` wheel served assets/API outside all checkouts and completed real browser inference |
-| Visual inspection | Actual Chrome screenshots inspected at 1440×1000 and 390×844 for history, running/completed/error, provenance/artifacts and comparison; keyboard focus and overflow checked |
-
-Final real browser evidence:
-
-| Task ID | Input / actual output | Prompt / output tokens | Task wall time |
-| --- | --- | --- | --- |
-| `a2ee058d7dbd4ed68c8a35aa02ed3112` | Count 1–70 → 1–46, `length`, visibly truncated | 44 / 128 | 1.677 s |
-| `0be1233c458d4c85be5e7cee7d61a617` | 17 + 25 → `42` | 45 / 3 | 0.677 s |
-| `a68592c94f5b4e0c96eca7ce74c333ba` | Extract color → ` amber` (leading space preserved) | 46 / 2 | 0.716 s |
-| `e7d0d64ff1d3492698564739bff077ae` | Installed-wheel GUI: 6 + 7 → `13` | 43 / 3 | 0.723 s |
-
-These are execution checks, not a performance benchmark or formal quality
-evaluation. The tiny model had one intentionally exposed output-budget
-truncation and a whitespace formatting difference. The controlled outage task
-`34641e459f3f44488818d3ebe3c458fd` failed with an actionable unreachable-server
-message; no model output or zero-valued usage was invented. Initial browser
-automation also exposed a test-script race reading a previous task ID; it was
-fixed to use the submission acknowledgement, and the full acceptance was rerun.
-No unresolved transport or runner failures remain in the final real runs.
-
-Wheel: `alphaapollo-3.1.0.dev0-py3-none-any.whl`, SHA-256
-`a132b01af8c4753955233e6c859a4fe1712fc57ffdc2589e26ceaf00240a03ba`.
-The wheel manifest records clean source `df07ba84`; the worker's
-`local-run.json` records `editable=false`, the isolated interpreter and
-`site-packages/alphaapollo/__init__.py`. Git revision is unavailable inside
-the installed wheel and remains null; the build manifest provides the source
-link instead of manufacturing a runtime checkout identity.
-
-Raw evidence remains outside Git in the existing model cache under
-`evidence/workbench-20261029/`: `validation-summary.json`, `tasks/`,
-`browser-release/`, `browser-failure/`, `browser-wheel/`, `inspection/`,
-`wheel-validation/`, fast logs, immutable startup manifests and server logs.
-The original disposable wheel environment location is recorded in
-`wheel-service-pid.json`; essential wheel/run reports were copied into the
-cache for retention. Earlier `browser-initial/`, `browser-candidate/` and
-`browser-final/` evidence is explicitly superseded by `browser-release/`.
-
-All task-owned workbench/model processes were stopped after validation;
-`services-stopped.json` confirms exit and closed ports 8787, 8790 and 8080.
-Unrelated services and user browser tabs were preserved. The Chrome extension
-could not open loopback, so actual-browser validation used isolated Chrome
-profiles through Playwright. No browser mocks were used for the real runs.
-Full CPU, alternate-Python, Learning, Robotics, Bio and sibling integration
-suites were not run; this phase does not claim those compatibilities.
-
-## Next bounded phase
-
-The user-defined next bundle is [native streaming and read-only tools](workbench-streaming-tools.md)
-(tasks 19 / 24A). Its acceptance report supersedes the earlier suggested task
-numbering. Diana measurement and Hebe promotion remain separate future work.
+Keep raw task files, logs, screenshots, and machine provenance outside Git.
