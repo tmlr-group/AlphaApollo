@@ -2,7 +2,7 @@
 
 The public objects share the same task and result contracts and episode cleanup
 as Apollo's runtime. Apollo owns execution, and callers supply the generation
-backend and environment provider.
+backend and environment factory.
 """
 
 from importlib import import_module
@@ -16,8 +16,6 @@ _EXPORTS = {
     "AlphaApolloAgentRuntime": "alphaapollo.reasoning.agents",
     "NativeSchedulingOptions": "alphaapollo.reasoning.agents.native_scheduling",
     "NativeCleanupError": "alphaapollo.reasoning.agents.native_scheduling",
-    "EnvironmentProvider": "alphaapollo.tool_execution.environments.provider",
-    "make_environment_provider": "alphaapollo.tool_execution.environments.provider",
     "GenerationResponse": "alphacore.generation.base",
     "GenerationBackend": "alphacore.generation.base",
     "BackendCapabilities": "alphacore.generation.base",

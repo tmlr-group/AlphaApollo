@@ -82,7 +82,6 @@ def test_builtin_registry_is_task_agnostic_and_complete() -> None:
         "circle_packing",
         "default",
         "robotics",
-        "sokoban",
     )
 
 
