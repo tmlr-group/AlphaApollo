@@ -16,6 +16,12 @@ BACKEND = (
 WORKER = "alphaapollo.domains.robotics.runtime.backends.robodojo.worker"
 RD_REV = "fbfbbcb3801397fa00dcffaef3ca64d97c3fe76f"
 IMAGE = "a" * 64  # the released image sha256 the tests pin
+requires_linux_launcher = pytest.mark.skipif(
+    not sys.platform.startswith("linux")
+    or not callable(getattr(os, "waitid", None))
+    or not hasattr(os, "WNOWAIT"),
+    reason="rd-sim supervision requires Linux parent-death signals and waitid/WNOWAIT",
+)
 
 
 def _load(name, path):
@@ -214,6 +220,7 @@ def test_site_digest_matches_launcher_digest(layout):
     assert site.tree_sha256(package) == launch.tree_sha256(package)
 
 
+@requires_linux_launcher
 def test_main_writes_attestation_and_pointer_and_returns_child_code(layout, tmp_path, monkeypatch):
     """End to end with a fake rd-sim that runs the shell command locally."""
     fake = tmp_path / "fake-rd-sim"
@@ -255,6 +262,52 @@ def test_main_reports_configuration_errors(monkeypatch, capsys):
     monkeypatch.delenv("RDSIM_LAUNCH_CONFIG", raising=False)
     assert launch.main(["-m", WORKER]) == 2
     assert "rdsim_launch:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_unsupported_host_is_rejected_before_setup(tmp_path, monkeypatch, capsys, platform):
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("{}")
+    monkeypatch.setenv("RDSIM_LAUNCH_CONFIG", str(cfg))
+    monkeypatch.setattr(launch.sys, "platform", platform)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unsupported host reached setup or process startup")
+
+    monkeypatch.setattr(launch, "build", forbidden)
+    monkeypatch.setattr(launch, "_write", forbidden)
+    monkeypatch.setattr(launch.subprocess, "Popen", forbidden)
+    assert launch.main(["-m", WORKER]) == 2
+    assert "requires Linux" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == [cfg]
+
+
+@pytest.mark.parametrize("missing", ["waitid", "killpg", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT"])
+def test_missing_supervision_is_rejected_before_setup(tmp_path, monkeypatch, capsys, missing):
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("{}")
+    monkeypatch.setenv("RDSIM_LAUNCH_CONFIG", str(cfg))
+    monkeypatch.setattr(launch.sys, "platform", "linux")
+    monkeypatch.delattr(launch.os, missing, raising=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("missing supervision reached setup or process startup")
+
+    monkeypatch.setattr(launch, "build", forbidden)
+    monkeypatch.setattr(launch, "_write", forbidden)
+    monkeypatch.setattr(launch.subprocess, "Popen", forbidden)
+    assert launch.main(["-m", WORKER]) == 2
+    assert missing in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == [cfg]
+
+
+def test_linux_host_support_accepts_required_primitives(monkeypatch):
+    monkeypatch.setattr(launch.sys, "platform", "linux")
+    for name in ("waitid", "killpg"):
+        monkeypatch.setattr(launch.os, name, lambda *args: None, raising=False)
+    for name in ("P_PID", "WEXITED", "WNOHANG", "WNOWAIT"):
+        monkeypatch.setattr(launch.os, name, 1, raising=False)
+    launch._check_host_support()
 
 
 def test_launcher_parses_as_python_3_6():
@@ -315,6 +368,7 @@ FAKE_MANIFEST = (
 )
 
 
+@requires_linux_launcher
 def test_rd_sim_runs_in_its_own_session(layout, tmp_path, monkeypatch):
     """The harness rejects unknown processes in its worker's process group."""
     fake = tmp_path / "fake-rd-sim"
@@ -450,6 +504,7 @@ def _gone(pgid, timeout_s):
     return True
 
 
+@requires_linux_launcher
 def test_term_leaves_no_rd_sim_session_behind(layout, tmp_path):
     import signal
 
@@ -460,6 +515,7 @@ def test_term_leaves_no_rd_sim_session_behind(layout, tmp_path):
     assert not _group_alive(pgid)
 
 
+@requires_linux_launcher
 def test_term_immune_session_members_are_killed_after_the_grace(layout, tmp_path):
     import signal
 
@@ -469,6 +525,7 @@ def test_term_immune_session_members_are_killed_after_the_grace(layout, tmp_path
     assert not _group_alive(pgid)
 
 
+@requires_linux_launcher
 def test_killed_launcher_still_tears_down_rd_sim(layout, tmp_path):
     """SIGKILL (the ManagedProcesses escalation) reaches rd-sim as SIGTERM via the kernel."""
     proc, pgid = _start_launcher(layout, tmp_path)
@@ -477,6 +534,7 @@ def test_killed_launcher_still_tears_down_rd_sim(layout, tmp_path):
     assert _gone(pgid, 15)
 
 
+@requires_linux_launcher
 def test_pointer_write_failure_stops_the_started_session(layout, tmp_path, monkeypatch):
     fake = tmp_path / "session-rd-sim"
     fake.write_text(_SESSION_RD_SIM)
@@ -550,6 +608,7 @@ def test_group_members_ignore_zombies(tmp_path):
     assert launch._group_members(10, str(tmp_path)) == []
 
 
+@requires_linux_launcher
 def test_a_finished_session_is_not_held_for_the_straggler_wait():
     """rd-sim stays an unreaped zombie in its group; that alone must not count as alive."""
     import time
@@ -560,6 +619,7 @@ def test_a_finished_session_is_not_held_for_the_straggler_wait():
     assert time.monotonic() - start < launch.STRAGGLER_WAIT_S
 
 
+@requires_linux_launcher
 def test_dead_harness_tears_rd_sim_down(layout, tmp_path):
     """Harness SIGKILLed: the launcher (reparented) forwards TERM instead of leaving the worker."""
     import signal
@@ -618,6 +678,7 @@ exit 0
     ("image", "code"),
     [(IMAGE, 0), ("other", 2)],
 )
+@requires_linux_launcher
 def test_a_run_of_another_image_is_stopped_before_the_worker_serves(
     layout, tmp_path, monkeypatch, image, code
 ):
@@ -722,6 +783,7 @@ def test_harness_death_during_setup_starts_no_rd_sim(tmp_path, monkeypatch):
     cfg = tmp_path / "cfg.json"
     cfg.write_text(json.dumps({"teardown_grace_s": 1}))
     monkeypatch.setenv("RDSIM_LAUNCH_CONFIG", str(cfg))
+    monkeypatch.setattr(launch, "_check_host_support", lambda: None)
     parents = iter([4242, 1])
     monkeypatch.setattr(launch.os, "getppid", lambda: next(parents, 1))
     attest = tmp_path / "attest.json"
