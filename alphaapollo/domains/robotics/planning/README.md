@@ -14,8 +14,8 @@ reporting. Its implementation lives in the sibling private package
 
 | Module | Owns |
 | --- | --- |
-| `controller.py` | Stable re-export facade and `__all__` surface for callers and tests (also exposes `iterate_robot_episode` and monkeypatch-compatible `signal`, `uuid4`, and `_project_policy_evidence` hooks). |
-| `_controller/__init__.py` | Package overview and `resolve_override` hook resolution for facade-compatible test patches. |
+| `controller.py` | Stable re-export facade and `__all__` surface for callers and tests (also exposes `iterate_robot_episode`). |
+| `_controller/__init__.py` | Package overview. |
 | `_controller/schemas.py` | Public enums (`EpisodeValidity`, `EpisodeOutcome`, `EpisodeFailureStage`, `DriverStopReason`, `ActionPhase`), immutable contracts (`EpisodeSpec`, `DriverRequest`, `DriverDecision`, `ActionEvidence`, `ActionAttemptEvidence`, `DriverAttemptEvidence`, `EpisodeResult`), method protocols, and internal fault/phase state types. |
 | `_controller/deadline.py` | POSIX wall-clock deadline arming/disarming (`run_with_episode_deadline`), model-call clock pausing (`_pausing_model_call_clock`), and wall-time budget evidence. |
 | `_controller/validation.py` | Formal reset provenance auditing, backend step/observation/terminal invariant checks, public `DriverRequest` projection, auditable method-budget validation, and shared backend terminal classification. |

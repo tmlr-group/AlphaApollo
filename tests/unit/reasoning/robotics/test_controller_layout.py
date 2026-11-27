@@ -63,9 +63,6 @@ def test_controller_facade_reexports_split_implementations() -> None:
     assert controller.run_robot_episode is runner.run_robot_episode
     assert planning.run_robot_episode is runner.run_robot_episode
     assert controller.iterate_robot_episode is runner.iterate_robot_episode
-    assert controller._project_policy_evidence is phases._project_policy_evidence
-    assert controller.signal is deadline.signal
-    assert controller.uuid4 is runner.uuid4
 
 
 def test_private_controller_modules_do_not_import_facade() -> None:

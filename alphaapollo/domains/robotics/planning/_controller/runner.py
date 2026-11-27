@@ -26,7 +26,6 @@ from alphacore.environments.robotics.schemas import (
     RobotTransition,
 )
 
-from alphaapollo.domains.robotics.planning._controller import resolve_override
 from alphaapollo.domains.robotics.planning._controller.deadline import (
     _wall_time_evidence,
     run_with_episode_deadline,
@@ -70,9 +69,6 @@ from alphaapollo.domains.robotics.runtime.evidence import (
     occurrence,
 )
 from alphaapollo.reasoning.model_call_clock import ModelCallClock
-
-_DEFAULT_UUID4 = uuid4
-_DEFAULT_PROJECT_POLICY_EVIDENCE = _project_policy_evidence
 
 
 def run_robot_episode(
@@ -152,8 +148,7 @@ def iterate_robot_episode(
     if spec.episode_timeout_s is not None and deadline_started is None:
         raise ValueError("episode_timeout_s requires the synchronous run_robot_episode owner")
     _non_negative_int(retry_ordinal, path="$.retry_ordinal")
-    make_uuid4 = resolve_override("uuid4", uuid4, _DEFAULT_UUID4)
-    episode_execution_id = str(make_uuid4())
+    episode_execution_id = str(uuid4())
     journal = ExecutionJournal(
         episode_execution_id,
         metadata={
@@ -314,12 +309,7 @@ def iterate_robot_episode(
     if deadline_evidence is None and deadline_started is not None:
         deadline_evidence = _wall_time_evidence(spec, started, model_calls, exhausted=False)
     # Freeze only after Driver finally blocks have completed their attempt records.
-    project_policy_evidence = resolve_override(
-        "_project_policy_evidence",
-        _project_policy_evidence,
-        _DEFAULT_PROJECT_POLICY_EVIDENCE,
-    )
-    policy_actions, policy_attempts = project_policy_evidence(interaction)
+    policy_actions, policy_attempts = _project_policy_evidence(interaction)
     return EpisodeResult(
         spec=spec,
         validity=validity,

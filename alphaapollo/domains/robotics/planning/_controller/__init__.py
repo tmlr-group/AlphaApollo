@@ -17,27 +17,3 @@ Modules follow the single-episode execution pipeline:
 - ``runner``: ``run_robot_episode``, ``iterate_robot_episode``, reset/settling
   lifecycle, and action-capability preflight.
 """
-
-from __future__ import annotations
-
-import sys
-from typing import TypeVar
-
-_T = TypeVar("_T")
-_FACADE_MODULE_NAME = "alphaapollo.domains.robotics.planning.controller"
-
-
-def resolve_override(name: str, current: _T, original: _T) -> _T:
-    """Honor monkeypatches applied to either the internal module or the public facade."""
-
-    if current is not original:
-        return current
-    facade = sys.modules.get(_FACADE_MODULE_NAME)
-    if facade is not None:
-        candidate = getattr(facade, name, original)
-        if candidate is not original:
-            return candidate
-    return current
-
-
-__all__ = ["resolve_override"]

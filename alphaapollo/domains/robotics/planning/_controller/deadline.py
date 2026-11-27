@@ -15,12 +15,9 @@ from types import ModuleType
 
 from alphacore.environments.robotics.protocol import RobotEvidenceError
 
-from alphaapollo.domains.robotics.planning._controller import resolve_override
 from alphaapollo.domains.robotics.planning._controller.schemas import EpisodeResult, EpisodeSpec
 from alphaapollo.domains.robotics.planning.interaction import _EpisodeDeadline
 from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
-
-_DEFAULT_SIGNAL = signal
 
 
 def run_with_episode_deadline(
@@ -31,24 +28,25 @@ def run_with_episode_deadline(
 
     if spec.episode_timeout_s is None:
         return callback(None, None)
-    sig = resolve_override("signal", signal, _DEFAULT_SIGNAL)
-    if threading.current_thread() is not threading.main_thread() or not hasattr(sig, "setitimer"):
+    if threading.current_thread() is not threading.main_thread() or not hasattr(
+        signal, "setitimer"
+    ):
         raise ValueError("episode_timeout_s requires a POSIX main-thread worker")
-    if sig.getitimer(sig.ITIMER_REAL) != (0.0, 0.0):
+    if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
         raise ValueError("episode_timeout_s cannot share an existing real-time alarm")
-    previous = sig.getsignal(sig.SIGALRM)
+    previous = signal.getsignal(signal.SIGALRM)
 
     def expire(signum, frame):
         raise _EpisodeDeadline("episode wall-clock budget exhausted")
 
-    sig.signal(sig.SIGALRM, expire)
+    signal.signal(signal.SIGALRM, expire)
     started = time.monotonic()
     try:
-        sig.setitimer(sig.ITIMER_REAL, spec.episode_timeout_s)
+        signal.setitimer(signal.ITIMER_REAL, spec.episode_timeout_s)
         if not spec.episode_timeout_excludes_model_calls:
             return callback(started, None)
         # Leaving the activation resumes any open call before the finally below disarms.
-        with activate_model_call_clock(_pausing_model_call_clock(sig)) as model_calls:
+        with activate_model_call_clock(_pausing_model_call_clock(signal)) as model_calls:
             return callback(started, model_calls)
     except _EpisodeDeadline as exc:
         # Native-phase expiry is handled inside the controller with a complete
@@ -59,8 +57,8 @@ def run_with_episode_deadline(
             "episode evidence is incomplete"
         ) from exc
     finally:
-        sig.setitimer(sig.ITIMER_REAL, 0)
-        sig.signal(sig.SIGALRM, previous)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def _pausing_model_call_clock(sig: ModuleType = signal) -> ModelCallClock:
