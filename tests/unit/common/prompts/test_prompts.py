@@ -21,13 +21,11 @@ _CURRENT_RESOURCES = {
     "domains.math.bash.finalizer": "resources.roles.bash_finalizer",
     "domains.math.python_code.finalizer": "resources.roles.python_code_finalizer",
     "domains.math.python_code.reviser": "resources.roles.python_code_reviser",
-    "shared.model_default": "resources.roles.model_default",
     "domains.math.ensemble.finalizer": "resources.roles.ensemble_finalizer",
     "domains.math.vanilla.finalizer": "resources.roles.finalizer",
     "domains.math.ensemble.proposer": "resources.roles.ensemble_proposer",
     "domains.math.vanilla.proposer": "resources.roles.proposer",
     "domains.math.vanilla.reviser": "resources.roles.reviser",
-    "shared.problem_analyst": "resources.roles.problem_analyst",
     "domains.math.ensemble.reviser": "resources.roles.ensemble_reviser",
     "domains.math.bash.problem_analyst": "resources.roles.bash_problem_analyst",
     "domains.math.verifier": "resources.roles.verifier",
@@ -42,8 +40,8 @@ def _resource_ref(value):
 
 _CONSUMER_VARIABLES = (
     ("resources.roles.robotics_c2", "user_template", "render_user", {"problem"}),
-    ("resources.roles.model_default", "user_template", "render_user", {"problem"}),
-    ("resources.roles.problem_analyst", "user_template", "render_user", {"problem"}),
+    ("shared.model_default", "user_template", "render_user", {"problem"}),
+    ("shared.problem_analyst", "user_template", "render_user", {"problem"}),
     ("resources.roles.bash_problem_analyst", "user_template", "render_user", {"problem"}),
     ("resources.roles.python_code_problem_analyst", "user_template", "render_user", {"problem"}),
     ("resources.roles.proposer", "user_template", "render_user", {"problem", "candidate"}),
@@ -126,7 +124,7 @@ def test_resolver_returns_one_cached_immutable_resource() -> None:
 
 
 def test_model_default_omits_the_system_message() -> None:
-    prompt = resolve_prompt("resources.roles.model_default")
+    prompt = resolve_prompt("shared.model_default")
 
     assert prompt.render_messages(problem="2 + 2") == ({"role": "user", "content": "2 + 2"},)
     assert prompt.digest(problem="2 + 2") == prompt_digest("", "2 + 2")
@@ -192,9 +190,7 @@ def test_tool_role_variants_add_tool_text_without_touching_the_contract(
     """
 
     vanilla_ref = (
-        "resources.roles.problem_analyst"
-        if role == "problem_analyst"
-        else f"domains.math.vanilla.{role}"
+        "shared.problem_analyst" if role == "problem_analyst" else f"domains.math.vanilla.{role}"
     )
     vanilla = resolve_prompt(_resource_ref(vanilla_ref))
     variant = resolve_prompt(_resource_ref(f"domains.math.{prefix}.{role}"))
@@ -253,8 +249,8 @@ def test_resource_loaders_reject_paths_and_malformed_references(loader, referenc
 @pytest.mark.parametrize(
     ("stable", "canonical"),
     [
-        ("roles.model_default", "resources.roles.model_default"),
-        ("roles.problem_analyst", "resources.roles.problem_analyst"),
+        ("roles.model_default", "shared.model_default"),
+        ("roles.problem_analyst", "shared.problem_analyst"),
         ("roles.verifier", "resources.roles.verifier"),
         ("roles.robotics_c2", "resources.roles.robotics_c2"),
         *[
