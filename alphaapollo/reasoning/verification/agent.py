@@ -16,7 +16,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.reasoning._immutable import _thaw_json
 from alphaapollo.reasoning.agents.agent_runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification.base import (
     VerificationContractError,
@@ -26,6 +25,7 @@ from alphaapollo.reasoning.verification.base import (
     _coerce_requests,
     _validate_result_batch,
 )
+from alphaapollo.records._json import _thaw_json
 
 _TEMPLATE_FIELDS = frozenset(
     ("request_id", "problem", "candidate", "metadata", "role", "model", "tools")

@@ -13,8 +13,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, is_dataclass
 from typing import Any
 
-from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.tool_execution.environments.base import EnvironmentContext
 
 __all__ = [

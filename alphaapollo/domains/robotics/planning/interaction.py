@@ -51,7 +51,7 @@ from alphaapollo.domains.robotics.runtime.evidence import (
     ExecutionJournal,
     current_execution_parent,
 )
-from alphaapollo.reasoning._immutable import _thaw_json
+from alphaapollo.records._json import _thaw_json
 
 __all__ = [
     "ControllerBackendProxy",

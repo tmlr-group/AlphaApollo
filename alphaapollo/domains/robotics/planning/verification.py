@@ -13,7 +13,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from alphaapollo.reasoning._immutable import _thaw_json
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     VerificationRequest,
@@ -21,6 +20,7 @@ from alphaapollo.reasoning.verification import (
     Verifier,
 )
 from alphaapollo.reasoning.verification.base import _validate_result_batch
+from alphaapollo.records._json import _thaw_json
 
 
 @dataclass(frozen=True, slots=True)

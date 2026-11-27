@@ -21,12 +21,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from alphaapollo.reasoning._immutable import _thaw_json
 from alphaapollo.reasoning.agents.agent_runtime import (
     AgentResult,
     AgentTask,
     AgentTurn,
 )
+from alphaapollo.records._json import _thaw_json
 
 __all__: list[str] = []
 

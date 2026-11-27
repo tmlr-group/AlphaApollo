@@ -26,7 +26,8 @@ from alphaapollo.domains.robotics.planning.profile import (
     RobotEvaluationProfile,
     evaluation_profile_digest,
 )
-from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
+from alphaapollo.records._json import _thaw_json
 
 __all__ = [
     "EpisodePlanningError",

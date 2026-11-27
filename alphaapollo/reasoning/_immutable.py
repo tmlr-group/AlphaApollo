@@ -4,7 +4,7 @@ Public Reasoning dataclasses are frozen value records.  Freezing only their
 attributes is insufficient when an attribute contains mutable ``dict`` and
 ``list`` objects, so JSON-shaped audit payloads are normalized recursively at
 construction time.  Mutable copies are produced only at explicit integration
-boundaries through :func:`_thaw_json`.
+boundaries through :func:`alphaapollo.records._json._thaw_json`.
 """
 
 from __future__ import annotations
@@ -145,13 +145,3 @@ def _freeze_json(value: Any, *, where: str, active: set[int]) -> Any:
             active.remove(identity)
 
     raise ValueError(f"{where} must contain only JSON-compatible values")
-
-
-def _thaw_json(value: Any) -> Any:
-    """Return mutable plain JSON containers at an integration boundary."""
-
-    if isinstance(value, Mapping):
-        return {key: _thaw_json(item) for key, item in value.items()}
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return [_thaw_json(item) for item in value]
-    return value

@@ -78,10 +78,10 @@ def _freeze_value(value: Any, where: str, *, active: set[int]) -> Any:
 
 
 def _thaw_json(value: Any) -> Any:
-    """Return mutable plain JSON containers at a Config-to-runtime boundary.
+    """Return mutable plain JSON containers at an explicit integration boundary.
 
-    Config records keep recursively immutable JSON values.  Consumers that hand
-    options to mutable third-party SDKs should explicitly thaw them instead of
+    Frozen records keep recursively immutable JSON values. Consumers that hand
+    them to mutable third-party SDKs should explicitly thaw them instead of
     relying on ``deepcopy`` implementation details.
     """
 
