@@ -163,8 +163,3 @@ def _child_trajectory_refs(steps: tuple[StepResult, ...]) -> tuple[str, ...]:
             refs.append(result.task_id)
             seen.add(result.task_id)
     return tuple(refs)
-
-
-# Keep the existing public import and pickle identities.
-for _record in (WorkflowInput, StepResult, WorkflowResumeStep, WorkflowResult):
-    _record.__module__ = "alphaapollo.records.workflow"

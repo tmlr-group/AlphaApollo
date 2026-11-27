@@ -99,7 +99,3 @@ __all__ = [
     "require_supported_trajectory_event_schema",
     "trajectory_event_schema_major",
 ]
-
-# Preserve the established public class and pickle paths.
-for _record in (TrajectoryEventType, TrajectoryRef, TrajectoryEvent):
-    _record.__module__ = "alphaapollo.records.trajectory.schemas"

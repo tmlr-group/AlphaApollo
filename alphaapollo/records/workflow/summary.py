@@ -264,8 +264,3 @@ def _failure_record(
         metrics_evidence_status=resolved_status,
         metrics_evidence_gaps=gaps,
     )
-
-
-# Keep the existing public import and pickle identities.
-for _record in (ScoredTask, RunRecord):
-    _record.__module__ = "alphaapollo.records.workflow"

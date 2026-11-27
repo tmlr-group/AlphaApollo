@@ -46,20 +46,30 @@ def test_historical_record_class_paths_are_explicitly_retired(module, symbol):
 
 
 def test_cold_record_imports_do_not_construct_optional_consumers():
-    code = """
+    code = r"""
 import importlib, importlib.abc, pickle, sys
 class RejectOptional(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.split('.')[0] in {'alphadiana', 'alphahebe', 'torch', 'mujoco', 'rdkit'}:
             raise AssertionError('unexpected optional import: ' + fullname)
 sys.meta_path.insert(0, RejectOptional())
-for name, symbol in [
-    ('alphaapollo.records.trajectory.schemas', 'TrajectoryEvent'),
-    ('alphaapollo.records.workflow', 'WorkflowInput'),
-    ('alphaapollo.records.workflow.checkpoints', 'IncrementalWorkflowRecorder'),
+for name, symbol, owner in [
+    (
+        'alphaapollo.records.trajectory.schemas',
+        'TrajectoryEvent',
+        'alphaapollo.records.trajectory.events',
+    ),
+    ('alphaapollo.records.workflow', 'WorkflowInput', 'alphaapollo.records.workflow.models'),
+    (
+        'alphaapollo.records.workflow.checkpoints',
+        'IncrementalWorkflowRecorder',
+        'alphaapollo.records.workflow.checkpoints',
+    ),
 ]:
     value = getattr(importlib.import_module(name), symbol)
-    assert value.__module__ == name
+    assert value.__module__ == owner
+    assert value is getattr(importlib.import_module(owner), symbol)
+    assert pickle.loads(("c" + name + "\n" + symbol + "\n.").encode()) is value
     assert pickle.loads(pickle.dumps(value)) is value
 """
     result = subprocess.run(
