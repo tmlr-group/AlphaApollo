@@ -215,7 +215,7 @@ def test_bounded_read_pages_at_line_boundaries_with_a_continuation_offset():
 
 
 def test_empty_native_catalog_keeps_close_ownership_and_retry(tmp_path):
-    from alphaapollo.domains.robotics.environment._workspace import workspace_routes
+    from alphaapollo.domains.robotics.environment._environment.workspace import workspace_routes
     from alphaapollo.tool_execution.tools import ToolCatalog
 
     class Native:
@@ -243,7 +243,7 @@ def test_empty_native_catalog_keeps_close_ownership_and_retry(tmp_path):
 
 
 def test_empty_native_without_close_remains_compatible(tmp_path):
-    from alphaapollo.domains.robotics.environment._workspace import workspace_routes
+    from alphaapollo.domains.robotics.environment._environment.workspace import workspace_routes
     from alphaapollo.tool_execution.tools import ToolCatalog
 
     class Native:
@@ -256,7 +256,7 @@ def test_empty_native_without_close_remains_compatible(tmp_path):
 
 
 def test_empty_native_double_cleanup_failure_keeps_first_error(tmp_path, monkeypatch):
-    from alphaapollo.domains.robotics.environment._workspace import workspace_routes
+    from alphaapollo.domains.robotics.environment._environment.workspace import workspace_routes
     from alphaapollo.tool_execution.tools import ToolCatalog
 
     calls = []

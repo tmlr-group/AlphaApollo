@@ -12,7 +12,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from alphaapollo.domains.robotics.environment._observation_tools import ObservationTools
+from alphaapollo.domains.robotics.environment._environment.observation_tools import (
+    ObservationTools,
+)
 from alphaapollo.domains.robotics.environment.feedback_budget import (
     READ_FEEDBACK_SPEC,
     FeedbackBudget,
@@ -303,7 +305,7 @@ def wire_workspace_and_relay(
     env._workspace_evidence_key = "workspace" if workspace is not None else "readonly_workspace"
     env._readonly_workspace = readonly_workspace if workspace is None else workspace
     if env._readonly_workspace is not None:
-        from alphaapollo.domains.robotics.environment._workspace import workspace_routes
+        from alphaapollo.domains.robotics.environment._environment.workspace import workspace_routes
 
         env._tool_bridge, env._catalog = workspace_routes(
             env._tool_bridge,

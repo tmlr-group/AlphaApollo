@@ -16,7 +16,9 @@ import pytest
 from alphacore.artifacts.schemas import ArtifactRef
 from PIL import Image
 
-from alphaapollo.domains.robotics.environment._observation_tools import ObservationTools
+from alphaapollo.domains.robotics.environment._environment.observation_tools import (
+    ObservationTools,
+)
 from alphaapollo.domains.robotics.environment.projection import (
     agent_tool_response_payload,
     project_model_action,
@@ -873,7 +875,7 @@ def test_missing_artifact_and_aggregate_image_limit(monkeypatch):
     history.record(_history_observation(), 0)
     assert _history_call(history, observation_ids=[0], camera="fixed_camera")[0].exit_code == 1
     monkeypatch.setattr(
-        "alphaapollo.domains.robotics.environment._observation_tools.MAX_MODEL_PROJECTED_CONTENT_CHARS",
+        "alphaapollo.domains.robotics.environment._environment.observation_tools.MAX_MODEL_PROJECTED_CONTENT_CHARS",
         10,
     )
     history = ObservationTools(lambda _: _png_bytes())

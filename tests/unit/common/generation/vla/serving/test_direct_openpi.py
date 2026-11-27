@@ -3,24 +3,20 @@
 import numpy as np
 import pytest
 
+from alphaapollo.domains.robotics.policy.serving import direct_openpi
 from alphaapollo.domains.robotics.policy.serving.direct_openpi import (
     DirectOpenPIBatchPolicy as OpenPIBatchPolicy,
 )
 
 
 @pytest.mark.parametrize("fixed", [False, True])
-def test_connection_rng_does_not_load_replay(openpi_policy, monkeypatch, fixed):
-    import builtins
+def test_connection_rng_does_not_enable_replay(openpi_policy, monkeypatch, fixed):
+    def fail_replay(*args, **kwargs):
+        pytest.fail("Normal inference must not instantiate trajectory diagnostics")
 
-    original_import = builtins.__import__
-
-    def without_replay(name, *args, **kwargs):
-        if name.endswith("openpi_replay"):
-            pytest.fail("Normal inference must not load trajectory diagnostics")
-        return original_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", without_replay)
+    monkeypatch.setattr(direct_openpi, "OpenPIReplay", fail_replay)
     engine = OpenPIBatchPolicy(openpi_policy, max_batch=2, fixed_batch=fixed)
+    assert engine._replay is None
     session = engine.new_session()
     result = engine.predict_batch([(session, {"state": [0, 1]})])[0]
     assert result["actions"].shape == (3, 2)

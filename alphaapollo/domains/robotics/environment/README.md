@@ -1,7 +1,7 @@
 # Robotics Environment
 
 `RobotEnvironment` owns episode lifecycle and budgets. `projection.py` owns
-planner-visible text and upright image loading. `_observation_tools.py` keeps
+planner-visible text and upright image loading. `_environment/observation_tools.py` keeps
 bounded public observation references and resolves inspection/history requests;
 it has no backend access. Tool schemas live in
 `alphaapollo/domains/robotics/tools/observations.py`.
@@ -19,13 +19,14 @@ it has no backend access. Tool schemas live in
 | `_environment/feedback.py` | `TurnFeedback`, public observation payloads, budget/observation context fields, image loading/selection, action feedback recording, and turn formatting. |
 | `_environment/transitions.py` | Input/turn metadata and running, terminal, internal-failure, and post-program `EnvironmentTransition` builders. |
 | `_environment/evidence.py` | Thread-safe `execution_evidence` snapshots and per-turn ledger/harness recording. |
+| `_environment/observation_tools.py` | Bounded public observation history and read-only image requests. |
+| `_environment/workspace.py` | Optional rootless Podman workspace routing and lifecycle bridge. |
 | `projection.py` | Thin stable facade re-exporting public projection APIs from `_projection/`. |
 | `_projection/messages.py` | Model action normalization and multimodal turn/continuation message assembly. |
 | `_projection/observation.py` | Public observation allowlist, direct-pose proprioception, action-feedback attachment, and JSON formatting. |
 | `_projection/tool_results.py` | Fail-closed tool-result allowlists, failure redaction, payload byte budgeting, review proposal and overlay checks. |
 | `_projection/images.py` | Image artifact loading, decode-bomb limits, orientation correction, cropping, and inline/aggregate size budgets. |
 | `_recording.py` | Event payloads and isolation of recording failures. |
-| `_observation_tools.py` | Bounded public observation history and read-only image requests. |
 
 `step()` follows one pipeline: normalize the action, check existing budgets,
 validate and dispatch a structured request, snapshot the Episode, select feedback,
