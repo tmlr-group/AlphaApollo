@@ -20,3 +20,5 @@ prune docs/development
 prune install/robotics-robodojo
 prune .agents
 prune .github
+exclude alphaapollo/domains/robotics/policy/serving/openpi/README.md
+exclude alphaapollo/domains/robotics/tools/serving/README.md
