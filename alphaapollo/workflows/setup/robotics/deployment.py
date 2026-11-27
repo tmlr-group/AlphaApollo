@@ -24,7 +24,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +39,8 @@ from alphaapollo.workflows.config import (
 )
 
 if TYPE_CHECKING:
+    from alphacore.execution.owned_process import ChildExitObserver
+
     from alphaapollo.domains.robotics.policy.adapters._openpi import (
         OpenPIAdapterFactory,
         OpenPIAdapterIdentity,
@@ -326,28 +328,37 @@ class _ManagedOpenPIProcess:
     code_identity: Mapping[str, str]
     _closed: bool = False
 
-    def exit_status(self) -> int | None:
-        """Read the leader's exit status without reaping it.
+    _observer: ChildExitObserver | None = field(default=None, repr=False)
 
-        ``close`` resolves the process group through the leader; reaping here
-        would leave any workers the model forked into its session unreachable
-        for group signalling.
-        """
-
+    def has_exited(self) -> bool:
+        """Observe the leader without releasing its process-group identity."""
         if self.process.returncode is not None:
-            return self.process.returncode
+            return True
+        if self._observer is None:
+            from alphacore.execution.owned_process import ChildExitObserver
+
+            observer = ChildExitObserver()
+            try:
+                observer.attach(self.process.pid)
+            except BaseException:
+                observer.close()
+                raise
+            self._observer = observer
         try:
-            status = os.waitid(os.P_PID, self.process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except ChildProcessError:
-            return None
-        if status is None or status.si_pid != self.process.pid:
-            return None
-        return status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
+            self._observer.wait(0, getattr(self.process, "args", ()))
+        except subprocess.TimeoutExpired:
+            return False
+        return True
 
     def raise_if_exited(self) -> None:
-        code = self.exit_status()
-        if code is not None:
-            raise RuntimeError(f"managed OpenPI process exited before readiness (exit code {code})")
+        if self.has_exited():
+            # Read the exit code only after the still-owned group is settled.
+            if self.process.returncode is None:
+                self.close()
+            raise RuntimeError(
+                "managed OpenPI process exited before readiness "
+                f"(exit code {self.process.returncode})"
+            )
 
     def wait_ready(self, host: str, port: int, timeout_s: float) -> None:
         """Poll the native health endpoint without opening a policy session."""
@@ -384,33 +395,50 @@ class _ManagedOpenPIProcess:
         if self._closed:
             return
         pgid = self.process.pid  # The launcher uses start_new_session=True.
+        observation_error = None
         if self.process.returncode is None:
             try:
-                os.killpg(pgid, signal.SIGTERM)
-                deadline = time.monotonic() + self.shutdown_timeout_s
-                while self.exit_status() is None and time.monotonic() < deadline:
-                    time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
-                # Escalate before reaping, even if only workers are still alive.
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                # Darwin can reject a signal to a zombie-only group.
-                # Confirm absence below before considering cleanup complete.
-                if self.exit_status() is None:
-                    raise
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                    deadline = time.monotonic() + self.shutdown_timeout_s
+                    while not self.has_exited() and time.monotonic() < deadline:
+                        time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    if not self.has_exited():
+                        raise
+            except BaseException as exc:
+                observation_error = exc
+            finally:
+                # Observation failure must still reach the final owned signal.
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # Darwin can reject a signal to a zombie-only group.
+                    # Reaping and the absence probe below establish settlement.
+                    pass
 
         deadline = time.monotonic() + self.shutdown_timeout_s
         try:
             self.process.wait(timeout=self.shutdown_timeout_s)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("owned OpenPI process group did not stop after SIGKILL") from exc
+        if self._observer is not None:
+            self._observer.close()
+            self._observer = None
         # The PGID can be recycled after wait(). Only probe it from here on.
         while True:
             try:
                 os.killpg(pgid, 0)
             except ProcessLookupError:
                 self._closed = True
+                if observation_error is not None:
+                    raise RuntimeError(
+                        "owned OpenPI exit observation failed during cleanup"
+                    ) from observation_error
                 return
             except PermissionError:
                 # A dying group on Darwin can return EPERM until it disappears.
@@ -480,27 +508,42 @@ def _start_managed_openpi(
         ]
     if stats_output is not None:
         extra += ["--stats-output", str(stats_output)]
-    process = subprocess.Popen(  # noqa: S603 - fixed packaged launcher and argv
-        [
-            *command,
-            "--checkpoint",
-            deployment.checkpoint,
-            "--checkpoint-identity",
-            str(deployment.expected["checkpoint_identity"]),
-            "--host",
-            deployment.host,
-            "--port",
-            str(deployment.port),
-            *extra,
-        ],
-        start_new_session=True,
-        env=environment,
-    )
-    return _ManagedOpenPIProcess(
+    from alphacore.execution.owned_process import ChildExitObserver
+
+    # Prepare the required capability before starting a model process.
+    observer = ChildExitObserver()
+    try:
+        process = subprocess.Popen(  # noqa: S603 - fixed packaged launcher and argv
+            [
+                *command,
+                "--checkpoint",
+                deployment.checkpoint,
+                "--checkpoint-identity",
+                str(deployment.expected["checkpoint_identity"]),
+                "--host",
+                deployment.host,
+                "--port",
+                str(deployment.port),
+                *extra,
+            ],
+            start_new_session=True,
+            env=environment,
+        )
+    except BaseException:
+        observer.close()
+        raise
+    owned = _ManagedOpenPIProcess(
         process=process,
         shutdown_timeout_s=deployment.shutdown_timeout_s,
         code_identity=code_identity,
+        _observer=observer,
     )
+    try:
+        observer.attach(process.pid)
+    except BaseException:
+        owned.close()
+        raise
+    return owned
 
 
 def _managed_openpi_code_identity() -> dict[str, str]:
