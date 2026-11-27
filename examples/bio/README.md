@@ -30,17 +30,22 @@ Configs live under `examples/bio/configs/`:
 
 Packaged defaults and grader recipes live under `alphaapollo/configs/domains/bio/`.
 
-## Install from source
+## Environment setup
 
-Start from an AlphaApollo checkout on Linux x86-64 with Git, Bash, Node.js/npm, and Python 3.11+ (`venv`). See [docs/INSTALL.md](../../docs/INSTALL.md) and [approved package combinations](../../docs/guides/environments/package-combinations.md) for version pinning; `install/bio/source-revisions.env` records locked Core, Diana, Node.js, and Pi revisions.
+Start from an AlphaApollo checkout on Linux x86-64 with Git, Bash, Node.js/npm, and Python 3.11+ (`venv`). See [docs/INSTALL.md](../../docs/INSTALL.md) and [approved package combinations](../../docs/guides/environments/package-combinations.md) for wheelhouse and version-pinning requirements.
 
 ```bash
-export BIO_WORK="$PWD/runs/bio/source-reproduction"
+export BIO_WORK="$PWD/runs/bio/run-work"
 mkdir -p "$BIO_WORK"
-bash install/bio/install_from_source.sh \
-  "$CORE_REPO_DIR" "$DIANA_REPO_DIR" "$BIO_WORK/venv"
+bash install/setup.sh \
+  --alpha-wheelhouse /path/to/approved/wheels \
+  --venv "$BIO_WORK/venv" \
+  --extras cli,evaluation,mcp,data-parquet,bio
 source "$BIO_WORK/venv/bin/activate"
+npm install -g @earendil-works/pi-coding-agent@1.5.0
 ```
+
+For workflows that grade with Diana Bio contracts, install `alphadiana[bio]` from the approved wheelhouse. For workflows that read or write released STATE H5AD files, keep `pandas==2.2.3` in the Bio environment for basal H5AD string compatibility.
 
 ### Quick offline validation
 

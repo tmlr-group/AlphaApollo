@@ -1,6 +1,0 @@
-{
-  "private": true,
-  "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.0"
-  }
-}

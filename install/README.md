@@ -15,17 +15,6 @@ bash install/setup.sh \
 
 See [docs/INSTALL.md](../docs/INSTALL.md) for supported Python versions, approved package combinations, offline wheelhouses, and validation commands.
 
-## Bio source environment
-
-Use `install/bio/install_from_source.sh` on Linux x86-64 (Python 3.11) to build and install the pinned Bio validation environment from local AlphaCore and AlphaDiana checkouts, along with the locked Node.js and Pi packages under `install/bio/`.
-
-```bash
-bash install/bio/install_from_source.sh \
-  "$CORE_REPO_DIR" "$DIANA_REPO_DIR" /path/to/bio-venv
-```
-
-See [examples/bio/README.md](../examples/bio/README.md) for prerequisites, pinned revisions (`install/bio/source-revisions.env`), and offline validation commands.
-
 ## Robotics environments
 
 RoboDojo is the primary robotics target and keeps the AlphaApollo client (`robodojo-client`), simulator worker, and policy server in separate environments. See [docs/domains/robotics/README.md](../docs/domains/robotics/README.md) for RoboDojo setup.

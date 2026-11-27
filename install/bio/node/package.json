@@ -1,6 +1,0 @@
-{
-  "private": true,
-  "dependencies": {
-    "node-linux-x64": "24.22.1"
-  }
-}
