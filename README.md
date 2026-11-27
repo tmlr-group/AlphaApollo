@@ -388,4 +388,4 @@ when using AlphaApollo in research.
 }
 ```
 
-[Apache 2.0 license](LICENSE) · [Notices](Notice.txt)
+[Apache 2.0 license](LICENSE) · [Notices](NOTICE.txt)
