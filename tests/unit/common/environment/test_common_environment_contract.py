@@ -13,11 +13,11 @@ from alphaapollo.tool_execution.environments import (
     RuntimeEnvironmentAdapter,
     TextOnlyToolBridge,
     available_environments,
+    create_environment,
 )
 from alphaapollo.tool_execution.environments.alfworld import AlfWorldEnvironment
 from alphaapollo.tool_execution.environments.search import SearchEnvironment
 from alphaapollo.tool_execution.environments.sokoban import SokobanEnvironment
-from alphaapollo.tool_execution.environments.webshop import WebShopEnvironment
 
 
 def _context(**payload: Any) -> EnvironmentContext:
@@ -67,37 +67,18 @@ class _SearchSession:
 
 
 class _SokobanWorker:
+    def __init__(self, *, solved: bool) -> None:
+        self.solved = solved
+
     def reset(self, seed: int):
         assert seed == 7
         return "board", {"won": False}
 
     def step(self, action: int):
         assert action == 1
-        return "solved", 10.0, True, {"won": True}
-
-    def close(self) -> None:
-        pass
-
-
-class _WebShopClient:
-    def reset(self, *, goal_idx: int | None, seed: int, split: str):
-        assert (goal_idx, seed, split) == (3, 7, "test")
-        return "shop", {
-            "won": False,
-            "available_actions": {"has_search_bar": True, "clickables": []},
-        }
-
-    def step(self, action: str):
-        assert action == "search[red mug]"
-        return (
-            "results",
-            0.0,
-            False,
-            {
-                "won": False,
-                "available_actions": {"has_search_bar": False, "clickables": ["Buy"]},
-            },
-        )
+        if self.solved:
+            return "solved", 10.0, True, {"won": True}
+        return "board after move", 0.0, False, {"won": False}
 
     def close(self) -> None:
         pass
@@ -119,15 +100,15 @@ class _WebShopClient:
             True,
         ),
         (
-            SokobanEnvironment(_SokobanWorker()),
+            SokobanEnvironment(_SokobanWorker(solved=True)),
             _context(),
             "<think>move</think><action>up</action>",
             True,
         ),
         (
-            WebShopEnvironment(_WebShopClient()),
-            _context(goal_idx=3, split="test"),
-            "<think>find it</think><action>search[red mug]</action>",
+            SokobanEnvironment(_SokobanWorker(solved=False)),
+            _context(),
+            "<think>move</think><action>up</action>",
             False,
         ),
     ],
@@ -149,25 +130,6 @@ def test_task_environments_share_one_transition_contract(
     assert (transition.termination_reason is not None) is expected_done
     assert (transition.success is not None) is expected_done
     environment.close()
-
-
-def test_webshop_environment_uses_its_provider_split_unless_task_overrides_it() -> None:
-    resets = []
-
-    class Client(_WebShopClient):
-        def reset(self, *, goal_idx: int | None, seed: int, split: str):
-            resets.append((goal_idx, seed, split))
-            return "shop", {
-                "won": False,
-                "available_actions": {"has_search_bar": True, "clickables": []},
-            }
-
-    validation = WebShopEnvironment(Client(), default_split="test")
-    validation.init(_context(goal_idx=3))
-    explicit = WebShopEnvironment(Client(), default_split="test")
-    explicit.init(_context(goal_idx=4, split="train"))
-
-    assert resets == [(3, 7, "test"), (4, 7, "train")]
 
 
 def test_transition_rejects_inconsistent_terminal_fields() -> None:
@@ -209,8 +171,12 @@ def test_builtin_registry_is_task_agnostic_and_complete() -> None:
         "robotics",
         "search",
         "sokoban",
-        "webshop",
     )
+
+
+def test_registry_refuses_the_retired_webshop_environment() -> None:
+    with pytest.raises(KeyError, match="WebShop has been retired"):
+        create_environment("WebShop")
 
 
 class _Executor:

@@ -15,6 +15,18 @@ from alphaapollo.workflows.config import ConfigError, ScoringConfig, parse_run_c
 from .test_main import _run_mapping, _solver_then_verifier
 
 
+def test_execute_problem_refuses_retired_webshop_before_output(tmp_path):
+    raw = _run_mapping(tmp_path)
+    raw["environment"] = {"type": "webshop"}
+    config = parse_run_config(raw)
+    output = tmp_path / "run"
+
+    with pytest.raises(ConfigError, match="WebShop has been retired"):
+        execute_problem(config, task_id="public", problem="question", output_dir=output)
+
+    assert not output.exists()
+
+
 def test_real_workflow_ignores_dataset_and_preserves_canonical_trajectory(tmp_path, monkeypatch):
     raw = _run_mapping(tmp_path)
     config = parse_run_config(raw, base_dir=tmp_path)

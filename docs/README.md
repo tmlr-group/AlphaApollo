@@ -119,10 +119,11 @@ attempt. Workflow resume and task-service recovery have distinct entry points.
 
 ## Validation and historical records
 
-The older grouped training guides for [Sokoban](guides/environments/sokoban.md),
-[ALFWorld](guides/environments/alfworld.md), and [WebShop](guides/environments/webshop.md)
-document the retired `make_envs` interface. Use the software and application
-recipes above for current entry points.
+The older grouped training guides for [Sokoban](guides/environments/sokoban.md)
+and [ALFWorld](guides/environments/alfworld.md) document the retired
+`make_envs` interface. The [WebShop retirement guide](guides/environments/webshop.md)
+links to the historical simulator and training recipe. Use the software and
+application recipes above for current entry points.
 
 | Record | Scope |
 | --- | --- |

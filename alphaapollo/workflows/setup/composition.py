@@ -29,6 +29,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
 )
 from alphaapollo.records.values import _thaw_json
+from alphaapollo.tool_execution.environments.registry import _WEBSHOP_RETIRED
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig
 from alphaapollo.workflows.environment_binding import (
     WorkflowEnvironmentBinding,
@@ -485,6 +486,8 @@ def compose_resources(
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
+    if resource.type == "webshop":
+        raise ConfigError(_WEBSHOP_RETIRED)
     if resource.type == "provided":
         # Full admission requires the actual binding, checked by composition.
         if set(resource.options) != {"identity"}:

@@ -86,7 +86,7 @@ Base inference imports do not require the command or browser applications.
 Use the separately installed `alphacore-cli` commands provided by `.[cli]` or the
 development extras; retired Apollo CLI module paths are no longer available.
 
-The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
+The CPU validation profile targets Python **3.10 and 3.13**. Use a fresh environment
 for each version, create the five-provider constraints using the
 [source-development procedure](guides/environments/package-combinations.md#explicit-source-development),
 then run the following commands from the repository root:
@@ -119,10 +119,11 @@ a simulator. Node.js 24 is also needed for browser and external-agent bridge tes
 `.[dev]` alone is sufficient only for tests whose optional dependencies are
 already satisfied; it does not provide a whole-repository test environment.
 
-The command above covers non-Learning tests. The `tests/contracts/hebe_compatibility` directory
-runs separately on Python 3.12 in CI's `torch-contract` job. The
-`robotics-boundary` job checks harness recipes, preparation and installation
-contracts on Python 3.11. Real simulator, live model, GPU training and container
+The command above covers non-Learning tests. Run the
+[CPU Learning contracts](development/validation.md#cpu-learning-contracts)
+separately on Linux with Python 3.12 and the
+[Robotics boundary checks](development/validation.md#robotics-boundary)
+with Python 3.11. Real simulator, live model, GPU training and container
 checks still require their documented runtimes. Use `-ra` to report skipped tests and
 record those gaps; a passing CPU suite does not certify those integrations.
 Unqualified `python -m pytest -q` still selects every test and requires all of
@@ -135,13 +136,9 @@ from the verified fetch output, keeping `PIP_CONSTRAINT` exported,
 with `--extras dev,bio --skip-verify` to create the environment, then install
 the harness and run the listed checks.
 
-The workflow definition is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
-If Actions is disabled or unavailable, execute the checks selected by the
-development policy manually before landing; when a full job is applicable,
-execute that job's checks. Record the candidate commit, OS/Python, install
-commands, results, and skipped/unavailable checks in one task, PR, or commit
-record. Missing necessary proof still blocks landing. A disabled workflow or
-an edited workflow file is not evidence of a successful CI run.
+Run the applicable checks in the [validation guide](development/validation.md)
+before landing. Record the candidate revision, operating system, Python version,
+installation commands, results and unavailable checks.
 
 ## Isolated wheel validation
 
@@ -169,9 +166,9 @@ installed-package acceptance result.
 
 ## Learning
 
-For CPU Learning checks, use the `torch-contract` installation and test commands
-in [the workflow](../.github/workflows/ci.yml) in a separate Python 3.12 Linux
-environment. This selects all of `tests/contracts/hebe_compatibility` plus Generation bridge tests.
+Use a separate Python 3.12 Linux environment for the
+[CPU Learning contracts](development/validation.md#cpu-learning-contracts).
+These cover Hebe compatibility and the Generation bridge.
 The current pinned verl no longer contains `recipe.spin`; DPO parity uses
 the retained official SPIN float64 loss/gradient vectors and their source
 revision/hash, rather than importing an absent nested recipe. FastAPI/cachetools support the real trainer

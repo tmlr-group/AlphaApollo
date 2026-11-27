@@ -16,7 +16,6 @@ _TASK_PATHS = {
     "circle_packing": "math/circle_packing",
     "search": "basic/search",
     "sokoban": "software/sokoban",
-    "webshop": "software/webshop",
 }
 
 
@@ -45,11 +44,6 @@ def test_environment_examples_are_grouped_by_task() -> None:
             "run_search.sh",
         ),
         "sokoban": ("configs/sokoban.yaml", "configs/train.yaml", "run_sokoban.sh"),
-        "webshop": (
-            "configs/webshop_local.yaml",
-            "configs/train.yaml",
-            "run_webshop.sh",
-        ),
     }
     for task, relative_paths in expected.items():
         for relative_path in relative_paths:
@@ -61,12 +55,10 @@ def test_environment_fragments_name_their_task() -> None:
         "alfworld": "alfworld",
         "search": "search",
         "sokoban": "sokoban",
-        "webshop": "webshop",
     }
     for task, env_name in expected.items():
         config_name = {
             "alfworld": "alfworld.yaml",
-            "webshop": "webshop_local.yaml",
         }.get(task, f"{task}.yaml")
         config = yaml.safe_load(
             (_EXAMPLES / _TASK_PATHS[task] / "configs" / config_name).read_text(encoding="utf-8")
@@ -117,7 +109,7 @@ def test_training_launchers_are_valid_shell_and_select_task_config() -> None:
         "env.rollout.n",
         "trainer.total_training_steps",
     )
-    for task in ("alfworld", "search", "sokoban", "webshop"):
+    for task in ("alfworld", "search", "sokoban"):
         launcher_path = _EXAMPLES / _TASK_PATHS[task] / f"run_{task}.sh"
         result = subprocess.run(
             ["bash", "-n", launcher_path],
@@ -155,7 +147,6 @@ def test_docs_do_not_reference_the_removed_holding_area() -> None:
         "basic/search/run_search.sh",
         "software/alfworld/run_alfworld.sh",
         "software/sokoban/run_sokoban.sh",
-        "software/webshop/run_webshop.sh",
     ),
 )
 def test_relocated_launcher_resolves_repository_root(relative_path, tmp_path) -> None:

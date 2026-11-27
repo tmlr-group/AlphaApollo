@@ -227,7 +227,7 @@ def test_extracts_circle_score_cost_and_complete_trajectory_reference(tmp_path: 
     assert evidence.cost.wall_seconds == 1.25
 
 
-def test_terminal_evidence_accepts_webshop_results(tmp_path: Path) -> None:
+def test_terminal_evidence_accepts_historical_webshop_results(tmp_path: Path) -> None:
     config = replace(_config(tmp_path), environment=ResourceConfig("webshop"))
 
     evidence = terminal_transition_evidence(
@@ -245,7 +245,7 @@ def test_workflow_identity_excludes_environment_dataset_and_output(tmp_path: Pat
     base = _config(tmp_path)
     other_binding = replace(
         base,
-        environment=ResourceConfig("webshop"),
+        environment=ResourceConfig("appworld"),
         dataset=replace(base.dataset, path=tmp_path / "other.jsonl"),
         output=replace(base.output, directory=tmp_path / "other-output"),
     )
@@ -255,11 +255,11 @@ def test_workflow_identity_excludes_environment_dataset_and_output(tmp_path: Pat
     )
 
 
-def test_webshop_can_inject_its_own_promotion_evidence_builder(
+def test_environment_can_inject_its_own_promotion_evidence_builder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = _config(tmp_path)
-    webshop = replace(base, environment=ResourceConfig("webshop"))
+    appworld = replace(base, environment=ResourceConfig("appworld"))
     artifacts = WorkflowArtifactAdapter(base)
     calls: dict[str, object] = {}
 
@@ -269,7 +269,7 @@ def test_webshop_can_inject_its_own_promotion_evidence_builder(
             candidate_id,
             "complete",
             artifact_digest=artifact_digest,
-            evaluator_digest="webshop-evaluator-digest",
+            evaluator_digest="appworld-evaluator-digest",
             score=0.75,
         )
 
@@ -283,18 +283,18 @@ def test_webshop_can_inject_its_own_promotion_evidence_builder(
     )
     evaluator = WorkflowEvidenceCollector(
         artifacts,
-        webshop,
-        output_root=tmp_path / "webshop-promotion",
-        inputs=(WorkflowInput("shop", "buy item"),),
-        evaluator_id="webshop-protected-v1",
+        appworld,
+        output_root=tmp_path / "appworld-promotion",
+        inputs=(WorkflowInput("task", "open the calendar"),),
+        evaluator_id="appworld-protected-v1",
         evidence_builder=build,
     )
 
     evidence = evaluator.collect(artifacts.seed_version, "candidate")
 
     assert evidence.score == 0.75
-    assert calls["config"].environment.type == "webshop"
-    assert calls["kwargs"]["evaluator_id"] == "webshop-protected-v1"
+    assert calls["config"].environment.type == "appworld"
+    assert calls["kwargs"]["evaluator_id"] == "appworld-protected-v1"
 
 
 def test_custom_evaluator_identity_requires_its_implementation(tmp_path: Path) -> None:
