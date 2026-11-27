@@ -1183,6 +1183,147 @@ def test_v4_fail_open_preserves_terminal_transition_after_synthetic_termination(
         episode.close()
 
 
+def test_v4_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path) -> None:
+    """On precision_contact_hybrid, a zero-step Turn 1 (e.g. locate) launches VLA from the
+    untouched initial scene: solves in 1 turn when VLA succeeds, or immediately hands back
+    to P1 with ~full budget when VLA reports no_motion on an unseen OOD task.
+    """
+    cfg = WorkflowControlConfig(
+        vla_escalation=True,
+        active_stall_recovery=False,
+        vla_chunk_actions=100,
+        max_escalations=1,
+    )
+    # Subcase A: VLA succeeds from clean initial state in 1 Agent turn.
+    sub_a = tmp_path / "clean_ok"
+    sub_a.mkdir()
+    rpc_a, ep_a = _scripted(sub_a)
+    finish_a = {"flag": False}
+    orig_req_a = rpc_a.request
+
+    def _patched_a(op: str, **kwargs: Any) -> Any:
+        reply = orig_req_a(op, **kwargs)
+        if op == "chunk_step" and finish_a["flag"]:
+            reply["steps"][0].update(terminated=True, truncated=False, success=True)
+        return reply
+
+    rpc_a.request = _patched_a  # type: ignore[method-assign]
+    vla_a = _ScriptedVLAExecutor(
+        ep_a,
+        step_shift_x_m=0.04,
+        steps_per_call=2,
+        on_step_callback=lambda c, s: finish_a.__setitem__("flag", True),
+    )
+    toolset_a = dt.DefaultToolset(ep_a, vla=vla_a, vla_task_instruction="build tower")
+    executors_a = {tid: toolset_a for tid in dt.EXECUTABLE_TOOL_IDS}
+    png = _png()
+    instruction = _OFFICIAL_DESCRIPTIONS["build_tower"]
+    robot_a = RobotEnvironment(
+        episode=ep_a,
+        instruction=dt.task_message(instruction),
+        task_id="build_tower",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors_a), allowed_tool_ids=tuple(executors_a)
+        ),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.VLA_ACT_GATED_SPEC, dt.FINISH_SPEC)),
+        max_episode_steps=1050,
+        max_turns=10,
+        deadline_monotonic=None,
+        tool_timeout_s=30,
+        load_artifact=lambda _ref, _png=png: _png,
+        toolset=toolset_a,
+        toolset_finish_spec=dt.FINISH_SPEC,
+    )
+    robot_a.configure_workflow_control(cfg)
+    env_a = WorkflowV4Environment(robot_a, robot=robot_a)
+    try:
+        env_a.init(
+            EnvironmentContext(
+                session_id="v4-clean-ok",
+                actor="solver",
+                task_id="build_tower",
+                user_prompt=dt.task_message(instruction),
+                task_payload={},
+            )
+        )
+        # Turn 1: zero-step tool (observe) keeps physical scene 100% untouched.
+        tr_a = env_a.step(
+            {
+                "id": "clean-call-1",
+                "type": "function",
+                "function": {"name": "observe", "arguments": "{}"},
+            }
+        )
+        assert tr_a.done is True
+        assert tr_a.success is True
+        assert robot_a._turns_used == 1
+        obs_a = json.loads(tr_a.observation)
+        assert obs_a["workflow_v4"]["trigger"] == "precision_contact_clean_opening_vla"
+        assert obs_a["workflow_v4"]["prep"] == []  # Arms already open & at home!
+    finally:
+        env_a.close()
+        ep_a.close()
+
+    # Subcase B: OOD precision task where VLA reports no_motion -> fast handback to P1.
+    sub_b = tmp_path / "clean_ood_hb"
+    sub_b.mkdir()
+    _rpc_b, ep_b = _scripted(sub_b)
+    vla_b = _ScriptedVLAExecutor(
+        ep_b, step_shift_x_m=0.0, steps_per_call=1, stop_reason="no_motion"
+    )
+    toolset_b = dt.DefaultToolset(ep_b, vla=vla_b, vla_task_instruction="insert brass peg")
+    executors_b = {tid: toolset_b for tid in dt.EXECUTABLE_TOOL_IDS}
+    ood_inst = "Insert the brass peg into the narrow socket until fully seated."
+    robot_b = RobotEnvironment(
+        episode=ep_b,
+        instruction=dt.task_message(ood_inst),
+        task_id="ood_insert_peg",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors_b), allowed_tool_ids=tuple(executors_b)
+        ),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.VLA_ACT_GATED_SPEC, dt.FINISH_SPEC)),
+        max_episode_steps=600,
+        max_turns=10,
+        deadline_monotonic=None,
+        tool_timeout_s=30,
+        load_artifact=lambda _ref, _png=png: _png,
+        toolset=toolset_b,
+        toolset_finish_spec=dt.FINISH_SPEC,
+    )
+    robot_b.configure_workflow_control(cfg)
+    env_b = WorkflowV4Environment(robot_b, robot=robot_b)
+    try:
+        env_b.init(
+            EnvironmentContext(
+                session_id="v4-clean-ood-hb",
+                actor="solver",
+                task_id="ood_insert_peg",
+                user_prompt=dt.task_message(ood_inst),
+                task_payload={},
+            )
+        )
+        tr_b = env_b.step(
+            {
+                "id": "ood-call-1",
+                "type": "function",
+                "function": {"name": "observe", "arguments": "{}"},
+            }
+        )
+        assert tr_b.done is False
+        assert robot_b._turns_used == 1
+        obs_b = json.loads(tr_b.observation)
+        assert obs_b["workflow_v4"]["action"] == "vla_escalation_handback"
+        assert obs_b["workflow_v4"]["stop_reason"] == "vla_no_motion"
+        assert obs_b["steps_remaining"] >= 590  # Virtually full budget returned to P1!
+        assert robot_b._feedback is not None
+        assert robot_b._feedback.call_id == "ood-call-1"
+    finally:
+        env_b.close()
+        ep_b.close()
+
+
 def test_v4_orchestrator_has_no_cross_private_environment_imports() -> None:
     """Enforce package boundary encapsulation: _workflow_control must not import _environment.*."""
     import ast

@@ -13,6 +13,7 @@ from typing import Any
 
 from alphaapollo.domains.robotics.environment._workflow_control.capability import (
     PROFILE_OPENING_VLA,
+    PROFILE_PRECISION_CONTACT_HYBRID,
     CapabilityProfile,
     classify_task_capability,
 )
@@ -264,6 +265,12 @@ class WorkflowTelemetryController:
             stall_threshold = max(80, int(budget * profile.stall_step_fraction_trigger))
             trigger: str | None = None
             if (
+                profile.profile == PROFILE_PRECISION_CONTACT_HYBRID
+                and steps_used == 0
+                and self._robot_actions == 0
+            ):
+                trigger = "precision_contact_clean_opening_vla"
+            elif (
                 profile.profile == PROFILE_OPENING_VLA
                 and self._robot_actions >= 2
                 and (

@@ -241,6 +241,9 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                         base_obs[key] = deepcopy(latest_obs[key])
             base_obs["workflow_v4"] = deepcopy(dict(summary))
             merged_text = format_observation(base_obs)
+        elif latest_obs is not None:
+            latest_obs["workflow_v4"] = deepcopy(dict(summary))
+            merged_text = format_observation(latest_obs)
         else:
             merged_text = last_transition.observation
 
@@ -398,8 +401,16 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
         # prematurely abort a progressing multi-object carry mid-air.
         max_chunks = int(plan["max_chunks"])
         chunk_cap = int(plan["chunk_actions"])
-        max_vla_steps = max(chunk_cap, max_chunks * chunk_cap)
-        max_calls = max(max_chunks, max_chunks * 4)
+        max_vla_steps = (
+            max(budget, max_chunks * chunk_cap)
+            if allow_completion
+            else max(chunk_cap, max_chunks * chunk_cap)
+        )
+        max_calls = (
+            max(24, (max_vla_steps // 20) + 4)
+            if allow_completion
+            else max(max_chunks, max_chunks * 4)
+        )
         chunks_ran = 0
         vla_steps = 0
         low_motion_chunks = 0
