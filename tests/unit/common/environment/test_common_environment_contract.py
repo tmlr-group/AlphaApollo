@@ -6,18 +6,14 @@ import pytest
 
 from alphaapollo.tool_execution import ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments import (
-    BaseEnvironment,
+    DefaultEnvironment,
     EnvironmentContext,
     EnvironmentTransition,
     ExecutorToolBridge,
-    RuntimeEnvironmentAdapter,
     TextOnlyToolBridge,
     available_environments,
     create_environment,
 )
-from alphaapollo.tool_execution.environments.alfworld import AlfWorldEnvironment
-from alphaapollo.tool_execution.environments.search import SearchEnvironment
-from alphaapollo.tool_execution.environments.sokoban import SokobanEnvironment
 
 
 def _context(**payload: Any) -> EnvironmentContext:
@@ -39,87 +35,21 @@ def test_environment_context_repr_excludes_task_payload() -> None:
     assert canary not in repr(context)
 
 
-class _AlfWorldWorker:
-    def reset(self, seed: int | None):
-        assert seed == 7
-        return "room", {"admissible_commands": ["go north"], "won": False}
-
-    def step(self, action: str):
-        assert action == "go north"
-        return "goal", 1.0, True, {"won": True, "admissible_commands": []}
-
-    def close(self) -> None:
-        pass
-
-
-class _SearchSession:
-    def reset(self, extras: dict[str, Any]):
-        assert extras["ground_truth"] == "Paris"
-        assert extras["question"] == "question"
-        return extras["question"], {"won": False}
-
-    def step(self, action: str):
-        assert action == "<answer>Paris</answer>"
-        return "", 1.0, True, {"won": True}
-
-    def close(self) -> None:
-        pass
-
-
-class _SokobanWorker:
-    def __init__(self, *, solved: bool) -> None:
-        self.solved = solved
-
-    def reset(self, seed: int):
-        assert seed == 7
-        return "board", {"won": False}
-
-    def step(self, action: int):
-        assert action == 1
-        if self.solved:
-            return "solved", 10.0, True, {"won": True}
-        return "board after move", 0.0, False, {"won": False}
-
-    def close(self) -> None:
-        pass
-
-
 @pytest.mark.parametrize(
-    ("environment", "context", "action", "expected_done"),
+    ("action", "expected_done"),
     [
-        (
-            AlfWorldEnvironment(_AlfWorldWorker()),
-            _context(),
-            "<think>move</think><action>go north</action>",
-            True,
-        ),
-        (
-            SearchEnvironment(_SearchSession()),
-            _context(ground_truth="Paris"),
-            "<answer>Paris</answer>",
-            True,
-        ),
-        (
-            SokobanEnvironment(_SokobanWorker(solved=True)),
-            _context(),
-            "<think>move</think><action>up</action>",
-            True,
-        ),
-        (
-            SokobanEnvironment(_SokobanWorker(solved=False)),
-            _context(),
-            "<think>move</think><action>up</action>",
-            False,
-        ),
+        ("Final answer: 42", True),
+        ("<python_code>6 * 7</python_code>", False),
     ],
 )
-def test_task_environments_share_one_transition_contract(
-    environment: BaseEnvironment[Any, str],
-    context: EnvironmentContext,
+def test_default_environment_preserves_the_shared_transition_contract(
     action: str,
     expected_done: bool,
 ) -> None:
-    initialized = environment.init(context)
+    environment = DefaultEnvironment(
+        tool_bridge=ExecutorToolBridge(_Executor(), allowed_tool_ids=("python",)),
+    )
+    initialized = environment.init(_context())
     assert initialized.observation
 
     transition = environment.step(action)
@@ -127,8 +57,9 @@ def test_task_environments_share_one_transition_contract(
     assert isinstance(transition, EnvironmentTransition)
     assert transition.done is expected_done
     assert transition.action_valid is True
-    assert (transition.termination_reason is not None) is expected_done
-    assert (transition.success is not None) is expected_done
+    assert transition.termination_reason == ("model_output" if expected_done else None)
+    assert transition.success is None
+    assert transition.reward == 0.0
     environment.close()
 
 
@@ -143,23 +74,6 @@ def test_transition_rejects_inconsistent_terminal_fields() -> None:
 def test_transition_rejects_non_numeric_or_non_finite_reward(reward: object) -> None:
     with pytest.raises((TypeError, ValueError), match="reward must"):
         EnvironmentTransition(observation="", reward=reward, done=False)  # type: ignore[arg-type]
-
-
-def test_runtime_adapter_preserves_task_owned_termination() -> None:
-    adapter = RuntimeEnvironmentAdapter(
-        SearchEnvironment(_SearchSession()),
-        session_id="episode-1",
-        actor="solver",
-        task_payload={"ground_truth": "Paris"},
-    )
-    observation, _ = adapter.init("system", "question")
-    assert observation == "question"
-
-    result = adapter.step("<answer>Paris</answer>")
-
-    assert result["done"] is True
-    assert result["reward"] == 1.0
-    assert result["metadata"]["termination_reason"] == "success"
 
 
 def test_builtin_registry_is_task_agnostic_and_complete() -> None:
