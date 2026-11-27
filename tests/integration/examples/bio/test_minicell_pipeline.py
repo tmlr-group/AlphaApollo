@@ -549,7 +549,10 @@ def test_runtime_identity_covers_canonical_apollo_owners():
     for path in (
         "alphaapollo/domains/bio/chemistry.py",
         "alphaapollo/tool_execution/session.py",
-        "alphaapollo/records/workflow.py",
+        "alphaapollo/records/workflow/models.py",
+        "alphaapollo/records/workflow/storage.py",
+        "alphaapollo/records/workflow/checkpoints.py",
+        "alphaapollo/records/workflow/summary.py",
         "alphaapollo/workflows/setup/composition.py",
     ):
         assert path in identity
