@@ -8,9 +8,8 @@ import hashlib
 import json
 import time
 
+from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.tool_execution.control import RunControl
-
-from .storage import atomic_json, read_json
 
 
 def action_digest(proposal):
@@ -63,8 +62,7 @@ class TaskControl(RunControl):
         ):
             return
         from alphaapollo.reasoning.agents.evidence import _agent_turn_record, json_value
-
-        from .recovery import digest
+        from alphaapollo.task_service.recovery import digest
 
         canonical = _agent_turn_record(turn)
         calls = canonical["generation_response"]["tool_calls"]

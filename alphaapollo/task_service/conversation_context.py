@@ -11,13 +11,12 @@ import urllib.request
 from types import SimpleNamespace
 
 from alphaapollo.reasoning.agents.model.local import validate_transport
+from alphaapollo.task_service.recovery import digest
+from alphaapollo.task_service.storage import atomic_json, read_json, read_records
 from alphaapollo.workflows.setup.environment import (
     _default_continuation_messages,
     _generation_response_message,
 )
-
-from .recovery import digest
-from .storage import atomic_json, read_json, read_records
 
 DEFAULTS = {"enabled": False, "budget_tokens": 2048, "constraints": "", "memory_ids": []}
 MARGIN = 32
@@ -45,7 +44,7 @@ def settings(value, maximum):
 
 def snapshot(state, task_ids, config, notes, *, pins=()):
     # Import lazily: Conversations owns validation of existing answer boundaries.
-    from .conversations import completed_history
+    from alphaapollo.task_service.conversations import completed_history
 
     # An advanced head does not release the digests pinned by earlier requests.
     # Read the lineage first so every source is checked before adopting any hash.
@@ -178,7 +177,7 @@ def snapshot(state, task_ids, config, notes, *, pins=()):
 
 
 def validate_snapshot(state, plan):
-    from .conversations import completed_history
+    from alphaapollo.task_service.conversations import completed_history
 
     if digest({k: v for k, v in plan.items() if k != "sha256"}) != plan["sha256"]:
         raise ValueError("Context snapshot digest changed; submit again.")

@@ -12,7 +12,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from .storage import atomic_json, read_json
+from alphaapollo.task_service.storage import atomic_json, read_json
 
 LOCKS = {".service.lock", ".execution.lock"}
 MARKER = ".relocated.json"

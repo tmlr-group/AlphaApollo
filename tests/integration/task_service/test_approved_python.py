@@ -16,8 +16,8 @@ import alphaapollo.workflows.setup.runtime as runtime
 from alphaapollo.task_service.capabilities import python_recipe
 from alphaapollo.task_service.control import TaskControl, operation_views
 from alphaapollo.task_service.conversations import completed_history, validate_history
+from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.recovery import binding, supports_boundary, supports_conversation
-from alphaapollo.task_service.service import RequestError
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.tool_execution.tools.approved_python import ApprovedPythonExecutor
 from alphaapollo.tool_execution.tools.base import ToolRequest

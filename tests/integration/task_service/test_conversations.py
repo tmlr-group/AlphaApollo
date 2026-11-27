@@ -16,8 +16,9 @@ from alphaapollo.task_service.conversations import (
     completed_history,
     validate_history,
 )
+from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.recovery import binding
-from alphaapollo.task_service.service import RequestError, TaskService
+from alphaapollo.task_service.service import TaskService
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import config_digest, parse_run_config

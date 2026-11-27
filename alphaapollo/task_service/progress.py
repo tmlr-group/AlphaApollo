@@ -9,8 +9,8 @@ import json
 import os
 import time
 
-from .display_data import pick, text, tool_arguments, tool_projection
-from .storage import atomic_json, read_json
+from alphaapollo.task_service.display_data import pick, text, tool_arguments, tool_projection
+from alphaapollo.task_service.storage import atomic_json, read_json
 
 
 class ProgressJournal:

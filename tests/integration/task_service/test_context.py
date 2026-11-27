@@ -17,9 +17,9 @@ from alphaapollo.task_service.conversation_context import (
     validate_snapshot,
 )
 from alphaapollo.task_service.display_data import context_projection
+from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.project_notes import ProjectNotes
 from alphaapollo.task_service.recovery import digest
-from alphaapollo.task_service.service import RequestError
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows import WorkflowInput, run_workflow

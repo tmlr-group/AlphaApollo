@@ -8,14 +8,13 @@ import time
 from pathlib import Path
 
 from alphaapollo.reasoning.agents.model.local import diagnose_exception
+from alphaapollo.task_service.control import TaskControl
+from alphaapollo.task_service.progress import ProgressJournal
+from alphaapollo.task_service.recovery import binding, supports_boundary, validate_resume
+from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import parse_run_config
-
-from .control import TaskControl
-from .progress import ProgressJournal
-from .recovery import binding, supports_boundary, validate_resume
-from .storage import atomic_json, read_json
 
 
 def main():
@@ -57,12 +56,12 @@ def main():
             control.resume = checkpoint
         conversation = request.get("conversation")
         if conversation:
-            from .conversations import bound_history, validate_history
+            from alphaapollo.task_service.conversations import bound_history, validate_history
 
             if conversation["binding"] != binding(request["recipe"], ""):
                 raise ValueError("Conversation identity changed after admission")
             if conversation.get("python_transition"):
-                from .capabilities import validate_transition
+                from alphaapollo.task_service.capabilities import validate_transition
 
                 validate_transition(
                     folder.parent,
@@ -71,7 +70,7 @@ def main():
                     request["recipe"],
                 )
             if conversation.get("setup_transition"):
-                from .setup_transition import validate_setup
+                from alphaapollo.task_service.setup_transition import validate_setup
 
                 validate_setup(
                     folder.parent,
@@ -80,7 +79,10 @@ def main():
                     request["recipe"],
                 )
             if conversation.get("context"):
-                from .conversation_context import ContextGuard, validate_snapshot
+                from alphaapollo.task_service.conversation_context import (
+                    ContextGuard,
+                    validate_snapshot,
+                )
 
                 validate_snapshot(folder.parent, conversation["context"])
                 control.context = ContextGuard(folder, conversation["context"], backend)

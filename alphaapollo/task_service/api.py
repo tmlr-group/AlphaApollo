@@ -9,11 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from .display_data import artifact_projection, context_projection
-from .migrate import application_directory
-from .recovery import supports_conversation
-from .service import RequestError, TaskService, elapsed
-from .storage import MAX_FILE_BYTES, read_bytes, read_json
+from alphaapollo.task_service.display_data import artifact_projection, context_projection
+from alphaapollo.task_service.errors import RequestError
+from alphaapollo.task_service.migrate import application_directory
+from alphaapollo.task_service.recovery import supports_conversation
+from alphaapollo.task_service.service import TaskService, elapsed
+from alphaapollo.task_service.storage import MAX_FILE_BYTES, read_bytes, read_json
 
 WORKBENCH_API_VERSION = 1
 
@@ -95,7 +96,7 @@ def read_resource(
         if len(parts) == 4:
             result = {"task": task}
         elif len(parts) == 5 and parts[4] == "verification":
-            from .verification import view
+            from alphaapollo.task_service.verification import view
 
             result = {
                 "verification": view(service, parts[3], _verification_resolver(service, parts[3]))
@@ -134,7 +135,7 @@ def mutate_resource(service: TaskService, path: str, body: object) -> ResourceRe
         )
         return ResourceResponse(200, {"api_version": 1, "conversation": conversation})
     if action == "verification":
-        from .verification import submit
+        from alphaapollo.task_service.verification import submit
 
         result = submit(service, parts[3], body, _verification_resolver(service, parts[3]))
         return ResourceResponse(200, {"api_version": 1, "verification": result})

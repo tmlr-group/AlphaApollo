@@ -13,9 +13,8 @@ from alphaapollo.reasoning.verification.deterministic import (
     PersistedDeterministicChecker,
 )
 from alphaapollo.reasoning.verification.witness import WitnessRecorder
-
-from .service import RequestError
-from .storage import atomic_json, read_json
+from alphaapollo.task_service.errors import RequestError
+from alphaapollo.task_service.storage import atomic_json, read_json
 
 
 def canonical(value):

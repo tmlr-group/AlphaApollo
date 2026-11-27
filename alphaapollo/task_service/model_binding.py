@@ -20,9 +20,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from alphaapollo.reasoning.agents.model.local import file_sha256
-
-from .recovery import digest
-from .storage import atomic_json, read_json
+from alphaapollo.task_service.recovery import digest
+from alphaapollo.task_service.storage import atomic_json, read_json
 
 LIMITS = {"cache_mib": (0, 2048), "idle_seconds": (0, 3600)}
 DEFAULTS = {"cache_mib": 512, "idle_seconds": 300}
@@ -443,7 +442,7 @@ class LocalModels:
             if wake:
                 # The pinned backend wakes for /tokenize; this is an empty
                 # tokenization request, not a fake answer or generation probe.
-                from .conversation_context import TokenMeter
+                from alphaapollo.task_service.conversation_context import TokenMeter
 
                 options = entry["profiles"][0]["runtimes"]["solver"]["options"]["backend"][
                     "options"

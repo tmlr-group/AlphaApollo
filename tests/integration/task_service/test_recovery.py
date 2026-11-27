@@ -18,6 +18,7 @@ from alphacore.generation.base import (
 
 import alphaapollo.workflows.setup.runtime as runtime
 from alphaapollo.task_service.control import TaskControl, operation_views
+from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.recovery import (
     binding,
     digest,
@@ -25,7 +26,7 @@ from alphaapollo.task_service.recovery import (
     read_checkpoint,
     validate_resume,
 )
-from alphaapollo.task_service.service import RequestError, TaskService
+from alphaapollo.task_service.service import TaskService
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.tool_execution.tools.readonly import ReadOnlyWorkspaceExecutor

@@ -19,26 +19,25 @@ from pathlib import Path
 
 from alphacore.execution.process_group import signal_process_group
 
+from alphaapollo.task_service.control import operation_views
+from alphaapollo.task_service.display_data import pick, project_run, settings, tool_projection
+from alphaapollo.task_service.errors import RequestError as RequestError
+from alphaapollo.task_service.migrate import MARKER, PENDING, storage_description
+from alphaapollo.task_service.model_binding import LIMITS, LocalModels
+from alphaapollo.task_service.recovery import (
+    execution_lease,
+    read_checkpoint,
+    supports_boundary,
+    validate_resume,
+)
+from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.workflows.config import compose_config_mapping, config_digest, parse_run_config
 from alphaapollo.workflows.local import validate_local_workflow
 from alphaapollo.workflows.setup.composition import validate_composition_config
 
-from .control import operation_views
-from .display_data import pick, project_run, settings, tool_projection
-from .migrate import MARKER, PENDING, storage_description
-from .model_binding import LIMITS, LocalModels
-from .recovery import execution_lease, read_checkpoint, supports_boundary, validate_resume
-from .storage import atomic_json, read_json
-
 ID = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
 TERMINAL = {"completed", "failed", "interrupted", "stopped"}
 ACTIVE = {"accepted", "running", "stop_requested", "stopping"}
-
-
-class RequestError(Exception):
-    def __init__(self, code, message, status=400):
-        super().__init__(message)
-        self.code, self.status = code, status
 
 
 def now():
@@ -142,7 +141,7 @@ class TaskService:
                         ),
                     }
                     if profile.get("python") is not None:
-                        from .capabilities import python_recipe
+                        from alphaapollo.task_service.capabilities import python_recipe
 
                         capability = profile["python"]
                         if not isinstance(capability, dict) or set(capability) != {
@@ -230,7 +229,7 @@ class TaskService:
                         "created_at": None,
                     }
             self._reconcile()
-            from .conversations import Conversations
+            from alphaapollo.task_service.conversations import Conversations
 
             self.conversations = Conversations(self)
             self.models.start_monitor()
@@ -748,7 +747,7 @@ class TaskService:
                 raise RequestError("unknown_task", "Task not found in configured projects.", 404)
             if detail:
                 item["evidence"] = evidence
-                from .progress import progress_view
+                from alphaapollo.task_service.progress import progress_view
 
                 item["progress"] = (
                     progress_view(self.state / task_id) if task_id in self.jobs else None

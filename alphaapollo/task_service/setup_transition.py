@@ -6,9 +6,9 @@ historical bindings remain intact; the user's action pins a new setup once.
 
 import copy
 
-from .capabilities import normalized
-from .recovery import binding, digest
-from .storage import read_json
+from alphaapollo.task_service.capabilities import normalized
+from alphaapollo.task_service.recovery import binding, digest
+from alphaapollo.task_service.storage import read_json
 
 
 def portable(recipe):
@@ -23,7 +23,7 @@ def portable(recipe):
 
 
 def validate_setup(state, transition, source, recipe):
-    from .conversations import completed_history
+    from alphaapollo.task_service.conversations import completed_history
 
     if (
         not isinstance(transition, dict)
