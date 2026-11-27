@@ -38,9 +38,9 @@ installation, configuration, runtime contracts, and domain guides.
 | --- | --- |
 | Cross-repository integration with AlphaCore, AlphaDiana, and AlphaHebe | [Cross-repository interfaces](architecture/interfaces.md) |
 | Public execution, native runtime, and package ownership | [Implementation ownership](architecture/layout.md), [single-task API](../alphaapollo/execution.py), [native runtime API](../alphaapollo/native_runtime.py) |
-| Parallel roles, tool calls, scheduling, and model resource binding | [Parallel workflow roles](architecture/parallel-workflow-roles.md), [native parallel tools](architecture/native-parallel-tools.md), [independent scheduling](architecture/native-independent-scheduling.md), [generation resource binding](architecture/generation-resource-binding.md) |
+| Parallel roles, tool calls, scheduling, and model resource binding | [Execution and scheduling](architecture/execution-and-scheduling.md) |
 | Workflow configuration and solver/verifier presets | [Workflow configuration and execution](../alphaapollo/workflows/README.md), [packaged Hydra groups](../alphaapollo/configs/) |
-| AIME dataset prep, scored matrix runs, and math data flow | [AIME workflow guide](../alphaapollo/workflows/README.md#aime-2026-scored-runs), [Math information flow](guides/reasoning/math-information-flow.md) |
+| AIME dataset prep, scored matrix runs, and math data flow | [AIME workflow guide](../alphaapollo/workflows/README.md#aime-2026-scored-runs), [Math tools and information flow](guides/reasoning/math-tools.md#math-benchmark-information-flow) |
 | Native and external agent loops | [Runtime and workflows](guides/reasoning/runtime-and-workflows.md), [reasoning contract](../alphaapollo/reasoning/README.md) |
 | Approved tool surfaces and bridges | [Math tool setup](guides/reasoning/math-tools.md), [external-agent tool bridge](guides/reasoning/external-agent-tool-bridge.md), [Python tool error feedback](guides/reasoning/runtime-and-workflows.md) |
 | Environment-owned tasks | [Software recipes](../examples/software/README.md), [standalone domain recipes](../examples/basic/standalone_domains/README.md) |
@@ -58,12 +58,11 @@ Workflow resume and task-service recovery have distinct entry points.
 
 ### Math
 
-- [Math examples](../examples/math/README.md) cover standard tool use and
-  iterative search, including exact program checks and replayable certificates.
+- [Math examples and native evaluation](../examples/math/README.md) cover
+  standard tool use, iterative search, and ALE-Bench, HorizonMath, and AlgoTune
+  recipes and official result fields.
 - [ALE-Bench evaluation](domains/math/ale.md) documents the ALE-Bench math
   domain setup and contract.
-- [Native evaluation](../examples/math/EVALUATION.md) covers ALE-Bench,
-  HorizonMath, and AlgoTune recipes, limits, and official result fields.
 - [Math tool surface](../examples/math/TOOLS.md) covers Python, CGAL, MATLAB,
   SageMath, and Regina prerequisites and tool results.
 
@@ -83,8 +82,7 @@ Workflow resume and task-service recovery have distinct entry points.
 
 ### Software
 
-- [Software domain documentation](domains/software/README.md) and
-  [Software evaluation settings](domains/software/eval_setting.md) describe
+- [Software evaluation settings](domains/software/eval_setting.md) describe
   task sets, feedback revisions, and evaluation reporting.
 - [Software examples](../examples/software/README.md) cover workspace and
   application tasks; [standalone recipes](../examples/basic/standalone_domains/README.md)
@@ -96,7 +94,7 @@ Workflow resume and task-service recovery have distinct entry points.
 | --- | --- |
 | AlphaDiana dataset and evaluation providers | [Installation profiles](INSTALL.md), [workflow data and scoring](../alphaapollo/workflows/README.md) |
 | AlphaHebe prompt and workflow improvement | [Integration examples](../examples/integrations/README.md), [Hebe composition](guides/integrations/hebe/architecture.md) |
-| GEPA + ComBEE | [Integration guide](guides/integrations/hebe/gepa_combee.md), [Circle Packing protocol](guides/integrations/hebe/gepa_combee_circle_packing_protocol.md) |
+| GEPA + ComBEE | [Integration guide and Circle Packing protocol](guides/integrations/hebe/gepa_combee.md) |
 | Capture, scoring, and training handoff | [Trajectory to SFT](guides/integrations/hebe/trajectory-to-sft.md), [training export example](../examples/training_export/README.md) |
 | Learning environment | [Learning environment](INSTALL.md#learning) |
 
@@ -108,8 +106,3 @@ Workflow resume and task-service recovery have distinct entry points.
   verification paths.
 - [Third-party dependencies](../third_party/README.md) records upstream pins
   and attribution.
-
-### Retired environments
-
-The [WebShop guide](guides/environments/webshop.md) documents WebShop retirement. Use the current software and integration guides
-above for new work.
