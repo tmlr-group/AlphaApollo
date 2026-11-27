@@ -1,5 +1,5 @@
 defaults:
-  - workflow
+  - /shared/workflow
   - override /shared/runtime@runtimes.solver: external
   - override /shared/runtime@runtimes.verifier_runtime: external
   - override /shared/environment@environment: default

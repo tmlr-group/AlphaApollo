@@ -99,14 +99,14 @@ def test_aime26_variants_override_the_general_base_directly() -> None:
     assert set(raw["cli"]) == common
     # A tool arm selects the preset whose role prompts state the tool it grants.
     # Vanilla keeps the packaged default, which is what makes it the baseline.
-    assert raw["vanilla"]["defaults"] == ["workflow", "_self_"]
+    assert raw["vanilla"]["defaults"] == ["/shared/workflow", "_self_"]
     assert raw["tool"]["defaults"] == [
-        "workflow",
+        "/shared/workflow",
         {"override /shared/preset@workflow": "python_code_reasoning"},
         "_self_",
     ]
     assert raw["cli"]["defaults"] == [
-        "workflow",
+        "/shared/workflow",
         {"override /shared/preset@workflow": "bash_reasoning"},
         "_self_",
     ]

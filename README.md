@@ -319,7 +319,7 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 | Records | [`records/`](alphaapollo/records/) | Schemas and durable writes for trajectories, workflow results, environment records, and step checkpoints. |
 | Domain implementations | [`domains/`](alphaapollo/domains/) | Math tools and answer checks, software repair contracts, biological operations, and robot planning and control. |
 | Provider integration | [`integrations/`](alphaapollo/integrations/) | Optional AlphaDiana evaluation and AlphaHebe integrations, including the authorized SFT exporter. |
-| Configuration | [`configs/`](alphaapollo/configs/) · [`prompts/`](alphaapollo/prompts/) | Installed Hydra groups and role templates. [`configs/workflow.yaml`](alphaapollo/configs/workflow.yaml) is the workflow composition root. |
+| Configuration | [`configs/`](alphaapollo/configs/) · [`prompts/`](alphaapollo/prompts/) | Installed Hydra groups and role templates. [`configs/shared/workflow.yaml`](alphaapollo/configs/shared/workflow.yaml) is the workflow composition root. |
 
 Use the [implementation ownership map](docs/architecture/layout.md) to trace a
 boundary into the source. Use the [4.0 migration guide](docs/migrations/canonical-only-4.0.md)

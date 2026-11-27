@@ -1,3 +1,5 @@
+# @package _global_
+
 # General Workflow composition root. Task-specific datasets, scoring inputs,
 # model profiles, and output directories belong in examples or downstream configs.
 defaults:

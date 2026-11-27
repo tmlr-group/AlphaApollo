@@ -99,7 +99,7 @@ def main() -> int:
             raise RuntimeError(f"public entry point escaped package: {name}")
         report["origins"][name] = str(origin)
     packaged_config = yaml.safe_load(
-        resources.files("alphaapollo.configs").joinpath("workflow.yaml").read_text()
+        resources.files("alphaapollo.configs").joinpath("shared", "workflow.yaml").read_text()
     )
     if not isinstance(packaged_config, dict):
         raise RuntimeError("packaged workflow config did not load")

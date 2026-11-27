@@ -1,5 +1,5 @@
 defaults:
-  - workflow
+  - /shared/workflow
   # The only difference from `aime26_vanilla.yaml` used to be the two lines
   # granting `bash`, and no role prompt mentioned a tool: the model was handed
   # bash and never told, so this condition measured what vanilla measures

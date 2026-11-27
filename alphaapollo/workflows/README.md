@@ -260,7 +260,7 @@ Robotics-specific resources live together under
 the evaluation root, profiles, deployments, environments, and Workflow presets,
 and documents migration of older Hydra defaults lists.
 
-The packaged Hydra root `alphaapollo/configs/workflow.yaml` composes the generic
+The packaged Hydra root `alphaapollo/configs/shared/workflow.yaml` composes the generic
 dataset, runtime, verifier, Environment, and Workflow preset groups. Each runnable
 config under `examples/math/aime/configs/` inherits that root and directly overrides
 only its dataset, runtime, tool, scoring, and output differences; examples do not
