@@ -210,12 +210,7 @@ def export_authorized_sft(*, trajectories, capture, authorization, checkpoint, o
     capture_bytes = _read(capture)
     permit = json.loads(permit_bytes)
     _validate_permit_header(permit)
-    baseline = checkpoint.verify()
-    from transformers import AutoTokenizer
-
-    tokenizer = AutoTokenizer.from_pretrained(
-        baseline, local_files_only=True, trust_remote_code=False
-    )
+    # Reject invalid content bindings before accessing checkpoint resources.
     selected = _validate_export_authorization(
         permit,
         content=content,
@@ -227,6 +222,12 @@ def export_authorized_sft(*, trajectories, capture, authorization, checkpoint, o
         capture_bytes,
         selected=selected,
         checkpoint=checkpoint,
+    )
+    baseline = checkpoint.verify()
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        baseline, local_files_only=True, trust_remote_code=False
     )
     projected = []
     used_calls = set()

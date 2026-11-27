@@ -179,6 +179,35 @@ def test_export_rejects_invalid_authority_or_native_evidence_before_publication(
     assert not (case.root / "export").exists()
 
 
+@pytest.mark.parametrize("mutation", ["source", "capture", "policy", "population", "duplicate"])
+def test_invalid_export_inputs_fail_before_checkpoint_or_tokenizer(case, monkeypatch, mutation):
+    from transformers import AutoTokenizer
+
+    if mutation == "source":
+        case.permit["source_sha256"] = "0" * 64
+    elif mutation == "capture":
+        case.permit["capture_sha256"] = "0" * 64
+    elif mutation == "policy":
+        case.permit["policy"]["weights_digest"] = "0" * 64
+    elif mutation == "population":
+        case.permit["task_ids"] = ["missing"]
+        case.permit["labels"] = {"missing": "red"}
+    else:
+        case.write([case.row, case.row])
+    (case.root / "permit.json").write_bytes(canonical(case.permit))
+
+    def forbidden_load(*args, **kwargs):
+        pytest.fail("invalid export inputs must be rejected before loading the checkpoint")
+
+    monkeypatch.setattr(type(case.checkpoint), "verify", forbidden_load)
+    monkeypatch.setattr(AutoTokenizer, "from_pretrained", forbidden_load)
+
+    with pytest.raises(ValueError):
+        case.export()
+
+    assert not (case.root / "export").exists()
+
+
 @pytest.mark.parametrize(
     "file", ["manifest.json", "authorization.json", "batch.json", "capture.json"]
 )
