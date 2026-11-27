@@ -8,3 +8,15 @@ include examples/basic/local_inference/single.jsonl
 include examples/basic/local_inference/batch.jsonl
 include examples/basic/local_inference/README.md
 include examples/basic/local_inference/inspect_results.py
+
+# Explicitly prune internal documentation and developer tooling trees so they
+# can never leak into a source distribution archive.
+prune docs/archive
+prune docs/validation
+prune docs/refactor
+prune docs/migrations
+prune docs/acceptance
+prune docs/development
+prune install/robotics-robodojo
+prune .agents
+prune .github
