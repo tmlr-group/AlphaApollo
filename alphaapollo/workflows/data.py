@@ -43,16 +43,13 @@ from alphaapollo.records.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
 )
-from alphaapollo.records.workflow import (
-    ScoredTask,
-    WorkflowInput,
-    WorkflowResult,
-)
 from alphaapollo.records.workflow.checkpoints import (
     INCREMENTAL_STEP_SCHEMA_VERSION as _INCREMENTAL_STEP_SCHEMA_VERSION,
 )
 from alphaapollo.records.workflow.checkpoints import IncrementalWorkflowRecorder
+from alphaapollo.records.workflow.models import WorkflowInput, WorkflowResult
 from alphaapollo.records.workflow.storage import agent_trajectory_record, persist_results
+from alphaapollo.records.workflow.summary import ScoredTask
 from alphaapollo.workflows.config import ConfigError, RunConfig
 
 __all__ = [

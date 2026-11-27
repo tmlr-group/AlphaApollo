@@ -8,7 +8,7 @@ from threading import Lock
 from alphacore.execution.workspace import WorkspaceSnapshotter
 
 from alphaapollo.domains.software.workspace import WorkspaceResult, workspace_identity
-from alphaapollo.records.workflow import WorkflowResult
+from alphaapollo.records.workflow.models import WorkflowResult
 from alphaapollo.workflows import WorkflowInput, WorkflowWorkspaceBinding, run_workflow
 from alphaapollo.workflows.config import ConfigError, RunConfig
 

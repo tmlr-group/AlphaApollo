@@ -32,7 +32,7 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.reasoning.verification.base import _validate_result_batch
 from alphaapollo.records._json import _thaw_json
-from alphaapollo.records.workflow import (
+from alphaapollo.records.workflow.models import (
     StepResult,
     WorkflowInput,
     WorkflowResult,

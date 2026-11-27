@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.records.workflow import WorkflowInput
+from alphaapollo.records.workflow.models import WorkflowInput
 from alphaapollo.workflows.setup.robotics import run as run_module
 from alphaapollo.workflows.setup.robotics.config import (
     RoboticsRunConfig,

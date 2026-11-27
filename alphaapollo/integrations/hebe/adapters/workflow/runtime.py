@@ -33,7 +33,7 @@ from alphaapollo.integrations.hebe.adapters.workflow.serialization import (
 )
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.records.workflow import WorkflowInput, WorkflowResult
+from alphaapollo.records.workflow.models import WorkflowInput, WorkflowResult
 from alphaapollo.tool_execution.environments import EnvironmentTransition
 from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
 from alphaapollo.workflows.run import run_workflow

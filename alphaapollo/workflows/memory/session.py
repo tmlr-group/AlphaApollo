@@ -25,7 +25,7 @@ from alphacore.memory import (
     canonical_entry_id,
 )
 
-from alphaapollo.records.workflow import StepResult, WorkflowInput, WorkflowResumeStep
+from alphaapollo.records.workflow.models import StepResult, WorkflowInput, WorkflowResumeStep
 from alphaapollo.workflows.config import MemoryConfig
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.memory.adapter import (

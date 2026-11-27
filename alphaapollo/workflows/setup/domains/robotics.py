@@ -15,7 +15,7 @@ from alphaapollo.domains.robotics.numeric import (
     _NumericExecutor,
     mujoco_identity,
 )
-from alphaapollo.records.workflow import WorkflowResult
+from alphaapollo.records.workflow.models import WorkflowResult
 from alphaapollo.workflows import WorkflowEnvironmentBinding, WorkflowInput, run_workflow
 from alphaapollo.workflows.setup.domains.admission import require_single_task
 

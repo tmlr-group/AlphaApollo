@@ -22,7 +22,7 @@ from alphaapollo.reasoning.agents.model import (
     ToolCall,
 )
 from alphaapollo.reasoning.search.population import SampledContext as _SampledContext
-from alphaapollo.records.workflow import WorkflowInput
+from alphaapollo.records.workflow.models import WorkflowInput
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
 
