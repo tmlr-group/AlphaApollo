@@ -1,6 +1,6 @@
 # FlashInfer: one pipeline, three configurations
 
-`configs/common.yaml` holds shared prompts and experiment controls. Only `apollo.yaml`
+`configs/common.yaml` selects packaged prompts and holds experiment controls. Only `apollo.yaml`
 contains an Apollo workflow graph.
 `direct.yaml`, `pi.yaml` and `apollo.yaml` select `backend: direct`, `pi` and
 `apollo` through Hydra defaults. Pi and Apollo share the base system prompt;
