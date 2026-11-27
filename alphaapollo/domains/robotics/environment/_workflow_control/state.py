@@ -83,6 +83,7 @@ class ArmState:
     """Mutable per-arm telemetry and fault/carry tracking state."""
 
     pose: Pose6 | None = None
+    home_pose: Pose6 | None = None
     home_xyz: Point3 | None = None
     opening_m: float | None = None
     holding: bool = False
@@ -95,6 +96,7 @@ class ArmState:
     consecutive_unreachable: int = 0
     consecutive_stalls: int = 0
     consecutive_severe_stalls: int = 0
+    last_severe_stall_step: int = -999
     last_fault_pose: Pose6 | None = None
     last_fault_kind: str | None = None
     last_fault_age: int = 999
@@ -114,6 +116,7 @@ class ArmState:
         self.consecutive_unreachable = 0
         self.consecutive_stalls = 0
         self.consecutive_severe_stalls = 0
+        self.last_severe_stall_step = -999
         self.clear_last_fault()
 
     def clear_empty_grasp(self) -> None:
@@ -163,10 +166,17 @@ def ingest_arms(
             state.pose = pose
             if record_home and state.home_xyz is None:
                 state.home_xyz = pose[:3]
+                if state.home_pose is None:
+                    state.home_pose = pose
         if record_home:
-            home = parse_xyz(entry.get("home_pose"))
-            if home is not None:
-                state.home_xyz = home
+            home6 = parse_pose6(entry.get("home_pose"))
+            if home6 is not None:
+                state.home_pose = home6
+                state.home_xyz = home6[:3]
+            else:
+                home = parse_xyz(entry.get("home_pose"))
+                if home is not None:
+                    state.home_xyz = home
         opening = entry.get("opening_m")
         if isinstance(opening, (int, float)) and not isinstance(opening, bool):
             if math.isfinite(opening):

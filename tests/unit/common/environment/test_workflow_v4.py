@@ -407,6 +407,8 @@ def test_v4_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> N
         assert obs["workflow_v4"]["action"] == "vla_escalation_handback"
         assert obs["workflow_v4"]["stop_reason"] == "vla_no_motion"
         assert obs["workflow_v4"]["chunks"] == 1
+        # DefaultToolset budget projection stays fresh after handback (not pre-escalation!).
+        assert obs["steps_remaining"] == robot._remaining_steps()
         assert last_tr.metadata["observation"]["workflow_v4"]["action"] == (
             "vla_escalation_handback"
         )
@@ -423,6 +425,8 @@ def test_v4_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> N
         assert wc_ev["counts"]["v4_vla_escalations"] == 1
         assert wc_ev["counts"]["v4_vla_chunks"] == 1
         assert wc_ev["counts"]["v4_vla_handbacks"] == 1
+        # Orchestrated vla_act chunks are counted in v4_vla_chunks, not vla_bypassed.
+        assert wc_ev["counts"]["vla_bypassed"] == 0
         assert wc_ev["capability_profile"]["profile"] == PROFILE_PRECISION_CONTACT_HYBRID
     finally:
         env.close()
@@ -510,10 +514,10 @@ def test_v4_active_stall_recovery_vertical_lift_and_home_reset_escalation() -> N
         initial_arms={
             "left": {
                 "pose": [0.0, 0.25, 0.35, 0, 0, 0],
-                "home_pose": [0.0, 0.25, 0.35],
+                "home_pose": [0.0, 0.25, 0.35, 0.0, 0.0, 0.0],
                 "opening_m": 0.08,
             },
-            "right": {"pose": work_pose, "home_pose": home_right[:3], "opening_m": 0.08},
+            "right": {"pose": work_pose, "home_pose": home_right, "opening_m": 0.08},
         },
         max_episode_steps=1100,
     )
@@ -577,6 +581,13 @@ def test_v4_active_stall_recovery_vertical_lift_and_home_reset_escalation() -> N
     assert plan2 is not None
     assert plan2["kind"] == "stall_recovery"
     assert plan2["mode"] == "home_reset"
+    # Full 6-DOF home_pose is preserved so empty-arm reset unwinds singular wrist pitch.
+    assert plan2["home_pose"] == home_right
+    # Stale stalls (older than 10 steps) must not fire on an unrelated arm's later turn.
+    assert (
+        ctrl.plan_active_orchestration(steps_used=130, remaining_steps=970, vla_available=True)
+        is None
+    )
     ctrl.record_stall_recovery(
         arm="right", mode="home_reset", steps_used=118, stop_reason="reached"
     )
@@ -648,9 +659,10 @@ def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
                 task_payload={},
             )
         )
-        # Prime controller with 2 severe stalls so the next agent step triggers active recovery.
+        # Prime controller with 2 recent severe stalls so the next step triggers recovery.
         pose = list(robot._workflow_control._arms["right"].pose)
         robot._workflow_control._arms["right"].consecutive_severe_stalls = 2
+        robot._workflow_control._arms["right"].last_severe_stall_step = 1
 
         tr = env.step(
             {
@@ -904,7 +916,9 @@ def test_v4_vla_escalation_low_displacement_hands_back_after_two_chunks(
 
 
 def test_v4_budget_release_cycle_trigger_catches_low_stall_topple_loop() -> None:
-    """Precision-contact tasks cycling grasps/releases past 32% budget escalate at 0 stalls."""
+    """Precision-contact tasks cycling >=5 grasp/releases past 50% budget escalate at 0 stalls,
+    while 3 clean placements at 35% budget (e.g. stack_blocks) are NEVER hijacked.
+    """
     cfg = WorkflowControlConfig(vla_escalation=True, active_stall_recovery=False)
     ctrl = WorkflowTelemetryController(cfg)
     ctrl.reset(
@@ -925,9 +939,7 @@ def test_v4_budget_release_cycle_trigger_catches_low_stall_topple_loop() -> None
     )
     assert ctrl._open_loop_release_cycles == 0
 
-    # Three real grasp(contact=True) -> release cycles (0 stalls).
-    for idx in range(3):
-        st = 100 * (idx + 1)
+    def _do_cycle(st: int) -> None:
         ctrl.after_tool(
             "grasp",
             {"arms": ["right"]},
@@ -945,18 +957,227 @@ def test_v4_budget_release_cycle_trigger_catches_low_stall_topple_loop() -> None
             steps_used=st,
             remaining_steps=1050 - st,
         )
+
+    # 3 clean placements at 35% budget MUST NOT hijack a healthy 3-object precision task!
+    for st in (120, 240, 360):
+        _do_cycle(st)
     assert ctrl._open_loop_release_cycles == 3
-    # Before 32% budget (300/1050 = 28.6%) -> no escalation yet.
     assert (
-        ctrl.plan_active_orchestration(steps_used=300, remaining_steps=750, vla_available=True)
+        ctrl.plan_active_orchestration(steps_used=370, remaining_steps=680, vla_available=True)
         is None
     )
-    # At 34.3% budget (360/1050 >= 32%) with 3 release cycles -> triggers escalation!
-    plan = ctrl.plan_active_orchestration(steps_used=360, remaining_steps=690, vla_available=True)
+
+    # 4 cycles even past 50% budget still waits for 5th cycle.
+    _do_cycle(480)
+    assert (
+        ctrl.plan_active_orchestration(steps_used=540, remaining_steps=510, vla_available=True)
+        is None
+    )
+
+    # 5th grasp->release cycle past 50% budget (540/1050 = 51.4%) -> triggers escalation!
+    _do_cycle(540)
+    assert ctrl._open_loop_release_cycles == 5
+    plan = ctrl.plan_active_orchestration(steps_used=540, remaining_steps=510, vla_available=True)
     assert plan is not None
     assert plan["kind"] == "vla_escalation"
     assert plan["trigger"] == "precision_contact_budget_cycle_stall"
     assert plan["profile"] == PROFILE_PRECISION_CONTACT_HYBRID
+
+    # Insufficient remaining steps (< reserve 150 + 40 = 190) must NOT trigger destructive 0-chunk!
+    assert (
+        ctrl.plan_active_orchestration(steps_used=880, remaining_steps=170, vla_available=True)
+        is None
+    )
+
+
+def test_v4_vla_escalation_survives_holding_interrupts_and_stops_on_timeout(
+    tmp_path: Path,
+) -> None:
+    """Short DefaultToolset 'holding' stops consume step budget (not raw chunk count),
+    while 'timeout' breaks immediately.
+    """
+    cfg = WorkflowControlConfig(
+        vla_escalation=True,
+        active_stall_recovery=False,
+        vla_chunk_actions=20,
+        max_escalations=1,
+    )
+    sub = tmp_path / "holding_loop"
+    sub.mkdir()
+    _rpc, episode = _scripted(sub)
+    # Each call moves 0.04m (>= 2.5cm) and runs 10 steps, stopping with "holding" for calls 1..5
+    # then returning "timeout" on call 6 -> proves >5 calls ran without premature abort AND
+    # timeout breaks immediately.
+    call_stops = ["holding", "holding", "holding", "holding", "holding", "timeout"]
+
+    class _HoldingThenTimeoutVLA(_ScriptedVLAExecutor):
+        def execute(self, request: Any, context: Any) -> ToolResponse:
+            idx = len(self.calls)
+            self._stop_reason = call_stops[min(idx, len(call_stops) - 1)]
+            return super().execute(request, context)
+
+    vla = _HoldingThenTimeoutVLA(episode, step_shift_x_m=0.04, steps_per_call=10)
+    toolset = dt.DefaultToolset(episode, vla=vla, vla_task_instruction="build tower")
+    executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
+    png = _png()
+    instruction = _OFFICIAL_DESCRIPTIONS["build_tower"]
+    robot = RobotEnvironment(
+        episode=episode,
+        instruction=dt.task_message(instruction),
+        task_id="build_tower",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+        ),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.VLA_ACT_GATED_SPEC, dt.FINISH_SPEC)),
+        max_episode_steps=600,
+        max_turns=10,
+        deadline_monotonic=None,
+        tool_timeout_s=30,
+        load_artifact=lambda _ref, _png=png: _png,
+        toolset=toolset,
+        toolset_finish_spec=dt.FINISH_SPEC,
+    )
+    robot.configure_workflow_control(cfg)
+    env = WorkflowV4Environment(robot, robot=robot)
+    try:
+        env.init(
+            EnvironmentContext(
+                session_id="v4-holding-loop",
+                actor="solver",
+                task_id="build_tower",
+                user_prompt=dt.task_message(instruction),
+                task_payload={},
+            )
+        )
+        last_tr = None
+        for idx in range(4):
+            last_tr = env.step(
+                {
+                    "id": f"hold-call-{idx + 1}",
+                    "type": "function",
+                    "function": {"name": "grasp", "arguments": json.dumps({"arms": ["right"]})},
+                }
+            )
+        assert last_tr is not None
+        assert last_tr.done is False
+        obs = json.loads(last_tr.observation)
+        assert obs["workflow_v4"]["chunks"] == 6
+        assert obs["workflow_v4"]["stop_reason"] == "vla_timeout"
+        assert obs["steps_remaining"] == robot._remaining_steps()
+    finally:
+        env.close()
+        episode.close()
+
+
+def test_v4_fail_open_preserves_terminal_transition_after_synthetic_termination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If a synthetic V4 step terminates the episode and a post-step hook raises, W7 fail-open
+    MUST return done=True (never a stale done=False transition on a terminated RobotEnvironment).
+    """
+    cfg = WorkflowControlConfig(
+        vla_escalation=True,
+        active_stall_recovery=False,
+        vla_chunk_actions=50,
+        max_escalations=1,
+    )
+    sub = tmp_path / "fail_open_term"
+    sub.mkdir()
+    rpc, episode = _scripted(sub)
+    finish_next = {"flag": False}
+    orig_request = rpc.request
+
+    def _patched_request(op: str, **kwargs: Any) -> Any:
+        reply = orig_request(op, **kwargs)
+        if op == "chunk_step" and finish_next["flag"]:
+            reply["steps"][0].update(terminated=True, truncated=False, success=True)
+        return reply
+
+    rpc.request = _patched_request  # type: ignore[method-assign]
+
+    vla = _ScriptedVLAExecutor(
+        episode,
+        step_shift_x_m=0.04,
+        steps_per_call=1,
+        on_step_callback=lambda c, s: finish_next.__setitem__("flag", True),
+    )
+    toolset = dt.DefaultToolset(episode, vla=vla, vla_task_instruction="build tower")
+    executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
+    png = _png()
+    instruction = _OFFICIAL_DESCRIPTIONS["build_tower"]
+    robot = RobotEnvironment(
+        episode=episode,
+        instruction=dt.task_message(instruction),
+        task_id="build_tower",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+        ),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.VLA_ACT_GATED_SPEC, dt.FINISH_SPEC)),
+        max_episode_steps=400,
+        max_turns=10,
+        deadline_monotonic=None,
+        tool_timeout_s=30,
+        load_artifact=lambda _ref, _png=png: _png,
+        toolset=toolset,
+        toolset_finish_spec=dt.FINISH_SPEC,
+    )
+    robot.configure_workflow_control(cfg)
+    env = WorkflowV4Environment(robot, robot=robot)
+    try:
+        env.init(
+            EnvironmentContext(
+                session_id="v4-fail-open-term",
+                actor="solver",
+                task_id="build_tower",
+                user_prompt=dt.task_message(instruction),
+                task_payload={},
+            )
+        )
+
+        def _boom(**kwargs: Any) -> None:
+            raise RuntimeError("post-terminal record crash")
+
+        monkeypatch.setattr(robot._workflow_control, "record_vla_escalation", _boom)
+
+        last_tr = None
+        for idx in range(4):
+            last_tr = env.step(
+                {
+                    "id": f"term-crash-{idx + 1}",
+                    "type": "function",
+                    "function": {"name": "grasp", "arguments": json.dumps({"arms": ["right"]})},
+                }
+            )
+        assert last_tr is not None
+        assert last_tr.done is True
+        assert last_tr.success is True
+        assert robot._workflow_control is None
+        assert env.agent_exited("finished") is None
+        wc_ev = robot.execution_evidence["workflow_control"]
+        assert wc_ev["disabled_after_error"] is True
+        assert wc_ev["errors"][0]["stage"] == "v4_orchestrator"
+    finally:
+        env.close()
+        episode.close()
+
+
+def test_v4_orchestrator_has_no_cross_private_environment_imports() -> None:
+    """Enforce package boundary encapsulation: _workflow_control must not import _environment.*."""
+    import ast
+
+    orch_path = (
+        Path(__file__).resolve().parents[4]
+        / "alphaapollo/domains/robotics/environment/_workflow_control/orchestrator.py"
+    )
+    tree = ast.parse(orch_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert "._environment" not in node.module, node.module
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                assert "._environment" not in alias.name, alias.name
 
 
 def test_v4_wrap_environment_factory_wraps_only_when_active_orchestration_enabled(

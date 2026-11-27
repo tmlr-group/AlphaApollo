@@ -29,8 +29,10 @@ from alphaapollo.domains.robotics.environment._workflow_control.config import (
     V4_RECOVERY_HOME_RESET_WINDOW_STEPS,
     V4_RECOVERY_MIN_REMAINING_STEPS,
     V4_RECOVERY_SEVERE_STALL_TRIGGER,
+    V4_RECOVERY_STALL_RECENCY_STEPS,
     WORKFLOW_CONTROL_IMPLEMENTATION_SHA256,
     WorkflowControlConfig,
+    handback_reserve_steps,
 )
 from alphaapollo.domains.robotics.environment._workflow_control.messages import (
     format_defer_target_push,
@@ -241,6 +243,8 @@ class WorkflowTelemetryController:
             return None
 
         budget = self._effective_step_budget(steps_used, remaining_steps)
+        reserve = handback_reserve_steps(budget, has_step_budget=remaining_steps is not None)
+        min_escalation_remaining = max(V4_ESCALATION_MIN_REMAINING_STEPS, reserve + 40)
 
         # Priority 1: Capability-driven bounded closed-loop VLA escalation.
         if (
@@ -249,7 +253,7 @@ class WorkflowTelemetryController:
             and self._capability_profile.escalation_eligible
             and self._escalations_used < self._config.max_escalations
             and not self._agent_called_vla
-            and (remaining_steps is None or remaining_steps >= V4_ESCALATION_MIN_REMAINING_STEPS)
+            and (remaining_steps is None or remaining_steps >= min_escalation_remaining)
             and (steps_used - self._last_escalation_step) >= 120
         ):
             profile = self._capability_profile
@@ -310,6 +314,8 @@ class WorkflowTelemetryController:
                 state = self._arms[arm_name]
                 if state.consecutive_severe_stalls < V4_RECOVERY_SEVERE_STALL_TRIGGER:
                     continue
+                if (steps_used - state.last_severe_stall_step) > V4_RECOVERY_STALL_RECENCY_STEPS:
+                    continue
                 if state.pose is None:
                     continue
                 if (steps_used - state.last_recovery_step) < V4_RECOVERY_COOLDOWN_STEPS:
@@ -321,16 +327,16 @@ class WorkflowTelemetryController:
                     <= V4_RECOVERY_HOME_RESET_WINDOW_STEPS
                 )
                 is_empty = not state.holding and not state.holding_thin
+                has_home = state.home_pose is not None or state.home_xyz is not None
                 mode = (
-                    "home_reset"
-                    if (recently_lifted and is_empty and state.home_xyz is not None)
-                    else "vertical_lift"
+                    "home_reset" if (recently_lifted and is_empty and has_home) else "vertical_lift"
                 )
                 return {
                     "kind": "stall_recovery",
                     "arm": arm_name,
                     "mode": mode,
                     "current_pose": list(state.pose),
+                    "home_pose": list(state.home_pose) if state.home_pose is not None else None,
                     "home_xyz": list(state.home_xyz) if state.home_xyz is not None else None,
                     "holding": state.holding or state.holding_thin,
                 }
@@ -442,7 +448,7 @@ class WorkflowTelemetryController:
         if tool_id == "vla_act":
             if not is_orchestrated:
                 self._agent_called_vla = True
-            self._after_vla_act(receipt)
+            self._after_vla_act(receipt, is_orchestrated=is_orchestrated)
             return None, None
 
         if not isinstance(receipt, Mapping):
@@ -506,10 +512,13 @@ class WorkflowTelemetryController:
 
         return None, None
 
-    def _after_vla_act(self, receipt: Mapping[str, Any] | None) -> None:
+    def _after_vla_act(
+        self, receipt: Mapping[str, Any] | None, *, is_orchestrated: bool = False
+    ) -> None:
         # Hard guard (PR #887): NEVER intercept or push on vla_act; only resync
         # arm telemetry and clear stale rigid-grasp/fault flags after VLA control.
-        self._counts["vla_bypassed"] += 1
+        if not is_orchestrated:
+            self._counts["vla_bypassed"] += 1
         if isinstance(receipt, Mapping):
             arms_block = receipt.get("arms")
             if isinstance(arms_block, Mapping):

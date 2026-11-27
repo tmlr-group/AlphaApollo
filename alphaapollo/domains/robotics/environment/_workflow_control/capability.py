@@ -165,7 +165,7 @@ class CapabilityProfile:
         if self.profile == PROFILE_OPENING_VLA:
             return 0.15
         if self.profile == PROFILE_PRECISION_CONTACT_HYBRID:
-            return 0.32
+            return 0.50
         return None
 
     def to_evidence(self) -> dict[str, Any]:

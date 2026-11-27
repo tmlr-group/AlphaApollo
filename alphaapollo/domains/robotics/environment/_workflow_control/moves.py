@@ -301,6 +301,7 @@ def _evaluate_stalled_move(
         state.consecutive_stalls += 1
         if err > SEVERE_STALL_POS_ERROR_M and not is_near_home(state, target_pose[:3]):
             state.consecutive_severe_stalls += 1
+            state.last_severe_stall_step = steps_used
             ctrl._note_open_loop_fault(weight=1)
         else:
             state.consecutive_severe_stalls = 0

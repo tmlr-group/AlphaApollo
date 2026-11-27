@@ -222,6 +222,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
         return build_execution_evidence(self)
 
+    def fail_open_workflow_control(self, stage: str, exc: Exception) -> None:
+        """Fail open on a workflow-control exception and disable control for this episode."""
+
+        from alphaapollo.domains.robotics.environment._environment.evidence import (
+            handle_workflow_control_error,
+        )
+
+        handle_workflow_control_error(self, stage, exc)
+
     def configure_workflow_control(self, config: Any) -> None:
         """Attach an opt-in deterministic workflow controller before ``init()``."""
 
