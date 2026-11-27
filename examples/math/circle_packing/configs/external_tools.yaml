@@ -2,7 +2,7 @@
 defaults:
   - runtime@runtimes.solver: external
   - environment: circle_packing
-  - preset/math@workflow: topk
+  - math/preset@workflow: topk
   - _self_
 
 version: 1

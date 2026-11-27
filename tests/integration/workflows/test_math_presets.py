@@ -12,7 +12,7 @@ from alphaapollo.workflows.config import load_run_config, load_workflow_config
 from alphaapollo.workflows.setup.composition import validate_composition_config
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
-PRESET_ROOT = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset" / "math"
+PRESET_ROOT = REPOSITORY_ROOT / "alphaapollo" / "configs" / "math" / "preset"
 EXAMPLE_ROOT = REPOSITORY_ROOT / "examples" / "math" / "circle_packing" / "configs"
 METHODS = (
     "topk",
@@ -81,6 +81,34 @@ def test_circle_packing_math_example_is_a_valid_composition(method: str) -> None
     validate_composition_config(load_run_config(EXAMPLE_ROOT / f"{method}.yaml"))
 
 
+@pytest.mark.parametrize("method", METHODS)
+def test_math_preset_composes_from_a_recipe_outside_the_checkout(
+    method: str, tmp_path: Path
+) -> None:
+    recipe = tmp_path / "run.yaml"
+    recipe.write_text(
+        f"""\
+defaults:
+  - math/preset@workflow: {method}
+  - dataset: default
+  - runtime@runtimes.solver: alphaapollo
+  - environment: none
+  - _self_
+version: 1
+dataset:
+  path: tasks.jsonl
+verifiers: {{}}
+output:
+  directory: output
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(recipe)
+
+    assert config.workflow == load_workflow_config(PRESET_ROOT / f"{method}.yaml")
+
+
 def test_only_complete_math_search_methods_are_packaged() -> None:
     assert {path.stem for path in PRESET_ROOT.glob("*.yaml")} == set(METHODS)
     assert not (EXAMPLE_ROOT / "gepa_native.yaml").exists()
@@ -89,7 +117,7 @@ def test_only_complete_math_search_methods_are_packaged() -> None:
         (REPOSITORY_ROOT / "alphaapollo/configs/preset/search/skydiscover").glob("*.yaml")
     )
 
-    packaged = importlib.resources.files("alphaapollo.configs").joinpath("preset/math")
+    packaged = importlib.resources.files("alphaapollo.configs").joinpath("math/preset")
     assert {item.name for item in packaged.iterdir() if item.name.endswith(".yaml")} == {
         f"{method}.yaml" for method in METHODS
     }

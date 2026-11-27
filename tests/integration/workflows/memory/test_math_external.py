@@ -48,7 +48,7 @@ def test_external_example_supports_ordinary_workflow_and_harness_overrides(
     monkeypatch.setenv("ALPHAAPOLLO_MODEL", "configured-model")
     path = _ROOT / "examples/math/circle_packing/configs/external.yaml"
     raw = compose_config_mapping(path)
-    _apply_override(raw, f"workflow=../../../../alphaapollo/configs/preset/math/{method}.yaml")
+    _apply_override(raw, f"workflow=../../../../alphaapollo/configs/math/preset/{method}.yaml")
     _apply_override(raw, f"runtimes.solver.options.agent={agent}")
     config = parse_run_config(raw, base_dir=path.parent)
     validate_composition_config(config)

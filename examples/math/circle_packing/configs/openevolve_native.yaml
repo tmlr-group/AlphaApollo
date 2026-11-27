@@ -1,10 +1,10 @@
 defaults:
   - runtime@runtimes.solver: alphaapollo
   - environment: circle_packing
+  - math/preset@workflow: openevolve_native
   - _self_
 
 version: 1
-workflow: ../../../../alphaapollo/configs/preset/math/openevolve_native.yaml
 dataset: {path: ../instances/tasks.jsonl, format: jsonl, input_key: instruction, id_key: id}
 
 runtimes:

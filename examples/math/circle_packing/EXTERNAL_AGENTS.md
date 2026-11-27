@@ -152,7 +152,7 @@ runs the validated AdaEvolve and native Codex combination:
 ```bash
 python -m alphaapollo.workflows.main \
   --config examples/math/circle_packing/configs/external.yaml \
-  --set workflow=../../../alphaapollo/configs/preset/math/adaevolve.yaml \
+  --set workflow=../../../../alphaapollo/configs/math/preset/adaevolve.yaml \
   --set runtimes.solver.options.agent=codex \
   --set runtimes.solver.options.session.sandbox=workspace-write \
   --workdir runs/math-external/adaevolve-codex
@@ -162,11 +162,11 @@ The available method presets are:
 
 | Method | Workflow preset |
 | --- | --- |
-| Top-K | `alphaapollo/configs/preset/math/topk.yaml` |
-| Best-of-N | `alphaapollo/configs/preset/math/best_of_n.yaml` |
-| Beam Search | `alphaapollo/configs/preset/math/beam_search.yaml` |
-| OpenEvolve Native | `alphaapollo/configs/preset/math/openevolve_native.yaml` |
-| AdaEvolve | `alphaapollo/configs/preset/math/adaevolve.yaml` |
+| Top-K | `alphaapollo/configs/math/preset/topk.yaml` |
+| Best-of-N | `alphaapollo/configs/math/preset/best_of_n.yaml` |
+| Beam Search | `alphaapollo/configs/math/preset/beam_search.yaml` |
+| OpenEvolve Native | `alphaapollo/configs/math/preset/openevolve_native.yaml` |
+| AdaEvolve | `alphaapollo/configs/math/preset/adaevolve.yaml` |
 
 The bounded configuration fixes the variables shared by every cell:
 
