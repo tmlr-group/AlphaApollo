@@ -6,11 +6,15 @@ import re
 from collections import OrderedDict
 from typing import Any
 
+from .actions import (
+    arm_grasp_no_contact,
+    classify_shell_exit,
+    program_source_text,
+    receipt_has_slip_suspected,
+)
 from .constants import (
-    CONTACT_MIN_OPENING_M,
     FINAL_REFUSAL_CODES,
     MOTION_TOOLS,
-    NO_EXIT_CODE_MARK,
     PROGRAM_TOOLS,
     S2_CLASSES,
     SENSING_TOOLS,
@@ -21,56 +25,35 @@ from .constants import (
 )
 from .kinematics import analyze_rigid_transports
 
+_SKILL_MD_RE = re.compile(r"(?:^|/)SKILL\.md$")
+
 
 def _grasp_no_contact_receipt(r_row: dict[str, Any]) -> bool:
     res = r_row.get("result") if isinstance(r_row.get("result"), dict) else {}
     if r_row.get("tool") != "grasp" or not res.get("executed"):
         return False
     r_args = r_row.get("args") if isinstance(r_row.get("args"), dict) else {}
-    for arm in r_args.get("arms") or []:
-        ar = (res.get("arms") or {}).get(arm) or {}
-        c_val = ar.get("contact")
-        if c_val is None and ar.get("opening_m") is not None:
-            c_val = float(ar["opening_m"]) > CONTACT_MIN_OPENING_M
-        if c_val is False:
-            return True
-    return False
+    arms_res = res.get("arms") if isinstance(res.get("arms"), dict) else {}
+    return any(arm_grasp_no_contact(arms_res.get(arm)) for arm in (r_args.get("arms") or []))
 
 
-def compute_program_metrics(
-    *,
-    turns: list[dict[str, Any]],
-    control_steps: list[dict[str, Any]],
-    raw_receipts: list[dict[str, Any]],
-    receipt_spans: list[tuple[int, int, int]],
-    rob_exec: dict[str, Any],
-    init_rigid: dict[str, list[float]],
-    step_rigids: list[dict[str, list[float]]],
-    task_no: str,
-) -> dict[str, Any]:
-    """Compute program consistency, S-0..S-3, and rigid-body M-5t telemetry."""
-    exec_turns = rob_exec.get("turns") if isinstance(rob_exec.get("turns"), list) else None
-    ws_calls = (rob_exec.get("workspace") or {}).get("calls") or []
-    relay_calls = (rob_exec.get("robot_relay") or {}).get("calls") or []
-    shell_by_call = {
-        c.get("call_id"): c.get("shell")
-        for c in ws_calls
-        if isinstance(c, dict) and isinstance(c.get("call_id"), str)
-    }
-    relay_by_call = {
-        c.get("call_id"): c
-        for c in relay_calls
-        if isinstance(c, dict) and isinstance(c.get("call_id"), str)
-    }
-
+def _index_turns_by_call(turns: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     turn_by_call: dict[str, dict[str, Any]] = {}
     for t in turns:
         for tc in t.get("tool_calls") or []:
             cid = tc.get("id")
             if isinstance(cid, str) and cid:
                 turn_by_call[cid] = t
+    return turn_by_call
 
-    # 1. Outer program calls
+
+def _collect_outer_program_calls(
+    *,
+    turns: list[dict[str, Any]],
+    raw_receipts: list[dict[str, Any]],
+    exec_turns: list[Any] | None,
+    turn_by_call: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
     outer: list[dict[str, Any]] = []
     if exec_turns is not None:
         for et in exec_turns:
@@ -92,7 +75,9 @@ def compute_program_metrics(
                         "tool_error": bool(et.get("tool_error")),
                     }
                 )
-    elif raw_receipts:
+        return outer
+
+    if raw_receipts:
         for r in raw_receipts:
             if r.get("tool") in PROGRAM_TOOLS:
                 cid = r.get("call_id")
@@ -111,22 +96,28 @@ def compute_program_metrics(
                         "shell": r.get("shell"),
                     }
                 )
-    else:
-        for t in turns:
-            for tc in t.get("tool_calls") or []:
-                if tc.get("name") in PROGRAM_TOOLS:
-                    outer.append(
-                        {
-                            "call_id": tc.get("id"),
-                            "turn": t["index"],
-                            "tool": tc.get("name"),
-                            "arguments": tc.get("args"),
-                            "program_actions": None,
-                            "response": t.get("receipt") or {},
-                            "tool_error": bool((t.get("receipt") or {}).get("error")),
-                        }
-                    )
+        return outer
 
+    for t in turns:
+        for tc in t.get("tool_calls") or []:
+            if tc.get("name") in PROGRAM_TOOLS:
+                outer.append(
+                    {
+                        "call_id": tc.get("id"),
+                        "turn": t["index"],
+                        "tool": tc.get("name"),
+                        "arguments": tc.get("args"),
+                        "program_actions": None,
+                        "response": t.get("receipt") or {},
+                        "tool_error": bool((t.get("receipt") or {}).get("error")),
+                    }
+                )
+    return outer
+
+
+def _index_origin_receipts(
+    raw_receipts: list[dict[str, Any]],
+) -> tuple[list[int], dict[str, list[int]]]:
     origin_indices: list[int] = []
     origin_by_call: dict[str, list[int]] = {}
     for i, r in enumerate(raw_receipts):
@@ -136,64 +127,80 @@ def compute_program_metrics(
             cid = orig.get("call_id")
             if isinstance(cid, str):
                 origin_by_call.setdefault(cid, []).append(i)
+    return origin_indices, origin_by_call
 
-    # 2. P_consistency
+
+def _check_program_consistency(
+    *,
+    outer: list[dict[str, Any]],
+    exec_turns: list[Any] | None,
+    raw_receipts: list[dict[str, Any]],
+    origin_indices: list[int],
+    origin_by_call: dict[str, list[int]],
+    turn_by_call: dict[str, dict[str, Any]],
+) -> tuple[int | None, str, list[dict[str, Any]]]:
     recorded = (
         sum(int(o["program_actions"] or 0) for o in outer) if exec_turns is not None else None
     )
     if exec_turns is None or not raw_receipts:
-        consistency = "unchecked"
-    elif recorded == len(origin_indices):
-        consistency = "ok"
-    else:
-        consistency = "INCONSISTENT"
+        return recorded, "unchecked", []
 
+    consistency = "ok" if recorded == len(origin_indices) else "INCONSISTENT"
     inconsistent_calls: list[dict[str, Any]] = []
-    if exec_turns is not None and raw_receipts:
-        per_call = {o["call_id"]: int(o["program_actions"] or 0) for o in outer if o["call_id"]}
-        for cid in sorted({*per_call, *origin_by_call}, key=str):
-            if per_call.get(cid, 0) != len(origin_by_call.get(cid, [])):
-                t_match = turn_by_call.get(cid)
-                inconsistent_calls.append(
-                    {
-                        "call_id": cid,
-                        "turn": t_match["index"] if t_match else None,
-                        "program_actions": per_call.get(cid, 0),
-                        "origin_receipts": len(origin_by_call.get(cid, [])),
-                    }
-                )
+    per_call = {o["call_id"]: int(o["program_actions"] or 0) for o in outer if o["call_id"]}
+    for cid in sorted({*per_call, *origin_by_call}, key=str):
+        if per_call.get(cid, 0) != len(origin_by_call.get(cid, [])):
+            t_match = turn_by_call.get(cid)
+            inconsistent_calls.append(
+                {
+                    "call_id": cid,
+                    "turn": t_match["index"] if t_match else None,
+                    "program_actions": per_call.get(cid, 0),
+                    "origin_receipts": len(origin_by_call.get(cid, [])),
+                }
+            )
+    return recorded, consistency, inconsistent_calls
 
-    # 3. S-1a & S-1b
-    def compute_share(target_tools: tuple[str, ...]) -> dict[str, Any]:
-        n = prog_n = steps_sum = prog_steps = 0
-        if raw_receipts:
-            for i, r in enumerate(raw_receipts):
-                if r.get("tool") not in target_tools:
-                    continue
-                s_used = receipt_spans[i][2] if i < len(receipt_spans) else 0
+
+def _compute_program_share(
+    target_tools: tuple[str, ...],
+    raw_receipts: list[dict[str, Any]],
+    receipt_spans: list[tuple[int, int, int]],
+    turns: list[dict[str, Any]],
+) -> dict[str, Any]:
+    n = prog_n = steps_sum = prog_steps = 0
+    if raw_receipts:
+        for i, r in enumerate(raw_receipts):
+            if r.get("tool") not in target_tools:
+                continue
+            s_used = receipt_spans[i][2] if i < len(receipt_spans) else 0
+            n += 1
+            steps_sum += s_used
+            if isinstance(r.get("origin"), dict):
+                prog_n += 1
+                prog_steps += s_used
+    else:
+        for t in turns:
+            if t["primary_tool"] in target_tools and "error" not in (t.get("receipt") or {}):
                 n += 1
-                steps_sum += s_used
-                if isinstance(r.get("origin"), dict):
-                    prog_n += 1
-                    prog_steps += s_used
-        else:
-            for t in turns:
-                if t["primary_tool"] in target_tools and "error" not in (t.get("receipt") or {}):
-                    n += 1
-                    steps_sum += int(t.get("steps_used") or 0)
-        return {
-            "n": n,
-            "program_n": prog_n,
-            "call_share": round(prog_n / n, 4) if n > 0 else None,
-            "steps": steps_sum,
-            "program_steps": prog_steps,
-            "step_share": round(prog_steps / steps_sum, 4) if steps_sum > 0 else None,
-        }
+                steps_sum += int(t.get("steps_used") or 0)
+    return {
+        "n": n,
+        "program_n": prog_n,
+        "call_share": round(prog_n / n, 4) if n > 0 else None,
+        "steps": steps_sum,
+        "program_steps": prog_steps,
+        "step_share": round(prog_steps / steps_sum, 4) if steps_sum > 0 else None,
+    }
 
-    s1a = compute_share(MOTION_TOOLS)
-    s1b = compute_share(MOTION_TOOLS + SENSING_TOOLS)
 
-    # 4. S-3: actions per program call that acted
+def _compute_s3_summary(
+    *,
+    outer: list[dict[str, Any]],
+    exec_turns: list[Any] | None,
+    raw_receipts: list[dict[str, Any]],
+    origin_by_call: dict[str, list[int]],
+) -> dict[str, Any]:
     if exec_turns is not None:
         acted = [o for o in outer if (o["program_actions"] or 0) >= 1]
     else:
@@ -211,26 +218,46 @@ def compute_program_metrics(
         )
         for o in acted
     ]
+    return {
+        "acted_calls": len(s3_all),
+        "mean_actions": round(safe_mean(s3_all), 2) if s3_all else None,
+        "median_actions": round(safe_median(s3_all), 2) if s3_all else None,
+        "max_actions": int(max(s3_all)) if s3_all else None,
+        "mean_physical_actions": round(safe_mean(s3_phys), 2) if s3_phys else None,
+    }
 
-    # 5. S-0 funnel
-    skill_md_re = re.compile(r"(?:^|/)SKILL\.md$")
-    read_via_tool = False
-    read_via_shell = False
+
+def _detect_skill_md_read_via_tool(
+    exec_turns: list[Any] | None, turns: list[dict[str, Any]]
+) -> bool:
     if exec_turns is not None:
         for et in exec_turns:
             req = (et.get("request") or {}) if isinstance(et, dict) else {}
             args = req.get("arguments") if isinstance(req.get("arguments"), dict) else {}
-            if req.get("tool_id") == "read" and skill_md_re.search(str(args.get("path", ""))):
-                read_via_tool = True
-    else:
-        for t in turns:
-            for tc in t.get("tool_calls") or []:
-                args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
-                p_str = str(args.get("path") or args.get("file_path") or args.get("file") or "")
-                if tc.get("name") == "read" and skill_md_re.search(p_str):
-                    read_via_tool = True
+            if req.get("tool_id") == "read" and _SKILL_MD_RE.search(str(args.get("path", ""))):
+                return True
+        return False
+    for t in turns:
+        for tc in t.get("tool_calls") or []:
+            args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+            p_str = str(args.get("path") or args.get("file_path") or args.get("file") or "")
+            if tc.get("name") == "read" and _SKILL_MD_RE.search(p_str):
+                return True
+    return False
 
+
+def _build_s0_summary(
+    *,
+    outer: list[dict[str, Any]],
+    exec_turns: list[Any] | None,
+    turns: list[dict[str, Any]],
+    shell_by_call: dict[str, Any],
+    origin_by_call: dict[str, list[int]],
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    read_via_tool = _detect_skill_md_read_via_tool(exec_turns, turns)
+    read_via_shell = False
     attempts: list[dict[str, Any]] = []
+
     for o in outer:
         cid = o["call_id"]
         shell = (shell_by_call.get(cid) if isinstance(cid, str) else None) or o.get("shell")
@@ -247,25 +274,14 @@ def compute_program_metrics(
             )
             if part
         )
-        if isinstance(shell, dict) and "exit_code" in shell:
-            ec = shell["exit_code"]
-            cls_name = "no_exit_code" if ec is None else ("exit0" if ec == 0 else "nonzero")
-        elif NO_EXIT_CODE_MARK in text:
-            cls_name = "no_exit_code"
-        elif resp.get("exit_code") is not None:
-            cls_name = "exit0" if resp["exit_code"] == 0 else "nonzero"
-        elif err_str:
-            cls_name = "nonzero"
-        elif res_str:
-            cls_name = "exit0"
-        else:
-            cls_name = "unknown"
-        a_dict = o["arguments"] if isinstance(o["arguments"], dict) else {}
-        src = "\n".join(
-            str(a_dict.get(k))
-            for k in ("command", "code", "path")
-            if isinstance(a_dict.get(k), str)
+        _, cls_name = classify_shell_exit(
+            shell,
+            combined_output=text,
+            fallback_exit_code=resp.get("exit_code"),
+            error_str=err_str,
+            result_str=res_str,
         )
+        src = program_source_text(o["arguments"])
         if "SKILL.md" in src:
             read_via_shell = True
         acted_cnt = (
@@ -287,21 +303,39 @@ def compute_program_metrics(
                 "acted": acted_cnt >= 1,
             }
         )
+
+    exit_counts = {"exit0": 0, "nonzero": 0, "no_exit_code": 0, "unknown": 0}
+    for a in attempts:
+        ec_k = a["exit_class"] if a["exit_class"] in exit_counts else "unknown"
+        exit_counts[ec_k] += 1
+
     att_by_call = {a["call_id"]: a for a in attempts if a.get("call_id")}
+    s0 = {
+        "attempts": len(attempts),
+        "acted_calls": sum(1 for a in attempts if a["acted"]),
+        "exit_counts": exit_counts,
+        "traceback_calls": sum(1 for a in attempts if a["traceback"]),
+        "timed_out_calls": sum(1 for a in attempts if a["timed_out"]),
+        "runner_error_calls": sum(1 for a in attempts if a.get("runner_error")),
+        "shipped_script_calls": sum(1 for a in attempts if a["shipped_script"]),
+        "read_skill_md": bool(read_via_tool or read_via_shell),
+        "read_skill_md_via_read_tool": read_via_tool,
+        "read_skill_md_via_shell": read_via_shell,
+        "calls": attempts,
+    }
+    return s0, att_by_call
 
-    # 6. Rigid-body grasp/carry/transport analysis for truth-based slip & M-5t
-    has_rigid_truth, slip_calls, transports = analyze_rigid_transports(
-        control_steps=control_steps,
-        raw_receipts=raw_receipts,
-        init_rigid=init_rigid,
-        step_rigids=step_rigids,
-        task_no=task_no,
-    )
 
-    # 7. S-2: primary outcome per program call that touched the robot
-    relay_source: OrderedDict[str, dict[str, Any]] = OrderedDict()
-    for cid, rc_entry in relay_by_call.items():
-        relay_source[cid] = rc_entry
+def _classify_s2_outcomes(
+    *,
+    relay_by_call: dict[str, dict[str, Any]],
+    origin_by_call: dict[str, list[int]],
+    att_by_call: dict[str, dict[str, Any]],
+    raw_receipts: list[dict[str, Any]],
+    slip_calls: set[str],
+    turn_by_call: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    relay_source: OrderedDict[str, dict[str, Any]] = OrderedDict(relay_by_call.items())
     for cid, ix_list in origin_by_call.items():
         if cid not in relay_source and ix_list:
             relay_source[cid] = {"call_id": cid, "actions": len(ix_list), "refused": {}}
@@ -309,6 +343,7 @@ def compute_program_metrics(
     s2_calls: list[dict[str, Any]] = []
     s2_counts: dict[str, int] = {k: 0 for k in S2_CLASSES}
     refusal_totals: dict[str, int] = {}
+
     for cid, rc_entry in relay_source.items():
         refused = {
             str(k): int(v)
@@ -318,17 +353,12 @@ def compute_program_metrics(
         actions_cnt = int(rc_entry.get("actions") or 0)
         if actions_cnt == 0 and not refused:
             continue
+
         att = att_by_call.get(cid) or {}
         ix_list = origin_by_call.get(cid, [])
         no_contact = any(_grasp_no_contact_receipt(raw_receipts[i]) for i in ix_list)
         slip_gripwatch = any(
-            isinstance(ar, dict) and ar.get("slip_suspected") is True
-            for i in ix_list
-            for ar in (
-                ((raw_receipts[i].get("result") or {}).get("arms") or {}).values()
-                if isinstance((raw_receipts[i].get("result") or {}).get("arms"), dict)
-                else ()
-            )
+            receipt_has_slip_suspected(raw_receipts[i].get("result")) for i in ix_list
         )
         slip = cid in slip_calls
         final_ref = next((c for c in FINAL_REFUSAL_CODES if c in refused), None)
@@ -375,56 +405,115 @@ def compute_program_metrics(
             }
         )
 
+    return {
+        "total_acting_or_refused": len(s2_calls),
+        "counts": {k: v for k, v in s2_counts.items() if v > 0},
+        "refusal_codes": refusal_totals,
+        "calls": s2_calls,
+    }
+
+
+def _summarize_m5t(has_rigid_truth: bool, transports: list[dict[str, Any]]) -> dict[str, Any]:
     m5t_vals = [float(x["turns"]) for x in transports]
     m5c_vals = [float(x["calls"]) for x in transports]
     m5s_vals = [float(x["steps"]) for x in transports]
-    exit_counts = {"exit0": 0, "nonzero": 0, "no_exit_code": 0, "unknown": 0}
-    for a in attempts:
-        ec_k = a["exit_class"] if a["exit_class"] in exit_counts else "unknown"
-        exit_counts[ec_k] += 1
+    return {
+        "has_rigid_truth": has_rigid_truth,
+        "transports_n": len(transports),
+        "program_transports_n": sum(1 for x in transports if x["used_program"]),
+        "mean_turns": round(safe_mean(m5t_vals), 2) if m5t_vals else None,
+        "median_turns": round(safe_median(m5t_vals), 2) if m5t_vals else None,
+        "mean_calls": round(safe_mean(m5c_vals), 2) if m5c_vals else None,
+        "mean_steps": round(safe_mean(m5s_vals), 1) if m5s_vals else None,
+        "transports": transports,
+    }
+
+
+def compute_program_metrics(
+    *,
+    turns: list[dict[str, Any]],
+    control_steps: list[dict[str, Any]],
+    raw_receipts: list[dict[str, Any]],
+    receipt_spans: list[tuple[int, int, int]],
+    rob_exec: dict[str, Any],
+    init_rigid: dict[str, list[float]],
+    step_rigids: list[dict[str, list[float]]],
+    task_no: str,
+) -> dict[str, Any]:
+    """Compute program consistency, S-0..S-3, and rigid-body M-5t telemetry."""
+    exec_turns = rob_exec.get("turns") if isinstance(rob_exec.get("turns"), list) else None
+    ws_calls = (rob_exec.get("workspace") or {}).get("calls") or []
+    relay_calls = (rob_exec.get("robot_relay") or {}).get("calls") or []
+    shell_by_call = {
+        c.get("call_id"): c.get("shell")
+        for c in ws_calls
+        if isinstance(c, dict) and isinstance(c.get("call_id"), str)
+    }
+    relay_by_call = {
+        c.get("call_id"): c
+        for c in relay_calls
+        if isinstance(c, dict) and isinstance(c.get("call_id"), str)
+    }
+    turn_by_call = _index_turns_by_call(turns)
+
+    outer = _collect_outer_program_calls(
+        turns=turns,
+        raw_receipts=raw_receipts,
+        exec_turns=exec_turns,
+        turn_by_call=turn_by_call,
+    )
+    origin_indices, origin_by_call = _index_origin_receipts(raw_receipts)
+    recorded, consistency, inconsistent_calls = _check_program_consistency(
+        outer=outer,
+        exec_turns=exec_turns,
+        raw_receipts=raw_receipts,
+        origin_indices=origin_indices,
+        origin_by_call=origin_by_call,
+        turn_by_call=turn_by_call,
+    )
+
+    s1a = _compute_program_share(MOTION_TOOLS, raw_receipts, receipt_spans, turns)
+    s1b = _compute_program_share(MOTION_TOOLS + SENSING_TOOLS, raw_receipts, receipt_spans, turns)
+    s3 = _compute_s3_summary(
+        outer=outer,
+        exec_turns=exec_turns,
+        raw_receipts=raw_receipts,
+        origin_by_call=origin_by_call,
+    )
+    s0, att_by_call = _build_s0_summary(
+        outer=outer,
+        exec_turns=exec_turns,
+        turns=turns,
+        shell_by_call=shell_by_call,
+        origin_by_call=origin_by_call,
+    )
+
+    has_rigid_truth, slip_calls, transports = analyze_rigid_transports(
+        control_steps=control_steps,
+        raw_receipts=raw_receipts,
+        init_rigid=init_rigid,
+        step_rigids=step_rigids,
+        task_no=task_no,
+    )
+    s2 = _classify_s2_outcomes(
+        relay_by_call=relay_by_call,
+        origin_by_call=origin_by_call,
+        att_by_call=att_by_call,
+        raw_receipts=raw_receipts,
+        slip_calls=slip_calls,
+        turn_by_call=turn_by_call,
+    )
 
     return {
-        "has_programs": bool(outer or origin_indices or s2_calls),
+        "has_programs": bool(outer or origin_indices or s2["calls"]),
         "consistency": consistency,
         "origin_receipts": len(origin_indices),
         "program_actions_recorded": recorded,
         "inconsistent_calls": inconsistent_calls,
-        "s0": {
-            "attempts": len(attempts),
-            "acted_calls": sum(1 for a in attempts if a["acted"]),
-            "exit_counts": exit_counts,
-            "traceback_calls": sum(1 for a in attempts if a["traceback"]),
-            "timed_out_calls": sum(1 for a in attempts if a["timed_out"]),
-            "runner_error_calls": sum(1 for a in attempts if a.get("runner_error")),
-            "shipped_script_calls": sum(1 for a in attempts if a["shipped_script"]),
-            "read_skill_md": bool(read_via_tool or read_via_shell),
-            "read_skill_md_via_read_tool": read_via_tool,
-            "read_skill_md_via_shell": read_via_shell,
-            "calls": attempts,
-        },
+        "s0": s0,
         "s1a": s1a,
         "s1b": s1b,
-        "s2": {
-            "total_acting_or_refused": len(s2_calls),
-            "counts": {k: v for k, v in s2_counts.items() if v > 0},
-            "refusal_codes": refusal_totals,
-            "calls": s2_calls,
-        },
-        "s3": {
-            "acted_calls": len(s3_all),
-            "mean_actions": round(safe_mean(s3_all), 2) if s3_all else None,
-            "median_actions": round(safe_median(s3_all), 2) if s3_all else None,
-            "max_actions": int(max(s3_all)) if s3_all else None,
-            "mean_physical_actions": round(safe_mean(s3_phys), 2) if s3_phys else None,
-        },
-        "m5t": {
-            "has_rigid_truth": has_rigid_truth,
-            "transports_n": len(transports),
-            "program_transports_n": sum(1 for x in transports if x["used_program"]),
-            "mean_turns": round(safe_mean(m5t_vals), 2) if m5t_vals else None,
-            "median_turns": round(safe_median(m5t_vals), 2) if m5t_vals else None,
-            "mean_calls": round(safe_mean(m5c_vals), 2) if m5c_vals else None,
-            "mean_steps": round(safe_mean(m5s_vals), 1) if m5s_vals else None,
-            "transports": transports,
-        },
+        "s2": s2,
+        "s3": s3,
+        "m5t": _summarize_m5t(has_rigid_truth, transports),
     }

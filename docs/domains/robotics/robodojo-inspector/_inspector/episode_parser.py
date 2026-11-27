@@ -17,6 +17,8 @@ from .constants import CAM_TO_ROLE
 from .diagnostics import compute_diagnostics
 from .kinematics import build_step_entry
 from .loaders import (
+    NativeArtifacts,
+    RoboticsExecutionIndex,
     index_robotics_execution,
     load_episode_json,
     load_native_artifacts,
@@ -119,17 +121,12 @@ def _resolve_returned_cameras(
     return returned_cameras, current_locate_overlay
 
 
-def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
-    """Parse an episode directory into the complete JSON payload served by ``/api/episode``."""
-    t_start = time.monotonic()
-    d = load_episode_json(ep_dir)
-    native = load_native_artifacts(ep_dir)
-    workspace = load_workspace_artifacts(ep_dir)
-
-    raw_actions = d.get("actions") or []
-    control_steps: list[dict[str, Any]] = []
-    reset_obs = (d.get("reset") or {}).get("observation") or {}
-    control_steps.append(
+def _build_control_steps(
+    episode_doc: dict[str, Any], native: NativeArtifacts
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+    raw_actions = episode_doc.get("actions") or []
+    reset_obs = (episode_doc.get("reset") or {}).get("observation") or {}
+    control_steps: list[dict[str, Any]] = [
         build_step_entry(
             step_idx=0,
             obs=reset_obs,
@@ -137,9 +134,8 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
             skeleton=native.init_skeleton,
             native_score=0.0,
         )
-    )
+    ]
     for i, act_rec in enumerate(raw_actions):
-        step_idx = i + 1
         trans = act_rec.get("transition") or {}
         obs = trans.get("observation") or {}
         info = trans.get("info") or {}
@@ -149,40 +145,91 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
         skel = native.step_skeletons[i] if i < len(native.step_skeletons) else {}
         control_steps.append(
             build_step_entry(
-                step_idx=step_idx,
+                step_idx=i + 1,
                 obs=obs,
                 cmd_action=act_rec.get("action"),
                 skeleton=skel,
                 native_score=float(sc) if isinstance(sc, (int, float)) else 0.0,
             )
         )
+    return control_steps, reset_obs, raw_actions
 
-    driver_attempt = (d.get("driver_attempts") or [{}])[-1]
-    agent_evidence = ((driver_attempt.get("decision") or {}).get("evidence") or {}).get(
-        "agent"
-    ) or {}
-    tr = agent_evidence.get("trajectory") or {}
-    rob_idx = index_robotics_execution(agent_evidence)
-    receipt_spans, origin_by_call, outer_receipt_by_call = index_receipts(workspace.raw_receipts)
 
-    raw_turns = tr.get("turns") or []
-    ext_meta = (tr.get("metadata") or {}).get("external") or {}
-    usage_by_msg = ext_meta.get("usage_by_message") or []
+def _parse_turn_tool_calls(raw_tcs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    parsed_tcs: list[dict[str, Any]] = []
+    for tc in raw_tcs:
+        fn = tc.get("function") or {}
+        name = fn.get("name") or tc.get("name") or "unknown"
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, str):
+            try:
+                args = json.loads(raw_args)
+            except ValueError:
+                args = {"_raw": raw_args}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            args = {}
+        parsed_tcs.append(
+            {
+                "id": tc.get("id", ""),
+                "name": name,
+                "args": args,
+                "summary": summarize_tool_call(name, args),
+            }
+        )
+    return parsed_tcs
 
-    system_prompt, task_prompt, declared_tools = _extract_initial_prompts(raw_turns)
-    context_md = workspace.context_md
-    if not context_md and reset_obs:
-        context_md = (
-            (reset_obs.get("backend_metadata") or {}).get("detailed_instruction")
-        ) or task_prompt
 
+def _parse_turn_receipt(obs_str: Any) -> dict[str, Any]:
+    if not isinstance(obs_str, str) or not obs_str.strip():
+        return {}
+    try:
+        parsed_obs = json.loads(obs_str)
+        return parsed_obs if isinstance(parsed_obs, dict) else {}
+    except ValueError:
+        return {"_text": obs_str}
+
+
+def _resolve_turn_step_bounds(
+    rob_turn: dict[str, Any],
+    obs_meta: dict[str, Any],
+    prev_step_after: int,
+    max_step: int,
+) -> tuple[int, int]:
+    step_before = rob_turn.get("episode_steps_before")
+    if step_before is None:
+        step_before = prev_step_after
+    step_after = rob_turn.get("episode_steps_after")
+    if step_after is None:
+        step_after = obs_meta.get("episode_steps_used")
+    if step_after is None:
+        step_after = step_before
+    return (
+        max(0, min(int(step_before), max_step)),
+        max(0, min(int(step_after), max_step)),
+    )
+
+
+def _parse_turns(
+    *,
+    raw_turns: list[dict[str, Any]],
+    usage_by_msg: list[dict[str, Any]],
+    control_steps: list[dict[str, Any]],
+    raw_receipts: list[dict[str, Any]],
+    receipt_spans: list[tuple[int, int, int]],
+    origin_by_call: dict[str, list[tuple[int, dict[str, Any]]]],
+    outer_receipt_by_call: dict[str, dict[str, Any]],
+    rob_idx: RoboticsExecutionIndex,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int | None]:
     delivered_step: dict[str, int] = {"head": 0, "left_wrist": 0, "right_wrist": 0}
     last_locate_overlay: dict[str, Any] | None = None
     cumulative_images_in_ctx = 3
 
     turns_out: list[dict[str, Any]] = []
     locate_points_3d: list[dict[str, Any]] = []
-    max_episode_steps = None
+    max_episode_steps: int | None = None
+    max_step = len(control_steps) - 1
 
     for idx, t in enumerate(raw_turns):
         gen_req = t.get("generation_request") or {}
@@ -196,61 +243,23 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
             max_episode_steps = int(obs_meta["max_episode_steps"])
 
         prev_step_after = turns_out[-1]["step_after"] if turns_out else 0
-        step_before = rob_turn.get("episode_steps_before")
-        if step_before is None:
-            step_before = prev_step_after
-        step_after = rob_turn.get("episode_steps_after")
-        if step_after is None:
-            step_after = obs_meta.get("episode_steps_used")
-        if step_after is None:
-            step_after = step_before
-        step_before = max(0, min(int(step_before), len(control_steps) - 1))
-        step_after = max(0, min(int(step_after), len(control_steps) - 1))
+        step_before, step_after = _resolve_turn_step_bounds(
+            rob_turn, obs_meta, prev_step_after, max_step
+        )
 
-        planner_input_views = {}
-        for cam in ("head", "left_wrist", "right_wrist"):
-            d_step = max(0, min(delivered_step[cam], len(control_steps) - 1))
-            planner_input_views[cam] = {
-                "step": d_step,
+        planner_input_views = {
+            cam: {
+                "step": (d_step := max(0, min(delivered_step[cam], max_step))),
                 "hash": control_steps[d_step]["views"].get(cam),
                 "is_stale": d_step < step_before,
             }
+            for cam in ("head", "left_wrist", "right_wrist")
+        }
         planner_locate_seen = last_locate_overlay
 
-        raw_tcs = gen_resp.get("tool_calls") or []
-        parsed_tcs = []
-        for tc in raw_tcs:
-            fn = tc.get("function") or {}
-            name = fn.get("name") or tc.get("name") or "unknown"
-            raw_args = fn.get("arguments")
-            if isinstance(raw_args, str):
-                try:
-                    args = json.loads(raw_args)
-                except ValueError:
-                    args = {"_raw": raw_args}
-            elif isinstance(raw_args, dict):
-                args = raw_args
-            else:
-                args = {}
-            parsed_tcs.append(
-                {
-                    "id": tc.get("id", ""),
-                    "name": name,
-                    "args": args,
-                    "summary": summarize_tool_call(name, args),
-                }
-            )
-
+        parsed_tcs = _parse_turn_tool_calls(gen_resp.get("tool_calls") or [])
         obs_str = env_trans.get("observation")
-        receipt: dict[str, Any] = {}
-        if isinstance(obs_str, str) and obs_str.strip():
-            try:
-                parsed_obs = json.loads(obs_str)
-                if isinstance(parsed_obs, dict):
-                    receipt = parsed_obs
-            except ValueError:
-                receipt = {"_text": obs_str}
-
+        receipt = _parse_turn_receipt(obs_str)
         primary_tool = parsed_tcs[0]["name"] if parsed_tcs else None
         primary_args = parsed_tcs[0]["args"] if parsed_tcs else {}
         primary_call_id = parsed_tcs[0]["id"] if parsed_tcs else ""
@@ -261,7 +270,7 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
             receipt=receipt,
             obs_str=obs_str,
             control_steps=control_steps,
-            raw_receipts=workspace.raw_receipts,
+            raw_receipts=raw_receipts,
             receipt_spans=receipt_spans,
             origin_by_call=origin_by_call,
             outer_receipt_by_call=outer_receipt_by_call,
@@ -294,7 +303,6 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
                 control_steps[s]["turn_index"] = idx
 
         usage = usage_by_msg[idx] if idx < len(usage_by_msg) else (gen_resp.get("usage") or {})
-        msg_count = len(gen_req.get("messages") or [])
         ctx_images_before = cumulative_images_in_ctx
         cumulative_images_in_ctx += len(returned_cameras)
 
@@ -317,7 +325,7 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
                 "locate_overlay": current_locate_overlay,
                 "program": program_info,
                 "context_stats": {
-                    "message_count": msg_count,
+                    "message_count": len(gen_req.get("messages") or []),
                     "images_in_context": ctx_images_before,
                 },
                 "usage": {
@@ -332,7 +340,10 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
                 },
             }
         )
+    return turns_out, locate_points_3d, max_episode_steps
 
+
+def _compute_usage_totals(usage_by_msg: list[dict[str, Any]]) -> dict[str, Any]:
     tot_in = sum(u.get("input", 0) for u in usage_by_msg)
     tot_cache = sum(u.get("cacheRead", 0) for u in usage_by_msg)
     tot_out = sum(u.get("output", 0) for u in usage_by_msg)
@@ -341,6 +352,112 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
         ((u.get("cost") or {}).get("total", 0.0))
         for u in usage_by_msg
         if isinstance(u.get("cost"), dict)
+    )
+    return {
+        "input": tot_in,
+        "cacheRead": tot_cache,
+        "output": tot_out,
+        "totalTokens": tot_tokens,
+        "cache_hit_ratio": round(tot_cache / (tot_in + tot_cache), 4)
+        if (tot_in + tot_cache) > 0
+        else 0.0,
+        "cost_usd": round(tot_cost, 4),
+        "est_credits": round(tot_cost * 25.0, 2),
+    }
+
+
+def _compute_wall_seconds(turns_out: list[dict[str, Any]]) -> int | None:
+    if not turns_out:
+        return None
+    rem_last = next(
+        (
+            t["receipt"].get("seconds_remaining")
+            for t in reversed(turns_out)
+            if t["receipt"].get("seconds_remaining") is not None
+        ),
+        None,
+    )
+    return max(0, int(6000 - rem_last)) if isinstance(rem_last, (int, float)) else None
+
+
+def _build_episode_meta(
+    *,
+    ep_dir: Path,
+    episode_doc: dict[str, Any],
+    case_info: dict[str, Any],
+    native: NativeArtifacts,
+    tr: dict[str, Any],
+    ext_meta: dict[str, Any],
+    raw_turns: list[dict[str, Any]],
+    raw_actions: list[dict[str, Any]],
+    turns_out: list[dict[str, Any]],
+    usage_by_msg: list[dict[str, Any]],
+    max_episode_steps: int | None,
+) -> dict[str, Any]:
+    res = episode_doc.get("result") or {}
+    return {
+        "task": case_info.get("task")
+        or (episode_doc.get("episode") or {}).get("task_id")
+        or ep_dir.name,
+        "case_id": case_info.get("case_id") or "",
+        "layout_id": case_info.get("layout_id"),
+        "variant": case_info.get("variant") or "",
+        "agent": ext_meta.get("agent") or "direct",
+        "model": ext_meta.get("model")
+        or ((raw_turns[0].get("generation_request") or {}).get("model") if raw_turns else ""),
+        "provider": ext_meta.get("provider") or "",
+        "outcome": res.get("outcome") or "",
+        "validity": res.get("validity") or "",
+        "terminal_reason": res.get("terminal_reason") or tr.get("termination_reason") or "",
+        "native_score": native.eval_data.get("native_score", res.get("native_score")),
+        "score_tiers": native.eval_data.get("score_tiers") or [],
+        "eval_reason": native.eval_data.get("reason") or "",
+        "policy_steps": res.get("policy_steps", len(raw_actions)),
+        "max_episode_steps": max_episode_steps or len(raw_actions),
+        "turn_count": len(turns_out),
+        "wall_s": _compute_wall_seconds(turns_out),
+        "final_text": tr.get("final_text") or "",
+        "usage_totals": _compute_usage_totals(usage_by_msg),
+    }
+
+
+def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
+    """Parse an episode directory into the complete JSON payload served by ``/api/episode``."""
+    t_start = time.monotonic()
+    episode_doc = load_episode_json(ep_dir)
+    native = load_native_artifacts(ep_dir)
+    workspace = load_workspace_artifacts(ep_dir)
+
+    control_steps, reset_obs, raw_actions = _build_control_steps(episode_doc, native)
+
+    driver_attempt = (episode_doc.get("driver_attempts") or [{}])[-1]
+    agent_evidence = ((driver_attempt.get("decision") or {}).get("evidence") or {}).get(
+        "agent"
+    ) or {}
+    tr = agent_evidence.get("trajectory") or {}
+    rob_idx = index_robotics_execution(agent_evidence)
+    receipt_spans, origin_by_call, outer_receipt_by_call = index_receipts(workspace.raw_receipts)
+
+    raw_turns = tr.get("turns") or []
+    ext_meta = (tr.get("metadata") or {}).get("external") or {}
+    usage_by_msg = ext_meta.get("usage_by_message") or []
+
+    system_prompt, task_prompt, declared_tools = _extract_initial_prompts(raw_turns)
+    context_md = workspace.context_md
+    if not context_md and reset_obs:
+        context_md = (
+            (reset_obs.get("backend_metadata") or {}).get("detailed_instruction")
+        ) or task_prompt
+
+    turns_out, locate_points_3d, max_episode_steps = _parse_turns(
+        raw_turns=raw_turns,
+        usage_by_msg=usage_by_msg,
+        control_steps=control_steps,
+        raw_receipts=workspace.raw_receipts,
+        receipt_spans=receipt_spans,
+        origin_by_call=origin_by_call,
+        outer_receipt_by_call=outer_receipt_by_call,
+        rob_idx=rob_idx,
     )
 
     case_info = native.case_data.get("case") or {}
@@ -363,59 +480,25 @@ def parse_episode(ep_id: str, ep_dir: Path) -> dict[str, Any]:
         recipe_yaml=workspace.recipe_yaml,
         program_metrics=program_metrics,
     )
-    res = d.get("result") or {}
-    wall_s = None
-    if turns_out:
-        rem_last = next(
-            (
-                t["receipt"].get("seconds_remaining")
-                for t in reversed(turns_out)
-                if t["receipt"].get("seconds_remaining") is not None
-            ),
-            None,
-        )
-        if isinstance(rem_last, (int, float)):
-            wall_s = max(0, int(6000 - rem_last))
-
-    parse_ms = round((time.monotonic() - t_start) * 1000, 1)
 
     return {
         "id": ep_id,
         "name": ep_dir.name,
         "path": str(ep_dir),
-        "parse_ms": parse_ms,
-        "meta": {
-            "task": case_info.get("task") or (d.get("episode") or {}).get("task_id") or ep_dir.name,
-            "case_id": case_info.get("case_id") or "",
-            "layout_id": case_info.get("layout_id"),
-            "variant": case_info.get("variant") or "",
-            "agent": ext_meta.get("agent") or "direct",
-            "model": ext_meta.get("model")
-            or ((raw_turns[0].get("generation_request") or {}).get("model") if raw_turns else ""),
-            "provider": ext_meta.get("provider") or "",
-            "outcome": res.get("outcome") or "",
-            "validity": res.get("validity") or "",
-            "terminal_reason": res.get("terminal_reason") or tr.get("termination_reason") or "",
-            "native_score": native.eval_data.get("native_score", res.get("native_score")),
-            "score_tiers": native.eval_data.get("score_tiers") or [],
-            "eval_reason": native.eval_data.get("reason") or "",
-            "policy_steps": res.get("policy_steps", len(raw_actions)),
-            "max_episode_steps": max_episode_steps or len(raw_actions),
-            "turn_count": len(turns_out),
-            "wall_s": wall_s,
-            "final_text": tr.get("final_text") or "",
-            "usage_totals": {
-                "input": tot_in,
-                "cacheRead": tot_cache,
-                "output": tot_out,
-                "totalTokens": tot_tokens,
-                "cache_hit_ratio": round(tot_cache / (tot_in + tot_cache), 4)
-                if (tot_in + tot_cache) > 0
-                else 0.0,
-                "cost_usd": round(tot_cost, 4),
-                "est_credits": round(tot_cost * 25.0, 2),
-            },
-        },
+        "parse_ms": round((time.monotonic() - t_start) * 1000, 1),
+        "meta": _build_episode_meta(
+            ep_dir=ep_dir,
+            episode_doc=episode_doc,
+            case_info=case_info,
+            native=native,
+            tr=tr,
+            ext_meta=ext_meta,
+            raw_turns=raw_turns,
+            raw_actions=raw_actions,
+            turns_out=turns_out,
+            usage_by_msg=usage_by_msg,
+            max_episode_steps=max_episode_steps,
+        ),
         "prompts": {
             "system_prompt": system_prompt,
             "task_prompt": task_prompt,
