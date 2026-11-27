@@ -14,7 +14,18 @@ reasoning/
 │   ├── native_scheduling.py       # Explicit batch_rounds/independent policy
 │   ├── independent_rollout.py     # Bounded per-trajectory progression and drain
 │   ├── slot_environment.py        # Core-owned operations on per-slot workers
-│   ├── external_agent_runtime.py
+│   ├── external_agent_runtime.py  # Stable facade for external agent runtimes
+│   ├── _external_agent_runtime/   # Split external runtime implementation
+│   │   ├── contracts.py           # Records, protocols, constants, and encoding
+│   │   ├── validation.py          # Runtime config and batch-entry validation
+│   │   ├── transitions.py         # Turn splitting and Environment transition binding
+│   │   ├── projection.py          # Pure AgentResult trajectory projection
+│   │   ├── workspace.py           # Workspace paths, allocation, and candidate snapshots
+│   │   ├── cleanup.py             # Deferred socket/Environment/workspace cleanup
+│   │   ├── session.py             # Session invocation, prompts, and grace timer
+│   │   ├── execution.py           # Per-task Environment/tool bridging and execution
+│   │   ├── auxiliary.py           # Auxiliary planning and local JSON/schema checks
+│   │   └── runtime.py             # ExternalAgentRuntime batch orchestration and lifecycle
 │   ├── _external_environment.py   # Owner-thread calls and retirement for external bridges
 │   ├── environment_episode.py
 │   ├── observation_history.py
