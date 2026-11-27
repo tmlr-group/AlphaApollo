@@ -12,14 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"Run summary rows, report fields and historical run records."
+"Run summary rows and report fields derived from execution records."
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
-import uuid
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -31,9 +29,7 @@ from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
     TrajectoryEvidenceError,
-    materialize_trajectory_metrics,
     reduce_trajectory_evidence,
-    refresh_trajectory_metrics,
 )
 
 if TYPE_CHECKING:
@@ -269,202 +265,6 @@ def _failure_record(
         metrics_evidence_status=resolved_status,
         metrics_evidence_gaps=gaps,
     )
-
-
-def _record_payload(
-    record: RunRecord,
-    *,
-    identity_digest: str,
-    fingerprint: str,
-) -> dict[str, Any]:
-    return {
-        **record.to_json(),
-        "result_schema_version": RESULT_SCHEMA_VERSION,
-        "config_digest": identity_digest,
-        "problem_fingerprint": fingerprint,
-    }
-
-
-def _write_result(
-    path: Path,
-    record: RunRecord,
-    cell: Cell,
-    expected_digest: str,
-    fingerprint: str,
-    *,
-    error: str | None,
-) -> None:
-    payload = _record_payload(record, identity_digest=expected_digest, fingerprint=fingerprint)
-    payload["gold_answer"] = cell.problem.gold_answer
-    if error is not None:
-        payload["error"] = error
-    trajectory = Path(record.trajectory_location)
-    if record.metrics_evidence_status == METRICS_EVIDENCE_UNAVAILABLE:
-        payload["metrics_evidence_status"] = METRICS_EVIDENCE_UNAVAILABLE
-    else:
-        try:
-            payload = materialize_trajectory_metrics(
-                payload,
-                trajectory,
-                status=record.metrics_evidence_status,
-            )
-        except TrajectoryEvidenceError as exc:
-            if error is None:
-                raise
-            payload["metrics_evidence_status"] = METRICS_EVIDENCE_UNAVAILABLE
-            payload["metrics_evidence_error"] = str(exc)
-    _write_json(path, payload)
-
-
-def _write_json(path: Path, payload: Mapping[str, Any], *, indent: int | None = 2) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    temporary.write_text(
-        json.dumps(
-            payload,
-            indent=indent,
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":") if indent is None else None,
-        ),
-        encoding="utf-8",
-    )
-    os.replace(temporary, path)
-
-
-def _record_schema_compatible(data: Mapping[str, Any]) -> bool:
-    version = data.get("result_schema_version")
-    if type(version) is not int:
-        return False
-    if version == RESULT_SCHEMA_VERSION:
-        return True
-    # Historical v4-v7 ordinary measurements remain readable. Main's v5 also
-    # carries verification evidence; the reader retains it when present.
-    return (
-        version in {4, 5, 6, 7}
-        and data.get("evaluation") is None
-        and data.get("condition") != "robotics_evaluation"
-        and data.get("evaluator_identity") is None
-    )
-
-
-def _load_record(
-    path: Path,
-    cell: Cell,
-    expected_digest: str,
-    fingerprint: str,
-    traj_path: Path,
-    expected_plan_mode: str | None = None,
-) -> RunRecord | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, Mapping):
-        return None
-    if data.get("evaluation") is not None or data.get("condition") == "robotics_evaluation":
-        return None  # Robotics must go through the Episode evidence reader.
-    if data.get("problem_id") != cell.problem.id:
-        return None
-    if data.get("problem_index") != cell.problem_index:
-        return None
-    if data.get("config_digest") != expected_digest:
-        return None
-    if data.get("problem_fingerprint") != fingerprint:
-        return None
-    if data.get("plan_mode") != expected_plan_mode:
-        return None
-    if data.get("termination_reason") == "error":
-        return None
-    if not _record_schema_compatible(data):
-        return None
-    evidence_status = data.get("metrics_evidence_status")
-    if evidence_status not in {None, METRICS_EVIDENCE_COMPLETE}:
-        return None
-    try:
-        data, refreshed = refresh_trajectory_metrics(data, traj_path)
-    except TrajectoryEvidenceError:
-        return None
-    if evidence_status is None:
-        data["metrics_evidence_status"] = (
-            METRICS_EVIDENCE_PARTIAL
-            if data.get("metrics_evidence_gaps")
-            else METRICS_EVIDENCE_COMPLETE
-        )
-        refreshed = True
-    if data.get("metrics_evidence_status") != METRICS_EVIDENCE_COMPLETE:
-        return None
-    if refreshed:
-        _write_json(path, data)
-    try:
-        return _run_record_from_data(data, resumed=True)
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-def _run_record_from_data(data: Mapping[str, Any], *, resumed: bool) -> RunRecord:
-    return RunRecord(
-        problem_id=data["problem_id"],
-        problem_index=data["problem_index"],
-        condition=data["condition"],
-        seed=data["seed"],
-        final_answer=data["final_answer"],
-        correct=data["correct"],
-        verdict=data["verdict"],
-        certified=data.get("certified", False),
-        verification=data.get("verification"),
-        rounds=data["rounds"],
-        unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
-        repeated_steps=data["repeated_steps"],
-        termination_reason=data["termination_reason"],
-        output_truncated=data["output_truncated"],
-        solver_tool_calls=data["solver_tool_calls"],
-        verifier_tool_calls=data["verifier_tool_calls"],
-        solver_tool_failures=data["solver_tool_failures"],
-        verifier_tool_failures=data["verifier_tool_failures"],
-        solver_python_tool_failures=data["solver_python_tool_failures"],
-        verifier_python_tool_failures=data["verifier_python_tool_failures"],
-        solver_python_tool_repairs=data["solver_python_tool_repairs"],
-        verifier_python_tool_repairs=data["verifier_python_tool_repairs"],
-        prompt_tokens=data["prompt_tokens"],
-        completion_tokens=data["completion_tokens"],
-        wall_seconds=data["wall_seconds"],
-        trajectory_location=data["trajectory_location"],
-        resumed=resumed,
-        plan_mode=data.get("plan_mode"),
-        n_branches=data.get("n_branches"),
-        vote=data.get("vote"),
-        retries_exhausted=(
-            tuple(data["retries_exhausted"]) if data.get("retries_exhausted") else None
-        ),
-        metrics_evidence_status=data.get("metrics_evidence_status", METRICS_EVIDENCE_COMPLETE),
-        metrics_evidence_gaps=tuple(data.get("metrics_evidence_gaps", ())),
-    )
-
-
-def load_run_record(
-    path: Path,
-    *,
-    problem_id: str,
-    identity_digest: str,
-    fingerprint: str,
-) -> RunRecord | None:
-    """Read an ordinary historical result without importing Robotics schemas."""
-    try:
-        data = json.loads(path.read_bytes())
-        if not isinstance(data, Mapping) or not _record_schema_compatible(data):
-            return None
-        if data.get("evaluation") is not None or data.get("condition") == "robotics_evaluation":
-            return None
-        if (
-            data.get("problem_id") != problem_id
-            or data.get("config_digest") != identity_digest
-            or data.get("problem_fingerprint") != fingerprint
-        ):
-            return None
-        return _run_record_from_data(data, resumed=True)
-    except (OSError, ValueError, TypeError, KeyError):
-        return None
 
 
 # Keep the existing public import and pickle identities.
