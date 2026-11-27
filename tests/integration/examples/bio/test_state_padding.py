@@ -36,6 +36,20 @@ def packaged_padding(monkeypatch):
     return namespace[padding.name]
 
 
+def test_padding_read_failure_preserves_its_original_cause(tmp_path, monkeypatch):
+    basal = ad.AnnData(
+        X=np.ones((1, 1), dtype=np.float32),
+        obs=pd.DataFrame({"gene": ["non-targeting"]}, index=["control"]),
+    )
+    tsv = tmp_path / "empty.tsv"
+    tsv.write_bytes(b"")
+    with pytest.raises(ValueError, match="Error reading TSV file") as error:
+        packaged_padding(monkeypatch)(
+            basal, str(tsv), "gene", "non-targeting", np.random.RandomState(42), True
+        )
+    assert isinstance(error.value.__cause__, pd.errors.EmptyDataError)
+
+
 @pytest.mark.parametrize("sparse_x", [False, True])
 @pytest.mark.parametrize("seed", [42, 43])
 def test_vectorized_padding_preserves_native_rng_rows_and_metadata(

@@ -171,7 +171,7 @@ def _load_batch_manifest(path):
         "batches",
     ):
         if field not in manifest:
-            raise ValueError("batch manifest is missing field %r" % field)
+            raise ValueError(f"batch manifest is missing field {field!r}")
     if manifest["input_type"] not in {"X", "X_hvg"}:
         raise ValueError("batch manifest input_type must be X or X_hvg")
     if not isinstance(manifest["batches"], list) or not manifest["batches"]:
@@ -222,7 +222,7 @@ def _load_batch_manifest(path):
             raise ValueError("batch manifest cell_set_len is invalid")
         if batch["input_type"] != manifest["input_type"]:
             raise ValueError("batch manifest input_type must be identical for every batch")
-        for target, control in zip(targets, controls):
+        for target, control in zip(targets, controls, strict=False):
             if target in seen_targets:
                 raise ValueError("batch manifest contains a duplicate target obs name")
             seen_targets.add(target)
@@ -402,7 +402,7 @@ def run_tx_infer(args: argparse.Namespace):
         try:
             tsv_df = pd.read_csv(tsv_path, sep="\t")
         except Exception as e:
-            raise ValueError(f"Error reading TSV file {tsv_path}: {e}")
+            raise ValueError(f"Error reading TSV file {tsv_path}: {e}") from e
 
         # Validate TSV format
         required_cols = ["perturbation", "num_cells"]
@@ -675,7 +675,7 @@ def run_tx_infer(args: argparse.Namespace):
         ]
         if missing_targets:
             raise ValueError(
-                "batch manifest references missing target obs names: %r" % (missing_targets[:5],)
+                f"batch manifest references missing target obs names: {missing_targets[:5]!r}"
             )
         missing_controls = [
             name
@@ -684,7 +684,7 @@ def run_tx_infer(args: argparse.Namespace):
         ]
         if missing_controls:
             raise ValueError(
-                "batch manifest references missing control obs names: %r" % (missing_controls[:5],)
+                f"batch manifest references missing control obs names: {missing_controls[:5]!r}"
             )
         manifest_batches = _manifest["batches"]
         use_manifest = True
@@ -926,7 +926,8 @@ def run_tx_infer(args: argparse.Namespace):
                     "Model has a batch encoder, but no batch one-hot map was found at any of: "
                     + ", ".join(batch_onehot_map_candidates)
                     + ". "
-                    "Batch info will be ignored; predictions may degrade."
+                    "Batch info will be ignored; predictions may degrade.",
+                    stacklevel=1,
                 )
                 uses_batch_encoder = False
             else:

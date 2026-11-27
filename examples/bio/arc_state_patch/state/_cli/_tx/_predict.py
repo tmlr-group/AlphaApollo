@@ -285,7 +285,9 @@ def run_tx_predict(args: ap.ArgumentParser):
         )
 
         if dataset_labels is not None and context_labels is not None:
-            combined = [f"{ds}.{ct}" for ds, ct in zip(dataset_labels, context_labels)]
+            combined = [
+                f"{ds}.{ct}" for ds, ct in zip(dataset_labels, context_labels, strict=False)
+            ]
             return combined, "dataset_name+cell_type"
         if context_labels is not None:
             return context_labels, "cell_type"
