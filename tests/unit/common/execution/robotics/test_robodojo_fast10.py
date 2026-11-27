@@ -20,8 +20,8 @@ from alphaapollo.workflows.setup.robotics.native import configure_execution
 
 ROOT = Path(__file__).resolve().parents[5]
 RUNS = ROOT / "examples/robotics/configs/runs"
-PROFILE = ROOT / "alphaapollo/configs/robotics/profiles/robodojo/fast10_v1.yaml"
-FAST50_PROFILE = ROOT / "alphaapollo/configs/robotics/profiles/robodojo/fast50_v1.yaml"
+PROFILE = ROOT / "alphaapollo/configs/domains/robotics/profiles/robodojo/fast10_v1.yaml"
+FAST50_PROFILE = ROOT / "alphaapollo/configs/domains/robotics/profiles/robodojo/fast50_v1.yaml"
 
 
 def _prepared_env(tmp_path, monkeypatch, catalog, **selection):
@@ -274,7 +274,10 @@ def test_fast50_profile_composes_via_hydra_defaults_and_caps_rollout_ten(
                 "hydra": {"searchpath": [f"file://{RUNS}"]},
                 "defaults": [
                     "robodojo_fast10_agentic",
-                    {"override /robotics/profiles@evaluation_profile": "robodojo/fast50_v1"},
+                    {
+                        "override /domains/robotics/profiles"
+                        "@evaluation_profile": "robodojo/fast50_v1"
+                    },
                     "_self_",
                 ],
                 "evaluation_profile": {"episode_timeout_s": 6000},

@@ -8,7 +8,7 @@ if [[ $# != 1 ]]; then
 fi
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-reviewed="$root/alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+reviewed="$root/alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
 recipe="$root/docs/domains/bio/references/weighted-workflow.yaml"
 release="$root/examples/bio/state-fewshot-k562-release.yaml"
 host_python=$(command -v "${STATE_PYTHON:-python}")

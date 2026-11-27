@@ -38,7 +38,7 @@ def _repo_root() -> Path:
 
 def test_packaged_k562_binding_constructs_predictor(tmp_path: Path) -> None:
     binding = load_state_model_binding(
-        _repo_root() / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+        _repo_root() / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     )
     profile = VC_SANDBOX_PROFILE.with_overrides(image=binding.image_reference)
 

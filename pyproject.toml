@@ -215,8 +215,8 @@ include-package-data = true
 "alphaapollo.domains.robotics.policy.serving.openpi" = ["*.sh", "README.md"]
 "alphaapollo.configs" = [
     "**/*.yaml",
-    "robotics/README.md",
-    "experiments/flashinfer_bench/pi-runtime/*.json",
+    "domains/robotics/README.md",
+    "domains/software/flashinfer_bench/pi-runtime/*.json",
 ]
 "alphaapollo.domains.bio.runtime" = ["json/*.json"]
 "alphaapollo.records.trajectory" = ["json/*.json"]

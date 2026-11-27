@@ -175,7 +175,7 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
 
     binding = (
         Path(__file__).resolve().parents[4]
-        / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+        / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     )
     target_mapping = None
     if target_scoring:
@@ -289,7 +289,7 @@ def test_inference_only_launcher_has_no_parquet_or_evaluator(
     with write_options:
         ad.AnnData(X=np.zeros((8, 1)), obs={"gene": [CONTROL] * 8}).write_h5ad(real)
     binding = adaptive_vc.load_state_model_binding(
-        root / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+        root / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     )
     supported = sorted(
         set(load_state_public_mapping(binding.model_spec).perturbation_axis) - {CONTROL}

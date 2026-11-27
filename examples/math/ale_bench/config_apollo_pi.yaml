@@ -1,5 +1,5 @@
 defaults:
-  - /math/ale_bench@workflow: apollo_pi
+  - /domains/math/ale_bench@workflow: apollo_pi
   - _self_
 
 version: 1

@@ -1,6 +1,6 @@
 # Prepare this recipe with alphaapollo.workflows.prepare_math first.
 defaults:
-  - /math/ale_bench@workflow: one_shot
+  - /domains/math/ale_bench@workflow: one_shot
   - _self_
 version: 1
 dataset:

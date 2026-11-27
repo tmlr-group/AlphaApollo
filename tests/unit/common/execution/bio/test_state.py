@@ -120,7 +120,7 @@ def test_state_execution_uses_binding_image_checkpoint_and_seed(
     digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
     binding = load_state_model_binding(
         Path(__file__).resolve().parents[5]
-        / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+        / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     )
     spec = binding.model_spec.model_copy(update={"checkpoint_sha256": digest, "seed": 7})
     image = f"example/state@sha256:{'9' * 64}"
@@ -306,7 +306,7 @@ def test_load_receipt_rejects_different_selected_checkpoint(monkeypatch, tmp_pat
 def test_binding_receipt_identity_agrees_with_selected_runtime(monkeypatch, tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[5]
     binding = load_state_model_binding(
-        repo_root / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+        repo_root / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
     )
     profile = VC_SANDBOX_PROFILE.with_overrides(image=binding.image_reference)
 

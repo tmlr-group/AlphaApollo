@@ -3,7 +3,7 @@
 # robodojo_default_toolset_v1_2_4_lean_gpt.yaml (does not rely on inheriting the default).
 defaults:
   - robodojo_default_toolset_v1_2_4_lean_gpt
-  - robotics/deployment/openpi@deployment: robodojo_shared
+  - domains/robotics/deployment/openpi@deployment: robodojo_shared
   - _self_
 
 deployment:

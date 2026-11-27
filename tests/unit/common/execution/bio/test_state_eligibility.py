@@ -435,7 +435,9 @@ def test_tasks_must_keep_the_canonical_twelve_unit_order() -> None:
 
 def test_real_reviewed_inventory_resolves_all_eight_models() -> None:
     repository_root = Path(__file__).resolve().parents[5]
-    models = load_reviewed_state_models(repository_root / "alphaapollo/configs/bio/state/models")
+    models = load_reviewed_state_models(
+        repository_root / "alphaapollo/configs/domains/bio/state/models"
+    )
 
     assert tuple(model.model_spec.id for model in models) == EXPECTED_MODEL_IDS
     assert all(model.public_mapping.perturbation_axis for model in models)
@@ -448,7 +450,7 @@ def test_review_inventory_populates_projection_and_independent_licenses(
     tmp_path: Path,
 ) -> None:
     repository_root = Path(__file__).resolve().parents[5]
-    bindings_root = repository_root / "alphaapollo/configs/bio/state/models"
+    bindings_root = repository_root / "alphaapollo/configs/domains/bio/state/models"
     models = load_reviewed_state_models(bindings_root)
     passed = StateEligibilityEvidence(
         status="passed", reason="reviewed", evidence=("review:fixture",)

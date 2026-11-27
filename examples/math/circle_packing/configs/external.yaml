@@ -1,8 +1,8 @@
 # Bounded integration recipe for #439. Live capability status: ../EXTERNAL_AGENTS.md.
 defaults:
   - /shared/runtime@runtimes.solver: external
-  - math/environment@environment: circle_packing
-  - math/preset@workflow: topk
+  - domains/math/environment@environment: circle_packing
+  - domains/math/preset@workflow: topk
   - _self_
 
 version: 1

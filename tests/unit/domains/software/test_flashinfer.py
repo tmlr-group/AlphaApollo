@@ -60,7 +60,7 @@ def prepared(tmp_path, monkeypatch):
     }.items():
         monkeypatch.setenv(key, value)
     raw = compose_config_mapping(
-        REPO / "alphaapollo/configs/experiments/flashinfer_bench/iterative.yaml"
+        REPO / "alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml"
     )
     raw["verifiers"]["benchmark"]["options"]["config"]["allow_execution"] = True
     config = tmp_path / "config.yaml"

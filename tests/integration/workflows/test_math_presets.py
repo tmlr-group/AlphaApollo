@@ -12,7 +12,7 @@ from alphaapollo.workflows.config import load_run_config, load_workflow_config
 from alphaapollo.workflows.setup.composition import validate_composition_config
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
-PRESET_ROOT = REPOSITORY_ROOT / "alphaapollo" / "configs" / "math" / "preset"
+PRESET_ROOT = REPOSITORY_ROOT / "alphaapollo" / "configs" / "domains" / "math" / "preset"
 EXAMPLE_ROOT = REPOSITORY_ROOT / "examples" / "math" / "circle_packing" / "configs"
 METHODS = (
     "topk",
@@ -89,7 +89,7 @@ def test_math_preset_composes_from_a_recipe_outside_the_checkout(
     recipe.write_text(
         f"""\
 defaults:
-  - math/preset@workflow: {method}
+  - domains/math/preset@workflow: {method}
   - /shared/dataset@dataset: default
   - /shared/runtime@runtimes.solver: alphaapollo
   - /shared/environment@environment: none
@@ -117,7 +117,7 @@ def test_only_complete_math_search_methods_are_packaged() -> None:
         (REPOSITORY_ROOT / "alphaapollo/configs/shared/preset/search/skydiscover").glob("*.yaml")
     )
 
-    packaged = importlib.resources.files("alphaapollo.configs").joinpath("math/preset")
+    packaged = importlib.resources.files("alphaapollo.configs").joinpath("domains/math/preset")
     assert {item.name for item in packaged.iterdir() if item.name.endswith(".yaml")} == {
         f"{method}.yaml" for method in METHODS
     }

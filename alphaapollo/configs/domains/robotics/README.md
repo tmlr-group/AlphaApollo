@@ -1,9 +1,9 @@
 # Robotics configuration
 
 This directory owns the packaged Robotics recipes. Concrete experiments remain
-under [`examples/robotics/configs/runs/`](../../../examples/robotics/configs/runs/).
+under [`examples/robotics/configs/runs/`](../../../../examples/robotics/configs/runs/).
 Shared Agent runtimes, datasets, and cross-domain presets live under
-[`../shared/`](../shared/).
+[`../../shared/`](../../shared/).
 
 | Resource | Responsibility |
 | --- | --- |
@@ -22,10 +22,10 @@ runs use the policy without an Agent runtime or Workflow.
 
 ```yaml
 defaults:
-  - robotics/evaluation
-  - robotics/deployment/openpi@deployment: local
+  - domains/robotics/evaluation
+  - domains/robotics/deployment/openpi@deployment: local
   - /shared/runtime@runtimes.robot_agent: alphaapollo
-  - robotics/environment@environment: libero
+  - domains/robotics/environment@environment: libero
   - _self_
 ```
 
@@ -33,7 +33,7 @@ This is a composition fragment, not a complete run. The run must still supply
 the dataset, driver, scope, run ID, output directory, and operator inputs.
 
 `evaluation.yaml` uses Hydra's `_global_` package and absolute group references.
-Moving resources under `robotics/` does not add a `robotics` key to the resolved
+Moving resources under `domains/robotics/` does not add a `robotics` key to the resolved
 RunConfig: the fields remain `evaluation_profile`, `deployment`, `environment`,
 `workflow`, and `runtimes`. The example above replaces the root's empty
 `environment: none` resource with the selected Robotics environment.
@@ -62,8 +62,8 @@ not physical budget exhaustion or benchmark success.
 When comparing the paired presets, keep physical budgets, datasets, and
 prompt-policy limits matched across both arms and inspect the persisted stage
 and action evidence. The concrete examples are
-[`libero_openpi_pi05_workflow.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml)
-and [`libero_openpi_pi05_self_revise.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_self_revise.yaml).
+[`libero_openpi_pi05_workflow.yaml`](../../../../examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml)
+and [`libero_openpi_pi05_self_revise.yaml`](../../../../examples/robotics/configs/runs/libero_openpi_pi05_self_revise.yaml).
 
 ## Migrating existing defaults lists
 
@@ -72,17 +72,17 @@ follows; resolved field names, profile IDs, values, and CLI flags are unchanged.
 
 | Previous selection | Current selection |
 | --- | --- |
-| `robotics_evaluation` | `robotics/evaluation` |
-| `deployment/openpi@deployment: local` | `robotics/deployment/openpi@deployment: local` |
-| `override environment: robotics/libero` | `robotics/environment@environment: libero` |
-| `preset@workflow: robotics/plan_execute_review` | `robotics/preset@workflow: plan_execute_review` |
-| `override /evaluation_profile@evaluation_profile: robotics/robocasa/robocasa365_v1` | `override /robotics/profiles@evaluation_profile: robocasa/robocasa365_v1` |
+| `robotics_evaluation` | `domains/robotics/evaluation` |
+| `deployment/openpi@deployment: local` | `domains/robotics/deployment/openpi@deployment: local` |
+| `override environment: robotics/libero` | `domains/robotics/environment@environment: libero` |
+| `preset@workflow: robotics/plan_execute_review` | `domains/robotics/preset@workflow: plan_execute_review` |
+| `override /evaluation_profile@evaluation_profile: robotics/robocasa/robocasa365_v1` | `override /domains/robotics/profiles@evaluation_profile: robocasa/robocasa365_v1` |
 
 The same group changes apply to the `remote` and `robocasa365_external`
 deployments, the `robocasa` environment, and the other profiles. A standalone
-profile selection is now `robotics/profiles@evaluation_profile: <resource>`.
+profile selection is now `domains/robotics/profiles@evaluation_profile: <resource>`.
 Overrides of an already selected deployment use
-`override robotics/deployment/openpi@deployment: remote`.
+`override domains/robotics/deployment/openpi@deployment: remote`.
 
 The environment selection no longer uses `override`: it selects a different
 group into the existing `environment` field, after the root's empty default.

@@ -1,5 +1,5 @@
 defaults:
-  - bio@experiment: gene_discovery
+  - domains/bio@experiment: gene_discovery
   - _self_
 
 version: 3
@@ -20,7 +20,7 @@ experiment:
   task:
     rounds: 4  # Total STATE forward calls, including the initial scout.
     proposal_top_k: null  # Defaults to ceil(candidate_count * grading budget fraction).
-  # Defaults: alphaapollo/configs/bio/prompts.yaml. Override any instruction here.
+  # Defaults: alphaapollo/configs/domains/bio/prompts.yaml. Override any instruction here.
   prompts: {}
 target_scoring:
   method: train_ridge  # Frozen TRAIN-only target mapping; null reproduces raw magnitude.

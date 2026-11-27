@@ -48,7 +48,7 @@ class BioPromptConfig:
 
     @classmethod
     def from_mapping(cls, overrides: object = None) -> BioPromptConfig:
-        resource = resources.files("alphaapollo.configs").joinpath("bio", "prompts.yaml")
+        resource = resources.files("alphaapollo.configs").joinpath("domains", "bio", "prompts.yaml")
         defaults = yaml.safe_load(resource.read_text(encoding="utf-8"))
         if overrides is not None:
             if not isinstance(overrides, Mapping):

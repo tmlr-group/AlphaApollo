@@ -1,5 +1,5 @@
 defaults:
-- /math/ale_bench@workflow: iterative
+- /domains/math/ale_bench@workflow: iterative
 - _self_
 dataset:
   format: jsonl

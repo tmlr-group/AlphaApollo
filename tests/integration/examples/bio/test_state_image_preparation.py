@@ -14,7 +14,7 @@ from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mappi
 from scripts import prepare_state_model_image as prepare
 
 ROOT = Path(__file__).resolve().parents[4]
-BINDINGS = sorted((ROOT / "alphaapollo/configs/bio/state/models").glob("state-*.yaml"))
+BINDINGS = sorted((ROOT / "alphaapollo/configs/domains/bio/state/models").glob("state-*.yaml"))
 
 
 @pytest.mark.parametrize("binding_path", BINDINGS, ids=lambda path: path.stem)

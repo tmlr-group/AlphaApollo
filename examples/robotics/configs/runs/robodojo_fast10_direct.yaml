@@ -1,6 +1,6 @@
 defaults:
   - robodojo_pi05_harness
-  - override /robotics/profiles@evaluation_profile: robodojo/fast10_v1
+  - override /domains/robotics/profiles@evaluation_profile: robodojo/fast10_v1
   - _self_
 
 # Direct pi0.5 VLA-only reference on the RoboDojo Fast subset, launched through
