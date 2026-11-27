@@ -317,8 +317,11 @@ def _write_trajectory_events(events: Sequence[Mapping[str, Any]], path: Path) ->
         + "\n"
     )
     temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    temporary.write_text(encoded, encoding="utf-8")
-    os.replace(temporary, path)
+    try:
+        temporary.write_text(encoded, encoding="utf-8")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _trajectory_event(
