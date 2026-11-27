@@ -4,7 +4,7 @@
 # prepared dataset, concrete Backend/Driver resources, and output directory.
 defaults:
   - /robotics/profiles@evaluation_profile: libero/openpi_pi05_v1
-  - /dataset@dataset: default
+  - /shared/dataset@dataset: default
   - /environment@environment: none
   - _self_
 

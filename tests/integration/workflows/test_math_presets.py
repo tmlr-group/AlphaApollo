@@ -90,7 +90,7 @@ def test_math_preset_composes_from_a_recipe_outside_the_checkout(
         f"""\
 defaults:
   - math/preset@workflow: {method}
-  - dataset: default
+  - /shared/dataset@dataset: default
   - runtime@runtimes.solver: alphaapollo
   - environment: none
   - _self_

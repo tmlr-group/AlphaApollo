@@ -2,7 +2,7 @@
 # model profiles, and output directories belong in examples or downstream configs.
 defaults:
   - preset@workflow: vanilla_reasoning
-  - dataset: default
+  - /shared/dataset@dataset: default
   - runtime@runtimes.solver: alphaapollo
   - runtime@runtimes.verifier_runtime: alphaapollo_verifier
   - verifier@verifiers.verifier: agent
