@@ -19,10 +19,10 @@ import pytest
         "schemas",
         "store",
         "recorder.contracts",
-        "_recorder.episode",
+        "recorder.episode",
         "_recorder.replay",
         "recorder.sanitize",
-        "_recorder.sinks",
+        "recorder.sinks",
     ],
 )
 def test_trajectory_leaf_is_owned_by_records(name):
