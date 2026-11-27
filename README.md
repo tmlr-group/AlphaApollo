@@ -245,9 +245,9 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 
 | Tool | Who grants access | Who implements the executor | Where the work happens |
 | --- | --- | --- | --- |
-| `bash` | AlphaApollo's configured workspace tool grant. | AlphaCore's `BashTool` dispatches the command to the sandbox backend bound to the task. | The shell command runs in that sandbox. [AlphaCore Bash executor](https://github.com/tmlr-group/AlphaCore/blob/main/src/alphacore/execution/tools/builtins/_shell/bash.py) |
+| `bash` | AlphaApollo's configured workspace tool grant. | AlphaCore's `BashTool` dispatches the command to the sandbox backend bound to the task. | The shell command runs in that sandbox. [AlphaCore Bash executor](https://github.com/tmlr-group/AlphaCore/blob/main/alphacore/execution/tools/builtins/_shell/bash.py) |
 | CGAL (`cgal_surface_remesh`) | AlphaApollo's configured math tool grant. | AlphaApollo's `CgalSurfaceRemeshTool` launches the configured Podman container and checks the output. | CGAL remeshes the surface inside the container. [CGAL executor](alphaapollo/domains/math/tools/cgal.py) |
-| `control_arm` | AlphaApollo's configured robotics tool grant for the active episode. | AlphaApollo's `DirectPoseTool` validates the target pose and calls `episode.execute(RobotAction(...))`. | The selected simulator or robot service applies the action. With AlphaCore's remote backend, AlphaCore sends the `robot.execute` RPC. [Arm executor](alphaapollo/domains/robotics/tools/control_arm.py) · [AlphaCore remote backend](https://github.com/tmlr-group/AlphaCore/blob/main/src/alphacore/environments/robotics/remote.py) |
+| `control_arm` | AlphaApollo's configured robotics tool grant for the active episode. | AlphaApollo's `DirectPoseTool` validates the target pose and calls `episode.execute(RobotAction(...))`. | The selected simulator or robot service applies the action. With AlphaCore's remote backend, AlphaCore sends the `robot.execute` RPC. [Arm executor](alphaapollo/domains/robotics/tools/control_arm.py) · [AlphaCore remote backend](https://github.com/tmlr-group/AlphaCore/blob/main/alphacore/environments/robotics/remote.py) |
 
 ### 3. Verify, revise, and select
 
