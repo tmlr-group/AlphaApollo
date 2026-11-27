@@ -25,7 +25,7 @@ alphaapollo/tool_execution/tools/builtins/shell.py.
 
 The recorded upstream source is earendil-works/pi at commit
 edbf941dad7f94edcf028f254db311b0efe44b6f. The upstream license is reproduced
-below and is also recorded in third_party/pi/LICENSE in the source repository.
+below.
 
 MIT License
 

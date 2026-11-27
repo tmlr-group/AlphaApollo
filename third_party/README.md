@@ -22,14 +22,6 @@ a dedicated dependency change with licensing and regression evidence.
 
 - `verl/` pins the learning runtime used by AlphaApollo's training adapters.
 
-## Adapted source
-
-- `pi/` contains the MIT license for `earendil-works/pi`. AlphaApollo's
-  `common/execution/tools/truncate.py` and
-  `common/execution/tools/output_accumulator.py` adapt Pi's coding-agent
-  tail-truncation and streaming accumulation behavior to Python; no Pi runtime
-  dependency is vendored.
-
 ## VLA evaluation harness for RoboCasa, LIBERO and LIBERO-Pro
 
 `vla-evaluation-harness` is pinned at
