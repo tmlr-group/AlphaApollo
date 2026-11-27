@@ -186,7 +186,9 @@ def test_scoring_rejects_unusable_graders_before_execution(
         source_uri="local",
         grader_id=grader_id,
     )
-    monkeypatch.setattr("alphadiana.data_preprocess.io.read_prepared", lambda *_args: [task])
+    monkeypatch.setattr(
+        "alphadiana.data_preprocess.io.read_prepared", lambda *_args, **_kwargs: [task]
+    )
     with pytest.raises(ConfigError, match=message):
         projection_module.align_public_inputs_with_private_gold(
             parse_run_config(raw), [WorkflowInput("p", "problem")]
@@ -1270,6 +1272,72 @@ def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path
     with pytest.raises(ConfigError, match="does not match private scoring statement"):
         run_batch(parse_run_config(raw), workdir=tmp_path / "mismatch")
     assert not (tmp_path / "mismatch").exists()
+
+
+@pytest.mark.parametrize("selected_split", [None, "train", "test"])
+def test_eval_aligns_private_gold_with_declared_public_split(tmp_path, selected_split):
+    source = tmp_path / "source"
+    source.mkdir()
+    for index, split in enumerate(("train", "test")):
+        (source / f"{split}.jsonl").write_text(
+            json.dumps(
+                {
+                    "problem_idx": index + 6,
+                    "problem": f"What is 1 + 1? ({split} fixture)",
+                    "answer": 2,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    dataset_root = tmp_path / "prepared"
+    prepared = prepare_aime(
+        data_source=str(source),
+        output_root=dataset_root,
+        dataset_name="aime_multi_split",
+        revision=None,
+        splits=("train", "test"),
+        output_format="jsonl",
+    )
+    public = tmp_path / "public.jsonl"
+    public.write_bytes(
+        b"".join(prepared.public_splits[split].read_bytes() for split in ("test", "train"))
+    )
+    expected_ids = [
+        row["task_uid"]
+        for row in read_records(public)
+        if selected_split is None or row["split"] == selected_split
+    ]
+    raw = _mapping(tmp_path)
+    raw["dataset"] = {
+        "path": str(public),
+        "format": "jsonl",
+        "split": selected_split,
+        "input_key": "statement",
+        "id_key": "task_uid",
+        "metadata_keys": [],
+    }
+    raw["scoring"] = {
+        "dataset_root": str(dataset_root),
+        "source_id": "aime_multi_split",
+        "version": "v1",
+    }
+
+    records = run_batch(parse_run_config(raw), workdir=tmp_path / "run")
+
+    assert [record.problem_id for record in records] == expected_ids
+    assert all(record.correct is True for record in records)
+
+    if selected_split is not None:
+        foreign = next(row for row in read_records(public) if row["split"] != selected_split)
+        substituted = tmp_path / "wrong-split.jsonl"
+        substituted.write_text(
+            json.dumps({**foreign, "split": selected_split}) + "\n", encoding="utf-8"
+        )
+        raw["dataset"]["path"] = str(substituted)
+        with pytest.raises(ConfigError, match="public/private task_uid mismatch"):
+            run_batch(parse_run_config(raw), workdir=tmp_path / "wrong-split")
+        assert not (tmp_path / "wrong-split").exists()
 
 
 def test_resume_repairs_tampered_metrics_without_model_rerun(

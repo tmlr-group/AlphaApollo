@@ -108,6 +108,7 @@ def align_public_inputs_with_private_gold(
             prepared.source_id,
             prepared.version,
             prepared.dataset_root,
+            split=config.dataset.split,
         )
     except (OSError, TypeError, ValueError) as exc:
         raise ConfigError(f"could not load prepared dataset {prepared.source_id!r}: {exc}") from exc
