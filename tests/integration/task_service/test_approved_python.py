@@ -150,7 +150,7 @@ def test_enable_keeps_same_chat_and_requires_explicit_pinned_transition(request,
         validate_history(store.service.state, source, recipe, branch["python_transition"])
         == messages
     )
-    import alphaapollo.task_service.conversations.manager as conversations
+    import alphaapollo.task_service.conversations.actions as conversations
 
     monkeypatch.setattr(
         conversations,
