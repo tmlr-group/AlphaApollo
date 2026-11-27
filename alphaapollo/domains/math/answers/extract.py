@@ -60,13 +60,27 @@ _GSM8K_RE = re.compile(r"####\s*(-?[0-9.,]+)")
 # Bounded on purpose. ``text.ANSWER_STATEMENT_RE`` captures the rest of the line,
 # which is right for a declared answer but wrong here: in "answer is 7 ... but
 # actually the answer is 42" it matches once and swallows both, so the later and
-# more likely value never wins. Capturing just the number lets the last one win.
-_ANSWER_STMT_RE = re.compile(
-    r"(?:final\s+answer|answer)\s*(?:is|=|:)?\s*\$?\s*([+-]?\d{1,3})\b",
+# more likely value never wins. Locating the last declaration marker and then
+# parsing only the full candidate value immediately after it lets the last
+# declaration win without truncating decimals or infix expressions like "42.5",
+# "42/2", or "42-1" to their leading integer prefix.
+_ANSWER_DECLARATION_RE = re.compile(
+    r"\b(?:final\s+answer|answer)\b[*`]*\s*(?:is\b\s*[:=]?|[:=])"
+    r"|\bfinal\s+answer\b[*`]*\s+(?=[$*`'\"(\\]*[+-]?(?:\d|\.\d))",
     re.IGNORECASE,
 )
-_ANSWER_HEADING_RE = re.compile(r"(?:final\s+answer|answer)\s*:\s*", re.IGNORECASE)
-_INTEGER_TOKEN_RE = re.compile(r"(?<!\d)[+-]?\d+(?!\d)")
+_NUMBER_ATOM = r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+_INFIX_OP = r"(?:\*\*|[+\-*/^×÷−]|\\(?:times|div|cdot)\b)"
+_NUMERIC_EXPR_RE = re.compile(
+    rf"{_NUMBER_ATOM}(?:[ \t]*{_INFIX_OP}[ \t]*{_NUMBER_ATOM})*"
+)
+_LEADING_WRAP_CHARS = "$*`'\""
+_TRAILING_WRAP_CHARS = "$`'\""
+_SENTENCE_PUNCT = ".,;:!?"
+_CONTINUATION_OP_RE = re.compile(
+    r"^(?:\*\*|[+*/^×÷−%]|\\(?:times|div|cdot)\b"
+    r"|-(?=[ \t]*(?:[+-]?(?:\d|\.\d)|[(\\]|[A-Za-z](?=$|[\r\n.,;:!?+\-*/^)]))))"
+)
 # A line that is nothing but a small integer, after emphasis is stripped -- the
 # strongest no-box signal a model leaves.
 _STANDALONE_INT_RE = re.compile(r"[+-]?\d{1,3}")
@@ -121,16 +135,12 @@ def _search_span(span: str) -> str | None:
     if declared is not None:
         return declared
 
-    statements = list(_ANSWER_STMT_RE.finditer(conclusion))
-    if statements:
-        return statements[-1].group(1)
-
-    headings = list(_ANSWER_HEADING_RE.finditer(conclusion))
-    if headings:
-        section = conclusion[headings[-1].end() : headings[-1].end() + 200]
-        integer = _INTEGER_TOKEN_RE.search(section)
-        if integer:
-            return integer.group(0)
+    declarations = list(_ANSWER_DECLARATION_RE.finditer(conclusion))
+    if declarations:
+        # Once the conclusion makes an explicit answer declaration, the last
+        # declaration is authoritative: never fall back to an earlier integer or
+        # standalone line when it states a non-integer or unparseable value.
+        return _extract_declared_candidate(conclusion[declarations[-1].end() :])
 
     for line in reversed(conclusion.splitlines()):
         stripped = strip_presentation(line)
@@ -140,6 +150,87 @@ def _search_span(span: str) -> str | None:
             return stripped
 
     return None
+
+
+def _strip_closing_wrappers(text: str) -> str:
+    """Strip closing presentation/math delimiters without eating infix ``*``."""
+
+    current = text
+    while True:
+        previous = current
+        if current.startswith(r"\)") or current.startswith(r"\]"):
+            current = current[2:]
+        elif current and current[0] in _TRAILING_WRAP_CHARS:
+            current = current[1:]
+        elif current.startswith("*"):
+            stars_end = len(current) - len(current.lstrip("*"))
+            after_stars = current[stars_end:]
+            if not after_stars or after_stars[0] in " \t\r\n.,;:!?)]}$`'\"":
+                current = after_stars
+        if current == previous:
+            return current
+
+
+def _is_clean_candidate_boundary(rest: str) -> bool:
+    """Return True when ``rest`` cleanly terminates a candidate rather than continuing it."""
+
+    if not rest:
+        return True
+    first = rest[0]
+    if first in "\r\n":
+        return True
+    if first in ")]}":
+        after_close = rest[1:]
+        if not after_close or after_close[0] in " \t\r\n.,;:!?)]}":
+            return _CONTINUATION_OP_RE.match(after_close.lstrip(" \t")) is None
+        return False
+    if first in _SENTENCE_PUNCT:
+        after_punct = rest.lstrip(_SENTENCE_PUNCT)
+        if not after_punct:
+            return True
+        return after_punct[0] in " \t\r\n)]}$*`'\"" or after_punct.startswith((r"\)", r"\]"))
+    if first in " \t":
+        next_token = rest.lstrip(" \t")
+        if not next_token or next_token[0] in "\r\n":
+            return True
+        return _CONTINUATION_OP_RE.match(next_token) is None
+    return False
+
+
+def _extract_declared_candidate(text: str) -> str | None:
+    """Extract the full numeric/expression value right after a declaration marker."""
+
+    current = text
+    opened_paren = False
+    while True:
+        previous = current
+        current = current.lstrip()
+        if current.startswith(r"\(") or current.startswith(r"\["):
+            current = current[2:]
+        elif current and current[0] in _LEADING_WRAP_CHARS:
+            current = current[1:]
+        elif not opened_paren and current.startswith("("):
+            opened_paren = True
+            current = current[1:]
+        if current == previous:
+            break
+
+    match = _NUMERIC_EXPR_RE.match(current)
+    if match is None:
+        return None
+
+    candidate = match.group(0)
+    rest = _strip_closing_wrappers(current[match.end() :])
+
+    if opened_paren:
+        rest_no_ws = rest.lstrip(" \t")
+        if not rest_no_ws.startswith(")"):
+            return None
+        rest = _strip_closing_wrappers(rest_no_ws[1:])
+
+    if not _is_clean_candidate_boundary(rest):
+        return None
+    return candidate
 
 
 def _from_json_tail(span: str) -> str | None:

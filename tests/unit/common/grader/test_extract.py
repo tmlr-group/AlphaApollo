@@ -57,6 +57,53 @@ def test_final_answer_last_statement_wins() -> None:
     assert extract_final_answer("answer is 7 ... but actually the answer is 42") == "42"
 
 
+def test_final_answer_preserves_full_decimal_and_expression_candidates() -> None:
+    assert extract_final_answer("The answer is 42.") == "42"
+    assert extract_final_answer("The answer is 42.0.") == "42.0"
+    assert extract_final_answer("The answer is 42.5.") == "42.5"
+    assert extract_final_answer("The answer is 42/2.") == "42/2"
+    assert extract_final_answer("Final answer: 42-1") == "42-1"
+    assert extract_final_answer("Final answer: 42+1.") == "42+1"
+    assert extract_final_answer("Final answer: 42*2.") == "42*2"
+    assert extract_final_answer("The answer is **42.5**.") == "42.5"
+    assert extract_final_answer("The answer is $42/2$.") == "42/2"
+    assert extract_final_answer(r"The answer is \(42.\).") == "42"
+
+
+def test_final_answer_preserves_signed_numbers_and_gsm8k_markers() -> None:
+    assert extract_final_answer("The answer is -7.") == "-7"
+    assert extract_final_answer("Final answer: -42") == "-42"
+    assert extract_final_answer("The answer is +42.") == "+42"
+    assert extract_final_answer("Reasoning...\n#### 42") == "42"
+
+
+def test_final_answer_heading_with_newline_preserves_full_candidate() -> None:
+    assert extract_final_answer("Answer:\n42.") == "42"
+    assert extract_final_answer("Answer:\n42.5") == "42.5"
+    assert extract_final_answer("Answer:\n42/2") == "42/2"
+    assert extract_final_answer("Final answer:\n-7") == "-7"
+    assert extract_final_answer("Answer:\nunknown") is None
+
+
+def test_final_answer_last_declaration_never_falls_back_to_earlier_value() -> None:
+    assert (
+        extract_final_answer("First I thought the answer is 42, actually the final answer is 42.5.")
+        == "42.5"
+    )
+    assert extract_final_answer("The answer is 42. Wait, final answer: unknown.") is None
+    assert extract_final_answer("The answer is unknown.\n42") is None
+    assert extract_final_answer("The answer is 42. Let's verify this answer carefully.") == "42"
+
+
+def test_final_answer_does_not_truncate_non_numeric_continuations() -> None:
+    assert extract_final_answer("The answer is 42x.") is None
+    assert extract_final_answer("The answer is 42%.") is None
+    assert extract_final_answer("The answer is 42 + x.") is None
+    assert extract_final_answer("The answer is (42, 43).") is None
+    assert extract_final_answer("The answer is (42)/2.") is None
+    assert extract_final_answer("Answer:\n\\frac{42}{2}") is None
+
+
 def test_final_answer_ignores_midreasoning_and_years() -> None:
     # A number only mentioned mid-reasoning (not in the tail, not a standalone
     # line, no answer cue) is not surfaced.
