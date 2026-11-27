@@ -11,8 +11,8 @@ Agent-callable model selector or checkpoint path.
 - `state_revision`: the full upstream `ArcInstitute/state` Git commit used by
   the pinned `arc-state` release. It is deliberately distinct from the
   checkpoint digest.
-- `public_mapping_digest`: canonical SHA-256 of a resolvable mapping in
-  `../public_mappings/sha256-<digest>.json`. Each mapping records the immutable
+- `public_mapping_digest`: canonical SHA-256 of a mapping provided by Diana's
+  `load_state_public_mapping`. Each mapping records the immutable
   public source URL/revision and file hashes, ordered model axes, input type,
   and context-qualified train/validation/test perturbation membership.
 - `perturbation_axis_digest`: SHA-256 of the ordered perturbation keys loaded
