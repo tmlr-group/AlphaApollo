@@ -34,8 +34,9 @@ reused workspace. Held-out instances never enter the model prompt or workspace.
 Three base adapters project external benchmark catalogs and official scores
 onto AlphaApollo's native `WorkflowInput` and `Verifier` contracts:
 
-Use the [native evaluation guide](EVALUATION.md) for task selection, rounds,
-independent repetitions, tool controls, and official result artifacts.
+See [Native Evaluation (ALE-Bench, HorizonMath, AlgoTune)](#native-evaluation-ale-bench-horizonmath-algotune)
+below for task selection, rounds, independent repetitions, tool controls, and
+official result artifacts.
 The execution entry point is `python -m alphaapollo.workflows.main`.
 ALE-Bench and HorizonMath have single-submission and iterative recipes;
 AlgoTune provides a single-submission recipe.
@@ -185,3 +186,110 @@ Verifier owns certificate replay, crossing-count retention, and feedback.
 The published trace is one public demo case, not a held-out training/evaluation
 split. Install the optional binding with python -m pip install -e .[math-regina]
 before running a live or validation workflow.
+
+## Native Evaluation (ALE-Bench, HorizonMath, AlgoTune)
+
+Math benchmarks run through the standard `python -m alphaapollo.workflows.main`
+entry point with no separate evaluation runner or config schema. Dataset
+projection lives in `alphadiana.data_preprocess.math` and official judges live
+in `alphaapollo.domains.math.verification`.
+
+Recipe preparation uses `alphaapollo.workflows.prepare_math` (the former
+`alphadiana.data_preprocess.math.prepare` CLI exits with a migration message;
+Python callers import `prepare` from `alphaapollo.workflows.prepare_math`).
+Catalog loaders return immutable `MathTask` records (`input_id`, `problem`,
+`metadata`), which Workflow input loading converts to `WorkflowInput`. Metadata
+is directly JSON-serializable; call `metadata_record(task.metadata)` from
+`alphadiana.data_preprocess.math.task` when a mutable copy is needed.
+
+### Prepare and run
+
+Provision official inputs first: [ALE-Bench](ale_bench/README.md),
+[HorizonMath](horizon_math/README.md), and [AlgoTune](algotune/README.md). Paths
+in a recipe resolve relative to that recipe.
+
+```bash
+# List zero-based catalog indices and exact upstream IDs; no model call.
+python -m alphaapollo.workflows.prepare_math \
+  --config examples/math/horizon_math/config.yaml --list-tasks
+
+# Select a subset. Preparation writes only public inputs and a native RunConfig.
+python -m alphaapollo.workflows.prepare_math \
+  --config examples/math/horizon_math/config_iterative.yaml \
+  --task-ids 15 16 33 --rounds 4 --output runs/horizon-prepared
+
+# Three independent repetitions of every selected task.
+python -m alphaapollo.workflows.main --config runs/horizon-prepared/run.yaml \
+  --set execution.samples=3
+```
+
+Use `examples/math/ale_bench/config_iterative.yaml` for iterative ALE-Bench runs
+and `config.yaml` for single-submission runs (including AlgoTune). The output
+preparation directory must be new. Select tasks via `--task-ids`,
+`--official-task-ids ID ...`, or `--all-tasks`.
+
+HorizonMath and AlgoTune default to `allow_unsafe_host_execution: false` and
+require a disposable external sandbox plus explicit verifier acknowledgement
+(which does not itself create isolation). ALE requires Docker and the official
+judge images. Each run cell preflights only its own task before solver
+execution, so one blocked task does not block ready tasks. Preparation and
+`--list-tasks` validate catalogs rather than evaluator readiness, and failures
+remain error records without invented zero scores.
+
+### Controls and limits
+
+| Control | Location |
+| --- | --- |
+| Numeric or official task IDs | Preparation command |
+| Total proposals per task | Preparation `--rounds N` with an iterative recipe |
+| Independent repetitions | Native `--set execution.samples=N` |
+| Parallel cells | Native `--set execution.concurrency=N` |
+| Model | Native `--set runtimes.solver.options.model=MODEL` |
+| Runtime, environment, granted tools | RunConfig runtime/environment and Workflow role tools |
+| Resume | Native `--set execution.resume=true` |
+
+Iterative recipes default to four proposals when `--rounds` is omitted; each
+round is one proposal and, when source is present, one official public
+evaluation. Empty answers or empty C++ fences consume their round without
+scoring or replacing an earlier valid candidate. Final selection reuses the best
+valid score-bearing public judgment without adding another evaluation, and
+one-round preparation removes the revision edge. Each repetition creates fresh
+verifier state and a separate external workspace (within one iteration loop an
+external agent may reuse its session); native sampling seeds do not guarantee
+deterministic external Codex sessions.
+
+Tool grants follow each runtime's contract: external Codex retains its built-in
+shell/filesystem tools even with an empty AlphaApollo role tool list. For an
+enforced allowlist, use a native runtime configured per [TOOLS.md](TOOLS.md).
+Evaluator dependencies remain separate from solver tools.
+
+ALE supports `private_final: true` in its iterative recipe: public scores drive
+selection, followed by one private evaluation on the selected candidate. Both
+preparation and execution require `finish` to be a terminal output verifier step
+with no outgoing edges so private evidence never feeds another solver turn.
+HorizonMath has no corresponding private split.
+
+### Artifacts and result fields
+
+Preparation writes `tasks.jsonl`, `task_manifest.json`, `run.yaml`, and any ALE
+public images. The manifest pins catalog order and selected indices; the
+verifier rechecks dataset digest and official provenance before execution. Do
+not edit prepared inputs—prepare a new directory when changing selection.
+
+Execution writes per-cell `result.json` plus canonical Workflow results and
+trajectories:
+
+- `result.json.verification` retains official validity, success, raw score,
+  normalized score, metrics, diagnostics, and provenance.
+- `report.json.official_verification` groups results by condition, benchmark,
+  and task without averaging scores across different tasks; inspect official
+  evidence rather than generic answer accuracy.
+- `success_known` counts only judged pass/fail outcomes; inconclusive
+  evaluations and run errors stay counted separately even when an adapter sets
+  `benchmark_success: false`. Infrastructure failures keep native error
+  classifications and never become zero scores.
+
+Legacy `examples.math.evaluate`, per-benchmark `main` commands, and
+`ale_bench.run_iterative` have been removed without compatibility wrappers.
+Run-record schema version 5 invalidates older cached rows so resumed reports
+cannot omit official verification evidence.

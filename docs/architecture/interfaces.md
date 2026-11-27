@@ -74,7 +74,7 @@ An unbound workflow creates and closes its own runtime resources, using Core's
 shared generation, environment, storage, identity and memory mechanisms.
 For process-local admission across workflows, inject a Core
 `ResourceOwner` via `WorkflowGenerationBinding(owner, {"solver": "policy"})`.
-The [generation binding guide](generation-resource-binding.md) supplies the
+The [generation binding guide](execution-and-scheduling.md#explicit-generation-resource-binding) supplies the
 complete example, validation, failure and cleanup behavior. Apollo owns each
 composed backend and per-run operation scope. The caller owns the shared
 capacity and must inspect the Core settlement report after its consumers finish.
@@ -109,7 +109,7 @@ Result turns carry environment transitions, generation requests and responses,
 and measured model provenance. Failures retain stage attribution.
 
 Apollo owns runtime and episode cleanup, and callers supply the generation
-backend and environment provider. The [independent scheduling guide](native-independent-scheduling.md)
+backend and environment provider. The [independent scheduling guide](execution-and-scheduling.md#independent-native-trajectory-scheduling)
 covers batch semantics, cancellation and unresolved cleanup.
 
 Isolated managed RoboDojo workers and policy services require an installed

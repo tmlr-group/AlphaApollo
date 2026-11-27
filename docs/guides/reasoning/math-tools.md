@@ -301,3 +301,45 @@ executors or recreate an MCP server.
 
 See `examples/math/TOOLS.md` for runnable configurations, preset selection,
 failure handling, and the handoff contract for harness and optimization validation.
+
+## Math Benchmark Information Flow
+
+`alphadiana.data_preprocess.math.prepare` loads official catalogs into immutable
+`MathTask` data records, selects tasks, writes public JSONL, and pins the
+mapping and digest in a manifest without importing Workflow configuration or
+execution. Official answers and private seeds remain with the evaluator; ALE
+public image files are copied into a public-only asset directory.
+
+`alphaapollo.workflows.prepare_math` owns the preparation CLI and Python API,
+calling the data layer and binding the generated files to a native `RunConfig`
+(workflow graph edits, iteration counts, private-final topology validation,
+runtime workspace paths, and `run.yaml` generation). The former data-layer
+recipe command reports this migration without forwarding execution; dataset and
+manifest formats are unchanged.
+
+Execution uses `alphaapollo.workflows.main`. The packaged Math verifier factory
+checks the prepared digest and catalog provenance and preflights selected tasks
+before constructing solver steps. Existing Workflow transitions own iteration,
+and repeated-run scheduling owns task/repetition cells and workspaces. The
+Workflow input reader builds `WorkflowInput` from the public dataset, keeping
+lower-level loaders and verifiers dependent only on the Math data contract.
+
+At each public evaluation, the official verifier binds its judgment to a
+candidate reference, and the Math adapter retains the best valid finite score.
+The explicit terminal `finish` step selects that candidate via the
+candidate-selection hook. Optional ALE private scoring runs once after public
+selection; keep this step terminal so private evidence never reaches a solver.
+
+Canonical Workflow results retain every step. Native run records copy selected
+official evidence into `verification`, and reports group results by task and
+benchmark without combining incompatible score units. Error cells retain their
+error status rather than fabricating zero scores.
+
+Runtime-owned tool grants and evaluator dependencies remain separate. External
+Codex owns its native shell and filesystem tools, which role tool declarations
+do not remove. HorizonMath and AlgoTune's host execution acknowledgement
+requires external isolation and supplies none itself.
+
+See [evaluation commands](../../../examples/math/README.md#native-evaluation-ale-bench-horizonmath-algotune),
+[tool contracts](../../../examples/math/TOOLS.md), and the
+[Workflow architecture](../../../alphaapollo/workflows/README.md).

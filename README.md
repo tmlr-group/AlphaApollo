@@ -96,7 +96,7 @@ deterministic grader. AlphaApollo runs the solver and any configured verifier
 with AlphaCore, then passes selected answers to the grader. Private references
 stay on the grading side. AlphaApollo writes per-case evidence and the
 aggregate report. [AIME workflow](alphaapollo/workflows/README.md#aime-2026-scored-runs) ·
-[Math information flow](docs/guides/reasoning/math-information-flow.md)
+[Math information flow](docs/guides/reasoning/math-tools.md#math-benchmark-information-flow)
 
 ```mermaid
 ---
@@ -261,7 +261,7 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 - **Evaluation after the run.** In scored AIME runs, the agent sees the public
   problem and the grader joins the private reference only after execution. A
   verifier verdict, workflow completion, and benchmark score answer different
-  questions. The scored-run report keeps them distinct. [Math information flow](docs/guides/reasoning/math-information-flow.md) ·
+  questions. The scored-run report keeps them distinct. [Math information flow](docs/guides/reasoning/math-tools.md#math-benchmark-information-flow) ·
   [Scored AIME runs](alphaapollo/workflows/README.md#aime-2026-scored-runs)
 
 ### 4. Inspect and reuse the evidence

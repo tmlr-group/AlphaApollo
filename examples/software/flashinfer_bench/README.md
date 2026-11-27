@@ -58,7 +58,7 @@ for the operator's relay; the solver sandbox must not receive upstream credentia
 An empty Pi home does not inherit provider definitions from the host.
 
 Optional [Jev selection](workflow/README.md) calls the same Apollo adapter.
-The separate [in-process verifier example](workflow/DEPLOYMENT.md) uses
+The separate [in-process verifier example](workflow/README.md#deployment--pi-feedback-revisions) uses
 `alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml`; it is not the external-queue experiment entry point.
 See [evaluation workers](tools/evaluation/README.md) for queue deployment.
 

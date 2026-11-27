@@ -37,14 +37,14 @@ execution and generation mechanisms are owned by Core. Neither the old
 Use [canonical ownership](../../docs/architecture/layout.md) and
 [cross-repository interfaces](../../docs/architecture/interfaces.md).
 
-Native environments can opt into [parallel tool turns](../../docs/architecture/native-parallel-tools.md)
+Native environments can opt into [parallel tool turns](../../docs/architecture/execution-and-scheduling.md#native-parallel-tool-turns)
 through explicit trusted execution bindings. This composes with independent
 trajectory scheduling and retains per-call audit and physical-settlement checks.
 
 Native defaults remain batch rounds. Explicit `NativeSchedulingOptions` and a
 Core GenerationDispatcher enable independent trajectory advancement, including
 an asynchronous `arun_batch` entry point. See
-[independent Native scheduling](../../docs/architecture/native-independent-scheduling.md)
+[independent Native scheduling](../../docs/architecture/execution-and-scheduling.md#independent-native-trajectory-scheduling)
 for affinity, lifecycle, evidence and recovery limits.
 
 `agents/external/` is the registry the composition root selects a vendor

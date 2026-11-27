@@ -596,3 +596,103 @@ separate from prompt-only lifecycle reminders when comparing conditions, and
 record the explicit session option in the frozen configuration. A continuation
 can consume more of the original budget and may turn an incomplete episode into
 a valid failure; improved task success requires a complete predeclared comparison.
+
+## Using agy (Antigravity CLI)
+
+`agent: agy` runs Google's Antigravity CLI as the external agent loop so a
+Gemini model signed in through the operator's Google AI plan can drive an
+Environment whose tools AlphaApollo owns. Like `claude_code` and `pi`, the
+Environment bridge (`mcp_server.py`) is its only tool surface and runs are
+diagnostic only. Verified with agy 1.5.14 on Linux.
+
+### Prerequisites
+
+- Account terms: the Antigravity FAQ states headless mode (`agy -p`) is for
+  direct scripting and CI and that wrapping `agy` inside third-party coding
+  agents or applications is unsupported under consumer plans. Running it from
+  AlphaApollo is the operator's decision and risk; use one account, never rotate
+  accounts, and stop on any account warning.
+- Sign-in: sign in once with interactive `agy` on the host running episodes.
+  Over SSH, `agy` prints a URL and prompts for the browser code; credentials
+  remain in `~/.gemini/antigravity-cli/` on that host.
+- Network: `agy` requires Google's APIs. `session.proxy` sets `HTTPS_PROXY`
+  inside the sandbox for hosts outside supported regions.
+- Host tools: `bwrap` (bubblewrap) is required; `systemd-run --user` is needed
+  only when `session.memory_max` is set.
+
+### Confinement
+
+`agy` ships its own file, terminal, web, and subagent tools. Three independent
+layers isolate them from the model and host:
+
+| Layer | Behavior |
+|---|---|
+| Custom agent | Each run writes `.agents/agents/<agent_name>.md` with `tools: [view_file]` and the bridge under `mcpServers`. No other built-in tool is exposed; bridge tools load eagerly as `mcp_<server>_<tool>` (MCP names cannot appear in `tools`). |
+| Policy | Per-session `--settings` allows `mcp(<server>/*)` and reads under agy's conversation directory, denies `write_file`, `command`, `read_url`, and `execute_url`, and sets `useG1Credits: false` so purchased AI credits are never spent. A `PreToolUse` hook (`agy_hook.py`) denies every tool except granted MCP tools and conversation-local saved images, logging decisions to `.alphaapollo-agy/hook-decisions.jsonl`. |
+| Filesystem | `agy` runs under `bwrap` with a cleared environment and empty home, seeing system directories, `~/.gemini`, its binary, read-only Python paths for the bridge, and the run workspace. Because agy 1.5.14 reads MCP servers only from `~/.gemini/config/mcp_config.json`, the sandbox bind-mounts a per-run copy there without altering the operator's file. |
+
+Audit fields in the run record confirm confinement:
+`provider_metadata.non_mcp_tool_steps` lists any non-granted tool step (normally
+empty), and `provider_metadata.hook_decisions` counts allowed/denied decisions
+and names denied tools. Tool calls are normalized to `mcp__<server>__<tool>`
+for the Runtime because agy's single-underscore names are ambiguous when tool
+IDs contain underscores.
+
+### Images and runtime differences
+
+agy 1.5.14 inlines only tiny MCP images (a 9 KB PNG was shown; 20 KB and larger
+were offloaded to
+`~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/steps/<n>/media_<k>.png`
+with `[Resource offloaded to file://...]`). RoboDojo camera frames are
+300–450 KB, so the custom agent keeps `view_file` (exposed as `read_file`) and
+instructs the model to open saved images with it. The hook permits reads only
+when the real path resolves to a `media_*` file inside this conversation's
+`steps/` directory and denies all other paths (verified against `/etc/hostname`,
+`.agents/hooks.json`, and agy's `settings.json`). These reads are counted in
+`provider_metadata.media_reads` rather than reported as Environment tool steps,
+at the cost of one extra model turn per image.
+
+Other behavioral differences from sibling runtimes:
+
+- Initial images: agy's stream input accepts text only. Initial Environment
+  images are replaced with a prompt note to call the observation tool, and
+  `provider_metadata.initial_images_omitted` records the omitted count.
+- No continuation: each task runs as a single agy conversation.
+- Agent state: agy retains every conversation and returned MCP image under
+  `~/.gemini/antigravity-cli/brain/<conversation>/`. Archive or prune these
+  directories after batches, as robotics episodes accumulate hundreds of frames.
+
+### Configuration and validation
+
+Reference recipe: `examples/robotics/configs/runs/robodojo_default_toolset_v0_agy.yaml`.
+When an Environment owns the tools, keep `extra_args`, `mcp_servers`, and
+`mcp_tools` empty and grant tools through `options.tools`.
+
+| `session` key | Default | Meaning |
+|---|---|---|
+| `cli` | `agy` | agy binary |
+| `model`, `effort` | CLI default | `--model`, `--effort` (`low` … `max`) |
+| `timeout_s` | 3600 | wall limit for one run |
+| `mcp_timeout_s` | 600 | agy's per-call MCP timeout (CLI default is 180 s) |
+| `proxy` | none | proxy URL set inside the sandbox |
+| `memory_max` | none | memory cap through `systemd-run --user --scope` |
+| `state_dir` | `~/.gemini` | agy's state directory |
+| `agent_name` | `alphaapollo` | name of the per-run custom agent |
+| `sandbox_read_only` | `[]` | extra absolute paths mounted read-only |
+
+Validation on RoboDojo `robodojo_fast10/v1` (one rollout per task, recipe above,
+`gemini-4-neon` at effort `low`, agy 1.5.14 on an RTX 3090 host, 2026-11-23):
+
+| Task | Result | Native score | Env steps | Agent turns | Image reads | Total tokens | Wall time |
+|---|---|---|---|---|---|---|---|
+| T3 `arrange_largest_number` | success | 1.0 | 566 | 64 | 15 | 459k | 17.4 min |
+| T5 `classify_objects` | failure (agent finished) | 0.4 | 521 | 66 | 26 | 347k | 16.8 min |
+| T6 `build_tower` | failure (agent finished) | 0.1 | 854 | 103 | 37 | 1,466k | 29.2 min |
+| T8 `fold_clothes` | success | 1.0 | 264 | 38 | 14 | 135k | 9.7 min |
+| T10 `cover_blocks` | success | 1.0 | 442 | 54 | 16 | 256k | 12.7 min |
+
+All five episodes were `VALID` with empty `non_mcp_tool_steps`, zero
+`media_read_failures`, and zero hook denials; the model called only `observe`,
+`locate`, `move`, `grasp`, `release`, `finish`, and image reads. For reference
+only (different agent loop, not a model comparison): Codex with GPT Terra low
+solved 3/5 of the same tasks (T3, T5, T10).

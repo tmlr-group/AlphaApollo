@@ -37,7 +37,7 @@ remote revision.
 
 ## Native evaluation
 
-See the [shared evaluation guide](../EVALUATION.md). Prepare selected public
+See the [shared evaluation guide](../README.md#native-evaluation-ale-bench-horizonmath-algotune). Prepare selected public
 inputs, then run the generated configuration with the native Workflow CLI:
 
 ```bash

@@ -187,3 +187,118 @@ controlled model/runtime/scoring fixtures. They cover parent restoration, retain
 sessions, reduced history, stop gating, operator cancellation and rejected replies.
 They do not establish GPU correctness, profiling availability or optimization gains;
 those require the separately frozen native Pi and official evaluator run.
+
+## Deployment & Pi Feedback Revisions
+
+> Current bounded KDA experiments use [the Diana pipeline](../README.md).
+> The in-process Workflow example below is retained for framework integration
+> checks and does not impose a native Pi turn cap; do not use it as the bounded
+> experiment launcher.
+
+This native Apollo Workflow follows the propose, evaluate, revise-with-feedback,
+and best-candidate-selection loop (sequential feedback search per definition,
+not population evolution). Up to five definitions may run active agents
+concurrently while one shared verifier serializes GPU scoring.
+
+Diana owns the reviewed inventory and official evaluator (requiring Diana commit
+`76ebef988e303a236bd5683de5343cd65d4cc47c` or a compatible release); source
+validation uses Core `16435f677648fb8239fe5eb8738fde25d385a419`. Direct's
+prompt, admission rules, and baseline results are unaffected.
+
+### Prepare and run
+
+Use an approved Apollo/Core/Diana combination and the official FlashInfer extra
+at Diana's pinned revision. Generate the complete reviewed dataset manifest with
+Diana's inventory tool first without dropping dataset gaps or
+hardware-incompatible workloads (`smoke10` selects ten definitions; `full`
+selects the supported set only when Diana's full-stage gate passes).
+
+Install the pinned **Pi 1.5.0** runtime and place its `node_modules/.bin` on
+`PATH`:
+
+```sh
+npm ci --prefix alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime
+```
+
+Configure an OpenAI-compatible provider in a dedicated
+`PI_CODING_AGENT_DIR/models.json` with `contextWindow: 131072` and a matching
+`/tokenize` endpoint. Use `pi-runtime/models.example.json` and
+`pi-runtime/settings.json` as deployment profiles (compaction
+`reserveTokens: 16384`, `keepRecentTokens: 20000`) and pass credentials via
+environment variables. The recipe requests `temperature: 1.0`, `top_p: 0.95`,
+`seed: 0`, `thinking: medium`, native Pi
+`samplingParams: {top_k: 20, reasoning_effort: medium}`, and
+`context_limit: 131072`. For Qwen on Pi 1.5.0, keep model capability
+`reasoning: true` with `supportsDeveloperRole: false`,
+`thinkingFormat: chat-template`, and `chatTemplateKwargs: {enable_thinking: true}`
+(Pi skips this branch when `reasoning: false`); capture live requests during
+deployment to confirm provider enforcement. Always use a fresh run directory
+when changing sampling or protocol settings.
+
+```sh
+export FLASHINFER_MODEL=YOUR_EXACT_MODEL_ID
+export FLASHINFER_PI_PROVIDER=YOUR_PI_PROVIDER_NAME
+export FLASHINFER_DATASET_ROOT=/absolute/path/to/dataset
+export FLASHINFER_MANIFEST=/absolute/path/to/reviewed-manifest.json
+python examples/software/flashinfer_bench/prepare.py \
+  --config alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml \
+  --output /absolute/path/to/new-run
+python -m alphaapollo.workflows.main --config /absolute/path/to/new-run/run.yaml
+```
+
+Copy the recipe and enable `allow_execution: true` only inside an approved
+isolated GPU evaluation environment with exactly one visible evaluation GPU
+matching the manifest. Model-serving GPUs are accessed remotely through the
+provider API (`execution.concurrency: 5` does not allocate ten GPUs). Official
+evaluator limits remain unchanged and no agent wall-clock timeout is added here.
+
+Preparation sets `execution.limit` to the prepared task count, which paired with
+`samples: 1` and `execution.concurrency: 5` selects the per-task runner (one
+independent Workflow per task, with the shared verifier serializing GPU scoring
+in-process). Do not strip `execution.limit` to invoke the round-batched path;
+separate launcher processes must coordinate GPU scoring through a shared
+evaluation queue.
+
+The default budget is ten rounds (one initial candidate plus nine revisions);
+adjust `revision_budget` before preparation (`0` removes the revision edge).
+`resume` and multiple samples are unsupported, and preparation refuses existing
+output directories. Each round opens a fresh Pi conversation
+(`reuse_session: false`) while preserving the task workspace
+(`reuse_workspace: true`), passing `main.py`, the problem, previous candidate,
+and official feedback into the next prompt. If another recipe explicitly enables
+Pi conversation reuse, Apollo stores session state in a private temporary
+directory outside the editable workspace (`--session` / `--session-dir`), cleans
+it up on close, keeps `pi-audit/` separate for invocation audits, and fails if
+session state, workspace, or system prompt drifts; sandbox launchers for that
+mode must expose the session, project, and audit directories.
+
+The selected contest protocol covers five definitions and 324 workloads; see
+[Software settings](../../../../docs/domains/software/eval_setting.md). The
+normal verifier stays strict, while the optional
+[evaluation queue](../tools/evaluation/README.md) implements the explicit
+candidate-failure continuation and qpool policy for exploratory runs.
+
+### Candidate, score, and turn-budget contracts
+
+- `candidate_file: main.py` freezes UTF-8 file bytes and SHA256 before revision;
+  the agent's final reply is never parsed as source.
+- Only the public definition enters Pi inputs (no workloads, dataset paths,
+  existing solutions, or evaluator artifacts). Because native file tools are not
+  a security sandbox, isolate the worker from evaluator assets, credentials, and
+  unrelated host data at deployment.
+- Each round persists `candidate.py`, request identity, official `Solution`,
+  original `Traces`, inventory, and evaluation evidence under `verifier/`, with
+  agent traces under workflow histories and `pi-audit/`.
+- Feedback exposes status categories and aggregate performance only (never raw
+  workload inputs or reference outputs). Official correctness stays 0/1; search
+  ranks all-correct candidates by geometric mean workload speedup, scores
+  incorrect candidates at zero, treats incomplete evaluations as inconclusive,
+  and fails finalization if a branch has no valid official evaluation.
+- Ties retain the earlier candidate. Finalization reuses the producing step's
+  saved evaluation without resampling or rescoring. All rounds evaluate on the
+  same official workloads (no held-out/private final split); do not combine
+  these search-set results with one-shot Direct accuracy.
+- In the Diana pipeline, `pi.max_turns: 128` bounds each fresh Pi invocation
+  separately from outer rounds and per-response token caps. Exhaustion records
+  `truncated` with an attested turn-budget receipt and snapshots `main.py` for
+  evaluation, while provider errors remain errors.
