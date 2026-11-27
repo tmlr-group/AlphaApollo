@@ -435,7 +435,9 @@ def test_tasks_must_keep_the_canonical_twelve_unit_order() -> None:
 
 def test_real_reviewed_inventory_resolves_all_eight_models() -> None:
     repository_root = Path(__file__).resolve().parents[5]
-    models = load_reviewed_state_models(repository_root / "alphaapollo/configs/domains/bio/state/models")
+    models = load_reviewed_state_models(
+        repository_root / "alphaapollo/configs/domains/bio/state/models"
+    )
 
     assert tuple(model.model_spec.id for model in models) == EXPECTED_MODEL_IDS
     assert all(model.public_mapping.perturbation_axis for model in models)

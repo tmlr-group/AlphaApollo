@@ -36,7 +36,9 @@ from alphaapollo.workflows.config import load_workflow_config, read_config_mappi
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "ale_bench"
 PACKAGE_ROOT = Path(__file__).resolve().parents[5] / "examples" / "math" / "ale_bench"
-WORKFLOW_PATH = resources.files("alphaapollo.configs").joinpath("domains/math/ale_bench/one_shot.yaml")
+WORKFLOW_PATH = resources.files("alphaapollo.configs").joinpath(
+    "domains/math/ale_bench/one_shot.yaml"
+)
 STATEMENTS = {
     "ahc017": "Place one non-overlapping rectangle around every requested point.",
     "ahc039": "Select profitable oil fields under the task constraints.",

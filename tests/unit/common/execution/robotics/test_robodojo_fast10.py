@@ -274,7 +274,10 @@ def test_fast50_profile_composes_via_hydra_defaults_and_caps_rollout_ten(
                 "hydra": {"searchpath": [f"file://{RUNS}"]},
                 "defaults": [
                     "robodojo_fast10_agentic",
-                    {"override /domains/robotics/profiles@evaluation_profile": "robodojo/fast50_v1"},
+                    {
+                        "override /domains/robotics/profiles"
+                        "@evaluation_profile": "robodojo/fast50_v1"
+                    },
                     "_self_",
                 ],
                 "evaluation_profile": {"episode_timeout_s": 6000},
