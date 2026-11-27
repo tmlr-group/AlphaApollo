@@ -43,7 +43,7 @@ installation, configuration, runtime contracts, and domain guides.
 | AIME dataset prep, scored matrix runs, and math data flow | [AIME workflow guide](../alphaapollo/workflows/README.md#aime-2026-scored-runs), [Math information flow](guides/reasoning/math-information-flow.md) |
 | Native and external agent loops | [Runtime and workflows](guides/reasoning/runtime-and-workflows.md), [reasoning contract](../alphaapollo/reasoning/README.md) |
 | Approved tool surfaces and bridges | [Math tool setup](guides/reasoning/math-tools.md), [external-agent tool bridge](guides/reasoning/external-agent-tool-bridge.md), [Python tool error feedback](guides/reasoning/runtime-and-workflows.md) |
-| Environment-owned tasks | [Search](guides/environments/search.md), [software recipes](../examples/software/README.md), [standalone domain recipes](../examples/basic/standalone_domains/README.md) |
+| Environment-owned tasks | [Software recipes](../examples/software/README.md), [standalone domain recipes](../examples/basic/standalone_domains/README.md) |
 
 Before interpreting aggregate metrics from a failed or incomplete run, inspect
 the terminal status, trajectory, and completed-step evidence. Check the

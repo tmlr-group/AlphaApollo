@@ -13,7 +13,6 @@ _ROOT = Path(__file__).resolve().parents[3]
 _EXAMPLES = _ROOT / "examples"
 _TASK_PATHS = {
     "circle_packing": "math/circle_packing",
-    "search": "basic/search",
     "sokoban": "software/sokoban",
 }
 
@@ -27,13 +26,6 @@ def test_environment_examples_are_grouped_by_task() -> None:
             "initial_program.py",
             "run_candidate.py",
         ),
-        "search": (
-            "configs/search.yaml",
-            "prepare_search_r1_dataset.py",
-            "retriever/download_search_r1.py",
-            "retriever/retrieval_server.py",
-            "run_retrieval_server.sh",
-        ),
         "sokoban": ("configs/sokoban.yaml",),
     }
     for task, relative_paths in expected.items():
@@ -42,7 +34,7 @@ def test_environment_examples_are_grouped_by_task() -> None:
 
 
 def test_task_owned_python_examples_parse() -> None:
-    for task in ("circle_packing", "search"):
+    for task in ("circle_packing",):
         paths = tuple((_EXAMPLES / _TASK_PATHS[task]).rglob("*.py"))
         assert paths
         for path in paths:
@@ -59,11 +51,6 @@ def test_circle_packing_image_bounds_native_thread_pools() -> None:
         "NUMEXPR_NUM_THREADS",
     ):
         assert f"{variable}=1" in containerfile
-
-
-def test_search_launcher_targets_task_local_server() -> None:
-    launcher = (_EXAMPLES / "basic/search/run_retrieval_server.sh").read_text(encoding="utf-8")
-    assert "${search_script_dir}/retriever/retrieval_server.py" in launcher
 
 
 def test_docs_do_not_reference_the_removed_holding_area() -> None:
@@ -106,7 +93,7 @@ def test_relocated_launcher_resolves_repository_root(relative_path, tmp_path) ->
 
 
 def test_environment_fragments_name_their_task() -> None:
-    expected = {"search": "search", "sokoban": "sokoban"}
+    expected = {"sokoban": "sokoban"}
     for task, env_name in expected.items():
         config = yaml.safe_load(
             (_EXAMPLES / _TASK_PATHS[task] / "configs" / f"{task}.yaml").read_text()
@@ -114,6 +101,6 @@ def test_environment_fragments_name_their_task() -> None:
         assert config["env"]["env_name"] == env_name
 
 
-@pytest.mark.parametrize("relative_path", ["software/alfworld"])
+@pytest.mark.parametrize("relative_path", ["software/alfworld", "basic/search"])
 def test_removed_benchmark_examples_are_absent(relative_path: str) -> None:
     assert not (_EXAMPLES / relative_path).exists()
