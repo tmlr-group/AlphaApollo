@@ -113,7 +113,7 @@ def test_receipts_survive_service_restart_with_canonical_readback(registry, tmp_
 
 
 def test_registered_attachment_is_bounded_before_read(service, evidence, monkeypatch):
-    from alphaapollo.task_service import api
+    from alphaapollo.task_service.tasks import api
 
     (evidence / "large.txt").write_bytes(b"x" * 65537)
     service.histories[TASK]["artifacts"] = {"large": "large.txt"}

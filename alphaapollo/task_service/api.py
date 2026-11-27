@@ -6,19 +6,14 @@ safe artifact projections. They never return arbitrary filesystem capabilities.
 """
 
 from dataclasses import dataclass
-from pathlib import Path
-from urllib.parse import parse_qs
 
 from alphaapollo.task_service.conversations import api as conversation_api
-from alphaapollo.task_service.conversations.views import context_projection
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.migrate import application_directory
 from alphaapollo.task_service.models import api as model_api
 from alphaapollo.task_service.service import TaskService
-from alphaapollo.task_service.storage import MAX_FILE_BYTES, read_bytes, read_json
-from alphaapollo.task_service.tasks.projections import artifact_projection
+from alphaapollo.task_service.tasks import api as task_api
 from alphaapollo.task_service.tasks.recovery import supports_conversation
-from alphaapollo.task_service.tasks.state import elapsed
 
 WORKBENCH_API_VERSION = 1
 
@@ -86,37 +81,15 @@ def read_resource(
     elif path == "/api/v1/models":
         result = model_api.read_collection(service)
     elif path == "/api/v1/tasks":
-        result = {"tasks": service.inventory()}
+        result = task_api.read_collection(service)
     elif path == "/api/v1/conversations":
         result = conversation_api.read_collection(service)
     elif len(parts) == 4 and parts[:3] == ["api", "v1", "conversations"]:
         result = conversation_api.read_conversation(service, parts[3])
     elif len(parts) >= 4 and parts[:3] == ["api", "v1", "tasks"]:
-        task = service.view(parts[3])
-        task["elapsed_s"] = elapsed(task)
-        if len(parts) == 4:
-            result = {"task": task}
-        elif len(parts) == 5 and parts[4] == "verification":
-            from alphaapollo.task_service.verification import view
-
-            result = {
-                "verification": view(service, parts[3], _verification_resolver(service, parts[3]))
-            }
-        elif len(parts) == 5 and parts[4] == "events":
-            cursor = int(parse_qs(query).get("after", ["0"])[0])
-            events = task.get("events") or []
-            last = events[-1]["seq"] if events else 0
-            reset = not 0 <= cursor <= last
-            result = {
-                "events": [e for e in events if reset or e["seq"] > cursor],
-                "cursor": last,
-                "reset": reset,
-                "task": task,
-            }
-        elif len(parts) == 6 and parts[4] == "artifacts":
-            return _read_artifact(service, parts[3], task, parts[5])
-        else:
-            raise RequestError("unknown_route", "Resource not found.", 404)
+        result = task_api.read_task(service, parts, query)
+        if isinstance(result, ResourceResponse):
+            return result
     else:
         raise RequestError("unknown_route", "Resource not found.", 404)
     return ResourceResponse(200, {"api_version": 1, **result})
@@ -131,28 +104,7 @@ def mutate_resource(service: TaskService, path: str, body: object) -> ResourceRe
     if conversation_route:
         conversation = conversation_api.mutate(service, parts, body)
         return ResourceResponse(200, {"api_version": 1, "conversation": conversation})
-    if action == "verification":
-        from alphaapollo.task_service.verification import submit
-
-        result = submit(service, parts[3], body, _verification_resolver(service, parts[3]))
-        return ResourceResponse(200, {"api_version": 1, "verification": result})
-    if action == "stop":
-        if body != {}:
-            raise RequestError("invalid_stop", "Stop accepts an empty JSON object only.")
-        task, created = service.stop(parts[3]), False
-    elif action == "approval":
-        task, created = service.decide(parts[3], body), False
-    elif action in {"resume", "restart"}:
-        task, created = service.continue_task(parts[3], body, resume=action == "resume")
-    elif action == "pause-read":
-        if body != {}:
-            raise RequestError("invalid_pause", "Pause accepts an empty JSON object only.")
-        task, created = service.pause_read(parts[3]), False
-    else:
-        task, created = service.submit(body)
-    return ResourceResponse(
-        202 if created else 200, {"api_version": 1, "task": task, "created": created}
-    )
+    return task_api.mutate(service, action, parts, body)
 
 
 def validate_mutation_route(path: str):
@@ -180,57 +132,3 @@ def validate_mutation_route(path: str):
     ):
         raise RequestError("unknown_route", "Submission is the only supported operation.", 404)
     return action, conversation_route, model_route, parts
-
-
-def _read_artifact(service, task_id, task, artifact_id, *, limit=MAX_FILE_BYTES):
-    if artifact_id not in task["artifacts"]:
-        raise RequestError("unknown_artifact", "Artifact is not registered for this task.", 404)
-    if artifact_id == "context" and "context" in task["artifacts"]:
-        return ResourceResponse(
-            200,
-            context_projection(read_json(service.state / task_id, "context.json")),
-        )
-    elif artifact_id == "operations":
-        return ResourceResponse(200, task["operations"])
-    elif artifact_id == "read-boundary":
-        return ResourceResponse(200, task["recovery"])
-    elif artifact_id in {"answer", "trajectory", "configuration", "provenance"}:
-        return ResourceResponse(200, artifact_projection(task["evidence"], artifact_id))
-    else:
-        registered = service.histories[task_id]
-        name = registered["artifacts"][artifact_id]
-        suffix = Path(name).suffix.lower()
-        if suffix not in {".txt", ".md", ".log", ".png"}:
-            raise RequestError(
-                "unsupported_artifact",
-                "Only reviewed text and PNG attachments are supported; "
-                "JSON/configuration use authorized projections.",
-                415,
-            )
-        data = read_bytes(Path(registered["directory"]), name, limit=limit)
-        if suffix == ".png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise RequestError("invalid_image", "Artifact is not a PNG.")
-        if suffix != ".png":
-            data.decode("utf-8")
-        return ResourceResponse(200, data, "image/png" if suffix == ".png" else "text/plain")
-
-
-def _verification_resolver(service, task_id):
-    def resolve(artifact_id):
-        import json
-
-        if not isinstance(artifact_id, str) or "/" in artifact_id:
-            raise RequestError("unknown_artifact", "Artifact must be a registered identifier.")
-        # Resolve the task identity before any filesystem path is constructed.
-        task = service.view(task_id)
-        response = _read_artifact(service, task_id, task, artifact_id, limit=65536)
-        content = (
-            response.body
-            if isinstance(response.body, bytes)
-            else json.dumps(response.body, ensure_ascii=False, allow_nan=False).encode()
-        )
-        if len(content) > 65536:
-            raise ValueError("public artifact exceeds the verification byte ceiling")
-        return content
-
-    return resolve
