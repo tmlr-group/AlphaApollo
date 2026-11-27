@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from alphaapollo.task_service.display_data import pick, settings
+from alphaapollo.task_service.display_data import pick
 from alphaapollo.task_service.errors import RequestError as RequestError
+from alphaapollo.task_service.models.views import settings
 from alphaapollo.task_service.storage import read_json
 from alphaapollo.task_service.tasks.state import ACTIVE as ACTIVE
 from alphaapollo.task_service.tasks.state import ID as ID

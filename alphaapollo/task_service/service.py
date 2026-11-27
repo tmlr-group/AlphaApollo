@@ -7,17 +7,13 @@ import json
 import threading
 from pathlib import Path
 
-from alphaapollo.task_service.display_data import settings
 from alphaapollo.task_service.errors import RequestError as RequestError
-from alphaapollo.task_service.migrate import MARKER, PENDING, storage_description
-from alphaapollo.task_service.models.config import LIMITS
+from alphaapollo.task_service.migrate import MARKER, PENDING
+from alphaapollo.task_service.models.actions import ModelActions
 from alphaapollo.task_service.models.manager import LocalModels
 from alphaapollo.task_service.storage import read_json
 from alphaapollo.task_service.tasks.actions import TaskActions
 from alphaapollo.task_service.tasks.lifecycle import TaskLifecycle
-from alphaapollo.task_service.tasks.recovery import (
-    execution_lease,
-)
 from alphaapollo.task_service.tasks.registry import register_profiles, restore_tasks
 from alphaapollo.task_service.tasks.state import ACTIVE as ACTIVE
 from alphaapollo.task_service.tasks.state import ID as ID
@@ -27,7 +23,7 @@ from alphaapollo.task_service.tasks.state import now as now
 from alphaapollo.task_service.tasks.views import TaskViews
 
 
-class TaskService(TaskLifecycle, TaskActions, TaskViews):
+class TaskService(TaskLifecycle, TaskActions, TaskViews, ModelActions):
     """Registry paths are operator input, never browser input. No task replay."""
 
     def __init__(self, registry: Path, state: Path):
@@ -74,38 +70,6 @@ class TaskService(TaskLifecycle, TaskActions, TaskViews):
                 self.models.shutdown()
             self.lock_file.close()
             raise
-
-    def model_inventory(self):
-        with self.lock:
-            busy = self.closing or self.worker is not None or bool(self.legacy_quarantine)
-            lease = execution_lease(self.state)
-            busy = busy or lease is None
-            if lease is not None:
-                lease.close()
-            return {
-                "models": self.models.inventory(),
-                "busy": busy,
-                "limits": LIMITS,
-                "storage": storage_description(self.state),
-            }
-
-    def model_action(self, model_id, action, body):
-        with self.lock:
-            self._reconcile()
-            if self.model_inventory()["busy"]:
-                raise RequestError(
-                    "model_busy",
-                    "Wait for the active task and its cleanup before changing models.",
-                    409,
-                )
-            try:
-                result = self.models.action(model_id, action, body)
-            except ValueError as exc:
-                raise RequestError("model_action", str(exc), 409) from exc
-            for profile in self.profiles.values():
-                if profile.get("model_id") == model_id:
-                    profile["settings"] = settings(profile["recipe"])
-            return result
 
     def shutdown(self):
         try:

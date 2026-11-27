@@ -6,12 +6,8 @@ import json
 from pathlib import Path
 
 from alphaapollo.records.trajectory.recorder import sanitize_capture_value
-from alphaapollo.task_service.display_data import (
-    pick,
-    profile_view,
-    settings,
-    text,
-)
+from alphaapollo.task_service.display_data import pick, text
+from alphaapollo.task_service.models.views import profile_view, settings
 from alphaapollo.task_service.storage import read_json, read_records
 from alphaapollo.tool_execution.environments.default.outcome import tool_call_metadata_rows
 
