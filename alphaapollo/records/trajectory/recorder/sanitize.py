@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from alphacore.artifacts.schemas import ProvenanceRef, require_json_value
 
 if TYPE_CHECKING:
-    from alphaapollo.records.trajectory._recorder.contracts import EnvironmentCapture
+    from alphaapollo.records.trajectory.recorder.contracts import EnvironmentCapture
     from alphaapollo.tool_execution.environments.base import EnvironmentSession
 
 

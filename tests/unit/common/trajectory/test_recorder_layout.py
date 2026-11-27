@@ -4,10 +4,10 @@ import importlib
 
 from alphaapollo.records import trajectory
 from alphaapollo.records.trajectory import recorder
-from alphaapollo.records.trajectory._recorder.contracts import EnvironmentCapture
 from alphaapollo.records.trajectory._recorder.episode import EpisodeRecorder
 from alphaapollo.records.trajectory._recorder.replay import EnvironmentTrajectoryReader
 from alphaapollo.records.trajectory._recorder.sinks import TrajectoryEnvironmentEventSink
+from alphaapollo.records.trajectory.recorder.contracts import EnvironmentCapture
 
 
 def test_recorder_facade_reexports_canonical_implementations() -> None:

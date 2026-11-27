@@ -18,10 +18,10 @@ import pytest
         "recorder",
         "schemas",
         "store",
-        "_recorder.contracts",
+        "recorder.contracts",
         "_recorder.episode",
         "_recorder.replay",
-        "_recorder.sanitize",
+        "recorder.sanitize",
         "_recorder.sinks",
     ],
 )

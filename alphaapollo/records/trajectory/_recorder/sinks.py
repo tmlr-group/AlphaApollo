@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Any
 
 from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef
 
-from alphaapollo.records.trajectory._recorder.contracts import (
+from alphaapollo.records.trajectory.recorder.contracts import (
     EnvironmentCapture,
     EnvironmentEventKind,
     TrajectoryCaptureStore,
 )
-from alphaapollo.records.trajectory._recorder.sanitize import (
+from alphaapollo.records.trajectory.recorder.sanitize import (
     _CAPTURE_MEDIA_TYPE,
     _CAPTURE_PROVENANCE,
     _canonical_json,

@@ -14,11 +14,11 @@ from typing import Any
 
 from alphacore.artifacts.schemas import ArtifactRef, require_json_value
 
-from alphaapollo.records.trajectory._recorder.contracts import (
+from alphaapollo.records.trajectory.episode import TrajectoryQuery
+from alphaapollo.records.trajectory.recorder.contracts import (
     EnvironmentCaptureKind,
     TrajectoryCaptureReader,
 )
-from alphaapollo.records.trajectory.episode import TrajectoryQuery
 
 
 class EnvironmentTrajectoryError(ValueError):
