@@ -8,7 +8,7 @@ The LLM uses a configurable OpenAI-compatible Chat Completions API. STATE runs
 locally through its reviewed GPU/Podman binding. An LLM API key does not supply STATE compute or data assets.
 
 The runtime can optionally keep a frozen model resident with `state_execution.mode`
-set to `resident` or `resident_graph`. See [resident STATE execution](../../../docs/guides/bio/state-resident-runtime.md)
+set to `resident` or `resident_graph`. See [resident STATE execution](../../../docs/guides/bio/perturbhd-and-state.md#resident-state-execution)
 for image binding, memory guards, exact-prediction checks and the engineering benchmark.
 Several cell/model workers can share a GPU; their inference calls are serialized
 by the existing per-GPU lock. The scientific recipe and one active STATE operation

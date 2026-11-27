@@ -2,8 +2,10 @@
 
 Last reviewed: 2026-10-03
 
-The optional [`bio_kg_query`](knowledge-graphs.md) tool provides task-bound KG
-retrieval. It requires explicit candidate bindings and is disabled by default.
+The optional [`bio_kg_query`](#12-task-bound-knowledge-graph-queries) tool provides task-bound KG
+retrieval, and the optional [drug perturbation tools](#13-drug-perturbation-task-and-chemistry-tools)
+(`compound_profile`, `compound_similarity`) run sandboxed RDKit chemistry over frozen Tahoe conditions.
+Both require explicit candidate bindings and are disabled by default.
 
 The six-tool Phase-A first-release bundle (`response_matrix_inspect`,
 `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich`,
@@ -668,3 +670,196 @@ Any unanswered question keeps the connector out of scored runs.
 Use runtime enumeration, source code, and traces before product counts. Date every count. Do not add counts from different versions. Do not label a package helper as an MCP tool. Keep keys, controlled data rights, and sample paths out of prompts, generated code, traces, and checked-in config. Treat clinical, drug-safety, and diagnostic output as research evidence, not medical advice.
 
 This catalog grants no permission to install dependencies, download controlled data, mirror licensed databases, or connect an unreviewed remote MCP server.
+
+## 12. Task-bound knowledge graph queries
+
+`bio_kg_query` reads Diana-curated VCWorld, PrimeKG, Hetionet, PertKGE, and BioKG snapshots. It is optional and disabled in the core tool set. Install a Diana build providing `alphadiana.bio.knowledge_graph.KGFileReference`, then prepare local publisher files with `prepare_knowledge_graph`. The tool returns supporting graph evidence without cellular-response inference or a perturbation score.
+
+The operator binds every frozen candidate to explicit curated `node_id` values after inspecting Diana's exact `lookup()` matches. Resolve aliases before the run; empty lists declare unmapped candidates. Similar gene/protein/drug names are never silently equated, and missing bound nodes fail during composition.
+
+### 12.1 Function calls and MCP
+
+Save the provider configuration as `provider.json` with absolute paths and curated node IDs from your snapshot:
+
+```json
+{
+  "snapshot": {
+    "path": "/data/kg/snapshot/manifest.json",
+    "reference_path": "/data/kg/snapshot/manifest.reference.json"
+  },
+  "candidate_nodes": {
+    "TASK_GENE_A": ["REPLACE_WITH_AN_EXACT_CURATED_NODE_ID"],
+    "TASK_GENE_B": []
+  },
+  "artifact_root": "/data/kg/artifacts"
+}
+```
+
+In the stdio server interpreter, follow the [approved package installation](../environments/package-combinations.md#installed-apollo-profiles) (Core, `alphacore-cli`, `alphaapollo[cli,mcp]`, and the compatible Diana provider). Run the following client (`python query_kg.py /path/to/provider.json`) to launch Apollo's stdio server and query bound candidates:
+
+```python
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def main(config_path):
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "alphaapollo.domains.bio.tools.mcp",
+              "--factory", "alphaapollo.domains.bio.tools.knowledge_graph:make_kg_executor",
+              "--config", str(config_path.resolve()), "--tools", "bio_kg_query",
+              "--max-tool-calls", "1"],
+    )
+    async with stdio_client(server) as streams, ClientSession(*streams) as client:
+        await client.initialize()
+        reply = await client.call_tool(
+            "bio_kg_query",
+            {"candidate_ids": ["TASK_GENE_A", "TASK_GENE_B"], "max_hops": 2, "max_edges": 20},
+        )
+        if reply.isError:
+            raise RuntimeError(str(reply.content))
+        envelope = reply.structuredContent
+        payload = json.loads(envelope["stdout"]) if "stdout" in envelope else envelope
+        result = payload["result"]
+        for candidate in result["candidates"]:
+            print(candidate["candidate_id"], candidate["status"])
+        print(json.dumps(result["edges"], indent=2))
+
+
+asyncio.run(main(Path(sys.argv[1])))
+```
+
+In the example above, `TASK_GENE_B` returns `unmapped` because its node list is empty; mapped candidates with matching edges return `subject`, `relation`, `object`, and source locators. For larger scientific compositions, pass a `KnowledgeGraphQuery` backend as `knowledge_graph=` to `BioScientificToolExecutor` and add `bio_kg_query` to allowed tools; binding keys must match frozen task candidates exactly, and bridge closure closes the backend (close an unused backend if later composition fails).
+
+Large snapshots may set operator-only `max_database_bytes` in the factory config (default 8 GiB). Because startup verifies and copies the full database against approved references, provision scratch space and startup timeout for the admitted copy plus each active reader's private copy.
+
+- **Query bounds**: up to 50 distinct candidates, 50 starting nodes, 50 relation filters, 2 hops, and 100 edges per request; up to 10 bound nodes per candidate. The model cannot choose files, SQL, releases, mappings, or experimental outcome access. Function calls and MCP share one validated executor and result artifact.
+- **Result semantics**: outputs retain source relations, directions, row locators, citations, source revisions, and mapped node IDs. Candidate statuses are `evidence`, `unmapped`, `no_match` (applies only to the snapshot/filters, never a zero biological effect), or `coverage_limited` (truncation prevents an absence claim). Traversal explores either endpoint while preserving edge direction; a neighborhood is not a causal path, and experimental/test or unclassified edges are always excluded.
+
+### 12.2 Pi integration
+
+On a task granted `bio_kg_query`, configure the operator-side bridge as follows:
+
+```python
+from alphaapollo.domains.bio.tools.mcp import bio_external_bridge
+
+server = bio_external_bridge(
+    factory="alphaapollo.domains.bio.tools.knowledge_graph:make_kg_executor",
+    config="/data/kg/provider.json", tool_ids=["bio_kg_query"], max_tool_calls=10,
+)
+server["args"] += ["--session-id", "{task_session_id}"]
+```
+
+Set this as `tool_session.server`, allow `tool_session.tool_ids=["bio_kg_query"]`, and grant `metadata.mcp_tool_grants=["bio_kg_query"]` on the public task. Follow AlphaDiana's `docs/harnesses/pi-mcp-tools.md` for session budgets and provider-file bindings. To combine STATE/analysis tools, use a trusted scientific executor factory rather than the KG-only factory.
+
+### 12.3 GraphRAG question retrieval
+
+On Python 3.11–3.13, install Apollo's `bio-graphrag` extra alongside the Bio/MCP dependencies and add `graphrag` to `provider.json`:
+
+```json
+{
+  "graphrag": {
+    "profile": "graphrag_local_v1",
+    "index_path": "/data/kg/task-index.json",
+    "base_url": "https://embeddings.example.org/v1",
+    "api_key_env": "KG_EMBEDDING_API_KEY",
+    "embedding_model": "your-pinned-embedding-model",
+    "dimension": 768
+  }
+}
+```
+
+The endpoint must support OpenAI-compatible `POST /embeddings` and return the configured model ID, with credentials passed via `api_key_env`. Build the index once at a new path in a trusted directory:
+
+```bash
+python -m alphaapollo.domains.bio.tools.graphrag --config /data/kg/provider.json
+```
+
+With the KG server started on that config, `bio_kg_query` accepts a `question`:
+
+```python
+reply = await client.call_tool("bio_kg_query", {
+    "candidate_ids": ["TASK_GENE_A"],
+    "question": "Which records connect this candidate to Pathway P?",
+    "max_hops": 2, "max_edges": 3,
+})
+```
+
+Preparation embeds public relationship descriptions (endpoint names/types and relation label) from up to 100 background edges within two hops of each bound root (index capped at 64 MiB for task subsets). Startup verifies source revisions, bindings, projected rows, vector keys, dimensions, and finite values; rebuild at a new path if the task, projection, or embedding model changes. At query time, the question embedding ranks relationships in the permitted pool (up to 100 edges after hop/relation filtering), seeding Microsoft GraphRAG 3.3.0's local relationship-context builder and projecting selected IDs back to original source rows with connecting paths within `max_edges`. `retrieval` records profile, pool size, indexed count, and selected edge IDs. Calls without `question` retain neighborhood semantics; an unavailable embedding service fails the question call.
+
+### 12.4 Open-search path ranking for the Diana/RRS verifier
+
+AlphaDiana's VCWorld verifier (`scripts/vcworld_kg/full_graph.py`) owns free-text parsing, entity linking, directed SQLite search, and proof checks. For its `bio_kg_verify` workflow, Apollo ranks only complete paths returned by SQLite inside the RRS process while Pi continues sending `text` and `context`.
+
+Install the `bio-graphrag` extra in the RRS environment and build the relationship index offline on a read-only connection using the admitted `FullSQLite` store, entity labels, and a local encoder (e.g., RRS's SapBERT `semantic` instance):
+
+```python
+from alphaapollo.domains.bio.tools.rrs_graphrag import (
+    RRSPathRanker, build_rrs_index, iter_rrs_sqlite_edges,
+)
+
+options = dict(snapshot=sqlite.snapshot(), model_revision=semantic.revision,
+               dimension=semantic.model.config.hidden_size, encode=semantic.encode)
+build_rrs_index(index_path, iter_rrs_sqlite_edges(sqlite), names=entities.labels, **options)
+```
+
+Size disk for one `float32` vector per distinct source/edge ID plus SQLite storage (or pass a bounded stream of RRS path records). The builder uses RRS's `path_record` conversion for proof IDs, fallback IDs, and `infores:` sources; rebuild at a new path when the snapshot, labels, or encoder changes. Bind the existing verification callable once during RRS service composition:
+
+```python
+from functools import partial
+
+ranker = RRSPathRanker(index_path, **options)
+verify = partial(verify_text, store=sqlite, snapshot=sqlite.digest, entities=entities,
+                 extract=extract, select=select, semantic=semantic, prefer_exact=True,
+                 positional_extract=positional_extract)
+verify_input_text = ranker.bind_verifier(verify, path_search=sqlite.paths)
+# Pass verify_input_text to the existing serve(..., verify_input_text=...) call.
+```
+
+Open-search requests rank local relationship vectors against the query text by worst-ranked hop, breaking ties by average hop rank then original SQLite order; unindexed paths keep their original slots. Hop order, evidence IDs, source, and search-limit flags are preserved, RRS attaches evidence checks after reordering, and supplied mechanisms follow the original claim-verification path without computing a query embedding.
+
+## 13. Drug perturbation task and chemistry tools
+
+### 13.1 Task contract and data
+
+Given one cell context and a frozen library of Tahoe-100M compound-dose conditions, rank every condition by how urgently its virtual-cell prediction requires verification. A hidden positive is a condition where released `ST-HVG-Tahoe` predictions are no better than the no-change baseline on measured differential expression (budgeted model-failure retrieval):
+
+| Biology | ML contract |
+| --- | --- |
+| cell context | query |
+| compound + dose | gallery item |
+| STATE predicted response | public candidate feature |
+| measured Tahoe differential expression | evaluator-only target |
+| STATE MSE ≥ no-change MSE | hidden positive |
+| verification budget | top-k retrieval budget |
+
+This workflow prioritizes experimental triage where the virtual cell is most likely to mislead without exposing measured response labels to the Agent. It evaluates perturbation-model reliability rather than therapeutic activity and is distinct from the formal D1 drug-hit benchmark in [design.md](design.md).
+
+- **Data and model**: public Tahoe-100M drug metadata plus released per-condition measured/predicted DE summaries from Arc Institute `ST-HVG-Tahoe`. Task preparation pins model revision and model-artifact, result-table, and metadata digests.
+- **Public vs. protected split**: `DrugPerturbationTask` exposes candidate ID, compound, dose, canonical SMILES/PubChem ID, and STATE prediction summaries; candidate coverage and order are frozen before attaching labels. STATE loss, no-change loss, and the derived failure label remain evaluator-only.
+
+### 13.2 Sandboxed RDKit chemistry tools
+
+Two label-free chemistry tools run through the canonical `BioToolSandbox` with a composition-bound chemical catalog and digest-pinned RDKit image:
+
+- `compound_profile`: returns canonical SMILES, molecular formula, bounded RDKit 2D SVG, molecular weight, LogP, TPSA, H-bond counts, rotatable bonds, rings, fraction Csp3, and Morgan fingerprint bit count.
+- `compound_similarity`: computes Morgan radius-2, 2,048-bit Tanimoto similarity between task-visible candidates.
+
+The Agent passes only frozen candidate IDs—never SMILES, paths, code, images, RDKit options, or labels. Missing and invalid structures produce explicit dispositions, and every successful call returns a standard Bio sandbox receipt and evidence artifact.
+
+### 13.3 Real smoke test, recorded evolution run, and acceptance
+
+1. **Smoke test**: Build the fixed RDKit image with `examples/bio/build_chemistry_image.sh`, then run `examples/bio/drug_perturbation_smoke.py` with the public STATE summary, Tahoe drug metadata, released model artifact, and the printed `@sha256:` image digest. The smoke test fails unless task preparation and both sandboxed RDKit operations pass.
+2. **Recorded evolution run**: `examples/bio/drug_evolution.py` runs the frozen task through the external-Agent ranking loop. The recorded `apollo-bio-drug-gpt56-high-15r-20260822` bundle (`gpt-5.6-sol`, high reasoning, 15 proposal rounds, public STATE summaries + RDKit tools + aggregate Recall@5% feedback inside a digest-pinned, network-disabled evaluator) recovered 6 of 11 hidden failures under top-37 budget (Recall@5% `0.545`) vs. 3 of 11 (`0.273`) for the VC-only effect-RMS baseline (+0.273 absolute, +100% relative), with rejected rounds rolled back.
+3. **Acceptance criteria**:
+   - Complete selected context in the public task with zero measured losses or labels.
+   - Stable, recorded model/data/artifact digests.
+   - Explicit failures or dispositions for unknown, duplicate, malformed, missing-structure, and non-finite inputs.
+   - RDKit executes in a network-disabled, read-only, non-root canonical sandbox returning receipts.
+   - Real-data smoke reports candidate, compound, and failure counts plus a reproducible baseline.
+   - Any claimed AlphaApollo lift requires a complete recorded trajectory whose accepted score strictly exceeds the matched VC-only baseline.

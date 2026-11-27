@@ -129,13 +129,13 @@ python -m examples.bio.run_gene_discovery \
   --config examples/bio/configs/gene_discovery.yaml --validate-config
 ```
 
-Remove `--validate-config` to execute, or switch to `gene_discovery_qwen.yaml` (native Pi + Qwen/vLLM), `gene_discovery_inference.yaml` (split-manifest only, no scoring), or `research_protocol.yaml` (see [research-protocol.md](../../docs/guides/bio/research-protocol.md)).
+Remove `--validate-config` to execute, or switch to `gene_discovery_qwen.yaml` (native Pi + Qwen/vLLM), `gene_discovery_inference.yaml` (split-manifest only, no scoring), or `research_protocol.yaml` (see [perturbhd-and-state.md](../../docs/guides/bio/perturbhd-and-state.md#evidence-checked-state-research-rounds)).
 
 Other launchers and utilities:
 
 - **VC-only baseline**: `python -m examples.bio.run_vc_baseline --state-model-dir <dir> --perturbhd-parquet <pq> --out runs/bio/vc-baseline`
 - **Shared replay UI**: `python examples/basic/replay/serve.py --bio-runs runs/bio` (or compatibility wrapper `python examples/bio/run_ui.py --runs runs/bio`)
-- **Drug perturbation reliability smoke**: `python -m examples.bio.drug_perturbation_smoke --help`, `python -m examples.bio.run_tahoe_gpu_smoke --help`, and `python -m examples.bio.render_drug_gpu_run --help` (see [drug-perturbation.md](../../docs/guides/bio/drug-perturbation.md))
+- **Drug perturbation reliability smoke**: `python -m examples.bio.drug_perturbation_smoke --help`, `python -m examples.bio.run_tahoe_gpu_smoke --help`, and `python -m examples.bio.render_drug_gpu_run --help` (see [tool-catalog.md](../../docs/guides/bio/tool-catalog.md#13-drug-perturbation-task-and-chemistry-tools))
 
 ## Container Images and Smoke Checks
 

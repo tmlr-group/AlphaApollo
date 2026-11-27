@@ -32,13 +32,13 @@ columns against the retained experiment. The archive's SHA-256 is
 
 This experiment used split membership from the pinned published analysis archive.
 Its manifests declare `artifact-derived`, and the launcher records that source.
-The raw GEARS reconstruction has its own [admission checks](../../../guides/bio/perturbhd.md#current-limitation).
+The raw GEARS reconstruction has its own [admission checks](../../../guides/bio/perturbhd-and-state.md#current-limitation).
 The [pinned official archive](../references/weighted-workflow.yaml) provides
 effects for the independent grader. The replay archive contains prediction inputs.
 
 For new runs that use owned GEARS membership, obtain the official split manifests
 from the data coordinator. The coordinator can generate them using `build owned-splits` in the
-[canonical GEARS workflow](../../../guides/bio/perturbhd.md#commands). That command
+[canonical GEARS workflow](../../../guides/bio/perturbhd-and-state.md#commands). That command
 uses the reviewed Linux environment and reads the verified benchmark inputs.
 The comparison guide's `prepare_splits.sh` imports archive membership with
 `evidence_source: artifact-derived`.

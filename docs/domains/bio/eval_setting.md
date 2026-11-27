@@ -259,7 +259,7 @@ Before the full comparison, qualify the Pi 1.5.0 runtime, including tokenizer be
 
 ## Portable deployment
 
-Resolve every relative path from the file containing it, regardless of the working directory. Keep the [reference files](references/README.md) beside this specification; stage external inputs under [artifacts](artifacts/README.md). Pin file identities with the [SHA-256 manifest](references/manifest.yaml).
+Resolve every relative path from the file containing it, regardless of the working directory. Keep the reference files under `references/` beside this specification; stage external inputs under [artifacts](artifacts/README.md). Pin file identities with the [SHA-256 manifest](references/manifest.yaml).
 
 Supply model endpoints and credentials through the deployment environment. Resolve Node.js from `PATH` and install Pi **1.5.0** in the declared package location. Select GPUs and scheduling locally. Apply the same scientific settings across hosts. Each endpoint must support the pinned model, **262,144-token** context and exact tokenizer accounting. Record hardware and numerical precision with results.
 

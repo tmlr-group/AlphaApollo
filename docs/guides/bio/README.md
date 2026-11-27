@@ -24,13 +24,8 @@ Only perturbations supported by public Arc Institute [STATE checkpoints](https:/
 | Document | Scope |
 | --- | --- |
 | [design.md](design.md) | System architecture, trust boundaries, evolution contracts, and benchmark gates |
-| [tool-catalog.md](tool-catalog.md) | Model-visible Bio tools, upstream capability survey, execution classes, and readiness |
-| [perturbhd.md](perturbhd.md) | Canonical PerturbHD reconstruction, Ready freeze contract, trust boundaries, and commands |
-| [state-eligibility.md](state-eligibility.md) | Offline STATE checkpoint vs. PerturbHD compatibility and leakage audit |
-| [state-resident-runtime.md](state-resident-runtime.md) | Resident GPU worker execution, CUDA Graph mode, memory guards, and runtime benchmark |
-| [research-protocol.md](research-protocol.md) | Evidence-checked multi-round STATE hypothesis, allocation, and interpretation protocol |
-| [knowledge-graphs.md](knowledge-graphs.md) | Task-bound `bio_kg_query`, MCP wiring, and GraphRAG / RRS path ranking |
-| [drug-perturbation.md](drug-perturbation.md) | Tahoe compound-dose failure retrieval task, sandboxed RDKit tools, and smoke tests |
+| [perturbhd-and-state.md](perturbhd-and-state.md) | Canonical PerturbHD freeze, STATE checkpoint eligibility, resident GPU runtime, and research rounds |
+| [tool-catalog.md](tool-catalog.md) | Model-visible Bio tools, upstream survey, readiness, `bio_kg_query` / GraphRAG, and Tahoe drug-perturbation tools |
 | [eval_setting.md](../../domains/bio/eval_setting.md) | Runnable Bio profiles, Dev10 and full-test evaluation sets, and shared protocol settings |
 | [examples/bio/README.md](../../../examples/bio/README.md) | Quickstart, source installation, primary run configs, container builds, and sub-experiments |
 
@@ -38,7 +33,7 @@ Related repository references:
 
 - [Installation guide](../../INSTALL.md) and [approved package combinations](../environments/package-combinations.md)
 - [Canonical package layout](../../architecture/layout.md)
-- [External evaluation artifacts](../../domains/bio/artifacts/README.md) and [reference manifests](../../domains/bio/references/README.md)
+- [External evaluation artifacts](../../domains/bio/artifacts/README.md)
 
 ## Package layout
 
