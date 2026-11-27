@@ -243,20 +243,24 @@ class WorkflowTelemetryController:
             return None
 
         budget = self._effective_step_budget(steps_used, remaining_steps)
-        reserve = handback_reserve_steps(budget, has_step_budget=remaining_steps is not None)
+        profile = self._capability_profile
+        reserve = (
+            0
+            if profile.allow_vla_completion
+            else handback_reserve_steps(budget, has_step_budget=remaining_steps is not None)
+        )
         min_escalation_remaining = max(V4_ESCALATION_MIN_REMAINING_STEPS, reserve + 40)
 
         # Priority 1: Capability-driven bounded closed-loop VLA escalation.
         if (
             self._config.vla_escalation
             and vla_available
-            and self._capability_profile.escalation_eligible
+            and profile.escalation_eligible
             and self._escalations_used < self._config.max_escalations
             and not self._agent_called_vla
             and (remaining_steps is None or remaining_steps >= min_escalation_remaining)
             and (steps_used - self._last_escalation_step) >= 120
         ):
-            profile = self._capability_profile
             stall_threshold = max(80, int(budget * profile.stall_step_fraction_trigger))
             trigger: str | None = None
             if (
@@ -295,6 +299,7 @@ class WorkflowTelemetryController:
                     "kind": "vla_escalation",
                     "trigger": trigger,
                     "profile": profile.profile,
+                    "allow_vla_completion": profile.allow_vla_completion,
                     "max_chunks": profile.max_escalation_chunks,
                     "chunk_actions": self._config.vla_chunk_actions,
                     "episode_budget": budget,

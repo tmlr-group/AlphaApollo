@@ -133,9 +133,20 @@ class CapabilityProfile:
         return self.profile != PROFILE_SYMBOLIC_P1_ONLY
 
     @property
+    def allow_vla_completion(self) -> bool:
+        """Whether an actively progressing VLA escalation may run to episode completion.
+
+        When True (``opening_vla``, ``precision_contact_hybrid``), stagnant/errored VLA
+        still hands back immediately via ``no_motion`` / ``vla_low_progress``, whereas a
+        progressing closed-loop policy is not aborted mid-placement by ``handback_reserve``.
+        """
+
+        return self.profile in {PROFILE_OPENING_VLA, PROFILE_PRECISION_CONTACT_HYBRID}
+
+    @property
     def max_escalation_chunks(self) -> int:
         if self.profile in {PROFILE_OPENING_VLA, PROFILE_PRECISION_CONTACT_HYBRID}:
-            return 5
+            return 10
         if self.profile == PROFILE_RIGID_SEVERE_FALLBACK:
             return 2
         return 0
@@ -165,7 +176,7 @@ class CapabilityProfile:
         if self.profile == PROFILE_OPENING_VLA:
             return 0.15
         if self.profile == PROFILE_PRECISION_CONTACT_HYBRID:
-            return 0.50
+            return 0.35
         return None
 
     def to_evidence(self) -> dict[str, Any]:

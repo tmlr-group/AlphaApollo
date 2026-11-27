@@ -967,27 +967,47 @@ def test_v4_budget_release_cycle_trigger_catches_low_stall_topple_loop() -> None
         is None
     )
 
-    # 4 cycles even past 50% budget still waits for 5th cycle.
-    _do_cycle(480)
-    assert (
-        ctrl.plan_active_orchestration(steps_used=540, remaining_steps=510, vla_available=True)
-        is None
-    )
-
-    # 5th grasp->release cycle past 50% budget (540/1050 = 51.4%) -> triggers escalation!
-    _do_cycle(540)
-    assert ctrl._open_loop_release_cycles == 5
-    plan = ctrl.plan_active_orchestration(steps_used=540, remaining_steps=510, vla_available=True)
+    # 4th grasp->release cycle past 35% budget (380/1050 = 36.2%) -> triggers escalation
+    # with allow_vla_completion=True so progressing VLA is not killed mid-placement!
+    _do_cycle(380)
+    assert ctrl._open_loop_release_cycles == 4
+    plan = ctrl.plan_active_orchestration(steps_used=380, remaining_steps=670, vla_available=True)
     assert plan is not None
     assert plan["kind"] == "vla_escalation"
     assert plan["trigger"] == "precision_contact_budget_cycle_stall"
     assert plan["profile"] == PROFILE_PRECISION_CONTACT_HYBRID
+    assert plan["allow_vla_completion"] is True
 
-    # Insufficient remaining steps (< reserve 150 + 40 = 190) must NOT trigger destructive 0-chunk!
+    # Insufficient remaining steps (< V4_ESCALATION_MIN_REMAINING_STEPS=120) must NOT escalate.
     assert (
-        ctrl.plan_active_orchestration(steps_used=880, remaining_steps=170, vla_available=True)
+        ctrl.plan_active_orchestration(steps_used=950, remaining_steps=100, vla_available=True)
         is None
     )
+
+    # On rigid_p1_with_severe_fallback (allow_vla_completion=False), reserve 150 + 40 = 190
+    # still blocks destructive 0-chunk escalations.
+    ctrl_rigid = WorkflowTelemetryController(cfg)
+    ctrl_rigid.reset(
+        instruction=_OFFICIAL_DESCRIPTIONS["pack_objects_into_box"],
+        initial_arms={
+            "left": {"pose": [0.0, 0.25, 0.35, 0, 0, 0], "opening_m": 0.08},
+            "right": {"pose": [0.0, -0.25, 0.35, 0, 0, 0], "opening_m": 0.08},
+        },
+        max_episode_steps=1050,
+    )
+    ctrl_rigid._open_loop_fault_score = 10
+    ctrl_rigid._open_loop_stall_steps = 400
+    assert (
+        ctrl_rigid.plan_active_orchestration(
+            steps_used=880, remaining_steps=170, vla_available=True
+        )
+        is None
+    )
+    plan_rigid = ctrl_rigid.plan_active_orchestration(
+        steps_used=800, remaining_steps=250, vla_available=True
+    )
+    assert plan_rigid is not None
+    assert plan_rigid["allow_vla_completion"] is False
 
 
 def test_v4_vla_escalation_survives_holding_interrupts_and_stops_on_timeout(

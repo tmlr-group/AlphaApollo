@@ -282,8 +282,13 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             return trigger_transition
 
         budget = int(plan["episode_budget"])
-        reserve_steps = handback_reserve_steps(
-            budget, has_step_budget=self._robot._max_episode_steps is not None
+        allow_completion = bool(plan.get("allow_vla_completion", False))
+        reserve_steps = (
+            0
+            if allow_completion
+            else handback_reserve_steps(
+                budget, has_step_budget=self._robot._max_episode_steps is not None
+            )
         )
         # Never perform destructive Phase-1 release/clear unless enough step budget
         # remains above the handback reserve for at least one real VLA action chunk.
@@ -411,8 +416,9 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             rem = self._robot._remaining_steps()
             if rem is not None:
                 avail = rem - reserve_steps
-                if avail < V4_ESCALATION_MIN_ACTION_BUDGET:
-                    stop_reason = "handback_reserve"
+                min_chunk = 1 if allow_completion else V4_ESCALATION_MIN_ACTION_BUDGET
+                if avail < min_chunk:
+                    stop_reason = "no_steps_left" if allow_completion else "handback_reserve"
                     break
                 chunk_actions = min(chunk_cap, remaining_vla_budget, avail)
             else:
