@@ -11,6 +11,7 @@ import types
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from importlib import resources
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ from alphaapollo.workflows.config import load_workflow_config, read_config_mappi
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "ale_bench"
 PACKAGE_ROOT = Path(__file__).resolve().parents[5] / "examples" / "math" / "ale_bench"
+WORKFLOW_PATH = resources.files("alphaapollo.configs").joinpath("math/ale_bench/one_shot.yaml")
 STATEMENTS = {
     "ahc017": "Place one non-overlapping rectangle around every requested point.",
     "ahc039": "Select profitable oil fields under the task constraints.",
@@ -386,7 +388,7 @@ def test_submission_rules_remain_in_workflow() -> None:
     runtime_options = run_config["runtimes"]["solver"]["options"]
     assert {"keep_workspaces", "reuse_workspace", "workspace_root"}.isdisjoint(runtime_options)
 
-    workflow = load_workflow_config(PACKAGE_ROOT / "workflow.yaml")
+    workflow = load_workflow_config(WORKFLOW_PATH)
     solver_role = next(role for role in workflow.roles if role.id == "algorithm_engineer")
     assert "self-contained C++20 program" in (solver_role.system_prompt or "")
     assert solver_role.input_template is not None
@@ -1727,7 +1729,7 @@ def test_file_submission_workflow_compiles_frozen_cpp(tmp_path: Path) -> None:
         candidate_file="solution.cpp",
     )
     try:
-        workflow = Workflow.from_config(load_workflow_config(PACKAGE_ROOT / "workflow.yaml"))
+        workflow = Workflow.from_config(load_workflow_config(WORKFLOW_PATH))
         result = WorkflowExecutor(
             workflow, runtimes={"solver": runtime}, verifiers={"benchmark": verifier}
         ).run(

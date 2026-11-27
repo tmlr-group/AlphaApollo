@@ -14,7 +14,7 @@ each English statement verbatim and reads the official `problem_ids.txt` and
 `<task_id>.zip` files in place. The unchanged statement remains
 `WorkflowInput.problem`; the official sample input/output, statement image
 members, and tools README are carried separately as `public_assets` and rendered
-by `workflow.yaml`. Inputs record a temporary public-asset location plus each
+by the packaged workflow. Inputs record a temporary public-asset location plus each
 image's relative path, media type, size, and SHA-256. During resource setup, the
 Verifier copies only those declared images into that directory before the Solver
 starts. A tool-capable solver can inspect the public files without copying binary
