@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, cast
 from alphacore.execution.process_group import signal_process_group
 
 from alphaapollo.domains.robotics.planning import EpisodeSpec
-from alphaapollo.records.workflow import _write_json
+from alphaapollo.records.workflow.storage import _write_json
 from alphaapollo.workflows.config import ConfigError, _jsonable
 from alphaapollo.workflows.setup.robotics.config import RoboticsRunConfig
 from alphaapollo.workflows.setup.robotics.jobs import (

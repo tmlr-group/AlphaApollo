@@ -38,7 +38,7 @@ from alphaapollo.reasoning.agents.model import (
     CodexSubscriptionGenerationBackend,
     OpenAICompatibleGenerationBackend,
 )
-from alphaapollo.records.workflow import WorkflowResult
+from alphaapollo.records.workflow.models import WorkflowResult
 from alphaapollo.workflows.data import load_prepared_inputs
 
 

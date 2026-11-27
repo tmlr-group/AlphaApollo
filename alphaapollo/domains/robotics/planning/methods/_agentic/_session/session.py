@@ -153,6 +153,24 @@ def _validate_perception_options(
     return perception_capabilities
 
 
+def _resolve_prompt_layers(
+    prompt_layers: Any,
+    *,
+    tool_ids: tuple[str, ...],
+    system_prompt: str,
+) -> tuple[Any, str]:
+    if prompt_layers is not None:
+        from alphaapollo.domains.robotics.prompt_layers import check_skill_grant, normalize
+        from alphaapollo.domains.robotics.prompt_layers import system_prompt as layered_system
+
+        normalized = normalize(prompt_layers)
+        check_skill_grant(normalized, tool_ids)
+        return normalized, layered_system(system_prompt, normalized, tool_ids)
+    if "read_robotics_skill" in tool_ids:
+        raise ValueError("read_robotics_skill requires opt-in L4")
+    return None, system_prompt
+
+
 class AgentEpisodeSession:
     """Run-owned configuration and resources with one active episode scope."""
 
@@ -192,6 +210,71 @@ class AgentEpisodeSession:
         vla_service: Mapping[str, Any] | None = None,
         model_image_format: str | None = None,
     ) -> None:
+        public_time_budget, system_prompt = self._configure_tools_and_vla(
+            task_requirements=task_requirements,
+            toolset=toolset,
+            tool_ids=tool_ids,
+            system_prompt=system_prompt,
+            locate_service=locate_service,
+            locate_service_identity=locate_service_identity,
+            vla_service=vla_service,
+            model_image_format=model_image_format,
+            workspace=workspace,
+            prompt_layers=prompt_layers,
+            public_time_budget=public_time_budget,
+            vla_review=vla_review,
+            require_original_vla_instruction=require_original_vla_instruction,
+            action_feedback=action_feedback,
+            vla_action_receipts=vla_action_receipts,
+            min_vla_actions=min_vla_actions,
+            max_vla_actions=max_vla_actions,
+            idle_fallback=idle_fallback,
+            vla_stall_policy=vla_stall_policy,
+        )
+        self._configure_runtime_and_budgets(
+            adapter=adapter,
+            load_artifact=load_artifact,
+            system_prompt=system_prompt,
+            prediction_horizon=prediction_horizon,
+            replan_steps=replan_steps,
+            max_vla_actions=max_vla_actions,
+            tool_timeout_s=tool_timeout_s,
+            runtime_max_turns=runtime_max_turns,
+            quarantine=quarantine,
+            memory=memory,
+            perception_provider=perception_provider,
+            perception_capabilities=perception_capabilities,
+            perception_provider_identity=perception_provider_identity,
+            image_frame=image_frame,
+            arm_names=arm_names,
+            public_time_budget=public_time_budget,
+        )
+        self._tool_specs = self._resolve_tool_specs()
+        self._current_episode: AgentEpisode | None = None
+
+    def _configure_tools_and_vla(
+        self,
+        *,
+        task_requirements: Mapping[str, Sequence[str]] | None,
+        toolset: str | None,
+        tool_ids: Sequence[str],
+        system_prompt: str,
+        locate_service: str | None,
+        locate_service_identity: Mapping[str, str] | None,
+        vla_service: Mapping[str, Any] | None,
+        model_image_format: str | None,
+        workspace: Mapping[str, Any] | None,
+        prompt_layers: Any,
+        public_time_budget: bool,
+        vla_review: bool,
+        require_original_vla_instruction: bool,
+        action_feedback: bool,
+        vla_action_receipts: bool,
+        min_vla_actions: int | None,
+        max_vla_actions: int,
+        idle_fallback: IdleFallbackPolicy | None,
+        vla_stall_policy: VLAStallPolicy | None,
+    ) -> tuple[bool, str]:
         # Declared per-task requirement lines (by native task name), appended to the
         # system prompt as their own section. An opt-in observation condition: the
         # lines are public-language clarifications, recorded in method identity.
@@ -232,16 +315,35 @@ class AgentEpisodeSession:
             self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         # Opt-in per-episode workspace (image, python, timeout_s, archive_dir, memory_aids).
         self._workspace = dict(workspace) if workspace is not None else None
-        self._prompt_layers = None
-        if prompt_layers is not None:
-            from alphaapollo.domains.robotics.prompt_layers import check_skill_grant, normalize
-            from alphaapollo.domains.robotics.prompt_layers import system_prompt as layered_system
+        self._prompt_layers, system_prompt = _resolve_prompt_layers(
+            prompt_layers,
+            tool_ids=self._tool_ids,
+            system_prompt=system_prompt,
+        )
+        self._configure_vla_options(
+            vla_review=vla_review,
+            require_original_vla_instruction=require_original_vla_instruction,
+            action_feedback=action_feedback,
+            vla_action_receipts=vla_action_receipts,
+            min_vla_actions=min_vla_actions,
+            max_vla_actions=max_vla_actions,
+            idle_fallback=idle_fallback,
+            vla_stall_policy=vla_stall_policy,
+        )
+        return public_time_budget, system_prompt
 
-            self._prompt_layers = normalize(prompt_layers)
-            check_skill_grant(self._prompt_layers, self._tool_ids)
-            system_prompt = layered_system(system_prompt, self._prompt_layers, self._tool_ids)
-        elif "read_robotics_skill" in self._tool_ids:
-            raise ValueError("read_robotics_skill requires opt-in L4")
+    def _configure_vla_options(
+        self,
+        *,
+        vla_review: bool,
+        require_original_vla_instruction: bool,
+        action_feedback: bool,
+        vla_action_receipts: bool,
+        min_vla_actions: int | None,
+        max_vla_actions: int,
+        idle_fallback: IdleFallbackPolicy | None,
+        vla_stall_policy: VLAStallPolicy | None,
+    ) -> None:
         self._vla_review = _require_bool(vla_review, "vla_review")
         if vla_review and set(self._tool_ids) not in (
             {"control_arm", "vla_act"},
@@ -274,6 +376,27 @@ class AgentEpisodeSession:
                 raise TypeError("vla_stall_policy must be VLAStallPolicy")
             _require_unreviewed_vla(self._tool_ids, vla_review, "vla_stall_policy")
         self._vla_stall_policy = vla_stall_policy
+
+    def _configure_runtime_and_budgets(
+        self,
+        *,
+        adapter: PublicVLAAdapter | None,
+        load_artifact: Callable[[Any], bytes],
+        system_prompt: str,
+        prediction_horizon: int,
+        replan_steps: int,
+        max_vla_actions: int,
+        tool_timeout_s: float | None,
+        runtime_max_turns: int | None,
+        quarantine: Callable[[BaseException], None] | None,
+        memory: EpisodeMemory | None,
+        perception_provider: PerceptionProvider | None,
+        perception_capabilities: PerceptionCapabilities | None,
+        perception_provider_identity: Mapping[str, Any] | None,
+        image_frame: str,
+        arm_names: tuple[str, ...],
+        public_time_budget: bool,
+    ) -> None:
         self._public_time_budget = _require_bool(public_time_budget, "public_time_budget")
         self._arm_names = arm_names
         self._image_frame = image_frame
@@ -301,13 +424,13 @@ class AgentEpisodeSession:
             prediction_horizon,
             name="prediction_horizon",
         )
-        if vla_review and self._prediction_horizon > 50:
+        if self._vla_review and self._prediction_horizon > 50:
             raise ValueError("VLA review requires prediction_horizon in 1..50")
         self._replan_steps = _positive_int(replan_steps, name="replan_steps")
         if self._replan_steps > self._prediction_horizon:
             raise ValueError("replan_steps cannot exceed prediction_horizon")
         self._max_vla_actions = _positive_int(max_vla_actions, name="max_vla_actions")
-        if vla_review and self._max_vla_actions != 15:
+        if self._vla_review and self._max_vla_actions != 15:
             raise ValueError("VLA review executes at most 15 VLA actions per decision")
         self._tool_timeout_s = tool_timeout_s
         self._runtime_max_turns = (
@@ -319,8 +442,6 @@ class AgentEpisodeSession:
             raise TypeError("quarantine must be callable")
         self._quarantine = quarantine
         self._memory = memory
-        self._tool_specs = self._resolve_tool_specs()
-        self._current_episode: AgentEpisode | None = None
 
     def settle_episode_memory(self, *, episode_id: str, accepted: bool) -> None:
         """Store or drop the trajectory staged for one Episode.

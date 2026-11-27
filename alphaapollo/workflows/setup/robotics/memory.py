@@ -15,7 +15,7 @@ import logging
 from pathlib import Path
 
 from alphaapollo.domains.robotics.planning.controller import EpisodeResult
-from alphaapollo.records.workflow import WorkflowInput
+from alphaapollo.records.workflow.models import WorkflowInput
 from alphaapollo.workflows.config import ConfigError, MemoryConfig
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records

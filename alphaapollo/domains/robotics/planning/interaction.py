@@ -338,6 +338,61 @@ class EpisodeInteraction:
     def _execute_policy_locked(
         self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
     ) -> RobotTransition:
+        policy_index, before, occurrence_id = self._prepare_policy_dispatch(action)
+        journal = self._execution_journal
+        transition: RobotTransition | None = None
+        after: int | None = None
+        consumed = False
+        failure_stage = "backend_execute"
+        try:
+            if journal is not None:
+                journal.update(occurrence_id, backend_entered=True)
+            candidate = execute_with_dispatch_guard(self._backend, action, before_dispatch)
+            failure_stage = "transition_validation"
+            if isinstance(candidate, RobotTransition):
+                transition = candidate
+            after = self._read_raw_steps()
+            if after == before + 1:
+                consumed = True
+                self._policy_steps += 1
+            if transition is None:
+                raise RobotProtocolError("backend.execute() must return RobotTransition")
+            if after != before + 1 or transition.steps_used != after:
+                raise RobotProtocolError(
+                    "each policy action must advance raw Backend steps exactly once"
+                )
+            failure_stage = "backend_observe"
+            observed = self._backend.observe()
+            failure_stage = "observation_validation"
+            self._validate_policy_observation(transition, observed)
+            self._observation = observed
+        except Exception as exc:
+            self._record_policy_failure(
+                exc,
+                action=action,
+                policy_index=policy_index,
+                before=before,
+                after=after,
+                transition=transition,
+                consumed=consumed,
+                failure_stage=failure_stage,
+                before_dispatch=before_dispatch,
+                occurrence_id=occurrence_id,
+            )
+            raise
+
+        assert transition is not None and after is not None
+        self._record_policy_success(
+            action=action,
+            policy_index=policy_index,
+            before=before,
+            after=after,
+            transition=transition,
+            occurrence_id=occurrence_id,
+        )
+        return transition
+
+    def _prepare_policy_dispatch(self, action: RobotAction) -> tuple[int, int, str | None]:
         self.raise_if_fatal()
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
@@ -387,92 +442,92 @@ class EpisodeInteraction:
                 )
             self.latch_fatal(error)
             raise error
+        return policy_index, before, occurrence_id
 
-        transition: RobotTransition | None = None
-        after: int | None = None
-        consumed = False
-        failure_stage = "backend_execute"
-        try:
-            if journal is not None:
-                journal.update(occurrence_id, backend_entered=True)
-            candidate = execute_with_dispatch_guard(self._backend, action, before_dispatch)
-            failure_stage = "transition_validation"
-            if isinstance(candidate, RobotTransition):
-                transition = candidate
-            after = self._read_raw_steps()
-            if after == before + 1:
-                consumed = True
-                self._policy_steps += 1
-            if transition is None:
-                raise RobotProtocolError("backend.execute() must return RobotTransition")
-            if after != before + 1 or transition.steps_used != after:
-                raise RobotProtocolError(
-                    "each policy action must advance raw Backend steps exactly once"
-                )
-            failure_stage = "backend_observe"
-            observed = self._backend.observe()
-            failure_stage = "observation_validation"
-            if not isinstance(observed, RobotObservation) or observed != transition.observation:
-                raise RobotProtocolError(
-                    "RobotTransition observation disagrees with authoritative Backend state"
-                )
-            if (
-                transition.terminated != self._backend.terminated
-                or transition.truncated != self._backend.truncated
-                or transition.success != self._backend.success
-                or transition.termination_reason != self._backend.termination_reason
-            ):
-                raise RobotProtocolError(
-                    "RobotTransition terminal state disagrees with authoritative Backend state"
-                )
-            self._observation = observed
-        except Exception as exc:
-            if after is None:
-                after = self._safe_raw_steps()
-            if (
-                isinstance(exc, ActionDispatchExpired)
-                and before_dispatch is not None
-                and failure_stage == "backend_execute"
-                and after == before
-            ):
-                # Native preparation can run before the guard. No command was sent,
-                # so the action ledger and the usable interaction stay unchanged.
-                if journal is not None:
-                    journal.update(
-                        occurrence_id,
-                        kind="native_dispatch_refusal",
-                        status="raised",
-                        failure_stage="pre_dispatch",
-                        steps_after=after,
-                    )
-                raise
-            if not consumed and after == before + 1:
-                consumed = True
-                self._policy_steps += 1
-            if consumed:
-                observed = self._safe_observation()
-                if observed is not None:
-                    self._observation = observed
-            self._attempts.append(
-                PolicyActionAttempt(
-                    policy_index=policy_index,
-                    action=action,
-                    raw_steps_before=before,
-                    raw_steps_after=after,
-                    transition=transition,
-                    error=_exception_text(exc),
-                    backend_entered=True,
-                    failure_stage=failure_stage,
-                )
+    def _validate_policy_observation(self, transition: RobotTransition, observed: object) -> None:
+        if not isinstance(observed, RobotObservation) or observed != transition.observation:
+            raise RobotProtocolError(
+                "RobotTransition observation disagrees with authoritative Backend state"
             )
+        if (
+            transition.terminated != self._backend.terminated
+            or transition.truncated != self._backend.truncated
+            or transition.success != self._backend.success
+            or transition.termination_reason != self._backend.termination_reason
+        ):
+            raise RobotProtocolError(
+                "RobotTransition terminal state disagrees with authoritative Backend state"
+            )
+
+    def _record_policy_failure(
+        self,
+        exc: Exception,
+        *,
+        action: RobotAction,
+        policy_index: int,
+        before: int,
+        after: int | None,
+        transition: RobotTransition | None,
+        consumed: bool,
+        failure_stage: str,
+        before_dispatch: Callable[[], None] | None,
+        occurrence_id: str | None,
+    ) -> None:
+        journal = self._execution_journal
+        if after is None:
+            after = self._safe_raw_steps()
+        if (
+            isinstance(exc, ActionDispatchExpired)
+            and before_dispatch is not None
+            and failure_stage == "backend_execute"
+            and after == before
+        ):
+            # Native preparation can run before the guard. No command was sent,
+            # so the action ledger and the usable interaction stay unchanged.
             if journal is not None:
                 journal.update(
-                    occurrence_id, status="raised", steps_after=after, failure_stage=failure_stage
+                    occurrence_id,
+                    kind="native_dispatch_refusal",
+                    status="raised",
+                    failure_stage="pre_dispatch",
+                    steps_after=after,
                 )
-            self.latch_fatal(exc)
-            raise
+            return
+        if not consumed and after == before + 1:
+            consumed = True
+            self._policy_steps += 1
+        if consumed:
+            observed = self._safe_observation()
+            if observed is not None:
+                self._observation = observed
+        self._attempts.append(
+            PolicyActionAttempt(
+                policy_index=policy_index,
+                action=action,
+                raw_steps_before=before,
+                raw_steps_after=after,
+                transition=transition,
+                error=_exception_text(exc),
+                backend_entered=True,
+                failure_stage=failure_stage,
+            )
+        )
+        if journal is not None:
+            journal.update(
+                occurrence_id, status="raised", steps_after=after, failure_stage=failure_stage
+            )
+        self.latch_fatal(exc)
 
-        assert transition is not None and after is not None
+    def _record_policy_success(
+        self,
+        *,
+        action: RobotAction,
+        policy_index: int,
+        before: int,
+        after: int,
+        transition: RobotTransition,
+        occurrence_id: str | None,
+    ) -> None:
         self._actions.append(
             PolicyActionEvidence(
                 policy_index=policy_index,
@@ -492,9 +547,8 @@ class EpisodeInteraction:
                 backend_entered=True,
             )
         )
-        if journal is not None:
-            journal.update(occurrence_id, status="returned", steps_after=after)
-        return transition
+        if self._execution_journal is not None:
+            self._execution_journal.update(occurrence_id, status="returned", steps_after=after)
 
     def _proxy_transition(self, transition: RobotTransition) -> RobotTransition:
         """Translate a raw transition to the Agent's policy-relative view."""

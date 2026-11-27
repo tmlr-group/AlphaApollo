@@ -641,11 +641,7 @@ def _select_tasks(
     return by_suite
 
 
-def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...]:
-    """Validate prepared rows and schedule deterministic ``EpisodeSpec`` values."""
-
-    if not isinstance(request, EvaluationPlanRequest):
-        raise TypeError("request must be an EvaluationPlanRequest")
+def _validate_plan_suite_coverage(request: EvaluationPlanRequest) -> None:
     if (
         request.requested_scope == "formal"
         and request.coverage.suites != request.profile.formal_suite_names
@@ -660,11 +656,11 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
         raise PlanConfigurationError(
             f"coverage selects Suites absent from the Profile: {unknown_suites}"
         )
-    tasks = _group_prepared_tasks(request)
-    by_suite = _select_tasks(request, tasks)
+
+
+def _resolve_selected_rollouts(request: EvaluationPlanRequest) -> set[int] | None:
     profile = request.profile
     coverage = request.coverage
-
     selected_rollouts = None if coverage.rollouts == "all" else set(coverage.rollouts)
     if selected_rollouts is not None:
         invalid_rollouts = sorted(
@@ -675,7 +671,6 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                 "coverage selects rollout indexes outside the Profile's rollouts_per_task: "
                 f"{invalid_rollouts}"
             )
-
     if profile.initial_state_selection == "task_stream":
         start = profile.task_stream_start
         if start and selected_rollouts is None:
@@ -688,14 +683,66 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                 if start == 0
                 else "task_stream rollouts must be contiguous from the declared task_stream_start"
             )
+    return selected_rollouts
 
+
+def _build_episode_spec(
+    request: EvaluationPlanRequest,
+    *,
+    profile_digest: str,
+    settling_action: RobotAction,
+    suite_name: str,
+    formal_suite: bool,
+    task: _PreparedRobotTask,
+    rollout_index: int,
+    sample: _PreparedEpisode,
+) -> EpisodeSpec:
+    profile = request.profile
+    return EpisodeSpec(
+        episode_id=f"{request.run_id}:{suite_name}:{task.task_index:03d}:{rollout_index:03d}",
+        profile_id=profile.profile_id,
+        profile_digest=profile_digest,
+        suite=suite_name,
+        task_uid=task.task_uid,
+        task_index=task.task_index,
+        rollout_index=rollout_index,
+        initial_state_index=(
+            rollout_index
+            if profile.initial_state_selection == "task_stream"
+            else sample.initial_state_index
+        ),
+        reset_seed=sample.reset_seed,
+        simulator_seed_scope=profile.simulator_seed_scope,
+        settling_action=settling_action,
+        settling_steps=profile.settling_steps,
+        prediction_horizon=profile.prediction_horizon,
+        replan_steps=profile.replan_steps,
+        policy_horizon=sample.policy_horizon,
+        episode_timeout_s=profile.episode_timeout_s,
+        episode_timeout_excludes_model_calls=profile.episode_timeout_excludes_model_calls,
+        requested_scope=request.requested_scope,
+        formal_scope=(
+            formal_suite and request.formal_execution and request.requested_scope == "formal"
+        ),
+        run_manifest_digest=request.run_manifest_digest,
+        driver_identity=request.driver_identity,
+        task=sample.task,
+    )
+
+
+def _schedule_episodes(
+    request: EvaluationPlanRequest,
+    by_suite: Mapping[str, Sequence[_PreparedRobotTask]],
+    selected_rollouts: set[int] | None,
+) -> list[EpisodeSpec]:
+    profile = request.profile
     profile_digest = evaluation_profile_digest(profile)
     settling_action = RobotAction(
         kind="continuous",
         arguments={"values": list(profile.settling_action)},
         provenance={"evaluation_profile_id": profile.profile_id},
     )
-    requested_suites = set(coverage.suites)
+    requested_suites = set(request.coverage.suites)
     episodes: list[EpisodeSpec] = []
     for suite_name in profile.suite_names:
         if suite_name not in requested_suites:
@@ -722,73 +769,62 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                     if profile.initial_state_selection in {"rollout_index"}
                     else rollout_index % len(task.samples)
                 )
-                sample = task.samples[state_index]
                 episodes.append(
-                    EpisodeSpec(
-                        episode_id=(
-                            f"{request.run_id}:{suite_name}:{task.task_index:03d}:"
-                            f"{rollout_index:03d}"
-                        ),
-                        profile_id=profile.profile_id,
+                    _build_episode_spec(
+                        request,
                         profile_digest=profile_digest,
-                        suite=suite_name,
-                        task_uid=task.task_uid,
-                        task_index=task.task_index,
-                        rollout_index=rollout_index,
-                        initial_state_index=(
-                            rollout_index
-                            if profile.initial_state_selection == "task_stream"
-                            else sample.initial_state_index
-                        ),
-                        reset_seed=sample.reset_seed,
-                        simulator_seed_scope=profile.simulator_seed_scope,
                         settling_action=settling_action,
-                        settling_steps=profile.settling_steps,
-                        prediction_horizon=profile.prediction_horizon,
-                        replan_steps=profile.replan_steps,
-                        policy_horizon=sample.policy_horizon,
-                        episode_timeout_s=profile.episode_timeout_s,
-                        episode_timeout_excludes_model_calls=(
-                            profile.episode_timeout_excludes_model_calls
-                        ),
-                        requested_scope=request.requested_scope,
-                        formal_scope=(
-                            suite_profile.formal_score
-                            and request.formal_execution
-                            and request.requested_scope == "formal"
-                        ),
-                        run_manifest_digest=request.run_manifest_digest,
-                        driver_identity=request.driver_identity,
-                        task=sample.task,
+                        suite_name=suite_name,
+                        formal_suite=suite_profile.formal_score,
+                        task=task,
+                        rollout_index=rollout_index,
+                        sample=task.samples[state_index],
                     )
                 )
     if not episodes:
         raise PlanConfigurationError("robotics evaluation coverage schedules no Episodes")
-    if profile.benchmark == "robodojo":
-        resume_cursor = request.robodojo_resume_layout_cursor
-        if resume_cursor is not None and (
-            request.requested_scope != "diagnostic" or resume_cursor < 0
-        ):
+    return episodes
+
+
+def _validate_robodojo_schedule(
+    request: EvaluationPlanRequest, episodes: Sequence[EpisodeSpec]
+) -> None:
+    resume_cursor = request.robodojo_resume_layout_cursor
+    if resume_cursor is not None and (request.requested_scope != "diagnostic" or resume_cursor < 0):
+        raise PlanConfigurationError(
+            "RoboDojo resume requires diagnostic scope and a nonnegative cursor"
+        )
+    next_layout: dict[tuple[Any, Any], int] = {}
+    previous_task: tuple[Any, Any] | None = None
+    for episode in episodes:
+        case = episode.task.backend_metadata["case"]
+        task_key = (case["runtime_task"], case["eval_seed"])
+        first_layout = 0
+        if resume_cursor is not None and task_key not in next_layout:
+            first_layout = case["layout_id"]
+            if first_layout > resume_cursor:
+                raise PlanConfigurationError("RoboDojo resume cursor precedes selected rollout")
+        if (task_key != previous_task and task_key in next_layout) or case[
+            "layout_id"
+        ] != next_layout.get(task_key, first_layout):
             raise PlanConfigurationError(
-                "RoboDojo resume requires diagnostic scope and a nonnegative cursor"
+                "RoboDojo task streams require contiguous layouts from zero, "
+                "without returning to an earlier task"
             )
-        next_layout = {}
-        previous_task = None
-        for episode in episodes:
-            case = episode.task.backend_metadata["case"]
-            task_key = (case["runtime_task"], case["eval_seed"])
-            first_layout = 0
-            if resume_cursor is not None and task_key not in next_layout:
-                first_layout = case["layout_id"]
-                if first_layout > resume_cursor:
-                    raise PlanConfigurationError("RoboDojo resume cursor precedes selected rollout")
-            if (task_key != previous_task and task_key in next_layout) or case[
-                "layout_id"
-            ] != next_layout.get(task_key, first_layout):
-                raise PlanConfigurationError(
-                    "RoboDojo task streams require contiguous layouts from zero, "
-                    "without returning to an earlier task"
-                )
-            next_layout[task_key] = case["layout_id"] + 1
-            previous_task = task_key
+        next_layout[task_key] = case["layout_id"] + 1
+        previous_task = task_key
+
+
+def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...]:
+    """Validate prepared rows and schedule deterministic ``EpisodeSpec`` values."""
+
+    if not isinstance(request, EvaluationPlanRequest):
+        raise TypeError("request must be an EvaluationPlanRequest")
+    _validate_plan_suite_coverage(request)
+    tasks = _group_prepared_tasks(request)
+    by_suite = _select_tasks(request, tasks)
+    selected_rollouts = _resolve_selected_rollouts(request)
+    episodes = _schedule_episodes(request, by_suite, selected_rollouts)
+    if request.profile.benchmark == "robodojo":
+        _validate_robodojo_schedule(request, episodes)
     return tuple(episodes)

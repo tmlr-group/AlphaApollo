@@ -130,6 +130,100 @@ def validate_core_options(
     return validated_instruction, validated_task_id, validated_benchmark
 
 
+def _apply_feedback_budget(
+    supplied: ToolCatalog,
+    supplied_specs: tuple[Any, ...],
+    *,
+    feedback_budget: FeedbackBudget | None,
+    feedback_artifact_store: Any,
+    image_frame: str,
+) -> tuple[ToolCatalog, tuple[Any, ...]]:
+    if feedback_budget is None:
+        if feedback_artifact_store is not None:
+            raise ValueError("feedback_artifact_store requires feedback_budget")
+        return supplied, supplied_specs
+    if not isinstance(feedback_budget, FeedbackBudget):
+        raise TypeError("feedback_budget must be a FeedbackBudget")
+    ids = {spec.tool_id for spec in supplied_specs}
+    if not {"inspect_image", "review_history"} <= ids:
+        raise ValueError("feedback_budget requires inspect_image and review_history grants")
+    if READ_FEEDBACK_SPEC.tool_id in ids:
+        raise ValueError("read_feedback is owned by the feedback budget")
+    if image_frame != "upright":
+        raise ValueError("feedback_budget requires upright images")
+    from alphaapollo.domains.robotics.tools._shared import thaw_json
+
+    guarded_specs = []
+    for spec in supplied_specs:
+        if spec.tool_id == "inspect_image":
+            parameters = thaw_json(spec.parameters)
+            parameters["properties"]["artifact_id"] = {
+                "type": "string",
+                "description": "Expected image ID from this episode image_references.",
+            }
+            spec = replace(spec, parameters=parameters)
+        guarded_specs.append(spec)
+    updated = ToolCatalog((*guarded_specs, READ_FEEDBACK_SPEC))
+    return updated, updated.list_specs(include_internal=True)
+
+
+def _split_finish_catalog(
+    supplied: ToolCatalog,
+    supplied_specs: tuple[Any, ...],
+    *,
+    finish_tool_id: str | None,
+    finish_spec: Any | None,
+    prompt_layers: Any,
+) -> tuple[ToolCatalog, ToolCatalog]:
+    # A caller-supplied catalog may legitimately declare the finish tool so
+    # the model sees its schema (`ROBOTICS_TOOL_SPECS` bundles `FINISH_SPEC`
+    # with executable specs). A *different* spec under the same id is a
+    # collision: the advisory claim would shadow it and silently disable it.
+    shadowed = next(
+        (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
+        None,
+    )
+    if shadowed is not None and shadowed != finish_spec:
+        from alphaapollo.domains.robotics.prompt_layers import enabled, normalize, tool_spec
+
+        expected = (
+            tool_spec(finish_spec) if enabled(normalize(prompt_layers), "L3") else finish_spec
+        )
+        if shadowed != expected:
+            raise ValueError(
+                f"finish_tool_id {finish_tool_id!r} collides with an executable "
+                "robotics tool; choose an id outside the catalog"
+            )
+    # Dispatch never reaches a finish-id entry -- `step` routes that id to
+    # `_finish_catalog` -- so drop it here instead of holding an unreachable duplicate.
+    executable_catalog = (
+        ToolCatalog(tuple(spec for spec in supplied_specs if spec.tool_id != finish_tool_id))
+        if shadowed is not None
+        else supplied
+    )
+    finish_catalog = ToolCatalog(() if finish_spec is None else (finish_spec,))
+    return executable_catalog, finish_catalog
+
+
+def _apply_action_feedback(
+    executable_catalog: ToolCatalog,
+    action_feedback: Any,
+) -> tuple[ToolCatalog, Any | None]:
+    if type(action_feedback) is not bool:
+        raise TypeError("action_feedback must be a boolean")
+    if not action_feedback:
+        return executable_catalog, None
+    from alphaapollo.domains.robotics.environment.action_feedback import (
+        ActionFeedbackLedger,
+        feedback_spec,
+    )
+
+    wrapped = ToolCatalog(
+        tuple(feedback_spec(spec) for spec in executable_catalog.list_specs(include_internal=True))
+    )
+    return wrapped, ActionFeedbackLedger()
+
+
 def build_catalog_setup(
     *,
     catalog: ToolCatalog | None,
@@ -169,32 +263,13 @@ def build_catalog_setup(
     else:
         supplied = catalog
     supplied_specs = supplied.list_specs(include_internal=True)
-    if feedback_budget is not None:
-        if not isinstance(feedback_budget, FeedbackBudget):
-            raise TypeError("feedback_budget must be a FeedbackBudget")
-        ids = {spec.tool_id for spec in supplied_specs}
-        if not {"inspect_image", "review_history"} <= ids:
-            raise ValueError("feedback_budget requires inspect_image and review_history grants")
-        if READ_FEEDBACK_SPEC.tool_id in ids:
-            raise ValueError("read_feedback is owned by the feedback budget")
-        if image_frame != "upright":
-            raise ValueError("feedback_budget requires upright images")
-        from alphaapollo.domains.robotics.tools._shared import thaw_json
-
-        guarded_specs = []
-        for spec in supplied_specs:
-            if spec.tool_id == "inspect_image":
-                parameters = thaw_json(spec.parameters)
-                parameters["properties"]["artifact_id"] = {
-                    "type": "string",
-                    "description": "Expected image ID from this episode image_references.",
-                }
-                spec = replace(spec, parameters=parameters)
-            guarded_specs.append(spec)
-        supplied = ToolCatalog((*guarded_specs, READ_FEEDBACK_SPEC))
-        supplied_specs = supplied.list_specs(include_internal=True)
-    elif feedback_artifact_store is not None:
-        raise ValueError("feedback_artifact_store requires feedback_budget")
+    supplied, supplied_specs = _apply_feedback_budget(
+        supplied,
+        supplied_specs,
+        feedback_budget=feedback_budget,
+        feedback_artifact_store=feedback_artifact_store,
+        image_frame=image_frame,
+    )
 
     if image_frame not in {"upright", "libero_policy"}:
         raise ValueError("image_frame must be 'upright' or 'libero_policy'")
@@ -212,49 +287,16 @@ def build_catalog_setup(
     direct_pose_feedback = bool(_DIRECT_POSE_TOOL_IDS & supplied_ids)
     body_control = bool(_BODY_CONTROL_TOOL_IDS & supplied_ids)
 
-    # A caller-supplied catalog may legitimately declare the finish tool so
-    # the model sees its schema (`ROBOTICS_TOOL_SPECS` bundles `FINISH_SPEC`
-    # with executable specs). A *different* spec under the same id is a
-    # collision: the advisory claim would shadow it and silently disable it.
-    shadowed = next(
-        (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
-        None,
+    executable_catalog, finish_catalog = _split_finish_catalog(
+        supplied,
+        supplied_specs,
+        finish_tool_id=finish_tool_id,
+        finish_spec=finish_spec,
+        prompt_layers=prompt_layers,
     )
-    if shadowed is not None and shadowed != finish_spec:
-        from alphaapollo.domains.robotics.prompt_layers import enabled, normalize, tool_spec
-
-        expected = (
-            tool_spec(finish_spec) if enabled(normalize(prompt_layers), "L3") else finish_spec
-        )
-        if shadowed != expected:
-            raise ValueError(
-                f"finish_tool_id {finish_tool_id!r} collides with an executable "
-                "robotics tool; choose an id outside the catalog"
-            )
-    # Dispatch never reaches a finish-id entry -- `step` routes that id to
-    # `_finish_catalog` -- so drop it here instead of holding an unreachable duplicate.
-    executable_catalog = (
-        ToolCatalog(tuple(spec for spec in supplied_specs if spec.tool_id != finish_tool_id))
-        if shadowed is not None
-        else supplied
+    executable_catalog, action_feedback_ledger = _apply_action_feedback(
+        executable_catalog, action_feedback
     )
-    finish_catalog = ToolCatalog(() if finish_spec is None else (finish_spec,))
-
-    if type(action_feedback) is not bool:
-        raise TypeError("action_feedback must be a boolean")
-    action_feedback_ledger = None
-    if action_feedback:
-        from alphaapollo.domains.robotics.environment.action_feedback import (
-            ActionFeedbackLedger,
-            feedback_spec,
-        )
-
-        executable_catalog = ToolCatalog(
-            tuple(
-                feedback_spec(spec) for spec in executable_catalog.list_specs(include_internal=True)
-            )
-        )
-        action_feedback_ledger = ActionFeedbackLedger()
 
     return CatalogSetup(
         executable_catalog=executable_catalog,

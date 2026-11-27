@@ -23,7 +23,7 @@ from alphacore.execution.concurrency import (
 from alphacore.execution.thread_work import ThreadWork
 
 from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import AlphaApolloAgentRuntime
-from alphaapollo.records.workflow import StepResult, WorkflowResult
+from alphaapollo.records.workflow.models import StepResult, WorkflowResult
 from alphaapollo.tool_execution.control import RunControl, held_role_resource
 from alphaapollo.workflows.generation_binding import WorkflowGenerationBinding
 

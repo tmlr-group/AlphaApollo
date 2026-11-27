@@ -228,7 +228,7 @@ def test_three_roles_start_then_join_once_with_named_inputs_and_isolated_session
         assert all(name + " answer" in joined.user_prompt for name in NAMES[:-1])
         assert len({context.session_id for context in contexts}) == 4
         assert len({context.branch_id for context in contexts}) == 4
-        from alphaapollo.records.persistence import workflow_result_record
+        from alphaapollo.records.workflow.storage import workflow_result_record
 
         durable = json.loads(json.dumps(workflow_result_record(result)))
         assert len(durable["steps"]) == 4

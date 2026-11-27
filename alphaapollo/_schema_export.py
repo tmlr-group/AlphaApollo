@@ -13,7 +13,7 @@ from alphacore.artifacts.schemas import SCHEMA_MODELS as ARTIFACT_MODELS
 from alphacore.execution.tools.schemas import SCHEMA_MODELS as TOOL_MODELS
 from pydantic import BaseModel
 
-from alphaapollo.records.trajectory.schemas import SCHEMA_MODELS as TRAJECTORY_MODELS
+from alphaapollo.records.trajectory.events import SCHEMA_MODELS as TRAJECTORY_MODELS
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +54,8 @@ def _package_schema_directory(package: str) -> Path:
     module_path = getattr(module, "__file__", None)
     if module_path is None:
         raise RuntimeError(f"package {package} has no filesystem location")
-    return Path(module_path).with_name("json")
+    directory = "schemas" if package == "alphaapollo.records.trajectory" else "json"
+    return Path(module_path).with_name(directory)
 
 
 def schema_resource_directory(owner: SchemaOwner) -> Path:

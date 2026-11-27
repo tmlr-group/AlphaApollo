@@ -459,7 +459,7 @@ def test_native_rollout_continues_only_after_ordered_plural_tool_messages(mode):
                 m["tool_call_id"] for m in model.requests[1].messages if m["role"] == "tool"
             ] == ["a", "b"]
             assert result.turns[0].environment_transition.metadata["attempted_calls"] == 2
-            from alphaapollo.records.persistence import agent_trajectory_record
+            from alphaapollo.records.workflow.storage import agent_trajectory_record
 
             durable = json.loads(json.dumps(agent_trajectory_record(result)))
             rows = durable["turns"][0]["environment_transition"]["metadata"]["tool_invocations"]
@@ -684,7 +684,7 @@ def test_unsettled_timeout_failure_keeps_runtime_usable_for_later_batches():
 
 
 def test_workflow_projection_reports_each_v2_invocation_by_call_id():
-    from alphaapollo.records.trajectory.schemas import TrajectoryEventType
+    from alphaapollo.records.trajectory.events import TrajectoryEventType
     from alphaapollo.workflows.data import _tool_event_payloads
 
     calls = {
@@ -728,7 +728,7 @@ def test_workflow_projection_reports_each_v2_invocation_by_call_id():
 
 
 def test_workflow_projection_keeps_singular_v1_events_unchanged():
-    from alphaapollo.records.trajectory.schemas import TrajectoryEventType
+    from alphaapollo.records.trajectory.events import TrajectoryEventType
     from alphaapollo.workflows.data import _tool_event_payloads
 
     calls = {"tool_calls": [{"id": "a", "function": {"name": "echo", "arguments": "{}"}}]}

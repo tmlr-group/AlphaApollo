@@ -121,6 +121,136 @@ class _OpenPIDeploymentSpec:
     cuda_visible_devices: str | None = None
 
 
+_MANAGED_ONLY_DEPLOYMENT_FIELDS = (
+    "checkpoint",
+    "shutdown_timeout_s",
+    "source_checkout",
+    "harness_port",
+    "max_batch",
+    "window_ms",
+    "cuda_visible_devices",
+)
+
+
+def _parse_openpi_endpoint_options(
+    raw: Mapping[str, Any],
+) -> tuple[str, str, int, float, float]:
+    lifecycle = raw["lifecycle"]
+    if lifecycle not in {"managed", "external"}:
+        raise ConfigError("deployment.options.lifecycle must be 'managed' or 'external'")
+    host = _non_empty_string_value(raw["host"], "deployment.options.host")
+    if any(character.isspace() for character in host):
+        raise ConfigError("deployment.options.host cannot contain whitespace")
+    port = raw["port"]
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ConfigError("deployment.options.port must be an integer from 1 to 65535")
+    startup = _positive_finite_number(
+        raw["startup_timeout_s"], "deployment.options.startup_timeout_s"
+    )
+    inference = _positive_finite_number(
+        raw["infer_timeout_s"], "deployment.options.infer_timeout_s"
+    )
+    return lifecycle, host, port, startup, inference
+
+
+def _parse_expected_openpi_identity(
+    raw_expected: Any,
+    adapter_identity: OpenPIAdapterIdentity,
+) -> dict[str, Any]:
+    expected = _closed_options(
+        raw_expected,
+        allowed={
+            "openpi_source_revision",
+            "policy_config",
+            "checkpoint_identity",
+            "model_type",
+        },
+        required={"openpi_source_revision", "policy_config", "checkpoint_identity"},
+        where="deployment.options.expected",
+    )
+    for key in ("openpi_source_revision", "policy_config", "checkpoint_identity"):
+        _non_empty_string(expected[key], f"deployment.options.expected.{key}")
+    try:
+        validate_location_free_identity(expected, path="deployment.options.expected")
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    required_identity = {
+        "openpi_source_revision": adapter_identity.openpi_source_revision,
+        "policy_config": adapter_identity.policy_config,
+        "model_type": adapter_identity.model_type,
+    }
+    for key, required in required_identity.items():
+        if key in expected and expected[key] != required:
+            raise ConfigError(
+                f"deployment.options.expected.{key} must match the adapter identity {required!r}"
+            )
+    return expected
+
+
+def _validate_openpi_lifecycle_options(
+    raw: Mapping[str, Any],
+    *,
+    lifecycle: str,
+    adapter_identity: OpenPIAdapterIdentity,
+    benchmark: str,
+) -> tuple[str | None, float | None]:
+    if lifecycle != "managed":
+        forbidden = [key for key in _MANAGED_ONLY_DEPLOYMENT_FIELDS if key in raw]
+        if forbidden:
+            raise ConfigError(
+                f"external OpenPI deployment rejects managed-only fields: {forbidden}"
+            )
+        return None, None
+    from alphaapollo.domains.robotics.policy import LIBERO_OPENPI_ADAPTER_IDENTITY
+
+    if adapter_identity != LIBERO_OPENPI_ADAPTER_IDENTITY and not (
+        benchmark == "robocasa" and raw.get("harness_port") is not None
+    ):
+        raise ConfigError(
+            "managed OpenPI deployment only supports the pinned LIBERO adapter; "
+            "use deployment.options.lifecycle='external' for this adapter"
+        )
+    checkpoint = _non_empty_string_value(raw.get("checkpoint"), "deployment.options.checkpoint")
+    shutdown = _positive_finite_number(
+        raw.get("shutdown_timeout_s"), "deployment.options.shutdown_timeout_s"
+    )
+    _validate_checkpoint_locator(checkpoint)
+    return checkpoint, shutdown
+
+
+def _validate_openpi_serving_options(
+    raw: Mapping[str, Any],
+    *,
+    port: int,
+    infer_timeout_s: float,
+) -> tuple[str | None, int | None, int, float, str]:
+    devices = raw.get("cuda_visible_devices")
+    if devices is not None and (
+        not isinstance(devices, str) or not devices.strip() or any(c.isspace() for c in devices)
+    ):
+        raise ConfigError("deployment.options.cuda_visible_devices must be a CUDA device selector")
+    harness_port = raw.get("harness_port")
+    if harness_port is None and any(key in raw for key in ("max_batch", "window_ms")):
+        raise ConfigError("managed batching options require harness_port or the Diana native entry")
+    if harness_port is not None and (
+        type(harness_port) is not int or not 1 <= harness_port <= 65535 or harness_port == port
+    ):
+        raise ConfigError("deployment.options.harness_port must be a distinct TCP port")
+    from alphaapollo.domains.robotics.policy.serving.batching import validate_batch_options
+
+    max_batch = raw.get("max_batch", 1)
+    window_ms = raw.get("window_ms", 10)
+    try:
+        validate_batch_options(max_batch, window_ms, 256, infer_timeout_s)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    source_checkout = _non_empty_string_value(
+        raw.get("source_checkout", "third_party/openpi"),
+        "deployment.options.source_checkout",
+    )
+    return devices, harness_port, max_batch, window_ms, source_checkout
+
+
 def _openpi_deployment_spec(
     resource: ResourceConfig, *, adapter_identity: OpenPIAdapterIdentity, benchmark: str = "libero"
 ) -> _OpenPIDeploymentSpec:
@@ -154,49 +284,8 @@ def _openpi_deployment_spec(
         },
         where="deployment.options",
     )
-    lifecycle = raw["lifecycle"]
-    if lifecycle not in {"managed", "external"}:
-        raise ConfigError("deployment.options.lifecycle must be 'managed' or 'external'")
-    host = _non_empty_string_value(raw["host"], "deployment.options.host")
-    if any(character.isspace() for character in host):
-        raise ConfigError("deployment.options.host cannot contain whitespace")
-    port = raw["port"]
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-        raise ConfigError("deployment.options.port must be an integer from 1 to 65535")
-    startup = _positive_finite_number(
-        raw["startup_timeout_s"], "deployment.options.startup_timeout_s"
-    )
-    inference = _positive_finite_number(
-        raw["infer_timeout_s"], "deployment.options.infer_timeout_s"
-    )
-    expected = _closed_options(
-        raw["expected"],
-        allowed={
-            "openpi_source_revision",
-            "policy_config",
-            "checkpoint_identity",
-            "model_type",
-        },
-        required={"openpi_source_revision", "policy_config", "checkpoint_identity"},
-        where="deployment.options.expected",
-    )
-    for key in ("openpi_source_revision", "policy_config", "checkpoint_identity"):
-        _non_empty_string(expected[key], f"deployment.options.expected.{key}")
-    try:
-        validate_location_free_identity(expected, path="deployment.options.expected")
-    except ValueError as exc:
-        raise ConfigError(str(exc)) from exc
-
-    required_identity = {
-        "openpi_source_revision": adapter_identity.openpi_source_revision,
-        "policy_config": adapter_identity.policy_config,
-        "model_type": adapter_identity.model_type,
-    }
-    for key, required in required_identity.items():
-        if key in expected and expected[key] != required:
-            raise ConfigError(
-                f"deployment.options.expected.{key} must match the adapter identity {required!r}"
-            )
+    lifecycle, host, port, startup, inference = _parse_openpi_endpoint_options(raw)
+    expected = _parse_expected_openpi_identity(raw["expected"], adapter_identity)
 
     api_key_env = raw.get("api_key_env")
     if api_key_env is not None:
@@ -204,59 +293,12 @@ def _openpi_deployment_spec(
         if "=" in api_key_env or not api_key_env.replace("_", "a").isalnum():
             raise ConfigError("deployment.options.api_key_env must name an environment variable")
 
-    checkpoint = raw.get("checkpoint")
-    shutdown: float | None = None
-    if lifecycle == "managed":
-        from alphaapollo.domains.robotics.policy import LIBERO_OPENPI_ADAPTER_IDENTITY
-
-        if adapter_identity != LIBERO_OPENPI_ADAPTER_IDENTITY and not (
-            benchmark == "robocasa" and raw.get("harness_port") is not None
-        ):
-            raise ConfigError(
-                "managed OpenPI deployment only supports the pinned LIBERO adapter; "
-                "use deployment.options.lifecycle='external' for this adapter"
-            )
-        checkpoint = _non_empty_string_value(checkpoint, "deployment.options.checkpoint")
-        shutdown = _positive_finite_number(
-            raw.get("shutdown_timeout_s"), "deployment.options.shutdown_timeout_s"
-        )
-        _validate_checkpoint_locator(checkpoint)
-    else:
-        forbidden = [
-            key
-            for key in (
-                "checkpoint",
-                "shutdown_timeout_s",
-                "source_checkout",
-                "harness_port",
-                "max_batch",
-                "window_ms",
-                "cuda_visible_devices",
-            )
-            if key in raw
-        ]
-        if forbidden:
-            raise ConfigError(
-                f"external OpenPI deployment rejects managed-only fields: {forbidden}"
-            )
-    devices = raw.get("cuda_visible_devices")
-    if devices is not None and (
-        not isinstance(devices, str) or not devices.strip() or any(c.isspace() for c in devices)
-    ):
-        raise ConfigError("deployment.options.cuda_visible_devices must be a CUDA device selector")
-    harness_port = raw.get("harness_port")
-    if harness_port is None and any(key in raw for key in ("max_batch", "window_ms")):
-        raise ConfigError("managed batching options require harness_port or the Diana native entry")
-    if harness_port is not None and (
-        type(harness_port) is not int or not 1 <= harness_port <= 65535 or harness_port == port
-    ):
-        raise ConfigError("deployment.options.harness_port must be a distinct TCP port")
-    from alphaapollo.domains.robotics.policy.serving.batching import validate_batch_options
-
-    try:
-        validate_batch_options(raw.get("max_batch", 1), raw.get("window_ms", 10), 256, inference)
-    except ValueError as exc:
-        raise ConfigError(str(exc)) from exc
+    checkpoint, shutdown = _validate_openpi_lifecycle_options(
+        raw, lifecycle=lifecycle, adapter_identity=adapter_identity, benchmark=benchmark
+    )
+    devices, harness_port, max_batch, window_ms, source_checkout = _validate_openpi_serving_options(
+        raw, port=port, infer_timeout_s=inference
+    )
     return _OpenPIDeploymentSpec(
         lifecycle=lifecycle,
         host=host,
@@ -269,13 +311,10 @@ def _openpi_deployment_spec(
         api_key_env=api_key_env,
         benchmark="libero" if benchmark == "liberopro" else benchmark,
         harness_port=harness_port,
-        max_batch=raw.get("max_batch", 1),
-        window_ms=raw.get("window_ms", 10),
+        max_batch=max_batch,
+        window_ms=window_ms,
         cuda_visible_devices=devices,
-        source_checkout=_non_empty_string_value(
-            raw.get("source_checkout", "third_party/openpi"),
-            "deployment.options.source_checkout",
-        ),
+        source_checkout=source_checkout,
     )
 
 

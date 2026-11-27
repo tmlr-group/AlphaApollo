@@ -20,13 +20,13 @@ from alphaapollo.reasoning.agents import AgentResult, AgentTurn
 from alphaapollo.reasoning.agents.model import ToolCall
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.reasoning.verification.answers import get_grader
+from alphaapollo.records.trajectory.events import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_REDUCER_VERSION,
     materialize_trajectory_metrics,
     reduce_trajectory_evidence,
 )
-from alphaapollo.records.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.records.workflow import (
     RunRecord,
     ScoredTask,
@@ -59,7 +59,7 @@ def test_repeated_run_modules_do_not_import_the_legacy_stack() -> None:
     modules = [
         package / name for name in ("config.py", "data.py", "main.py", "run.py", "scoring.py")
     ]
-    modules.append(Path(records_module.__file__))
+    modules.extend(Path(records_module.__file__).parent.rglob("*.py"))
     for path in modules:
         name = path.name
         tree = ast.parse(path.read_text(encoding="utf-8"))

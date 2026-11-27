@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

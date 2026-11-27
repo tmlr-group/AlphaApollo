@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from alphadiana.scorer.bio import BioGradingConfig
 
 from alphaapollo.prompts import PromptConfigError, resolve_prompt
-from alphaapollo.records.values import (
+from alphaapollo.records._json import (
     ConfigError,
     _freeze_json_mapping,
     _thaw_json,

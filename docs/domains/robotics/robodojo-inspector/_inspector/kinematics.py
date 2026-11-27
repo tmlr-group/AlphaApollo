@@ -162,6 +162,199 @@ def build_step_entry(
     }
 
 
+def _receipt_turn_key(r_row: dict[str, Any], idx_r: int) -> tuple[str, Any]:
+    orig = r_row.get("origin")
+    if isinstance(orig, dict) and orig.get("call_id"):
+        return ("call", orig["call_id"])
+    if r_row.get("call_id"):
+        return ("call", r_row["call_id"])
+    return ("idx", idx_r)
+
+
+def _closing_arms_for_receipt(r: dict[str, Any], res: dict[str, Any]) -> list[str]:
+    if not res.get("executed"):
+        return []
+    r_args = r.get("args") if isinstance(r.get("args"), dict) else {}
+    if r.get("tool") == "grasp":
+        return [a for a in (r_args.get("arms") or []) if a in ("left", "right")]
+    if r.get("tool") == "move":
+        closing: list[str] = []
+        for tg in r_args.get("targets") or []:
+            if not isinstance(tg, dict):
+                continue
+            a_name = tg.get("arm")
+            a_res = (res.get("arms") or {}).get(a_name) or {}
+            if (
+                a_name in ("left", "right")
+                and tg.get("gripper") == "close"
+                and a_res.get("pose_reached")
+            ):
+                closing.append(a_name)
+        return closing
+    return []
+
+
+def _find_matching_release_idx(
+    raw_receipts: list[dict[str, Any]], start_idx: int, arm: str
+) -> int | None:
+    for j in range(start_idx + 1, len(raw_receipts)):
+        rj = raw_receipts[j]
+        res_j = rj.get("result") if isinstance(rj.get("result"), dict) else {}
+        if not res_j.get("executed"):
+            continue
+        rj_args = rj.get("args") if isinstance(rj.get("args"), dict) else {}
+        if rj.get("tool") == "release" and arm in (rj_args.get("arms") or []):
+            return j
+        if rj.get("tool") == "move":
+            for tg_j in rj_args.get("targets") or []:
+                if (
+                    isinstance(tg_j, dict)
+                    and tg_j.get("arm") == arm
+                    and tg_j.get("gripper") in ("open", 1, 0.088)
+                    and ((res_j.get("arms") or {}).get(arm) or {}).get("pose_reached", True)
+                ):
+                    return j
+    return None
+
+
+def _is_carry_dropped(
+    *,
+    arm: str,
+    gs_g: list[float],
+    rm_arm_g: list[list[float]],
+    obj_pos_g: list[float],
+    arm_st_ce: dict[str, Any],
+    obj_pos_ce: list[float],
+) -> bool:
+    rel_vec_0 = mat_T_vec(rm_arm_g, [obj_pos_g[c] - gs_g[c] for c in range(3)])
+    gs_ce = arm_st_ce.get("site_pos") or gs_g
+    rm_arm_ce = quat_xyzw_to_mat(arm_st_ce.get("eef_quat"))
+    rel_vec_ce = mat_T_vec(rm_arm_ce, [obj_pos_ce[c] - gs_ce[c] for c in range(3)])
+    local_drift_ce = dist3(rel_vec_0, rel_vec_ce)
+    opening_ce = float(arm_st_ce.get("opening_m") or 0.0)
+    return (opening_ce < CONTACT_MIN_OPENING_M) or (
+        local_drift_ce > CARRY_DROP_LOCAL_DRIFT_M
+        and (obj_pos_ce[2] - obj_pos_g[2]) < GRASP_LIFT_MIN_DZ_M
+    )
+
+
+def _build_transport_record(
+    *,
+    i: int,
+    rel_idx: int,
+    arm: str,
+    best_k: str,
+    step_g: int,
+    step_gb: int,
+    carry_end: int,
+    max_sim_step: int,
+    obj_pos_g: list[float],
+    obj_pos_ce: list[float],
+    raw_receipts: list[dict[str, Any]],
+    control_steps: list[dict[str, Any]],
+    get_rigid_map: Any,
+) -> dict[str, Any] | None:
+    step_r = min(max_sim_step, max(0, int(raw_receipts[rel_idx].get("sim_step") or 0)))
+    settle_step = max(step_r, min(max_sim_step, carry_end + RELEASE_SETTLE_WINDOW_STEPS))
+    pos_rest = get_rigid_map(settle_step).get(best_k, obj_pos_ce)
+    if not (
+        dist2(obj_pos_g, pos_rest) > TRANSPORT_MIN_XY_DISP_M
+        and pos_rest[2] > TRANSPORT_MIN_REST_Z_M
+    ):
+        return None
+    turn_keys = {_receipt_turn_key(raw_receipts[k], k) for k in range(i, rel_idx + 1)}
+    used_prog = any(isinstance(raw_receipts[k].get("origin"), dict) for k in range(i, rel_idx + 1))
+    return {
+        "arm": arm,
+        "body": best_k,
+        "step_start": step_gb,
+        "step_end": step_r,
+        "turn_start": control_steps[min(max_sim_step, step_g)]["turn_index"],
+        "turn_end": control_steps[min(max_sim_step, step_r)]["turn_index"],
+        "calls": rel_idx - i + 1,
+        "steps": step_r - step_gb,
+        "turns": len(turn_keys),
+        "used_program": used_prog,
+    }
+
+
+def _evaluate_arm_transport(
+    *,
+    i: int,
+    r: dict[str, Any],
+    res: dict[str, Any],
+    arm: str,
+    step_g: int,
+    step_gb: int,
+    max_sim_step: int,
+    rig_g: dict[str, list[float]],
+    avail_keys: list[str],
+    step_arms_g: dict[str, Any],
+    raw_receipts: list[dict[str, Any]],
+    control_steps: list[dict[str, Any]],
+    get_rigid_map: Any,
+    slip_calls: set[str],
+) -> dict[str, Any] | None:
+    arm_st_g = step_arms_g.get(arm) or {}
+    gs_g = arm_st_g.get("site_pos") or [0.0, 0.0, 0.0]
+    rm_arm_g = quat_xyzw_to_mat(arm_st_g.get("eef_quat"))
+    pose_g = (((res.get("arms") or {}).get(arm) or {}).get("pose") or gs_g)[:3]
+    best_k = min(avail_keys, key=lambda k: dist3(pose_g, rig_g[k]))
+    obj_pos_g = rig_g[best_k]
+
+    rel_idx = _find_matching_release_idx(raw_receipts, i, arm)
+    carry_end_raw = (
+        (int(raw_receipts[rel_idx - 1].get("sim_step") or 0) if rel_idx > 0 else 0)
+        if rel_idx is not None
+        else max_sim_step
+    )
+    carry_end = max(step_g, min(carry_end_raw, max_sim_step))
+    lift_win_end = min(carry_end, step_g + GRASP_LIFT_WINDOW_STEPS)
+
+    max_dz_win = max(
+        (
+            pos_s[2] - obj_pos_g[2]
+            for s_step in range(step_g, lift_win_end + 1)
+            if (pos_s := get_rigid_map(s_step).get(best_k)) is not None
+        ),
+        default=0.0,
+    )
+    if max_dz_win <= GRASP_LIFT_MIN_DZ_M:
+        return None
+
+    obj_pos_ce = get_rigid_map(carry_end).get(best_k, obj_pos_g)
+    if _is_carry_dropped(
+        arm=arm,
+        gs_g=gs_g,
+        rm_arm_g=rm_arm_g,
+        obj_pos_g=obj_pos_g,
+        arm_st_ce=control_steps[carry_end]["arms"].get(arm) or {},
+        obj_pos_ce=obj_pos_ce,
+    ):
+        orig_g = r.get("origin")
+        if isinstance(orig_g, dict) and isinstance(orig_g.get("call_id"), str):
+            slip_calls.add(orig_g["call_id"])
+        return None
+
+    if rel_idx is None:
+        return None
+    return _build_transport_record(
+        i=i,
+        rel_idx=rel_idx,
+        arm=arm,
+        best_k=best_k,
+        step_g=step_g,
+        step_gb=step_gb,
+        carry_end=carry_end,
+        max_sim_step=max_sim_step,
+        obj_pos_g=obj_pos_g,
+        obj_pos_ce=obj_pos_ce,
+        raw_receipts=raw_receipts,
+        control_steps=control_steps,
+        get_rigid_map=get_rigid_map,
+    )
+
+
 def analyze_rigid_transports(
     *,
     control_steps: list[dict[str, Any]],
@@ -181,14 +374,6 @@ def analyze_rigid_transports(
         idx_s = min(max(1, int(step_num)), len(step_rigids)) - 1
         return step_rigids[idx_s] or init_rigid
 
-    def receipt_turn_key(r_row: dict[str, Any], idx_r: int) -> tuple[str, Any]:
-        orig = r_row.get("origin")
-        if isinstance(orig, dict) and orig.get("call_id"):
-            return ("call", orig["call_id"])
-        if r_row.get("call_id"):
-            return ("call", r_row["call_id"])
-        return ("idx", idx_r)
-
     slip_calls: set[str] = set()
     transports: list[dict[str, Any]] = []
     if not (has_rigid_truth and raw_receipts):
@@ -196,23 +381,7 @@ def analyze_rigid_transports(
 
     for i, r in enumerate(raw_receipts):
         res = r.get("result") if isinstance(r.get("result"), dict) else {}
-        arms_closing: list[str] = []
-        if r.get("tool") == "grasp" and res.get("executed"):
-            r_args = r.get("args") if isinstance(r.get("args"), dict) else {}
-            arms_closing = [a for a in (r_args.get("arms") or []) if a in ("left", "right")]
-        elif r.get("tool") == "move" and res.get("executed"):
-            r_args = r.get("args") if isinstance(r.get("args"), dict) else {}
-            for tg in r_args.get("targets") or []:
-                if not isinstance(tg, dict):
-                    continue
-                a_name = tg.get("arm")
-                a_res = (res.get("arms") or {}).get(a_name) or {}
-                if (
-                    a_name in ("left", "right")
-                    and tg.get("gripper") == "close"
-                    and a_res.get("pose_reached")
-                ):
-                    arms_closing.append(a_name)
+        arms_closing = _closing_arms_for_receipt(r, res)
         if not arms_closing:
             continue
 
@@ -221,115 +390,28 @@ def analyze_rigid_transports(
             min(max_sim_step, max(0, int(raw_receipts[i - 1].get("sim_step") or 0))) if i > 0 else 0
         )
         rig_g = get_rigid_map(step_g)
-        step_arms_g = control_steps[step_g]["arms"]
+        avail_keys = [k for k in rigid_keys if k in rig_g]
+        if not avail_keys:
+            continue
 
         for arm in arms_closing:
-            arm_st_g = step_arms_g.get(arm) or {}
-            gs_g = arm_st_g.get("site_pos") or [0.0, 0.0, 0.0]
-            rm_arm_g = quat_xyzw_to_mat(arm_st_g.get("eef_quat"))
-            arm_res = (res.get("arms") or {}).get(arm) or {}
-            pose_g = (arm_res.get("pose") or gs_g)[:3]
-
-            avail_keys = [k for k in rigid_keys if k in rig_g]
-            if not avail_keys:
-                continue
-            best_k = min(avail_keys, key=lambda k: dist3(pose_g, rig_g[k]))
-            obj_pos_g = rig_g[best_k]
-
-            rel_idx = None
-            for j in range(i + 1, len(raw_receipts)):
-                rj = raw_receipts[j]
-                res_j = rj.get("result") if isinstance(rj.get("result"), dict) else {}
-                if not res_j.get("executed"):
-                    continue
-                rj_args = rj.get("args") if isinstance(rj.get("args"), dict) else {}
-                if rj.get("tool") == "release" and arm in (rj_args.get("arms") or []):
-                    rel_idx = j
-                    break
-                if rj.get("tool") == "move":
-                    hit_open = False
-                    for tg_j in rj_args.get("targets") or []:
-                        if (
-                            isinstance(tg_j, dict)
-                            and tg_j.get("arm") == arm
-                            and tg_j.get("gripper") in ("open", 1, 0.088)
-                            and ((res_j.get("arms") or {}).get(arm) or {}).get("pose_reached", True)
-                        ):
-                            hit_open = True
-                            break
-                    if hit_open:
-                        rel_idx = j
-                        break
-
-            carry_end_raw = (
-                (int(raw_receipts[rel_idx - 1].get("sim_step") or 0) if rel_idx > 0 else 0)
-                if rel_idx is not None
-                else max_sim_step
+            rec = _evaluate_arm_transport(
+                i=i,
+                r=r,
+                res=res,
+                arm=arm,
+                step_g=step_g,
+                step_gb=step_gb,
+                max_sim_step=max_sim_step,
+                rig_g=rig_g,
+                avail_keys=avail_keys,
+                step_arms_g=control_steps[step_g]["arms"],
+                raw_receipts=raw_receipts,
+                control_steps=control_steps,
+                get_rigid_map=get_rigid_map,
+                slip_calls=slip_calls,
             )
-            carry_end = max(step_g, min(carry_end_raw, max_sim_step))
-            lift_win_end = min(carry_end, step_g + GRASP_LIFT_WINDOW_STEPS)
-
-            z0 = obj_pos_g[2]
-            max_dz_win = 0.0
-            for s_step in range(step_g, lift_win_end + 1):
-                pos_s = get_rigid_map(s_step).get(best_k)
-                if pos_s is not None:
-                    max_dz_win = max(max_dz_win, pos_s[2] - z0)
-            lifted = max_dz_win > GRASP_LIFT_MIN_DZ_M
-            if not lifted:
-                continue
-
-            rel_vec_0 = mat_T_vec(rm_arm_g, [obj_pos_g[c] - gs_g[c] for c in range(3)])
-            arm_st_ce = control_steps[carry_end]["arms"].get(arm) or {}
-            gs_ce = arm_st_ce.get("site_pos") or gs_g
-            rm_arm_ce = quat_xyzw_to_mat(arm_st_ce.get("eef_quat"))
-            obj_pos_ce = get_rigid_map(carry_end).get(best_k, obj_pos_g)
-            rel_vec_ce = mat_T_vec(rm_arm_ce, [obj_pos_ce[c] - gs_ce[c] for c in range(3)])
-            local_drift_ce = dist3(rel_vec_0, rel_vec_ce)
-            opening_ce = float(arm_st_ce.get("opening_m") or 0.0)
-
-            dropped = (opening_ce < CONTACT_MIN_OPENING_M) or (
-                local_drift_ce > CARRY_DROP_LOCAL_DRIFT_M
-                and (obj_pos_ce[2] - z0) < GRASP_LIFT_MIN_DZ_M
-            )
-            if dropped:
-                orig_g = r.get("origin")
-                if isinstance(orig_g, dict) and isinstance(orig_g.get("call_id"), str):
-                    slip_calls.add(orig_g["call_id"])
-                continue
-
-            if rel_idx is not None:
-                step_r = min(max_sim_step, max(0, int(raw_receipts[rel_idx].get("sim_step") or 0)))
-                settle_step = max(
-                    step_r, min(max_sim_step, carry_end + RELEASE_SETTLE_WINDOW_STEPS)
-                )
-                pos_rest = get_rigid_map(settle_step).get(best_k, obj_pos_ce)
-                if (
-                    dist2(obj_pos_g, pos_rest) > TRANSPORT_MIN_XY_DISP_M
-                    and pos_rest[2] > TRANSPORT_MIN_REST_Z_M
-                ):
-                    turn_keys = {
-                        receipt_turn_key(raw_receipts[k], k) for k in range(i, rel_idx + 1)
-                    }
-                    used_prog = any(
-                        isinstance(raw_receipts[k].get("origin"), dict)
-                        for k in range(i, rel_idx + 1)
-                    )
-                    start_turn = control_steps[min(max_sim_step, step_g)]["turn_index"]
-                    end_turn = control_steps[min(max_sim_step, step_r)]["turn_index"]
-                    transports.append(
-                        {
-                            "arm": arm,
-                            "body": best_k,
-                            "step_start": step_gb,
-                            "step_end": step_r,
-                            "turn_start": start_turn,
-                            "turn_end": end_turn,
-                            "calls": rel_idx - i + 1,
-                            "steps": step_r - step_gb,
-                            "turns": len(turn_keys),
-                            "used_program": used_prog,
-                        }
-                    )
+            if rec is not None:
+                transports.append(rec)
 
     return has_rigid_truth, slip_calls, transports

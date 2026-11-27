@@ -18,13 +18,13 @@ from alphaapollo.records.trajectory import (
     TrajectoryStore,
     TrajectoryStoreError,
 )
-from alphaapollo.records.trajectory.metrics import reduce_trajectory
-from alphaapollo.records.trajectory.schemas import (
+from alphaapollo.records.trajectory.events import (
     TRAJECTORY_EVENT_SCHEMA_VERSION,
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEvent,
     TrajectoryEventType,
 )
+from alphaapollo.records.trajectory.metrics import reduce_trajectory
 from alphaapollo.tool_execution import ArtifactStore
 
 _FIXTURES = Path(__file__).parent / "fixtures"

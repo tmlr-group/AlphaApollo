@@ -16,7 +16,7 @@
 
 ``WorkflowPlan`` is the in-memory topology used by the executor.  Execution
 records and durable result schemas live in :mod:`alphaapollo.records.workflow`
-and :mod:`alphaapollo.records.persistence`; the historical ``Workflow`` name
+and :mod:`alphaapollo.records.workflow.storage`; the historical ``Workflow`` name
 remains re-exported by ``records`` for callers that already use it.
 """
 

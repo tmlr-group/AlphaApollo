@@ -79,14 +79,20 @@ def _build_robotics_report(
     }
 
 
-def build_report_from_directory(
-    root: Path, *, resumed_episode_ids: set[str] | None = None, artifact_root: Path | None = None
-) -> dict[str, Any]:
-    """Rebuild a Robotics report through the same verified records used by resume."""
-    from alphaapollo.workflows.setup.robotics.memory import read_episode_memory_diagnostics
-
-    manifest, plan = read_robotics_episode_plan(root)
-    entries = plan["entries"]
+def _collect_directory_episodes(
+    root: Path,
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    manifest_digest: str,
+    evaluator_identity: str,
+    artifact_root: Path | None,
+) -> tuple[
+    list[RoboticsRecord],
+    Counter[str],
+    list[dict[str, Any]],
+    dict[str, Any],
+    dict[str, Any],
+]:
     records: list[RoboticsRecord] = []
     counts = Counter(
         expected=len(entries),
@@ -97,18 +103,22 @@ def build_report_from_directory(
         missing=0,
         rejected=0,
     )
-    coverage, accounting, artifacts = [], {}, {}
+    coverage: list[dict[str, Any]] = []
+    accounting: dict[str, Any] = {}
+    artifacts: dict[str, Any] = {}
     for entry in entries:
         item = read_episode(
             root,
             entry,
-            manifest_digest=plan["run_manifest_digest"],
-            evaluator_identity=manifest["evaluator"]["identity"],
+            manifest_digest=manifest_digest,
+            evaluator_identity=evaluator_identity,
         )
         if item.record is not None:
             records.append(item.record)
         episode = entry["episode"]
-        row = {key: episode[key] for key in ("episode_id", "suite", "task_uid", "rollout_index")}
+        row: dict[str, Any] = {
+            key: episode[key] for key in ("episode_id", "suite", "task_uid", "rollout_index")
+        }
         if item.rejection is not None:
             category = (
                 "missing"
@@ -140,42 +150,15 @@ def build_report_from_directory(
             )
         coverage.append(row)
         del item
-    options = dict(
-        model=manifest["method_identity"],
-        config_digest=plan["run_manifest_digest"],
-        seed_base=plan["seed_base"],
-        k=plan["rollouts_per_task"],
-        code_sha=manifest["evaluator"]["identity"],
-        decoding=plan["decoding"],
-        robotics_schedule=robotics_episode_schedule(entries),
-    )
-    if records:
-        report = build_report(records, **options)
-    else:
-        report = {
-            "type": "robotics_evaluation",
-            "status": "no_validated_records",
-            "provenance": {
-                "n_records": 0,
-                "profile_id": manifest["profile"]["profile_id"],
-                "profile_digest": manifest["profile"]["profile_digest"],
-                "driver_identity": manifest["method_identity"],
-                "run_manifest_digest": plan["run_manifest_digest"],
-                "requested_scope": manifest["requested_scope"],
-            },
-            "suites": {},
-            "tasks": {},
-            "invalid_episodes": [],
-            "overall": {
-                "status": "UNAVAILABLE",
-                "success_rate": None,
-                "reason": "no_validated_records",
-            },
-        }
-    report["coverage"] = {**dict(counts), "excluded": counts["rejected"], "episodes": coverage}
+    return records, counts, coverage, accounting, artifacts
+
+
+def _scan_extra_episode_records(
+    root: Path, entries: Sequence[Mapping[str, Any]]
+) -> list[dict[str, str]]:
     planned_records = {(root / entry["result"]).resolve() for entry in entries}
-    extra_records = []
     planned_ids = {entry["episode"]["episode_id"] for entry in entries}
+    extra_records: list[dict[str, str]] = []
     for path in sorted((root / "episodes").glob("*/result.json")):
         if path.resolve() in planned_records:
             continue
@@ -189,8 +172,67 @@ def build_report_from_directory(
         except (OSError, ValueError):
             code = "invalid_unplanned_record"
         extra_records.append({"location": path.relative_to(root).as_posix(), "code": code})
-    report["coverage"]["extra_records"] = extra_records
-    report["coverage"]["excluded"] += len(extra_records)
+    return extra_records
+
+
+def _empty_robotics_report(manifest: Mapping[str, Any], plan: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "robotics_evaluation",
+        "status": "no_validated_records",
+        "provenance": {
+            "n_records": 0,
+            "profile_id": manifest["profile"]["profile_id"],
+            "profile_digest": manifest["profile"]["profile_digest"],
+            "driver_identity": manifest["method_identity"],
+            "run_manifest_digest": plan["run_manifest_digest"],
+            "requested_scope": manifest["requested_scope"],
+        },
+        "suites": {},
+        "tasks": {},
+        "invalid_episodes": [],
+        "overall": {
+            "status": "UNAVAILABLE",
+            "success_rate": None,
+            "reason": "no_validated_records",
+        },
+    }
+
+
+def build_report_from_directory(
+    root: Path, *, resumed_episode_ids: set[str] | None = None, artifact_root: Path | None = None
+) -> dict[str, Any]:
+    """Rebuild a Robotics report through the same verified records used by resume."""
+    from alphaapollo.workflows.setup.robotics.memory import read_episode_memory_diagnostics
+
+    manifest, plan = read_robotics_episode_plan(root)
+    entries = plan["entries"]
+    records, counts, coverage, accounting, artifacts = _collect_directory_episodes(
+        root,
+        entries,
+        manifest_digest=plan["run_manifest_digest"],
+        evaluator_identity=manifest["evaluator"]["identity"],
+        artifact_root=artifact_root,
+    )
+    if records:
+        report = build_report(
+            records,
+            model=manifest["method_identity"],
+            config_digest=plan["run_manifest_digest"],
+            seed_base=plan["seed_base"],
+            k=plan["rollouts_per_task"],
+            code_sha=manifest["evaluator"]["identity"],
+            decoding=plan["decoding"],
+            robotics_schedule=robotics_episode_schedule(entries),
+        )
+    else:
+        report = _empty_robotics_report(manifest, plan)
+    extra_records = _scan_extra_episode_records(root, entries)
+    report["coverage"] = {
+        **dict(counts),
+        "excluded": counts["rejected"] + len(extra_records),
+        "episodes": coverage,
+        "extra_records": extra_records,
+    }
     report["artifacts"] = artifacts
     report["wall_time"] = {
         "scope": "outer_evaluator_including_invalid_retries",

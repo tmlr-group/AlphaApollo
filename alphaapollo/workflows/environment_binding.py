@@ -15,7 +15,7 @@ from threading import Lock
 from typing import Any
 
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
-from alphaapollo.records.values import _freeze_json_mapping, _thaw_json
+from alphaapollo.records._json import _freeze_json_mapping, _thaw_json
 from alphaapollo.tool_execution.environments.base import BaseEnvironment, EnvironmentInitResult
 from alphaapollo.tool_execution.tools.base import ToolError, ToolRequest, ToolSpec
 from alphaapollo.tool_execution.tools.registry import ToolCatalog

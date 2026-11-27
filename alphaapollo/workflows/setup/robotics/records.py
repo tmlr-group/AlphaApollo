@@ -27,7 +27,7 @@ from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
 )
-from alphaapollo.records.workflow import _write_json
+from alphaapollo.records.workflow.storage import _write_json
 
 ROBOTICS_RESULT_SCHEMA_VERSION = 8
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")

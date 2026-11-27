@@ -61,8 +61,8 @@ from alphaapollo.reasoning.search.population import (
 from alphaapollo.reasoning.search.population import (
     SampledContext as _SampledContext,
 )
-from alphaapollo.records.values import _thaw_json
-from alphaapollo.records.workflow import StepResult, WorkflowInput, WorkflowResumeStep
+from alphaapollo.records._json import _thaw_json
+from alphaapollo.records.workflow.models import StepResult, WorkflowInput, WorkflowResumeStep
 from alphaapollo.workflows.config import MemoryConfig, WorkflowConfig
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records

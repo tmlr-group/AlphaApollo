@@ -14,7 +14,7 @@ from alphaapollo.reasoning.agents.agent_runtime import (
     AgentTask,
     AgentTurn,
 )
-from alphaapollo.records.runtime_events import (
+from alphaapollo.reasoning.agents.events import (
     RuntimeObserver,
     RuntimeStage,
     RuntimeStageEvent,

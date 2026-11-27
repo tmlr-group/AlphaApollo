@@ -18,8 +18,8 @@ from alphaapollo.reasoning.verification.answers.declared import (
     declared_answer_key,
     extract_declared_answer,
 )
-from alphaapollo.records.values import _thaw_json
-from alphaapollo.records.workflow import WorkflowInput
+from alphaapollo.records._json import _thaw_json
+from alphaapollo.records.workflow.models import WorkflowInput
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.selection import majority_vote
 from alphaapollo.workflows.setup.robotics.config import RoboticsRunConfig
@@ -108,6 +108,109 @@ def _replica_episodes(root: Path) -> list[dict[str, Any]]:
     return sorted(episodes, key=lambda episode: episode["problem_index"])
 
 
+def _run_ensemble_replicas(
+    config: RoboticsRunConfig,
+    *,
+    run_module: Any,
+    root: Path,
+    materialized: list[WorkflowInput],
+    schedule: Sequence[Any],
+    report: dict[str, Any],
+    persist_index: Any,
+) -> list[list[dict[str, Any]]]:
+    assert config.workflow is not None and config.workflow.ensemble is not None
+    attempts: list[list[dict[str, Any]]] = []
+    for index in range(config.workflow.ensemble.replicas):
+        replica_root = root / "replicas" / str(index)
+        # Register the attempt before resource construction or execution:
+        # failures can leave useful evidence before producing a valid row.
+        replica_record: dict[str, Any] = {
+            "index": index,
+            "directory": str(replica_root.relative_to(root)),
+            "status": "RUNNING",
+        }
+        report["replicas"].append(replica_record)
+        persist_index()
+        replica = _replica_config(config, index, replica_root)
+        run_module._run_robotics_evaluation_replica(
+            replica, inputs=materialized, resume=False, replica_index=index
+        )
+        manifest = json.loads((replica_root / "run_manifest.json").read_text())
+        replica_record["method_identity"] = manifest["method_identity"]
+        episodes = _replica_episodes(replica_root)
+        if len(episodes) != len(schedule):
+            raise RuntimeError("Robotics ensemble replica did not execute the full schedule")
+        attempts.append(episodes)
+        replica_record.update(status="COMPLETE", episodes=episodes)
+        persist_index()
+    return attempts
+
+
+def _select_ensemble_episodes(
+    ensemble: Any,
+    schedule: Sequence[Any],
+    attempts: Sequence[Sequence[dict[str, Any]]],
+    report: dict[str, Any],
+) -> None:
+    report["total_attempts"] = sum(len(replica) for replica in attempts)
+    report["total_policy_steps"] = sum(
+        item["policy_steps"] for replica in attempts for item in replica
+    )
+    for ordinal, spec in enumerate(schedule):
+        candidates = [replica[ordinal] for replica in attempts]
+        expected = (spec.task_uid, spec.rollout_index, spec.initial_state_index)
+        if any(
+            (
+                candidate["task_uid"],
+                candidate["rollout_index"],
+                candidate["initial_state_index"],
+            )
+            != expected
+            for candidate in candidates
+        ):
+            raise RuntimeError("Robotics ensemble replica schedules do not match")
+        if ensemble.strategy == "first":
+            selected = candidates[0]
+        else:
+            eligible = [
+                item
+                for item in candidates
+                if _vote_key(item["output"], ensemble.selection_key) is not None
+            ]
+            if not eligible:
+                report["abstentions"].append(
+                    {
+                        "problem_index": candidates[0]["problem_index"],
+                        "task_uid": spec.task_uid,
+                        "rollout_index": spec.rollout_index,
+                        "initial_state_index": spec.initial_state_index,
+                        "reason": "no_eligible_candidates",
+                    }
+                )
+                continue
+            selected = majority_vote(
+                eligible, key=lambda item: _vote_key(item["output"], ensemble.selection_key)
+            )
+        report["selections"].append(
+            {
+                **selected,
+                "replica": next(i for i, item in enumerate(candidates) if item is selected),
+            }
+        )
+    if report["abstentions"]:
+        report["status"] = "PARTIAL_SELECTION" if report["selections"] else "NO_SELECTION"
+    else:
+        report["status"] = "COMPLETE"
+    report["selected_successes"] = (
+        sum(item["correct"] for item in report["selections"]) if report["selections"] else None
+    )
+    # An unselected episode is unmeasured, not an oracle failure. Neither
+    # count it as zero nor inflate the rate by excluding it from the schedule.
+    report["selected_success_rate"] = (
+        None if report["abstentions"] else report["selected_successes"] / len(schedule)
+    )
+
+
 def run_robotics_ensemble(
     config: RoboticsRunConfig,
     *,
@@ -149,89 +252,17 @@ def run_robotics_ensemble(
         (root / "ensemble.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     persist_index()
-    attempts: list[list[dict[str, Any]]] = []
     try:
-        for index in range(ensemble.replicas):
-            replica_root = root / "replicas" / str(index)
-            # Register the attempt before resource construction or execution:
-            # failures can leave useful evidence before producing a valid row.
-            replica_record = {
-                "index": index,
-                "directory": str(replica_root.relative_to(root)),
-                "status": "RUNNING",
-            }
-            report["replicas"].append(replica_record)
-            persist_index()
-            replica = _replica_config(config, index, replica_root)
-            run_module._run_robotics_evaluation_replica(
-                replica, inputs=materialized, resume=False, replica_index=index
-            )
-            manifest = json.loads((replica_root / "run_manifest.json").read_text())
-            replica_record["method_identity"] = manifest["method_identity"]
-            episodes = _replica_episodes(replica_root)
-            if len(episodes) != len(schedule):
-                raise RuntimeError("Robotics ensemble replica did not execute the full schedule")
-            attempts.append(episodes)
-            replica_record.update(status="COMPLETE", episodes=episodes)
-            persist_index()
-
-        report["total_attempts"] = sum(len(replica) for replica in attempts)
-        report["total_policy_steps"] = sum(
-            item["policy_steps"] for replica in attempts for item in replica
+        attempts = _run_ensemble_replicas(
+            config,
+            run_module=run_module,
+            root=root,
+            materialized=materialized,
+            schedule=schedule,
+            report=report,
+            persist_index=persist_index,
         )
-        for ordinal, spec in enumerate(schedule):
-            candidates = [replica[ordinal] for replica in attempts]
-            expected = (spec.task_uid, spec.rollout_index, spec.initial_state_index)
-            if any(
-                (
-                    candidate["task_uid"],
-                    candidate["rollout_index"],
-                    candidate["initial_state_index"],
-                )
-                != expected
-                for candidate in candidates
-            ):
-                raise RuntimeError("Robotics ensemble replica schedules do not match")
-            if ensemble.strategy == "first":
-                selected = candidates[0]
-            else:
-                eligible = [
-                    item
-                    for item in candidates
-                    if _vote_key(item["output"], ensemble.selection_key) is not None
-                ]
-                if not eligible:
-                    report["abstentions"].append(
-                        {
-                            "problem_index": candidates[0]["problem_index"],
-                            "task_uid": spec.task_uid,
-                            "rollout_index": spec.rollout_index,
-                            "initial_state_index": spec.initial_state_index,
-                            "reason": "no_eligible_candidates",
-                        }
-                    )
-                    continue
-                selected = majority_vote(
-                    eligible, key=lambda item: _vote_key(item["output"], ensemble.selection_key)
-                )
-            report["selections"].append(
-                {
-                    **selected,
-                    "replica": next(i for i, item in enumerate(candidates) if item is selected),
-                }
-            )
-        if report["abstentions"]:
-            report["status"] = "PARTIAL_SELECTION" if report["selections"] else "NO_SELECTION"
-        else:
-            report["status"] = "COMPLETE"
-        report["selected_successes"] = (
-            sum(item["correct"] for item in report["selections"]) if report["selections"] else None
-        )
-        # An unselected episode is unmeasured, not an oracle failure. Neither
-        # count it as zero nor inflate the rate by excluding it from the schedule.
-        report["selected_success_rate"] = (
-            None if report["abstentions"] else report["selected_successes"] / len(schedule)
-        )
+        _select_ensemble_episodes(ensemble, schedule, attempts, report)
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         if report["replicas"] and report["replicas"][-1]["status"] == "RUNNING":

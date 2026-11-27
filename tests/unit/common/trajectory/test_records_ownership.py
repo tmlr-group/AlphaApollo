@@ -17,12 +17,13 @@ import pytest
         "metrics",
         "recorder",
         "schemas",
+        "events",
         "store",
-        "_recorder.contracts",
-        "_recorder.episode",
-        "_recorder.replay",
-        "_recorder.sanitize",
-        "_recorder.sinks",
+        "recorder.contracts",
+        "recorder.episode",
+        "recorder.replay",
+        "recorder.sanitize",
+        "recorder.sinks",
     ],
 )
 def test_trajectory_leaf_is_owned_by_records(name):
@@ -45,20 +46,30 @@ def test_historical_record_class_paths_are_explicitly_retired(module, symbol):
 
 
 def test_cold_record_imports_do_not_construct_optional_consumers():
-    code = """
+    code = r"""
 import importlib, importlib.abc, pickle, sys
 class RejectOptional(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.split('.')[0] in {'alphadiana', 'alphahebe', 'torch', 'mujoco', 'rdkit'}:
             raise AssertionError('unexpected optional import: ' + fullname)
 sys.meta_path.insert(0, RejectOptional())
-for name, symbol in [
-    ('alphaapollo.records.trajectory.schemas', 'TrajectoryEvent'),
-    ('alphaapollo.records.workflow', 'WorkflowInput'),
-    ('alphaapollo.records.persistence', 'IncrementalWorkflowRecorder'),
+for name, symbol, owner in [
+    (
+        'alphaapollo.records.trajectory.schemas',
+        'TrajectoryEvent',
+        'alphaapollo.records.trajectory.events',
+    ),
+    ('alphaapollo.records.workflow', 'WorkflowInput', 'alphaapollo.records.workflow.models'),
+    (
+        'alphaapollo.records.workflow.checkpoints',
+        'IncrementalWorkflowRecorder',
+        'alphaapollo.records.workflow.checkpoints',
+    ),
 ]:
     value = getattr(importlib.import_module(name), symbol)
-    assert value.__module__ == name
+    assert value.__module__ == owner
+    assert value is getattr(importlib.import_module(owner), symbol)
+    assert pickle.loads(("c" + name + "\n" + symbol + "\n.").encode()) is value
     assert pickle.loads(pickle.dumps(value)) is value
 """
     result = subprocess.run(
@@ -68,11 +79,11 @@ for name, symbol in [
 
 
 def test_packaged_schema_matches_record_model():
-    from alphaapollo.records.trajectory.schemas import TrajectoryEvent
+    from alphaapollo.records.trajectory.events import TrajectoryEvent
 
     schema = (
         importlib.resources.files("alphaapollo.records.trajectory")
-        .joinpath("json/trajectory_event.json")
+        .joinpath("schemas/trajectory_event.json")
         .read_bytes()
     )
     assert json.loads(schema) == TrajectoryEvent.model_json_schema()

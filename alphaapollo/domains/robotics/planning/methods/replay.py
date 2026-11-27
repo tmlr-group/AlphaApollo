@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.domains.robotics.runtime import RobotAction
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 
 __all__ = ["ReplayActions", "ReplayEvaluationMethod", "ReplayRunOutcome", "load_replay_actions"]
 

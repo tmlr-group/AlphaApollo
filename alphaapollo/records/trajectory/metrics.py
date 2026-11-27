@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.records.trajectory.schemas import (
+from alphaapollo.records.trajectory.events import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
 )

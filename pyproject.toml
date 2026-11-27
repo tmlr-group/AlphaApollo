@@ -46,7 +46,7 @@ codex-subscription = ["alphacore[codex-subscription]>=0.1.1,<0.2"]
 mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
     "textgrad==0.1.8",  # Actual local improvement and failure/recovery contracts.
-    "alphacore-cli>=0.2.1,<0.3",
+    "alphacore-cli>=0.2.2,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
     "alphadiana[bio,data,robotics]>=0.2.0,<0.3",
     "alphahebe>=0.2.0,<0.3",
@@ -65,7 +65,7 @@ test = [
 ]
 dev = [
     "textgrad==0.1.8",  # The complete CPU suite executes the real optimizer.
-    "alphacore-cli>=0.2.1,<0.3",
+    "alphacore-cli>=0.2.2,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
     "alphadiana[bio,data,robotics]>=0.2.0,<0.3",
     "alphahebe>=0.2.0,<0.3",
@@ -86,7 +86,7 @@ dev = [
 ]
 learning = [
     "alphahebe>=0.2.0,<0.3",
-    "alphacore-cli[training]>=0.2.1,<0.3",
+    "alphacore-cli[training]>=0.2.2,<0.3",
     "torch>=2.1",
     "tensordict>=0.10,<=0.10.0",
     "datasets>=2.16,<6",
@@ -217,7 +217,7 @@ include-package-data = true
     "domains/software/flashinfer_bench/pi-runtime/*.json",
 ]
 "alphaapollo.domains.bio.runtime" = ["json/*.json"]
-"alphaapollo.records.trajectory" = ["json/*.json"]
+"alphaapollo.records.trajectory" = ["schemas/*.json"]
 "alphaapollo.prompts" = [
     "README.md",
     "shared/*.yaml",

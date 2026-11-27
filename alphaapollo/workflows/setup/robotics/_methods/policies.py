@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT, VLAStallPolicy
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

@@ -38,7 +38,7 @@ from alphaapollo.integrations.hebe.adapters.workflow.runtime import (
     _terminal_transition,
     _with_output,
 )
-from alphaapollo.records.workflow import WorkflowInput, WorkflowResult
+from alphaapollo.records.workflow.models import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.config import RunConfig
 from alphaapollo.workflows.run import run_workflow
 from alphaapollo.workflows.setup.composition import validate_composition_config

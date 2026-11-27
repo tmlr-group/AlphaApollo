@@ -17,6 +17,104 @@ from .program_metrics import compute_program_metrics
 from .turn_context import build_turn_context
 
 
+def _first_numeric(candidates: tuple[Any, ...], convert: Any) -> Any:
+    for val in candidates:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return convert(val)
+    return None
+
+
+def _load_episode_summary_files(
+    ep_dir: Path,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    result_data: dict[str, Any] = {}
+    try:
+        for sub in (ep_dir / "run" / "episodes").iterdir():
+            rf = sub / "result.json"
+            if rf.is_file():
+                result_data = json.loads(rf.read_text(encoding="utf-8"))
+                break
+    except OSError:
+        pass
+
+    eval_data: dict[str, Any] = {}
+    case_data: dict[str, Any] = {}
+    native_root = ep_dir / "run" / "native"
+    if native_root.is_dir():
+        try:
+            for sub in native_root.iterdir():
+                ef = sub / "worker" / "evaluation_outcome.json"
+                if ef.is_file():
+                    eval_data = json.loads(ef.read_text(encoding="utf-8"))
+                cf = sub / "case.json"
+                if cf.is_file():
+                    case_data = json.loads(cf.read_text(encoding="utf-8"))
+                break
+        except OSError:
+            pass
+    return result_data, eval_data, case_data
+
+
+def _resolve_summary_metrics(
+    res: dict[str, Any], eval_data: dict[str, Any], hint: dict[str, Any]
+) -> dict[str, Any]:
+    score = eval_data.get("native_score")
+    if score is None:
+        score = hint.get("native_score")
+    is_success = (
+        res.get("correct") is True
+        or hint.get("success") is True
+        or (isinstance(score, (int, float)) and float(score) == 1.0)
+    )
+    outcome = (
+        res.get("outcome")
+        or hint.get("outcome")
+        or ("task_success" if is_success else "task_failure")
+    )
+    terminal_reason = (
+        res.get("terminal_reason")
+        or res.get("termination_reason")
+        or hint.get("terminal_reason")
+        or hint.get("terminal")
+        or ""
+    )
+    policy_steps = _first_numeric(
+        (
+            res.get("policy_steps"),
+            hint.get("policy_steps"),
+            hint.get("env_steps"),
+            res.get("solver_tool_calls"),
+        ),
+        int,
+    )
+    turns = _first_numeric((hint.get("model_turns"), hint.get("turns")), int)
+    wall_s = _first_numeric(
+        (hint.get("wall_s"), res.get("wall_seconds")), lambda v: int(round(float(v)))
+    )
+    credits = _first_numeric(
+        (hint.get("credits"), hint.get("est_credits")), lambda v: round(float(v), 2)
+    )
+    if credits is None and isinstance(hint.get("usd"), (int, float)):
+        credits = round(float(hint["usd"]) * 25.0, 2)
+    total_tokens = _first_numeric((hint.get("total_tokens"), hint.get("tokens_total")), int)
+    if (
+        total_tokens is None
+        and isinstance(res.get("prompt_tokens"), (int, float))
+        and isinstance(res.get("completion_tokens"), (int, float))
+    ):
+        total_tokens = int(res["prompt_tokens"]) + int(res["completion_tokens"])
+    return {
+        "score": float(score) if isinstance(score, (int, float)) else None,
+        "outcome": outcome,
+        "terminal_reason": terminal_reason,
+        "turns": turns,
+        "policy_steps": policy_steps,
+        "wall_s": wall_s,
+        "credits": credits,
+        "total_tokens": total_tokens,
+    }
+
+
 class TrajectoryCatalog:
     """Thread-safe read-only catalog and mtime-aware LRU episode cache."""
 
@@ -99,110 +197,11 @@ class TrajectoryCatalog:
     def _read_episode_summary(
         self, ep_dir: Path, batch_hint: dict[str, dict[str, Any]]
     ) -> dict[str, Any]:
-        ep_id = make_ep_id(ep_dir)
         name = ep_dir.name
         hint = batch_hint.get(name, {})
-
-        result_data: dict[str, Any] = {}
-        try:
-            for sub in (ep_dir / "run" / "episodes").iterdir():
-                rf = sub / "result.json"
-                if rf.is_file():
-                    result_data = json.loads(rf.read_text(encoding="utf-8"))
-                    break
-        except OSError:
-            pass
-
-        eval_data: dict[str, Any] = {}
-        case_data: dict[str, Any] = {}
-        native_root = ep_dir / "run" / "native"
-        if native_root.is_dir():
-            try:
-                for sub in native_root.iterdir():
-                    ef = sub / "worker" / "evaluation_outcome.json"
-                    if ef.is_file():
-                        eval_data = json.loads(ef.read_text(encoding="utf-8"))
-                    cf = sub / "case.json"
-                    if cf.is_file():
-                        case_data = json.loads(cf.read_text(encoding="utf-8"))
-                    break
-            except OSError:
-                pass
-
+        result_data, eval_data, case_data = _load_episode_summary_files(ep_dir)
         res = result_data.get("result") or result_data
-        score = eval_data.get("native_score")
-        if score is None:
-            score = hint.get("native_score")
-        is_success = (
-            res.get("correct") is True
-            or hint.get("success") is True
-            or (isinstance(score, (int, float)) and float(score) == 1.0)
-        )
-        outcome = (
-            res.get("outcome")
-            or hint.get("outcome")
-            or ("task_success" if is_success else "task_failure")
-        )
-        terminal_reason = (
-            res.get("terminal_reason")
-            or res.get("termination_reason")
-            or hint.get("terminal_reason")
-            or hint.get("terminal")
-            or ""
-        )
-        policy_steps = next(
-            (
-                int(v)
-                for v in (
-                    res.get("policy_steps"),
-                    hint.get("policy_steps"),
-                    hint.get("env_steps"),
-                    res.get("solver_tool_calls"),
-                )
-                if isinstance(v, (int, float)) and not isinstance(v, bool)
-            ),
-            None,
-        )
-        turns = next(
-            (
-                int(v)
-                for v in (hint.get("model_turns"), hint.get("turns"))
-                if isinstance(v, (int, float)) and not isinstance(v, bool)
-            ),
-            None,
-        )
-        wall_s = next(
-            (
-                int(round(float(v)))
-                for v in (hint.get("wall_s"), res.get("wall_seconds"))
-                if isinstance(v, (int, float)) and not isinstance(v, bool)
-            ),
-            None,
-        )
-        credits = next(
-            (
-                round(float(v), 2)
-                for v in (hint.get("credits"), hint.get("est_credits"))
-                if isinstance(v, (int, float)) and not isinstance(v, bool)
-            ),
-            None,
-        )
-        if credits is None and isinstance(hint.get("usd"), (int, float)):
-            credits = round(float(hint["usd"]) * 25.0, 2)
-        total_tokens = next(
-            (
-                int(v)
-                for v in (hint.get("total_tokens"), hint.get("tokens_total"))
-                if isinstance(v, (int, float)) and not isinstance(v, bool)
-            ),
-            None,
-        )
-        if (
-            total_tokens is None
-            and isinstance(res.get("prompt_tokens"), (int, float))
-            and isinstance(res.get("completion_tokens"), (int, float))
-        ):
-            total_tokens = int(res["prompt_tokens"]) + int(res["completion_tokens"])
+        metrics = _resolve_summary_metrics(res, eval_data, hint)
 
         case_info = case_data.get("case") or {}
         task = case_info.get("task") or hint.get("task") or name
@@ -214,10 +213,9 @@ class TrajectoryCatalog:
             ),
             None,
         )
-
         batch_dir = ep_dir.parent
         return {
-            "id": ep_id,
+            "id": make_ep_id(ep_dir),
             "name": name,
             "path": str(ep_dir),
             "batch_name": batch_dir.name,
@@ -225,14 +223,7 @@ class TrajectoryCatalog:
             "task": task,
             "layout_id": layout_id,
             "case_id": case_info.get("case_id") or "",
-            "score": float(score) if isinstance(score, (int, float)) else None,
-            "outcome": outcome,
-            "terminal_reason": terminal_reason,
-            "turns": turns,
-            "policy_steps": policy_steps,
-            "wall_s": wall_s,
-            "credits": credits,
-            "total_tokens": total_tokens,
+            **metrics,
             "model": hint.get("model") or "",
             "has_images": bool((ep_dir / "artifacts").is_dir()),
             "mtime": int(ep_dir.stat().st_mtime) if ep_dir.exists() else 0,

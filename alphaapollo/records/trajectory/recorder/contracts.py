@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef
 
-from alphaapollo.records.trajectory._recorder.sanitize import _bounded_capture_copy
 from alphaapollo.records.trajectory.episode import TrajectoryQuery
-from alphaapollo.records.trajectory.schemas import TrajectoryEvent
+from alphaapollo.records.trajectory.events import TrajectoryEvent
+from alphaapollo.records.trajectory.recorder.sanitize import _bounded_capture_copy
 
 if TYPE_CHECKING:
     from alphaapollo.tool_execution.environments.base import EnvironmentSession

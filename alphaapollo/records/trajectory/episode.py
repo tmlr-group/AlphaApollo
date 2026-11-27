@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from alphaapollo.records.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
+from alphaapollo.records.trajectory.events import TrajectoryEvent, TrajectoryEventType
 
 if TYPE_CHECKING:
     from alphaapollo.tool_execution.environments.base import EnvironmentTransition

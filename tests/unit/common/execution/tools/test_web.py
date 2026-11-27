@@ -14,12 +14,12 @@ import alphacore.execution.tools.web._http as _http
 import pytest
 
 from alphaapollo.records.trajectory import TrajectoryQuery, TrajectoryStore
+from alphaapollo.records.trajectory.events import TrajectoryEventType
 from alphaapollo.records.trajectory.recorder import (
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
 )
-from alphaapollo.records.trajectory.schemas import TrajectoryEventType
 from alphaapollo.tool_execution.environments.default import (
     DefaultEnvironment,
     ExecutorToolBridge,

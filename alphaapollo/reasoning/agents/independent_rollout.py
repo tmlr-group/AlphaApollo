@@ -29,10 +29,10 @@ from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import (
     _validate_generation_responses,
     _validate_tasks,
 )
+from alphaapollo.reasoning.agents.events import RuntimeStage
 from alphaapollo.reasoning.agents.native_scheduling import NativeCleanupError
 from alphaapollo.reasoning.agents.slot_environment import SlotEnvironmentDriver
 from alphaapollo.reasoning.agents.trajectory_slot import _TrajectorySlot
-from alphaapollo.records.runtime_events import RuntimeStage
 
 
 async def _outcome(awaitable):

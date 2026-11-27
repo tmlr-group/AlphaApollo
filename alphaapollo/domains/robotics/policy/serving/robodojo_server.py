@@ -74,31 +74,24 @@ _SHARED_DEFAULTS = {
 }
 
 
-def serve(
+def _validate_serve_options(
     *,
-    checkpoint: str,
     identity_output: Path,
-    host: str = "127.0.0.1",
-    port: int = 18830,
-    shared: bool = False,
-    max_batch: int = 1,
-    window_ms: float = 10.0,
-    max_pending: int = 128,
-    request_timeout_s: float = 300.0,
-    harness_port: int | None = None,
-    stats_output: Path | None = None,
-    fixed_max_batch: bool = False,
-    server_id=None,
-    rng_mode="connection",
-    fixed_batch=None,
-) -> None:
-    """Serve one pinned policy with the original checkpoint and loopback restrictions.
-
-    The default serves one owned session for one episode. ``shared=True`` serves
-    the operator-owned service that concurrent episodes attach to: every
-    connection gets its own session on the harness dispatcher, and the native
-    harness protocol is also served on ``harness_port``.
-    """
+    host: str,
+    port: int,
+    shared: bool,
+    max_batch: int,
+    window_ms: float,
+    max_pending: int,
+    request_timeout_s: float,
+    harness_port: int | None,
+    stats_output: Path | None,
+    fixed_max_batch: bool,
+    server_id,
+    rng_mode: str,
+    fixed_batch,
+) -> tuple[bool, Path]:
+    """Validate serving flags and output path before loading the checkpoint."""
     if host != "127.0.0.1":
         raise ValueError("RoboDojo policy serving requires host 127.0.0.1")
     if server_id is not None and shared:
@@ -143,9 +136,14 @@ def serve(
             raise ValueError("shared RoboDojo policy requires max_batch >= 2")
     elif options != _SHARED_DEFAULTS:
         raise ValueError("Batch, sampler, harness port and statistics options require shared=True")
-    identity_output = Path(identity_output)
-    if identity_output.exists():
+    resolved_output = Path(identity_output)
+    if resolved_output.exists():
         raise ValueError("Policy identity output already exists")
+    return fixed_max_batch, resolved_output
+
+
+def _load_verified_model(checkpoint: str):
+    """Load the pinned RoboDojo policy server and verify checkpoint immutability."""
     started = time.monotonic()
     identity = checkpoint_identity(checkpoint)
     model_type = harness.resolve("vla_eval.model_servers.robodojo_pi05", "RoboDojoPi05ModelServer")
@@ -160,64 +158,146 @@ def serve(
         harness_revision=harness.REVISION,
         implementation=ROBODOJO_OWNED_IMPLEMENTATION,
     )
+    return model, metadata, started
+
+
+def _build_batched_service(
+    model,
+    metadata: dict,
+    *,
+    started: float,
+    host: str,
+    port: int,
+    max_batch: int,
+    window_ms: float,
+    max_pending: int,
+    request_timeout_s: float,
+    harness_port: int | None,
+    stats_output: Path | None,
+    fixed_max_batch: bool,
+    server_id,
+    rng_mode: str,
+):
+    """Build the batched policy engine and shared/direct serving wrapper."""
+    from .harness import SharedPolicyService
+    from .openpi_batch import OpenPIBatchPolicy
+
+    service_metadata = dict(metadata)
+    if server_id is None:
+        engine = OpenPIBatchPolicy(
+            model._policy,
+            max_batch=max_batch,
+            checkpoint_sha256=metadata["checkpoint_sha256"],
+            fixed_max_batch=fixed_max_batch,
+        )
+    else:
+        from .direct_openpi import DirectOpenPIBatchPolicy
+
+        engine = DirectOpenPIBatchPolicy(
+            model._policy,
+            max_batch=max_batch,
+            rng_mode=rng_mode,
+            checkpoint_sha256=metadata["checkpoint_sha256"],
+            fixed_max_batch=fixed_max_batch,
+        )
+        service_metadata.update(
+            implementation="native_harness_batched_v1",
+            server_id=server_id,
+            session_rng="episode_v1" if rng_mode == "episode" else "post_native_warmup",
+            fixed_batch=fixed_max_batch,
+            max_batch=max_batch,
+            window_ms=window_ms,
+            max_pending=max_pending,
+            request_timeout_s=request_timeout_s,
+            buckets=engine.buckets,
+        )
+        if rng_mode == "episode":
+            service_metadata["alphaapollo"] = {"sampling": "episode_v1"}
+    service_type = SharedPolicyService
+    if harness_port is None and server_id is not None:
+        from .batch_server import BatchPolicyServer
+
+        service_type = BatchPolicyServer
+    return service_type(
+        engine,
+        metadata=dict(
+            service_metadata,
+            implementation=ROBODOJO_SHARED_IMPLEMENTATION
+            if server_id is None
+            else "native_harness_batched_v1",
+            load_seconds=time.monotonic() - started,
+            sampler_bucket_policy=engine.sampler_bucket_policy,
+            sampler_buckets=list(engine.buckets),
+        ),
+        host=host,
+        port=port,
+        max_batch=max_batch,
+        window_ms=window_ms,
+        max_pending=max_pending,
+        request_timeout_s=request_timeout_s,
+        stats_output=stats_output,
+        **({"harness_port": harness_port} if harness_port is not None else {}),
+    )
+
+
+def serve(
+    *,
+    checkpoint: str,
+    identity_output: Path,
+    host: str = "127.0.0.1",
+    port: int = 18830,
+    shared: bool = False,
+    max_batch: int = 1,
+    window_ms: float = 10.0,
+    max_pending: int = 128,
+    request_timeout_s: float = 300.0,
+    harness_port: int | None = None,
+    stats_output: Path | None = None,
+    fixed_max_batch: bool = False,
+    server_id=None,
+    rng_mode="connection",
+    fixed_batch=None,
+) -> None:
+    """Serve one pinned policy with the original checkpoint and loopback restrictions.
+
+    The default serves one owned session for one episode. ``shared=True`` serves
+    the operator-owned service that concurrent episodes attach to: every
+    connection gets its own session on the harness dispatcher, and the native
+    harness protocol is also served on ``harness_port``.
+    """
+    fixed_max_batch, identity_output = _validate_serve_options(
+        identity_output=identity_output,
+        host=host,
+        port=port,
+        shared=shared,
+        max_batch=max_batch,
+        window_ms=window_ms,
+        max_pending=max_pending,
+        request_timeout_s=request_timeout_s,
+        harness_port=harness_port,
+        stats_output=stats_output,
+        fixed_max_batch=fixed_max_batch,
+        server_id=server_id,
+        rng_mode=rng_mode,
+        fixed_batch=fixed_batch,
+    )
+    model, metadata, started = _load_verified_model(checkpoint)
     if shared or server_id is not None:
-        from .harness import SharedPolicyService
-        from .openpi_batch import OpenPIBatchPolicy
-
-        if server_id is None:
-            engine = OpenPIBatchPolicy(
-                model._policy,
-                max_batch=max_batch,
-                checkpoint_sha256=identity["checkpoint_sha256"],
-                fixed_max_batch=fixed_max_batch,
-            )
-        else:
-            from .direct_openpi import DirectOpenPIBatchPolicy
-
-            engine = DirectOpenPIBatchPolicy(
-                model._policy,
-                max_batch=max_batch,
-                rng_mode=rng_mode,
-                checkpoint_sha256=identity["checkpoint_sha256"],
-                fixed_max_batch=fixed_max_batch,
-            )
-            metadata.update(
-                implementation="native_harness_batched_v1",
-                server_id=server_id,
-                session_rng="episode_v1" if rng_mode == "episode" else "post_native_warmup",
-                fixed_batch=fixed_max_batch,
-                max_batch=max_batch,
-                window_ms=window_ms,
-                max_pending=max_pending,
-                request_timeout_s=request_timeout_s,
-                buckets=engine.buckets,
-            )
-            if rng_mode == "episode":
-                metadata["alphaapollo"] = {"sampling": "episode_v1"}
-        service_type = SharedPolicyService
-        if harness_port is None and server_id is not None:
-            from .batch_server import BatchPolicyServer
-
-            service_type = BatchPolicyServer
-        service = service_type(
-            engine,
-            metadata=dict(
-                metadata,
-                implementation=ROBODOJO_SHARED_IMPLEMENTATION
-                if server_id is None
-                else "native_harness_batched_v1",
-                load_seconds=time.monotonic() - started,
-                sampler_bucket_policy=engine.sampler_bucket_policy,
-                sampler_buckets=list(engine.buckets),
-            ),
+        service = _build_batched_service(
+            model,
+            metadata,
+            started=started,
             host=host,
             port=port,
             max_batch=max_batch,
             window_ms=window_ms,
             max_pending=max_pending,
             request_timeout_s=request_timeout_s,
+            harness_port=harness_port,
             stats_output=stats_output,
-            **({"harness_port": harness_port} if harness_port is not None else {}),
+            fixed_max_batch=fixed_max_batch,
+            server_id=server_id,
+            rng_mode=rng_mode,
         )
         identity_output.write_text(json.dumps(service.metadata, indent=2) + "\n")
         service.serve_forever()

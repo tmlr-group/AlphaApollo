@@ -117,26 +117,31 @@ def _triangulate_pair(
     return result, original, suggestion
 
 
-def execute_locate(
-    toolset: Any, request: Any, *, deadline: float | None, remaining_steps: int | None
-) -> ToolsetResponse:
-    """Validate and execute one ``locate`` call (two-view, multi-pair outline, or single-view)."""
+def _points_count_message(*, several: bool, has_single_view: bool, max_sv: int) -> str:
+    if several and has_single_view:
+        return (
+            f"points must list 1 to {max_sv} marks in one camera or one to "
+            f"{LOCATE_MAX_PAIRS} pairs of marks"
+        )
+    if several:
+        return f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
+    if has_single_view:
+        return "points must list one or two marks"
+    return "points must list exactly two marks"
+
+
+def _parse_locate_args(toolset: Any, request: Any) -> tuple[list[_Marked], bool, bool, int]:
+    """Validate ``locate`` arguments, pairing constraints, and view freshness."""
 
     points = request.arguments.get("points")
     several = toolset.behavior.locate_several
+    has_single_view = toolset._single_view is not None
     max_sv = 2 * LOCATE_MAX_PAIRS if several else 1
+    count_error = _points_count_message(
+        several=several, has_single_view=has_single_view, max_sv=max_sv
+    )
     if not isinstance(points, list) or not points:
-        raise _ModelError(
-            "bad_argument",
-            f"points must list 1 to {max_sv} marks in one camera or one to "
-            f"{LOCATE_MAX_PAIRS} pairs of marks"
-            if several and toolset._single_view is not None
-            else f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
-            if several
-            else "points must list one or two marks"
-            if toolset._single_view is not None
-            else "points must list exactly two marks",
-        )
+        raise _ModelError("bad_argument", count_error)
     outline = request.arguments.get("outline", False) if several else False
     if type(outline) is not bool:
         raise _ModelError("bad_argument", "outline must be true or false")
@@ -162,27 +167,17 @@ def execute_locate(
                 )
         marks.append(_Marked(camera, (point["x"], point["y"])))
     same_camera = len({mark.camera for mark in marks}) == 1
-    single_view_batch = toolset._single_view is not None and (
+    single_view_batch = has_single_view and (
         len(marks) == 1 or (several and same_camera and len(marks) <= max_sv)
     )
     if not single_view_batch:
         allowed = (
             tuple(range(2, 2 * LOCATE_MAX_PAIRS + 1, 2))
             if several
-            else ((1, 2) if toolset._single_view is not None else (2,))
+            else ((1, 2) if has_single_view else (2,))
         )
         if len(marks) not in allowed:
-            raise _ModelError(
-                "bad_argument",
-                f"points must list 1 to {max_sv} marks in one camera or one to "
-                f"{LOCATE_MAX_PAIRS} pairs of marks"
-                if several and toolset._single_view is not None
-                else f"points must list one to {LOCATE_MAX_PAIRS} pairs of marks"
-                if several
-                else "points must list one or two marks"
-                if toolset._single_view is not None
-                else "points must list exactly two marks",
-            )
+            raise _ModelError("bad_argument", count_error)
     if outline and (single_view_batch or len(marks) < 4):
         raise _ModelError("bad_argument", "outline needs two or more pairs of marks")
     if not single_view_batch:
@@ -203,13 +198,10 @@ def execute_locate(
                 f"the {mark.camera} image is from before the last action. Call observe, "
                 "then mark the point in the new image.",
             )
-    if single_view_batch and len(marks) > 1:
-        observation = toolset.episode.observe()
-        views = {view.name: view for view in observation.rgb_views}
-        metadata = toolset.episode.camera_metadata()
-        return _locate_single_view_many(toolset, request, marks, views, metadata, step, deadline)
-    if len(marks) > 2:
-        return _locate_pairs(toolset, request, marks, outline=outline)
+    return marks, outline, single_view_batch, step
+
+
+def _record_locate_repeat(toolset: Any, step: int, marks: Sequence[_Marked]) -> int:
     key = (step, tuple((mark.camera, mark.pixel) for mark in marks))
     repeats = (
         toolset._last_locate[1] + 1
@@ -217,20 +209,22 @@ def execute_locate(
         else 0
     )
     toolset._last_locate = (key, repeats)
-    observation = toolset.episode.observe()
-    views = {view.name: view for view in observation.rgb_views}
-    metadata = toolset.episode.camera_metadata()
-    if len(marks) == 1:
-        return _locate_single_view(
-            toolset, request, marks[0], views, metadata, step, repeats, deadline
-        )
-    result, original, suggestion = _triangulate_pair(
-        marks,
-        views,
-        metadata,
-        frame=toolset.frame,
-        auto_correct=toolset.behavior.locate_auto_correct,
-    )
+    return repeats
+
+
+def _build_two_view_response(
+    toolset: Any,
+    request: Any,
+    marks: Sequence[_Marked],
+    views: Mapping[str, Any],
+    *,
+    result: Mapping[str, Any],
+    original: Mapping[str, Any] | None,
+    suggestion: tuple[int, int] | None,
+    repeats: int,
+) -> ToolsetResponse:
+    """Build the receipt and marked camera images for one two-view triangulation."""
+
     receipt: dict[str, Any] = {"valid": result["valid"]}
     if result["valid"]:
         receipt["point"] = _rounded(result["point"], 4)
@@ -286,6 +280,46 @@ def execute_locate(
             )
         )
     return ToolsetResponse(request, receipt, annotated=annotated)
+
+
+def execute_locate(
+    toolset: Any, request: Any, *, deadline: float | None, remaining_steps: int | None
+) -> ToolsetResponse:
+    """Validate and execute one ``locate`` call (two-view, multi-pair outline, or single-view)."""
+
+    marks, outline, single_view_batch, step = _parse_locate_args(toolset, request)
+    if single_view_batch and len(marks) > 1:
+        observation = toolset.episode.observe()
+        views = {view.name: view for view in observation.rgb_views}
+        metadata = toolset.episode.camera_metadata()
+        return _locate_single_view_many(toolset, request, marks, views, metadata, step, deadline)
+    if len(marks) > 2:
+        return _locate_pairs(toolset, request, marks, outline=outline)
+    repeats = _record_locate_repeat(toolset, step, marks)
+    observation = toolset.episode.observe()
+    views = {view.name: view for view in observation.rgb_views}
+    metadata = toolset.episode.camera_metadata()
+    if len(marks) == 1:
+        return _locate_single_view(
+            toolset, request, marks[0], views, metadata, step, repeats, deadline
+        )
+    result, original, suggestion = _triangulate_pair(
+        marks,
+        views,
+        metadata,
+        frame=toolset.frame,
+        auto_correct=toolset.behavior.locate_auto_correct,
+    )
+    return _build_two_view_response(
+        toolset,
+        request,
+        marks,
+        views,
+        result=result,
+        original=original,
+        suggestion=suggestion,
+        repeats=repeats,
+    )
 
 
 def _locate_pairs(

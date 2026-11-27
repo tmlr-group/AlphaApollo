@@ -39,7 +39,7 @@ from alphaapollo.domains.robotics.planning.planning import (
     PreparedRobotRowError,
     build_episode_plan,
 )
-from alphaapollo.records.workflow import WorkflowInput
+from alphaapollo.records.workflow.models import WorkflowInput
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.data import (
     InputDataError,
@@ -416,20 +416,15 @@ def _reject_existing_real_robotics_artifacts(root: Path, *, report_name: str) ->
         )
 
 
-def _run_robotics_evaluation_replica(
+def _prepare_robotics_replica(
     normalized: RoboticsRunConfig,
     *,
-    inputs: Sequence[WorkflowInput] | None = None,
-    workdir: str | Path | None = None,
-    resume: bool | None = None,
-    replica_index: int | None = None,
-) -> dict[str, Any]:
-    """Run one controller schedule with its own backend and persistence root."""
-
+    inputs: Sequence[WorkflowInput] | None,
+    root: Path,
+    should_resume: bool,
+) -> tuple[tuple[EpisodeSpec, ...], dict[str, Any], str, dict[str, Any]]:
     profile = normalized.evaluation_profile
     assert profile is not None and normalized.driver is not None
-    root = Path(workdir or normalized.output.directory)
-    should_resume = normalized.execution.resume if resume is None else resume
     if normalized.driver.type != "fake" or normalized.execution.concurrency > 1:
         if should_resume:
             raise ConfigError("real or parallel robotics evaluation does not support resume")
@@ -462,96 +457,129 @@ def _run_robotics_evaluation_replica(
     )
     evaluator_identity = _robotics_evaluator_identity()
     schedule_identity = _robotics_schedule_identity(normalized, provisional_episodes)
+    return provisional_episodes, dataset_identity, evaluator_identity, schedule_identity
 
-    resource_options = {} if replica_index is None else {"workflow_replica_index": replica_index}
-    with compose_robotics_evaluation_resources(
-        normalized, root=root, **resource_options
-    ) as resources:
-        resolved_profile = asdict(profile)
-        if profile.episode_timeout_s is None:
-            # A new optional limit must not add a null key to existing manifests.
-            resolved_profile.pop("episode_timeout_s")
-        if not profile.episode_timeout_excludes_model_calls:
-            resolved_profile.pop("episode_timeout_excludes_model_calls")
 
-        backend_identity = dict(resources.backend_identity)
-        if normalized.execution.concurrency > 1 or uses_harness(normalized):
-            from alphaapollo.workflows.setup.robotics.jobs import parallel_identity
+def _publish_robotics_run_manifest(
+    normalized: RoboticsRunConfig,
+    *,
+    root: Path,
+    resources: Any,
+    dataset_identity: dict[str, Any],
+    evaluator_identity: str,
+    schedule_identity: dict[str, Any],
+) -> tuple[RoboticsRunManifest, str]:
+    profile = normalized.evaluation_profile
+    assert profile is not None and normalized.driver is not None
+    resolved_profile = asdict(profile)
+    if profile.episode_timeout_s is None:
+        # A new optional limit must not add a null key to existing manifests.
+        resolved_profile.pop("episode_timeout_s")
+    if not profile.episode_timeout_excludes_model_calls:
+        resolved_profile.pop("episode_timeout_excludes_model_calls")
 
-            backend_identity["parallel_execution"] = parallel_identity(normalized)
-        manifest = RoboticsRunManifest(
+    backend_identity = dict(resources.backend_identity)
+    from alphaapollo.workflows.setup.robotics.jobs import uses_harness
+
+    if normalized.execution.concurrency > 1 or uses_harness(normalized):
+        from alphaapollo.workflows.setup.robotics.jobs import parallel_identity
+
+        backend_identity["parallel_execution"] = parallel_identity(normalized)
+    manifest = RoboticsRunManifest(
+        requested_scope=normalized.execution.scope or "diagnostic",
+        profile={
+            "profile_id": profile.profile_id,
+            "profile_digest": evaluation_profile_digest(profile),
+            "resolved": resolved_profile,
+        },
+        dataset=dataset_identity,
+        evaluator={"identity": evaluator_identity},
+        schedule=schedule_identity,
+        adapter=resources.adapter_identity,
+        deployment=resources.deployment_identity,
+        backend=backend_identity,
+        method=resources.method_identity,
+    )
+    try:
+        run_identity = write_robotics_run_manifest(
+            root / "run_manifest.json",
+            manifest,
+            allow_existing=normalized.driver.type == "fake",
+        )
+    except ValueError as exc:
+        raise ConfigError(f"could not publish robotics RunManifest: {exc}") from exc
+    return manifest, run_identity
+
+
+def _evaluate_replica_episodes(
+    normalized: RoboticsRunConfig,
+    *,
+    root: Path,
+    resources: Any,
+    manifest: RoboticsRunManifest,
+    run_identity: str,
+    evaluator_identity: str,
+    provisional_episodes: Sequence[EpisodeSpec],
+    should_resume: bool,
+) -> Sequence[RoboticsRecord]:
+    profile = normalized.evaluation_profile
+    assert profile is not None
+    driver_identity = manifest.method_identity
+    formal_execution = (
+        normalized.execution.scope == "formal" and resources.checkpoint_identity_verified
+    )
+    episodes = tuple(
+        replace(
+            spec,
             requested_scope=normalized.execution.scope or "diagnostic",
-            profile={
-                "profile_id": profile.profile_id,
-                "profile_digest": evaluation_profile_digest(profile),
-                "resolved": resolved_profile,
-            },
-            dataset=dataset_identity,
-            evaluator={"identity": evaluator_identity},
-            schedule=schedule_identity,
-            adapter=resources.adapter_identity,
-            deployment=resources.deployment_identity,
-            backend=backend_identity,
-            method=resources.method_identity,
+            formal_scope=formal_execution and profile.suite(spec.suite).formal_score,
+            run_manifest_digest=run_identity,
+            driver_identity=driver_identity,
         )
-        try:
-            run_identity = write_robotics_run_manifest(
-                root / "run_manifest.json",
-                manifest,
-                allow_existing=normalized.driver.type == "fake",
-            )
-        except ValueError as exc:
-            raise ConfigError(f"could not publish robotics RunManifest: {exc}") from exc
+        for spec in provisional_episodes
+    )
+    formal_suites = profile.formal_suite_names if formal_execution else ()
 
-        driver_identity = manifest.method_identity
-        formal_execution = (
-            normalized.execution.scope == "formal" and resources.checkpoint_identity_verified
-        )
-        episodes = tuple(
-            replace(
-                spec,
-                requested_scope=normalized.execution.scope or "diagnostic",
-                formal_scope=formal_execution and profile.suite(spec.suite).formal_score,
-                run_manifest_digest=run_identity,
-                driver_identity=driver_identity,
-            )
-            for spec in provisional_episodes
-        )
-        formal_suites = profile.formal_suite_names if formal_execution else ()
+    from alphaapollo.workflows.setup.robotics.jobs import uses_harness
+    from alphaapollo.workflows.setup.robotics.persistence import EpisodePersistence
 
-        from alphaapollo.workflows.setup.robotics.persistence import EpisodePersistence
+    storage = EpisodePersistence(
+        root=root,
+        profile=profile,
+        run_identity=run_identity,
+        evaluator_identity=evaluator_identity,
+        formal_suites=tuple(formal_suites),
+        resume=should_resume,
+    )
+    storage.write_plan(episodes, manifest)
+    if normalized.execution.concurrency > 1 or (
+        uses_harness(normalized) and profile.benchmark == "robodojo"
+    ):
+        from alphaapollo.workflows.setup.robotics.parallel import evaluate_jobs
 
-        storage = EpisodePersistence(
-            root=root,
-            profile=profile,
-            run_identity=run_identity,
-            evaluator_identity=evaluator_identity,
-            formal_suites=tuple(formal_suites),
-            resume=should_resume,
-        )
-        storage.write_plan(episodes, manifest)
-        if normalized.execution.concurrency > 1 or (
-            uses_harness(normalized) and profile.benchmark == "robodojo"
-        ):
-            from alphaapollo.workflows.setup.robotics.parallel import evaluate_jobs
+        return evaluate_jobs(normalized, episodes, storage, resources)
+    if uses_harness(normalized):
+        from alphaapollo.workflows.setup.robotics.harness import evaluate_serial
 
-            records = evaluate_jobs(normalized, episodes, storage, resources)
-        elif uses_harness(normalized):
-            from alphaapollo.workflows.setup.robotics.harness import evaluate_serial
+        return evaluate_serial(normalized, episodes, storage, resources)
+    return RoboticsEvaluator[RoboticsRecord](
+        method=resources.evaluation_method,  # type: ignore[arg-type]
+        activate_backend=resources.activate_backend,  # type: ignore[arg-type]
+        load_cached=storage.load_cached,
+        persist=storage.persist,  # type: ignore[arg-type]
+        fatal_error=lambda: resources.fatal_error,
+        invalid_episode_retries=profile.invalid_episode_retries,
+        numpy_seed=profile.numpy_seed,
+        finish_episode=resources.finish_episode,
+    ).evaluate(episodes)
 
-            records = evaluate_serial(normalized, episodes, storage, resources)
-        else:
-            records = RoboticsEvaluator[RoboticsRecord](
-                method=resources.evaluation_method,  # type: ignore[arg-type]
-                activate_backend=resources.activate_backend,  # type: ignore[arg-type]
-                load_cached=storage.load_cached,
-                persist=storage.persist,  # type: ignore[arg-type]
-                fatal_error=lambda: resources.fatal_error,
-                invalid_episode_retries=profile.invalid_episode_retries,
-                numpy_seed=profile.numpy_seed,
-                finish_episode=resources.finish_episode,
-            ).evaluate(episodes)
 
+def _write_replica_reports(
+    normalized: RoboticsRunConfig,
+    *,
+    root: Path,
+    records: Sequence[RoboticsRecord],
+) -> dict[str, Any]:
     from alphaapollo.workflows.setup.robotics.report import (
         build_report_from_directory,
         format_report_markdown,
@@ -567,3 +595,48 @@ def _run_robotics_evaluation_replica(
     (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
     (root / "report.md").write_text(format_report_markdown(report), encoding="utf-8")
     return report
+
+
+def _run_robotics_evaluation_replica(
+    normalized: RoboticsRunConfig,
+    *,
+    inputs: Sequence[WorkflowInput] | None = None,
+    workdir: str | Path | None = None,
+    resume: bool | None = None,
+    replica_index: int | None = None,
+) -> dict[str, Any]:
+    """Run one controller schedule with its own backend and persistence root."""
+
+    root = Path(workdir or normalized.output.directory)
+    should_resume = normalized.execution.resume if resume is None else resume
+    provisional_episodes, dataset_identity, evaluator_identity, schedule_identity = (
+        _prepare_robotics_replica(
+            normalized,
+            inputs=inputs,
+            root=root,
+            should_resume=should_resume,
+        )
+    )
+    resource_options = {} if replica_index is None else {"workflow_replica_index": replica_index}
+    with compose_robotics_evaluation_resources(
+        normalized, root=root, **resource_options
+    ) as resources:
+        manifest, run_identity = _publish_robotics_run_manifest(
+            normalized,
+            root=root,
+            resources=resources,
+            dataset_identity=dataset_identity,
+            evaluator_identity=evaluator_identity,
+            schedule_identity=schedule_identity,
+        )
+        records = _evaluate_replica_episodes(
+            normalized,
+            root=root,
+            resources=resources,
+            manifest=manifest,
+            run_identity=run_identity,
+            evaluator_identity=evaluator_identity,
+            provisional_episodes=provisional_episodes,
+            should_resume=should_resume,
+        )
+    return _write_replica_reports(normalized, root=root, records=records)

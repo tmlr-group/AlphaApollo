@@ -141,6 +141,13 @@ class RobotEvaluationProfile:
     episode_timeout_excludes_model_calls: bool = False
 
     def __post_init__(self) -> None:
+        self._validate_core_fields()
+        self._validate_and_normalize_settling()
+        self._validate_scheduling_rules()
+        self._validate_benchmark_constraints()
+        self._validate_and_normalize_suites()
+
+    def _validate_core_fields(self) -> None:
         _require_identifier(self.profile_id, "evaluation_profile.profile_id")
         _require_non_negative_int(self.task_stream_start, "evaluation_profile.task_stream_start")
         if self.episode_timeout_s is not None:
@@ -195,6 +202,7 @@ class RobotEvaluationProfile:
         ):
             _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
 
+    def _validate_and_normalize_settling(self) -> None:
         if self.benchmark in {"robocasa", "robodojo", "vlabench"}:
             if type(self.settling_steps) is not int or self.settling_steps != 0:
                 raise ProfileError(f"{self.benchmark} requires settling_steps=0")
@@ -225,6 +233,7 @@ class RobotEvaluationProfile:
             normalized_action.append(number)
         object.__setattr__(self, "settling_action", tuple(normalized_action))
 
+    def _validate_scheduling_rules(self) -> None:
         if self.replan_steps > self.prediction_horizon:
             raise ProfileError("evaluation_profile.replan_steps cannot exceed prediction_horizon")
         if self.initial_state_selection not in {
@@ -258,6 +267,8 @@ class RobotEvaluationProfile:
             )
         if self.success_metric != "backend_task_success":
             raise ProfileError("evaluation_profile.success_metric must be 'backend_task_success'")
+
+    def _validate_benchmark_constraints(self) -> None:
         if self.benchmark == "vlabench" and (
             self.initial_state_selection != "rollout_index"
             or self.simulator_seed_scope != "episode"
@@ -320,6 +331,7 @@ class RobotEvaluationProfile:
                 "50-action chunks and no retries are required"
             )
 
+    def _validate_and_normalize_suites(self) -> None:
         try:
             suites = tuple(self.suites)
         except TypeError as exc:

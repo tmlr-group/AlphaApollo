@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.records.persistence import IncrementalWorkflowRecorder, agent_trajectory_record
+from alphaapollo.records.workflow.checkpoints import IncrementalWorkflowRecorder
+from alphaapollo.records.workflow.storage import agent_trajectory_record
 from alphaapollo.workflows import Workflow, WorkflowPlan
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.data import IncrementalWorkflowRecorder as DataRecorder

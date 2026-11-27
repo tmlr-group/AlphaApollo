@@ -53,16 +53,9 @@ from alphaapollo.records.trajectory.metrics import (
     TrajectoryEvidenceError,
     reduce_trajectory_evidence,
 )
-from alphaapollo.records.workflow import (
-    RunRecord,
-    StepResult,
-    WorkflowInput,
-    WorkflowResult,
-    _failure_record,
-    _load_record,
-    _problem_fingerprint,
-    _write_result,
-)
+from alphaapollo.records.workflow.models import StepResult, WorkflowInput, WorkflowResult
+from alphaapollo.records.workflow.storage import _load_record, _write_result
+from alphaapollo.records.workflow.summary import RunRecord, _failure_record, _problem_fingerprint
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,

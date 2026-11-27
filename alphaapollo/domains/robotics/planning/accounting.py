@@ -138,6 +138,91 @@ def _controller_metrics(
     return metrics
 
 
+_OCCURRENCE_KINDS = frozenset(
+    {
+        "handler",
+        "capability_check",
+        "provider",
+        "adapter",
+        "policy_client",
+        "native_action",
+        "native_dispatch_refusal",
+        "public_action",
+    }
+)
+_ALLOWED_PARENT_KINDS = {
+    "capability_check": frozenset({"root"}),
+    "handler": frozenset({"root"}),
+    "provider": frozenset({"handler"}),
+    "adapter": frozenset({"provider", "root"}),
+    "policy_client": frozenset({"adapter", "provider"}),
+    "native_action": frozenset({"handler", "public_action", "root"}),
+    "native_dispatch_refusal": frozenset({"handler", "public_action", "root"}),
+    "public_action": frozenset({"handler"}),
+}
+
+
+def _collect_environment_ledger(
+    ledger: Any,
+    *,
+    root: str,
+    environments: set[str],
+    requests: set[str],
+    roots: set[str],
+    handler_parents: set[str],
+) -> tuple[int, tuple[Any, str]]:
+    _require(
+        isinstance(ledger, Mapping) and ledger.get("schema_version") == 1,
+        "unsupported_environment_schema",
+        "$.driver_attempts",
+    )
+    env_id = ledger.get("environment_execution_id")
+    _require(
+        isinstance(env_id, str)
+        and env_id not in environments
+        and ledger.get("episode_execution_id") == root,
+        "environment_identity_mismatch",
+        "$.driver_attempts",
+    )
+    environments.add(env_id)
+    roots.add(env_id)
+    env_turns = ledger.get("turns")
+    _require(isinstance(env_turns, list), "invalid_turns", "$.driver_attempts")
+    turns_count = 0
+    sequence = 0
+    for turn_index, turn in enumerate(env_turns, 1):
+        _require(
+            isinstance(turn, Mapping)
+            and type(turn.get("environment_turn")) is int
+            and turn["environment_turn"] == turn_index,
+            "invalid_turn_order",
+            "$.driver_attempts",
+        )
+        _require(
+            turn.get("normalization") in {"unavailable", "request", "prose", "malformed", "error"}
+            and turn.get("completion") in {"pending", "returned", "failed", "raised"},
+            "invalid_turn_state",
+            "$.driver_attempts",
+        )
+        turns_count += 1
+        if turn.get("normalization") != "request":
+            continue
+        sequence += 1
+        request_id = turn.get("request_id")
+        _require(
+            request_id == f"{env_id}/request/{sequence}"
+            and turn.get("request_sequence") == sequence
+            and request_id not in requests,
+            "duplicate_or_invalid_request",
+            "$.driver_attempts",
+        )
+        requests.add(request_id)
+        roots.add(request_id)
+        if turn.get("disposition") in {"dispatch_entered", "dispatch_returned"}:
+            handler_parents.add(request_id)
+    return turns_count, (ledger.get("boundaries"), env_id)
+
+
 def _collect_execution_graph(
     execution: Mapping[str, Any], drivers: list[Mapping[str, Any]]
 ) -> _ExecutionGraph:
@@ -150,12 +235,12 @@ def _collect_execution_graph(
     )
     roots = {root}
     journals = [(execution.get("boundaries"), root)]
-    environments = set()
-    requests = set()
+    environments: set[str] = set()
+    requests: set[str] = set()
     turns_count = 0
     mode = (execution.get("boundaries") or {}).get("metadata", {}).get("driver_mode")
     interactive = mode == "interactive"
-    handler_parents = set()
+    handler_parents: set[str] = set()
     runtime_turns = 0
     runtime_coverage = True
     runtime_observed = False
@@ -190,56 +275,16 @@ def _collect_execution_graph(
         ledger = detail.get("agent", {}).get("robotics_execution")
         if ledger is None:
             continue
-        _require(
-            isinstance(ledger, Mapping) and ledger.get("schema_version") == 1,
-            "unsupported_environment_schema",
-            "$.driver_attempts",
+        ledger_turns, journal_entry = _collect_environment_ledger(
+            ledger,
+            root=root,
+            environments=environments,
+            requests=requests,
+            roots=roots,
+            handler_parents=handler_parents,
         )
-        env_id = ledger.get("environment_execution_id")
-        _require(
-            isinstance(env_id, str)
-            and env_id not in environments
-            and ledger.get("episode_execution_id") == root,
-            "environment_identity_mismatch",
-            "$.driver_attempts",
-        )
-        environments.add(env_id)
-        roots.add(env_id)
-        env_turns = ledger.get("turns")
-        _require(isinstance(env_turns, list), "invalid_turns", "$.driver_attempts")
-        sequence = 0
-        for turn_index, turn in enumerate(env_turns, 1):
-            _require(
-                isinstance(turn, Mapping)
-                and type(turn.get("environment_turn")) is int
-                and turn["environment_turn"] == turn_index,
-                "invalid_turn_order",
-                "$.driver_attempts",
-            )
-            _require(
-                turn.get("normalization")
-                in {"unavailable", "request", "prose", "malformed", "error"}
-                and turn.get("completion") in {"pending", "returned", "failed", "raised"},
-                "invalid_turn_state",
-                "$.driver_attempts",
-            )
-            turns_count += 1
-            if turn.get("normalization") != "request":
-                continue
-            sequence += 1
-            request_id = turn.get("request_id")
-            _require(
-                request_id == f"{env_id}/request/{sequence}"
-                and turn.get("request_sequence") == sequence
-                and request_id not in requests,
-                "duplicate_or_invalid_request",
-                "$.driver_attempts",
-            )
-            requests.add(request_id)
-            roots.add(request_id)
-            if turn.get("disposition") in {"dispatch_entered", "dispatch_returned"}:
-                handler_parents.add(request_id)
-        journals.append((ledger.get("boundaries"), env_id))
+        turns_count += ledger_turns
+        journals.append(journal_entry)
     occurrences, journal_complete = _validate_occurrences(journals, root, roots, handler_parents)
     interactions = _InteractionFacts(
         environment_count=len(environments),
@@ -253,109 +298,86 @@ def _collect_execution_graph(
     return _ExecutionGraph(occurrences, journal_complete, interactions)
 
 
-def _validate_occurrences(
-    journals: list[tuple[Any, str]],
+def _validate_occurrence_row(
+    row: Any,
+    *,
+    owner: str,
+    index: int,
+    occurrences: Mapping[str, Mapping[str, Any]],
     root: str,
-    roots: set[str],
     handler_parents: set[str],
-) -> tuple[dict[str, Mapping[str, Any]], bool]:
-    occurrences = {}
-    journal_complete = True
-    for journal, owner in journals:
-        if not journal:
-            journal_complete = False
-            continue
+) -> tuple[str, Mapping[str, Any]]:
+    path = f"$.boundaries[{owner}].occurrences[{index - 1}]"
+    _require(isinstance(row, Mapping), "invalid_occurrence", path)
+    identity = row.get("id")
+    _require(
+        identity == f"{owner}/occurrence/{index}" and identity not in occurrences,
+        "duplicate_or_invalid_occurrence",
+        path,
+    )
+    _require(
+        row.get("kind") in _OCCURRENCE_KINDS
+        and row.get("status") in {"pending", "returned", "raised"}
+        and row.get("producer") == "alphaapollo",
+        "invalid_boundary",
+        path,
+    )
+    if row["kind"] == "handler":
+        _require(row.get("parent_id") in handler_parents, "handler_without_dispatch", path)
+    if row["kind"] == "capability_check":
         _require(
-            isinstance(journal, Mapping)
-            and journal.get("schema_version") == 1
-            and journal.get("execution_id") == owner
-            and journal.get("producer") == "alphaapollo"
-            and isinstance(journal.get("occurrences"), list),
-            "invalid_boundaries",
-            "$.execution.boundaries",
+            type(row.get("compatible")) is bool
+            and (
+                row.get("boundary") == "pre_handler"
+                and row.get("parent_id") in handler_parents
+                or row.get("boundary") == "pre_driver"
+                and row.get("parent_id") == root
+            ),
+            "invalid_capability_check",
+            path,
         )
-        for index, row in enumerate(journal["occurrences"], 1):
-            path = f"$.boundaries[{owner}].occurrences[{index - 1}]"
-            _require(isinstance(row, Mapping), "invalid_occurrence", path)
-            identity = row.get("id")
+        if row["status"] != "pending" and not row["compatible"]:
             _require(
-                identity == f"{owner}/occurrence/{index}" and identity not in occurrences,
-                "duplicate_or_invalid_occurrence",
+                isinstance(row.get("code"), str) and bool(row["code"]),
+                "missing_capability_refusal",
                 path,
             )
-            _require(
-                row.get("kind")
-                in {
-                    "handler",
-                    "capability_check",
-                    "provider",
-                    "adapter",
-                    "policy_client",
-                    "native_action",
-                    "native_dispatch_refusal",
-                    "public_action",
-                }
-                and row.get("status") in {"pending", "returned", "raised"}
-                and row.get("producer") == "alphaapollo",
-                "invalid_boundary",
-                path,
-            )
-            if row["kind"] == "handler":
-                _require(row.get("parent_id") in handler_parents, "handler_without_dispatch", path)
-            if row["kind"] == "capability_check":
-                _require(
-                    type(row.get("compatible")) is bool
-                    and (
-                        row.get("boundary") == "pre_handler"
-                        and row.get("parent_id") in handler_parents
-                        or row.get("boundary") == "pre_driver"
-                        and row.get("parent_id") == root
-                    ),
-                    "invalid_capability_check",
-                    path,
-                )
-                if row["status"] != "pending" and not row["compatible"]:
-                    _require(
-                        isinstance(row.get("code"), str) and bool(row["code"]),
-                        "missing_capability_refusal",
-                        path,
-                    )
-            seconds = row.get("local_wall_seconds")
-            _require(
-                seconds is None or _valid_duration(seconds),
-                "invalid_duration",
-                path,
-            )
-            # Early guarded controllers finished the same refusal as a native_action.
-            # A controller-side protocol failure never entered the backend.
-            if (
-                row["kind"] == "native_action"
-                and row.get("phase") == "policy"
-                and row.get("failure_stage") == "pre_dispatch"
-                and row.get("backend_entered") is True
-                and row["status"] == "raised"
-            ):
-                row = {**row, "kind": "native_dispatch_refusal"}
-            if row["kind"] == "native_dispatch_refusal":
-                _require(
-                    row["status"] == "raised"
-                    and row.get("failure_stage") == "pre_dispatch"
-                    and row.get("phase") == "policy"
-                    and type(row.get("phase_index")) is int
-                    and row["phase_index"] >= 0
-                    and row.get("backend_entered") is True
-                    and type(row.get("steps_before")) is int
-                    and row["steps_before"] >= 0
-                    and type(row.get("steps_after")) is int
-                    and row["steps_after"] == row["steps_before"],
-                    "invalid_dispatch_refusal",
-                    path,
-                )
-            elif row["kind"] != "native_action":
-                _require(
-                    (row["status"] == "pending") == (seconds is None), "invalid_lifecycle", path
-                )
-            occurrences[identity] = row
+    seconds = row.get("local_wall_seconds")
+    _require(seconds is None or _valid_duration(seconds), "invalid_duration", path)
+    # Early guarded controllers finished the same refusal as a native_action.
+    # A controller-side protocol failure never entered the backend.
+    if (
+        row["kind"] == "native_action"
+        and row.get("phase") == "policy"
+        and row.get("failure_stage") == "pre_dispatch"
+        and row.get("backend_entered") is True
+        and row["status"] == "raised"
+    ):
+        row = {**row, "kind": "native_dispatch_refusal"}
+    if row["kind"] == "native_dispatch_refusal":
+        _require(
+            row["status"] == "raised"
+            and row.get("failure_stage") == "pre_dispatch"
+            and row.get("phase") == "policy"
+            and type(row.get("phase_index")) is int
+            and row["phase_index"] >= 0
+            and row.get("backend_entered") is True
+            and type(row.get("steps_before")) is int
+            and row["steps_before"] >= 0
+            and type(row.get("steps_after")) is int
+            and row["steps_after"] == row["steps_before"],
+            "invalid_dispatch_refusal",
+            path,
+        )
+    elif row["kind"] != "native_action":
+        _require((row["status"] == "pending") == (seconds is None), "invalid_lifecycle", path)
+    return identity, row
+
+
+def _validate_occurrence_parents(
+    occurrences: Mapping[str, Mapping[str, Any]],
+    roots: set[str],
+) -> None:
     # Parent chains may cross Environment/controller journals, but never executions.
     for identity, row in occurrences.items():
         seen = {identity}
@@ -371,21 +393,45 @@ def _validate_occurrences(
     for identity, row in occurrences.items():
         parent = row["parent_id"]
         parent_kind = occurrences[parent]["kind"] if parent in occurrences else "root"
-        allowed = {
-            "capability_check": {"root"},
-            "handler": {"root"},
-            "provider": {"handler"},
-            "adapter": {"provider", "root"},
-            "policy_client": {"adapter", "provider"},
-            "native_action": {"handler", "public_action", "root"},
-            "native_dispatch_refusal": {"handler", "public_action", "root"},
-            "public_action": {"handler"},
-        }
         _require(
-            parent_kind in allowed[row["kind"]],
+            parent_kind in _ALLOWED_PARENT_KINDS[row["kind"]],
             "wrong_parent_boundary",
             f"$.occurrences[{identity}]",
         )
+
+
+def _validate_occurrences(
+    journals: list[tuple[Any, str]],
+    root: str,
+    roots: set[str],
+    handler_parents: set[str],
+) -> tuple[dict[str, Mapping[str, Any]], bool]:
+    occurrences: dict[str, Mapping[str, Any]] = {}
+    journal_complete = True
+    for journal, owner in journals:
+        if not journal:
+            journal_complete = False
+            continue
+        _require(
+            isinstance(journal, Mapping)
+            and journal.get("schema_version") == 1
+            and journal.get("execution_id") == owner
+            and journal.get("producer") == "alphaapollo"
+            and isinstance(journal.get("occurrences"), list),
+            "invalid_boundaries",
+            "$.execution.boundaries",
+        )
+        for index, row in enumerate(journal["occurrences"], 1):
+            identity, validated = _validate_occurrence_row(
+                row,
+                owner=owner,
+                index=index,
+                occurrences=occurrences,
+                root=root,
+                handler_parents=handler_parents,
+            )
+            occurrences[identity] = validated
+    _validate_occurrence_parents(occurrences, roots)
     return occurrences, journal_complete
 
 

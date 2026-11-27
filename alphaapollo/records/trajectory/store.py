@@ -14,7 +14,7 @@ from typing import Any
 from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef
 
 from alphaapollo.records.trajectory.episode import TrajectoryQuery
-from alphaapollo.records.trajectory.schemas import (
+from alphaapollo.records.trajectory.events import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEvent,
     TrajectoryRef,

@@ -31,7 +31,7 @@ from alphaapollo.reasoning.verification import (
     create_custom_verifier,
     get_custom_verifier_factory,
 )
-from alphaapollo.records.values import _thaw_json
+from alphaapollo.records._json import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

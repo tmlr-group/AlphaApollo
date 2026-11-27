@@ -124,14 +124,11 @@ def _hold_targets(observation: Any) -> dict[str, tuple[list, list]]:
     }
 
 
-def execute_move(
+def _parse_move_args(
     toolset: Any,
     request: Any,
-    *,
-    deadline: float | None,
-    remaining_steps: int | None,
-) -> ToolsetResponse:
-    """Validate and execute one ``move`` call."""
+) -> tuple[dict[str, list[float]], Mapping[str, float], Mapping[str, float], bool, int | None]:
+    """Validate ``move`` arguments and return ``(goals, profile, tolerance, slowdown, max_steps)``."""
 
     args = request.arguments
     targets = args.get("targets")
@@ -181,12 +178,23 @@ def execute_move(
                 "bad_argument",
                 f"max_steps = {max_steps!r} must be an integer from 1 to {MOVE_MAX_STEPS}",
             )
-    start = toolset.episode.observe()
-    goal_rotations = {arm: site_rotation(pose) for arm, pose in goals.items()}
-    # v1.2.3: a just-released arm may back out first (a detour the budget includes).
-    departure = (
-        _departure(toolset, start, goals) if toolset.behavior.move_depart_after_release else {}
-    )
+    return goals, profile, tolerance, slowdown, max_steps
+
+
+def _resolve_move_budget(
+    toolset: Any,
+    start: Any,
+    goals: Mapping[str, list[float]],
+    goal_rotations: Mapping[str, Any],
+    departure: Mapping[str, list[float]],
+    profile: Mapping[str, float],
+    *,
+    slowdown: bool,
+    max_steps: int | None,
+    remaining_steps: int | None,
+) -> int:
+    """Compute the control-step budget for a move, including any release departure leg."""
+
     if toolset.behavior.move_distance_budget:
         # M1: the budget follows the distance and the turn still to go.
         errors = _errors(toolset, start, goals, goal_rotations)
@@ -217,26 +225,25 @@ def execute_move(
         needed += move_budget(errors.values(), profile, slowdown=slowdown)
         needed = min(needed, MOVE_DISTANCE_MAX_STEPS)
         max_steps = needed if max_steps is None else min(needed, max_steps)
-    budget = _budget(max_steps, remaining_steps)
-    unreachable = _unreachable(toolset, goals, goal_rotations)
-    if unreachable:
-        arm = unreachable[0]
-        message = (
-            f"unreachable: no joint solution for the {arm} arm at this pose. Nothing moved. "
-            "Try the other arm, a pose closer to that arm's base, or a different orientation."
-        )
-        return ToolsetResponse(
-            request,
-            toolset._action_receipt(
-                start,
-                executed=False,
-                stop_reason="unreachable",
-                steps_used=0,
-                extra={"error": message, "unreachable_arms": unreachable},
-            ),
-            failed=True,
-            cameras=toolset._action_cameras(goals),
-        )
+    assert max_steps is not None
+    return _budget(max_steps, remaining_steps)
+
+
+def _execute_move_legs(
+    toolset: Any,
+    start: Any,
+    goals: Mapping[str, list[float]],
+    goal_rotations: Mapping[str, Any],
+    departure: Mapping[str, list[float]],
+    profile: Mapping[str, float],
+    tolerance: Mapping[str, float],
+    *,
+    budget: int,
+    deadline: float | None,
+    slowdown: bool,
+) -> tuple[str, int, dict[str, float]]:
+    """Run the optional release-departure leg followed by the main target drive."""
+
     used = 0
     stop_reason = "max_steps"
     departed: dict[str, float] = {}
@@ -277,7 +284,22 @@ def execute_move(
             slowdown=slowdown,
         )
         used += more
-    final = toolset.episode.observe()
+    return stop_reason, used, departed
+
+
+def _build_move_receipt(
+    toolset: Any,
+    final: Any,
+    goals: Mapping[str, list[float]],
+    goal_rotations: Mapping[str, Any],
+    tolerance: Mapping[str, float],
+    *,
+    stop_reason: str,
+    used: int,
+    departed: Mapping[str, float],
+) -> dict[str, Any]:
+    """Assemble the per-arm arrival metrics and move action receipt."""
+
     errors = _errors(toolset, final, goals, goal_rotations)
     per_arm = {
         arm: {
@@ -299,6 +321,78 @@ def execute_move(
     )
     for arm, values in per_arm.items():
         receipt["arms"][arm].update(values)
+    return receipt
+
+
+def execute_move(
+    toolset: Any,
+    request: Any,
+    *,
+    deadline: float | None,
+    remaining_steps: int | None,
+) -> ToolsetResponse:
+    """Validate and execute one ``move`` call."""
+
+    goals, profile, tolerance, slowdown, max_steps = _parse_move_args(toolset, request)
+    start = toolset.episode.observe()
+    goal_rotations = {arm: site_rotation(pose) for arm, pose in goals.items()}
+    # v1.2.3: a just-released arm may back out first (a detour the budget includes).
+    departure = (
+        _departure(toolset, start, goals) if toolset.behavior.move_depart_after_release else {}
+    )
+    budget = _resolve_move_budget(
+        toolset,
+        start,
+        goals,
+        goal_rotations,
+        departure,
+        profile,
+        slowdown=slowdown,
+        max_steps=max_steps,
+        remaining_steps=remaining_steps,
+    )
+    unreachable = _unreachable(toolset, goals, goal_rotations)
+    if unreachable:
+        arm = unreachable[0]
+        message = (
+            f"unreachable: no joint solution for the {arm} arm at this pose. Nothing moved. "
+            "Try the other arm, a pose closer to that arm's base, or a different orientation."
+        )
+        return ToolsetResponse(
+            request,
+            toolset._action_receipt(
+                start,
+                executed=False,
+                stop_reason="unreachable",
+                steps_used=0,
+                extra={"error": message, "unreachable_arms": unreachable},
+            ),
+            failed=True,
+            cameras=toolset._action_cameras(goals),
+        )
+    stop_reason, used, departed = _execute_move_legs(
+        toolset,
+        start,
+        goals,
+        goal_rotations,
+        departure,
+        profile,
+        tolerance,
+        budget=budget,
+        deadline=deadline,
+        slowdown=slowdown,
+    )
+    final = toolset.episode.observe()
+    receipt = _build_move_receipt(
+        toolset,
+        final,
+        goals,
+        goal_rotations,
+        tolerance,
+        stop_reason=stop_reason,
+        used=used,
+        departed=departed,
+    )
     return ToolsetResponse(request, receipt, cameras=toolset._action_cameras(goals))
 
 

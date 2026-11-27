@@ -24,13 +24,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.records.persistence import IncrementalWorkflowRecorder, persist_results
-from alphaapollo.records.workflow import (
-    RunRecord,
-    ScoredTask,
-    WorkflowInput,
-    WorkflowResult,
-)
+from alphaapollo.records.workflow.checkpoints import IncrementalWorkflowRecorder
+from alphaapollo.records.workflow.models import WorkflowInput, WorkflowResult
+from alphaapollo.records.workflow.storage import persist_results
+from alphaapollo.records.workflow.summary import RunRecord, ScoredTask
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,

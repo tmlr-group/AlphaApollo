@@ -41,9 +41,7 @@ from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
 )
-from alphaapollo.records.workflow import (
-    RunRecord,
-)
+from alphaapollo.records.workflow.summary import RunRecord
 
 __all__ = [
     "build_report",

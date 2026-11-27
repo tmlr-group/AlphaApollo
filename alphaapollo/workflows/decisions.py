@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 import yaml
 
-from alphaapollo.records.workflow import WorkflowInput
+from alphaapollo.records.workflow.models import WorkflowInput
 from alphaapollo.workflows.config import ConfigError, RunConfig, parse_run_config
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.local import validate_local_workflow
