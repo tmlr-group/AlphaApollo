@@ -64,9 +64,9 @@ def _observation_tokens() -> int:
 
 
 def _packaged_environment_options() -> dict:
-    text = (_ROOT / "alphaapollo" / "configs" / "environment" / "default.yaml").read_text(
-        encoding="utf-8"
-    )
+    text = (
+        _ROOT / "alphaapollo" / "configs" / "shared" / "environment" / "default.yaml"
+    ).read_text(encoding="utf-8")
     return yaml.safe_load(text)["options"]
 
 
@@ -139,7 +139,7 @@ def test_the_recorded_arithmetic_is_the_arithmetic_that_ships() -> None:
     """The comment blocks quote a total; drift between them and the configs is the bug.
 
     58,894 of 65,536 is the number written into
-    `alphaapollo/configs/environment/default.yaml` and each AIME preset. If a
+    `alphaapollo/configs/shared/environment/default.yaml` and each AIME preset. If a
     budget moves without the comments moving, this fails and names the new sum.
     """
     options = _packaged_environment_options()

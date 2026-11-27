@@ -2,7 +2,7 @@ defaults:
   - workflow
   - override runtime@runtimes.solver: external
   - override runtime@runtimes.verifier_runtime: external
-  - override environment: none
+  - override /shared/environment@environment: none
   - _self_
 
 # The vanilla topology driven entirely by external agent runtimes. This recipe

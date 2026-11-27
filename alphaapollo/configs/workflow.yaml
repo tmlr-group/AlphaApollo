@@ -6,7 +6,7 @@ defaults:
   - runtime@runtimes.solver: alphaapollo
   - runtime@runtimes.verifier_runtime: alphaapollo_verifier
   - verifier@verifiers.verifier: agent
-  - environment: default
+  - /shared/environment@environment: default
   - _self_
 
 version: 1

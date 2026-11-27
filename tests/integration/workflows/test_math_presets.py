@@ -92,7 +92,7 @@ defaults:
   - math/preset@workflow: {method}
   - /shared/dataset@dataset: default
   - runtime@runtimes.solver: alphaapollo
-  - environment: none
+  - /shared/environment@environment: none
   - _self_
 version: 1
 dataset:
