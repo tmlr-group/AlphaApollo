@@ -12,8 +12,8 @@ Additional modifications and contributions:
 Copyright 2025-2026 Hong Kong Baptist University (HKBU), Hong Kong and TMLR Group.
 
 The minimal Environment lifecycle contract came through the prior AlphaApollo
-v2 SkyRL-style environment interface. The separate veRL dependency is tracked
-as the third_party/verl submodule. The reusable OpenAI-compatible transport
+v2 SkyRL-style environment interface. The separate veRL dependency is owned
+by AlphaHebe. The reusable OpenAI-compatible transport
 developed from the AlphaApollo v3 API client now lives in AlphaCore. AlphaApollo
 retains its local model admission policy. Historical design and migration
 records are available under docs/archive/design/refactor/.

@@ -68,11 +68,9 @@ If AlphaApollo is already installed, activate its environment:
 conda activate alphaapollo
 ```
 
-For a new environment, follow the [installation guide](../../INSTALL.md) first. The pinned verl package must come from `third_party/verl`; do not install the unrelated package with the same name from PyPI.
+For a new environment, follow the [installation guide](../../INSTALL.md) first. If running RL training with AlphaHebe, install AlphaHebe's pinned verl package (do not install the unrelated package with the same name from PyPI).
 
 ```bash
-git submodule update --init --recursive
-pip install -e third_party/verl --no-deps
 pip install -e .
 ```
 

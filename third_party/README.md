@@ -18,10 +18,6 @@ a dedicated dependency change with licensing and regression evidence.
   first use and are not vendored here. The server-only path does not initialize
   OpenPI's nested ALOHA or LIBERO evaluator submodules.
 
-## Other pinned runtimes
-
-- `verl/` pins the learning runtime used by AlphaApollo's training adapters.
-
 ## VLA evaluation harness for RoboCasa, LIBERO and LIBERO-Pro
 
 `vla-evaluation-harness` is pinned at

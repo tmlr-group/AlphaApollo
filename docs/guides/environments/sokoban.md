@@ -49,7 +49,6 @@ Sokoban can run in the normal AlphaApollo environment:
 
 ```bash
 conda activate alphaapollo
-pip install -e third_party/verl --no-deps
 pip install -e '.[sokoban]'
 ```
 

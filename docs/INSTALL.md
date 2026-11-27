@@ -179,17 +179,14 @@ imports, and Megatron Core/Triton support the pretraining registry imports;
 these are separate from the base and general CPU-development environment.
 These checks do not exercise GPU kernels, distributed training, or checkpoints.
 
-The Learning runtime pins the unmodified official verl v0.9.1 release at
-`1876b06d0a3e4e71e06230be10af14492ca8a75b` from
-`https://github.com/verl-project/verl.git`. It does not require a personal fork.
-Use a separate Python 3.12 training environment and keep this pin unchanged:
+The Learning runtime uses the unmodified official verl v0.9.1 release pinned by
+AlphaHebe (`1876b06d0a3e4e71e06230be10af14492ca8a75b` from
+`https://github.com/verl-project/verl.git`); AlphaApollo no longer tracks a
+`third_party/verl` submodule. Use a separate Python 3.12 training environment
+and install verl from AlphaHebe's pinned dependency setup:
 
 ```bash
-git submodule update --init third_party/verl
-test "$(git -C third_party/verl rev-parse HEAD)" = \
-  "1876b06d0a3e4e71e06230be10af14492ca8a75b"
 python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[learning]"
-python -m pip install -e third_party/verl
 ```
 
 GPU rollout engines such as vLLM or SGLang still follow verl's platform-specific

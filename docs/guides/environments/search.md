@@ -44,7 +44,6 @@ From the repository root:
 
 ```bash
 conda activate alphaapollo
-pip install -e third_party/verl --no-deps
 pip install -e '.[search]'
 ```
 
