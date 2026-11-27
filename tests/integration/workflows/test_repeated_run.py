@@ -59,7 +59,7 @@ def test_repeated_run_modules_do_not_import_the_legacy_stack() -> None:
     modules = [
         package / name for name in ("config.py", "data.py", "main.py", "run.py", "scoring.py")
     ]
-    modules.append(Path(records_module.__file__))
+    modules.extend(Path(records_module.__file__).parent.rglob("*.py"))
     for path in modules:
         name = path.name
         tree = ast.parse(path.read_text(encoding="utf-8"))
