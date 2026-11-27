@@ -266,26 +266,25 @@ class ExecutionRuntimeSession:
         on_output: OutputSink | None = None,
         cancellation: CancellationToken | None = None,
     ) -> ToolInvocationResult:
-        if self.closed:
-            raise RuntimeError("execution session is closed")
-        if not isinstance(request, ToolRequest):
-            raise TypeError("ExecutionRuntimeSession.invoke expects ToolRequest")
-        active_context = self.context if context is None else context
-        if not isinstance(active_context, ExecutionContext):
-            raise TypeError("ExecutionRuntimeSession.invoke expects ExecutionContext")
-        if active_context != self.context:
-            return _runtime_error(
+        with self._sandbox_manager.invocation():
+            if not isinstance(request, ToolRequest):
+                raise TypeError("ExecutionRuntimeSession.invoke expects ToolRequest")
+            active_context = self.context if context is None else context
+            if not isinstance(active_context, ExecutionContext):
+                raise TypeError("ExecutionRuntimeSession.invoke expects ExecutionContext")
+            if active_context != self.context:
+                return _runtime_error(
+                    request,
+                    stage="policy",
+                    code="session_context_mismatch",
+                    message="tool call context does not match the execution session",
+                )
+            return self._runtime.invoke(
                 request,
-                stage="policy",
-                code="session_context_mismatch",
-                message="tool call context does not match the execution session",
+                active_context,
+                on_output=self._sandbox_manager.track_output(on_output),
+                cancellation=cancellation,
             )
-        return self._runtime.invoke(
-            request,
-            active_context,
-            on_output=on_output,
-            cancellation=cancellation,
-        )
 
     def close(self) -> None:
         self._sandbox_manager.close()

@@ -3,7 +3,8 @@ from __future__ import annotations
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from threading import Barrier, Event
+from threading import Barrier, Event, Thread
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -11,7 +12,7 @@ from alphacore.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 
 from alphaapollo.tool_execution import ExecutionContext, ExecutionRuntime, ToolError, ToolRequest
 from alphaapollo.tool_execution.environments.default.projection import prepare_tool_request
-from alphaapollo.tool_execution.sandbox.base import PODMAN_DEFAULT
+from alphaapollo.tool_execution.sandbox.base import PODMAN_DEFAULT, OutputChunk
 
 
 class RecordingBackend:
@@ -343,6 +344,87 @@ def test_concurrent_session_calls_share_one_backend_and_execute_in_parallel() ->
 
     assert len(manager.calls) == 1
     assert manager.backend.release_count == 1
+
+
+def test_concurrent_close_waits_for_in_flight_tool_and_releases_once() -> None:
+    executing = Event()
+    resume = Event()
+    close_started = Event()
+
+    class WaitingBackend(RecordingBackend):
+        def exec(self, command: str) -> ToolCallRecord:
+            executing.set()
+            assert resume.wait(3)
+            assert not self.released
+            return super().exec(command)
+
+    backend = WaitingBackend()
+    session = _runtime(RecordingManager(backend)).open_session(_context())
+
+    def close() -> None:
+        close_started.set()
+        session.close()
+
+    with ThreadPoolExecutor(3) as pool:
+        call = pool.submit(session.invoke, _python_request())
+        assert executing.wait(3)
+        first_close = pool.submit(close)
+        assert close_started.wait(3)
+        second_close = pool.submit(session.close)
+        try:
+            # close stops admitting new calls while waiting for the current one.
+            deadline = monotonic() + 2
+            while True:
+                try:
+                    session.invoke(_python_request(), _context(actor="other"))
+                except RuntimeError as exc:
+                    assert "clos" in str(exc)
+                    break
+                assert monotonic() < deadline
+                resume.wait(0.001)
+            assert not session.closed and not backend.released
+        finally:
+            resume.set()
+        result = call.result(timeout=3)
+        assert isinstance(result, ToolCallRecord) and result.exit_code == 0
+        first_close.result(timeout=3)
+        second_close.result(timeout=3)
+
+    assert session.closed and backend.release_count == 1
+
+
+def test_output_callback_can_invoke_but_cannot_close_its_own_session() -> None:
+    callback_errors = []
+
+    class CallbackBackend(RecordingBackend):
+        def exec_stream(self, command, *, on_output=None, **kwargs):
+            if on_output is not None:
+                # Podman's output reader runs the callback on its own thread.
+                chunk = OutputChunk(stream="stdout", text="running")
+                thread = Thread(target=on_output, args=(chunk,), daemon=True)
+                thread.start()
+                thread.join(timeout=3)
+                assert not thread.is_alive()
+            return self.exec(command)
+
+    backend = CallbackBackend()
+    session = _runtime(RecordingManager(backend)).open_session(_context())
+
+    def on_output(_chunk) -> None:
+        try:
+            result = session.invoke(_python_request(call_id="from-output"))
+            assert isinstance(result, ToolCallRecord) and result.exit_code == 0
+            with pytest.raises(RuntimeError, match="active tool call"):
+                session.close()
+        except BaseException as exc:
+            callback_errors.append(exc)
+
+    result = session.invoke(_python_request(), on_output=on_output)
+    assert isinstance(result, ToolCallRecord) and result.exit_code == 0
+    assert not callback_errors
+    assert len(backend.commands) == 2 and not session.closed
+    session.close()
+    assert backend.release_count == 1
 
 
 def test_runtime_session_applies_per_call_timeouts_without_reacquiring() -> None:
