@@ -22,10 +22,9 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.domains.robotics.runtime import RobotActionComponent, RobotActionLayout
-from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.records.values import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -34,6 +33,9 @@ from alphaapollo.workflows.config import (
     _nested_resource,
     _non_empty_string,
 )
+
+if TYPE_CHECKING:
+    from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 
 
 class _ScriptedVLAProvider:
@@ -201,6 +203,8 @@ def _perception_spec(
     require_model: bool = False,
     default_capabilities: PerceptionCapabilities | None = None,
 ) -> _PerceptionSpec:
+    from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
+
     if default_capabilities is None:
         default_capabilities = PerceptionCapabilities()
     if not isinstance(default_capabilities, PerceptionCapabilities):
@@ -276,6 +280,8 @@ def _perception_capabilities(
 ) -> PerceptionCapabilities:
     if "capabilities" not in options:
         return default
+    from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
+
     declared = _closed_options(
         options["capabilities"],
         allowed={

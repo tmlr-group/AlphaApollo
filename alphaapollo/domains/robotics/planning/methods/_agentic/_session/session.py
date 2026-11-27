@@ -31,13 +31,15 @@ from alphaapollo.domains.robotics.planning.methods._agentic.outcome import (
     AgenticRunFailure,
     _positive_int,
 )
-from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.domains.robotics.tools.vla import VLAStallPolicy
 
 if TYPE_CHECKING:
     from alphaapollo.domains.robotics.planning.controller import EpisodeResult
     from alphaapollo.domains.robotics.planning.verification import StopReviewState
-    from alphaapollo.domains.robotics.tools.perception import PerceptionProvider
+    from alphaapollo.domains.robotics.tools.perception import (
+        PerceptionCapabilities,
+        PerceptionProvider,
+    )
 
 
 def _require_bool(value: Any, name: str) -> bool:
@@ -120,7 +122,7 @@ def _validate_perception_options(
     tool_ids: tuple[str, ...],
     perception_provider: PerceptionProvider | None,
     perception_capabilities: PerceptionCapabilities | None,
-) -> PerceptionCapabilities:
+) -> PerceptionCapabilities | None:
     granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in tool_ids)
     if perception_provider is not None:
         from alphaapollo.domains.robotics.tools.perception import PerceptionProvider
@@ -139,7 +141,13 @@ def _validate_perception_options(
             f"grant one of {list(_PERCEPTION_TOOL_IDS)} or remove the provider"
         )
     if perception_capabilities is None:
+        if not granted_perception:
+            return None
+        from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
+
         return PerceptionCapabilities(point_prompts=False)
+    from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
+
     if not isinstance(perception_capabilities, PerceptionCapabilities):
         raise TypeError("perception_capabilities must be PerceptionCapabilities")
     return perception_capabilities
