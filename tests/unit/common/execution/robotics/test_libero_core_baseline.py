@@ -53,7 +53,7 @@ def test_workflow_imports_and_default_construction_on_default_core_sdk():
                 for name in _BLOCKED_MODULES
             ),
             "from alphaapollo.workflows.robotics import run_robotics_evaluation",
-            "from alphaapollo.domains.robotics.runtime.backends.libero.model_cache import (",
+            "from alphaapollo.domains.robotics.runtime.backends.libero.runtime import (",
             "    compiled_models,",
             ")",
             "from alphaapollo.domains.robotics.runtime.backends.libero import LiberoBackend",

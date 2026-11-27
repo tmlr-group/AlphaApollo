@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from alphacore.environments.robotics.protocol import RobotProtocolError
 
-from alphaapollo.domains.robotics.runtime.backends.libero.contracts import (
+from alphaapollo.domains.robotics.runtime.backends.libero.validation import (
     require_benchmark_contract,
 )
 

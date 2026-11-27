@@ -7,7 +7,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from alphaapollo.domains.robotics.runtime.backends.libero.model_cache import compiled_models
+from alphaapollo.domains.robotics.runtime.backends.libero.runtime import compiled_models
 
 
 @pytest.fixture
