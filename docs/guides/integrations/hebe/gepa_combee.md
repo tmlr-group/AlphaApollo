@@ -107,8 +107,8 @@ a candidate size, or resume identity changes. Failed profiling attempts are
 persisted with unavailable timing fields recorded as `UNKNOWN`.
 
 The run manifest is schema version 2 because it now binds full call budgets and
-transport/controller identity. Schema-1 optimizer state from the earlier PR
-implementation is intentionally not resumable; start a fresh run directory.
+transport/controller identity. Schema-1 optimizer state from earlier
+implementations is intentionally not resumable; start a fresh run directory.
 
 Parallel evaluation additionally requires both the supplied task sampler and score
 function to explicitly declare `thread_safe = True`; otherwise configuration fails

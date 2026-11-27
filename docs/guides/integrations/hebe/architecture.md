@@ -134,4 +134,4 @@ Persisted method runs use `alphahebe_run_manifest.json`. State produced under an
 identity fails closed and must be explicitly migrated or restarted. New audit records
 identify their schemas as `alphahebe.prompt-control.v3` or
 `alphahebe.workflow-control.v2`; records using the temporary reasoning-module
-identifiers from earlier PR revisions are not silently treated as the new schema.
+identifiers from earlier revisions are not silently treated as the new schema.

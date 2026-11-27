@@ -15,10 +15,8 @@ formal evaluation, and Hebe owns improvement and training.
 | Hebe optimization | Apollo optional optimization binding | [Hebe providers](#optional-diana-and-hebe-providers) |
 
 Use the [installation profiles](../INSTALL.md) and [package combination
-guide](../guides/environments/package-combinations.md) together. The [compatibility
-register](../development/compatibility.md) records qualification by source and
-wheel identity. An API version is a contract check. Use it alongside an
-appropriate package combination.
+guide](../guides/environments/package-combinations.md) together. An API version
+is a contract check; use it alongside an appropriate package combination.
 
 ## Public single-problem execution
 

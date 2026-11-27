@@ -4,8 +4,6 @@ This document defines the shared registration and Agent-facing contract for
 Apollo's five Math tool types: Python, CGAL, MATLAB, SageMath, and Regina. It
 describes current implemented behavior. Task policy, candidate acceptance,
 incumbent selection, and mathematical scoring remain Verifier responsibilities.
-It is the architecture and capability handoff for Jinbo's workstream in
-[Math Roadmap #488](https://github.com/tmlr-group/AlphaApollo/issues/488).
 
 ## Public surface
 
@@ -172,19 +170,13 @@ remeshing controls. The executor owns the CGAL container and returns a
 digest-bound candidate receipt and preview metrics. The task Verifier must
 independently score the output mesh.
 
-The CGAL handoff is now represented by the same shared surface as the other
-tools: its canonical spec/executor is
-`alphaapollo/domains/math/tools/cgal.py`, its Workflow example is
-`examples/math/cgal_remeshing/`, and its original implementation and validation
-history remain traceable through [Issue #322](https://github.com/tmlr-group/AlphaApollo/issues/322)
-and [PR #323](https://github.com/tmlr-group/AlphaApollo/pull/323).
-Consumers should use the public ID and descriptor, not import the example's
-Verifier or rebuild the CGAL MCP wiring.
+The CGAL tool uses the same shared surface as the other tools: its canonical
+spec/executor is `alphaapollo/domains/math/tools/cgal.py` and its Workflow
+example is `examples/math/cgal_remeshing/`. Consumers should use the public ID
+and descriptor rather than importing the example's Verifier or rebuilding the
+CGAL MCP wiring.
 
-The reviewed parameter semantics, receipt behavior, cleanup, licensing, and
-historical evidence are frozen in Weikai's
-[CGAL interface handoff](https://github.com/tmlr-group/AlphaApollo/blob/a09d9fd039c0ece89014268bda9a144c68df710a/docs/research/math-hebe-handoff-20260911/CGAL.md).
-The canonical `ToolSpec` now exposes its load-bearing `focus`, `batch_faces`,
+The canonical `ToolSpec` exposes its load-bearing `focus`, `batch_faces`,
 `target_edge_scale`, output-replacement, workspace, and Verifier-ownership
 meanings directly to the Agent.
 
@@ -271,11 +263,11 @@ change does not add a host mount to the Python sandbox.
 - force unlike engines into one sandbox or one executor API;
 - make external-Agent text trainable or introduce a new trajectory schema;
 - claim that tool availability or a successful call improves model quality;
-- run the downstream harness/evolving matrix owned by Zongze and Tianrui.
+- run downstream harness or evolving benchmark matrices.
 
 ## Validation evidence
 
-On the A100 #488 development branch, the mixed real MCP entry point listed
+In A100 validation, the mixed real MCP entry point listed
 Python, CGAL, MATLAB, SageMath, and Regina in one session. The same process then
 observed:
 
@@ -290,16 +282,14 @@ Unit coverage includes Math catalog order/schema, public Python execution,
 RoutedToolBridge selection/budget/close behavior, mixed external-runtime
 configuration, real stdio discovery, and existing tool-specific suites.
 
-After review fixes, one real `gpt-5.6-sol` Codex Agent received Python and
+In a combined live check, one real `gpt-5.6-sol` Codex Agent received Python and
 Regina in the same direct MCP session. Across seven successful calls, it used a
 Python-computed `10 -> <=9` target, Regina inspection/enumeration/application,
 and a second Python check over Regina's returned crossing count. The existing
 trusted knot Verifier independently replayed `R3 -> R2_REMOVE`, accepted the
 candidate, and retained `10 -> 8` crossings. No Agent/MCP/Regina process or
-AlphaApollo container remained after exit. The concise configuration, call
-sequence, versions, usage, limitations, and test counts are retained in the
-PR #499 discussion rather than as generated experiment artifacts in the source
-tree.
+AlphaApollo container remained after exit. Generated experiment artifacts are
+kept outside the source tree.
 
 ## Ownership and handoff
 

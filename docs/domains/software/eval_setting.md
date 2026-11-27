@@ -11,13 +11,10 @@ FlashInfer-Bench tests GPU kernel generation and feedback-based optimization.
 The current experiment asks whether Pi improves candidates over ten rounds
 on the five KDA / MLSys contest definitions.
 
-The prior trace-subset inventory and protocol remain available in
-[the historical settings](trace_eval_setting.md).
-
 ## Shared settings
 
-The model/context settings follow the current
-[Math evaluation settings](https://github.com/tmlr-group/AlphaApollo/blob/18e6a8fafeed6eef33c7dc41f31d3fefcb249695/docs/domains/math/eval_setting.md). Software uses native **Pi 1.5.0**;
+The model and context settings align with the
+[ALE-Bench evaluation settings](../math/ale.md#model-requests). Software uses native **Pi 1.5.0**;
 this does not change other domains or relabel older experiment artifacts.
 
 | Setting | FlashInfer-Bench |

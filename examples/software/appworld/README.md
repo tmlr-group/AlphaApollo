@@ -115,14 +115,12 @@ data is reused without downloading or overwriting another experiment.
 
 ## Optimization ownership
 
-GEPA/ComBEE methods already belong to AlphaHebe and do not require AppWorld.
-[AlphaHebe PR #25](https://github.com/tmlr-group/AlphaHebe/pull/25)
-clarifies their method ownership and configuration; it does not implement an
-AppWorld experiment. The old Apollo-dependent optimization runner is no longer
-exposed here. Its sources remain available at commit
+GEPA/ComBEE methods belong to AlphaHebe and do not require AppWorld.
+The old Apollo-dependent optimization runner is no longer exposed here.
+Its sources remain available at commit
 `7cbf3a097bc130300b68c50bb8133903e85e509f`.
 
 AppWorld optimization integration is deferred, not an acceptance prerequisite
 for the methods. Apollo retains the Environment, workflow composition and public
 dataset preparation. Its integration acceptance does not imply completion of
-the optimization experiment in issue #423.
+an AppWorld optimization experiment.

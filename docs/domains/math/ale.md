@@ -143,8 +143,3 @@ Performance across matching task IDs, with the denominator and treatment of
 missing submissions stated. Record judge and storage failures separately from
 submission outcomes. Retry failed judging with the same frozen source and
 retain the original failure record.
-
-## Archive
-
-[Previous FP8 256K settings](archive/ale-fp8-256k/settings.md) ·
-[Results](archive/ale-fp8-256k/results.md)

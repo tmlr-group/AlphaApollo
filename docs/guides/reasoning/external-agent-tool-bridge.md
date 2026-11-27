@@ -471,7 +471,7 @@ When a session declares an enabled `compaction` and a counted prompt still does 
 fit `context_limit`, PiSession raises `PiContextExhausted`, whose `context_exhaustion`
 records the prompt count, the limit and the compaction settings. A robotics episode
 scores it as a valid failure: a `context_tokens` method budget, agent termination
-`context_exhausted_after_compaction` (AlphaDiana-dev#332). Without declared compaction
+`context_exhausted_after_compaction`. Without declared compaction
 the same stop remains a plain error and the episode is system-invalid.
 
 With `context_limit`, `session.tokenize_timeout_s` sets the timeout of each counting

@@ -4,9 +4,6 @@ This guide is the handoff for harness/evolving integrations. Use the shared
 Workflow configuration and public tool IDs; do not construct CGAL, MATLAB,
 SageMath, Regina, or Python executors inside a harness.
 
-It fulfills the downstream connectivity handoff in
-[Math Roadmap #488](https://github.com/tmlr-group/AlphaApollo/issues/488).
-
 Architecture and capability boundaries are documented in
 [`docs/guides/reasoning/math-tools.md`](../../docs/guides/reasoning/math-tools.md).
 
@@ -200,9 +197,6 @@ use an explicit artifact/materialization step instead.
 Build the pinned image first. Input and output paths must stay in the Agent
 workspace and be distinct. The adapter returns preview metrics plus an adjacent
 digest-bound receipt; only the task Verifier may accept or score the candidate.
-The original interface, real-run evidence, and compatibility rationale are
-recorded in [Issue #322](https://github.com/tmlr-group/AlphaApollo/issues/322)
-and [PR #323](https://github.com/tmlr-group/AlphaApollo/pull/323).
 
 ### MATLAB
 
@@ -345,9 +339,8 @@ Checks requiring an installed CGAL image, licensed MATLAB, SageMath, or Regina
 must state the missing runtime and remain skipped or report the canonical
 unavailable result. Do not replace them with fake success claims.
 
-The exact A100 results, skipped environments, and representative Python+Regina
-Agent call sequence are retained in the PR #499 discussion. Generated run
-directories and long experiment records are intentionally not source files.
+Generated run directories and long experiment records are intentionally kept
+outside the source tree.
 
 ## Repeated calls and Workflow rounds
 

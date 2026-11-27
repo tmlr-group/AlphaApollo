@@ -1,9 +1,7 @@
 # Math search with external Agent sessions
 
-Issue #439 connects the existing SkyDiscover-backed Math search methods to
-AlphaApollo's registered external Agent sessions. The five search methods come
-from #411, while the external runtime and session integrations come from #197
-and #198. The current Math roadmap is #488, which supersedes #445.
+This integration connects the existing SkyDiscover-backed Math search methods to
+AlphaApollo's registered external Agent sessions.
 
 This integration adds no search algorithm, Agent harness, benchmark, training
 path, or self-evolution mechanism. Its purpose is to let each existing search

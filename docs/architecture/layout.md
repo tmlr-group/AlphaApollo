@@ -4,7 +4,7 @@ Apollo owns ordinary task execution. Core owns reusable execution, storage, memo
 model transport, and the independently installed interaction applications. Diana
 owns prepared data and formal evaluation; Hebe owns improvement and training.
 
-This layout completes the physical ownership map of issue #652. It does not rename
+This layout defines the physical ownership map without renaming
 wire tool IDs, configuration keys, persisted records, or historical evidence.
 Moving implementation files changes the installed runtime identity: historical
 state must follow the existing explicit completed-history transition, never a
@@ -43,9 +43,8 @@ live with their domain. It is not a second generic execution framework.
 
 Apollo 4.0 removes the legacy `common`, `evolving`, `learning`, `data_preprocess`,
 `workbench`, `applications`, `reasoning.runtime`, and `reasoning.robotics` trees.
-The [removal map](../migrations/canonical-only-4.0.json) records deleted files and
-replacement imports. Historical migration reports describe their original
-versions and are not current API documentation.
+Historical migration reports describe their original versions and are not
+current API documentation.
 
 Current callers import the implementation owner directly. Core owns generic
 execution and model transport; Diana owns dataset preparation and formal scoring;

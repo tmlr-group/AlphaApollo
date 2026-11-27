@@ -35,4 +35,4 @@ for the exact upstream commit and intentional execution-boundary differences.
 For MathMemory search through the registered Codex, Claude Code, Pi, and
 Codex-via-Pi sessions, see [external Agent composition](EXTERNAL_AGENTS.md).
 That guide includes the bounded recipe, capability matrix, offline coverage,
-and the real-run evidence still required by #439.
+and real-run validation notes.

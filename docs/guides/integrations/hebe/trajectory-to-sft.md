@@ -7,10 +7,10 @@ HTTP endpoint. The scores measure agreement with the exercise's frozen labels.
 
 ## Prepare the environment
 
-The [approved Apple Silicon bundle](https://github.com/tmlr-group/AlphaSystems-artifacts/releases/tag/wheel-bundle-cef5e2ef1d22) contains an Apollo wheel that
-includes the exporter. Use the example files from the Apollo and Hebe revisions
-named in its manifest. The earlier `mac-metal-20261113` profile requires the
-editable Apollo step described below.
+Use an approved Apple Silicon wheel bundle containing an Apollo wheel with the
+exporter, along with the example files from the Apollo and Hebe revisions named
+in its manifest. The earlier `mac-metal-20261113` profile requires the editable
+Apollo step described below.
 
 Use Bash, uv and Python 3.11+ with venv support and a working PyTorch MPS
 backend. Use the current Apollo checkout for all commands. Set
@@ -168,8 +168,8 @@ PY
 | `fixed-request.json` | Pins the exact export manifest and worker script bytes, and references the original checkpoint, exact batch hash and fresh output path. |
 
 This handoff uses the Diana scorer directly. For workloads that use Hebe's
-native Diana evaluator or sampler, follow
-[AlphaHebe's verified evaluation provider contract](https://github.com/tmlr-group/AlphaHebe/blob/main/docs/development/package-provenance.md#verified-evaluation).
+native Diana evaluator or sampler, follow AlphaHebe's verified evaluation
+provider contract.
 Semantics of this batch are limited to SFT. Preference pairs for DPO and
 behavior log probabilities for on-policy GRPO are absent.
 
@@ -220,9 +220,7 @@ PY
 
 Keep `job/result.json`, `job/trained.json`, and
 `job/training/{result.json,checkpoint/}`. They record the job state, losses and
-the checkpoint consumed by the reload check. The
-[recorded Mac run](../../../validation/2026-11-14-authorized-sft-export.md)
-also verifies a generation from the reloaded checkpoint.
+the checkpoint consumed by the reload check.
 
 ## Troubleshoot by the last verified stage
 

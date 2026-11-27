@@ -30,12 +30,12 @@ second usage record. The AlphaApollo runtime batches the active requests, steps
 one homogeneous Environment batch with an active mask, and terminates and closes
 all owned slots on normal completion, truncation, failure, or cancellation.
 
-The Generation-facing seam follows PR #189: one request maps to one response,
+The Generation-facing seam maps one request to one response:
 `generate_batch()` preserves cardinality and identity, and responses do not
 contain nested candidates. The canonical path uses the concrete Generation
-records and backend base now present on `main`.
+records and backend base.
 
-The original #186/#195 contracts now have explicit owners: reusable execution
+Execution contracts have explicit owners: reusable execution
 mechanisms in Core, Apollo grants and message bindings in `tool_execution`, and
 trajectory semantics in `records`. Per-slot batching and the active-mask scheduler
 remain Reasoning-owned; Runtime passes provider tool calls through unchanged,
@@ -50,10 +50,60 @@ or internal-only native tools fail before backend allocation. The compatibility
 `environment.options.enable_python_code`; it is never advertised as a native
 provider tool.
 
+### Python tool error feedback
+
+The `<python_code>` compatibility path returns a standardized, non-terminal
+model-facing failure payload (production default `differentiated`) from a shared
+serializer used by both production and offline Python Environments:
+
+```json
+{
+  "ok": false,
+  "status": "failed",
+  "call_id": "call-1",
+  "tool_id": "python",
+  "stdout": "",
+  "stderr": "Traceback ...",
+  "exit_code": 1,
+  "error": {
+    "stage": "execute",
+    "code": "nonzero_exit",
+    "attempted": true
+  }
+}
+```
+
+| Stage | Code | Meaning |
+| --- | --- | --- |
+| `execute` | `nonzero_exit` | Python ran and returned a non-zero exit code |
+| `timeout` | `execution_timeout` | Configured execution limit was reached |
+| `execute` | `execution_cancelled` | Process was cancelled |
+| `parse` / `policy` / `acquire` | typed error code | Call was rejected before execution (`attempted: false`) |
+
+Host exception details stay sanitized by the Environment capture boundary, while
+audit metadata keeps the full canonical response. `tools.max_tool_calls` bounds
+per-role, per-episode attempts (counting valid and malformed calls, not
+over-budget refusals). Failed calls are never auto-retried; the model must emit
+revised code on the next turn.
+
+For controlled feedback ablations, `python_code_generic_feedback` (fixed message
+`Python execution failed`) and `python_code_missing_feedback` (failure identity
+without details) project only internal `python_code` failures and leave other
+public tools in `differentiated` mode. Configuration rejects either redacted mode
+unless an effective solver or LLM-verifier role is granted `python_code`.
+
+Python repair success counts only a subsequent successful Python call within the
+same branch, role, round, and tool stream; answering correctly after abandoning
+the tool is tracked separately as task correctness. Result ledgers re-reduce
+tool calls, failures, repairs, and token costs from digest-bound `traj.jsonl`
+and report `metrics_evidence_status` (`complete`, `partial`, or `unavailable`),
+so lost trajectory events or corrupt execute-stage failures without a canonical
+`tool_id` are never published as zeros.
+
 ## External agent runtimes
 
 `ExternalAgentRuntime` implements the same `AgentRuntime` contract for agents
-that own their own model-to-tool loop (issue #197). `WorkflowExecutor`, the
+that own their own model-to-tool loop. `WorkflowExecutor`, the
 presets, and `AgentVerifier` are unchanged. `environment.type: none` preserves
 the vendor-owned loop, while a real Environment routes the exclusive external
 tool surface back through the Runtime.
@@ -360,7 +410,7 @@ python -m alphaapollo.workflows.main \
 ```
 
 The vanilla example is the no-tool baseline. Its run config points to a
-PR-#191-compatible prepared `public.jsonl`; ground truth, grading, and lineage
+prepared `public.jsonl`; ground truth, grading, and lineage
 fields are absent rather than filtered at prompt time. The established resumable
 evaluator writes each cell beneath
 `runs/aime26_vanilla/no_tool/pNNNN/sample-SSS/`, including `result.json`,

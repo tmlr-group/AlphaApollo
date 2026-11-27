@@ -1,6 +1,6 @@
 # Authorized Apollo export and a fixed asynchronous SFT job
 
-This opt-in Mac engineering profile continues Apollo #694. It runs two real Apollo
+This opt-in Mac engineering profile runs two real Apollo
 calls on a caller-supplied immutable tiny Hugging Face checkpoint, exports their
 native tokens with explicit permitted use, and hands the export to Hebe's existing
 Apple Metal SFT API. It does not create a campaign, search, or optimizer controller.

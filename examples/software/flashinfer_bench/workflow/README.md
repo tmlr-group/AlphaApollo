@@ -75,10 +75,9 @@ or retries occur. Supply `JEV_API_KEY` outside agent sandboxes and Git.
 
 ## Select without starting the experiment
 
-Use Apollo with the Jev bridge from [#757](https://github.com/tmlr-group/AlphaApollo/pull/757),
-Node.js 18+, and an existing KDA configuration. The branch backports that bridge
-from `671a7bdb9b807998472f6a7b1aa46645c4106146`, originally authored by X1angyuLu.
-It does not fork the graph compiler or alter the decision protocol.
+Use Apollo with the Jev bridge, Node.js 18+, and an existing KDA configuration.
+This adapter reuses Apollo's Jev decision bridge without forking the graph
+compiler or altering the decision protocol.
 
 From the repository root:
 
