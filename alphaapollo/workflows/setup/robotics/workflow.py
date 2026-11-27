@@ -26,7 +26,7 @@ from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask, A
 from alphaapollo.reasoning.agents.evidence import agent_trajectory_record, json_value
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from alphaapollo.reasoning.verification.base import _validate_result_batch
-from alphaapollo.records.workflow import WorkflowInput, WorkflowResult
+from alphaapollo.records.workflow.models import WorkflowInput, WorkflowResult
 from alphaapollo.records.workflow.storage import _step_result_record, _workflow_output_record
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.plans import WorkflowPlan as Workflow

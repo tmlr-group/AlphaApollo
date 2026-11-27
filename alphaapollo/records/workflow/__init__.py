@@ -25,16 +25,7 @@ _EXPORTS = {
     "ScoredTask": "summary",
     "RESULT_SCHEMA_VERSION": "summary",
     "RunRecord": "summary",
-    "_record_payload": "storage",
-    "_write_result": "storage",
-    "_write_json": "storage",
-    "_record_schema_compatible": "storage",
-    "_load_record": "storage",
-    "_run_record_from_data": "storage",
     "load_run_record": "storage",
-    "_PLAN_MODE_FIELDS": "summary",
-    "_problem_fingerprint": "summary",
-    "_failure_record": "summary",
 }
 
 

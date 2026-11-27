@@ -39,7 +39,7 @@ from alphaapollo.domains.robotics.planning.planning import (
     PreparedRobotRowError,
     build_episode_plan,
 )
-from alphaapollo.records.workflow import WorkflowInput
+from alphaapollo.records.workflow.models import WorkflowInput
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.data import (
     InputDataError,
