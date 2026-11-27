@@ -15,6 +15,7 @@ reasoning/
 │   ├── independent_rollout.py     # Bounded per-trajectory progression and drain
 │   ├── slot_environment.py        # Core-owned operations on per-slot workers
 │   ├── external_agent_runtime.py
+│   ├── _external_environment.py   # Owner-thread calls and retirement for external bridges
 │   ├── environment_episode.py
 │   ├── observation_history.py
 │   └── external/                 # Vendor protocols and tool bridges
