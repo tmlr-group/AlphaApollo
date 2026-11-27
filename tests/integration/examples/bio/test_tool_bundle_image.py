@@ -8,6 +8,7 @@ def test_analysis_builder_has_no_checkpoint_or_retrieval_dependency():
     builder = (directory / "build_analysis_image.sh").read_text()
     image = (directory / "Containerfile.analysis").read_text()
     for module in (
+        "_analysis",
         "analysis.py",
         "analysis_operation.py",
         "response_matrix.py",

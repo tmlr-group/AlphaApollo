@@ -10,6 +10,7 @@ context="$(mktemp -d "${BUILD_TMP_ROOT:-${TMPDIR:-/tmp}}/apollo-bio-analysis.XXX
 trap 'rm -rf "${context}"' EXIT
 mkdir -p "${context}/bio_tool"
 cp -a \
+  "${repo_root}/alphaapollo/domains/bio/tools/_analysis" \
   "${repo_root}/alphaapollo/domains/bio/tools/analysis.py" \
   "${repo_root}/alphaapollo/domains/bio/tools/analysis_operation.py" \
   "${repo_root}/alphaapollo/domains/bio/tools/response_matrix.py" \
