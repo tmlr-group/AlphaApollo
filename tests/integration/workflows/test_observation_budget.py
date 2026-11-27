@@ -291,6 +291,7 @@ mcp_server.main()
         async with stdio.stdio_client(parameters) as (read, write):
             async with session.ClientSession(read, write) as client:
                 await client.initialize()
+                tools = await client.list_tools()
 
                 async def invoke(tool, **args):
                     answer = await client.call_tool(tool, args)
@@ -337,5 +338,7 @@ mcp_server.main()
                 bash = await invoke("bash", command="cat candidate.cpp")
                 assert bash.startswith("0") and not bash.startswith(lines[0])
                 assert lines[-1] in bash and "[stdout truncated:" in bash
+                description = next(tool.description for tool in tools.tools if tool.name == "read")
+                assert description is not None and "8,192 UTF-8 bytes" in description
 
     asyncio.run(scenario())

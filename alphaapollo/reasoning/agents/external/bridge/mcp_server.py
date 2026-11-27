@@ -51,9 +51,12 @@ import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any
 
 import anyio
+from alphacore.execution.output import DEFAULT_MAX_BYTES
+from alphacore.execution.tools.builtins.files import ReadTool
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
@@ -272,6 +275,25 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if endpoint is None:
         resolved = _resolve_tools(tool_ids)
+        stream_bytes = args.max_observation_stream_bytes or MAX_OBSERVATION_STREAM_BYTES
+        if stream_bytes < DEFAULT_MAX_BYTES and getattr(
+            ReadTool, "supports_read_page_metadata", False
+        ):
+            specs = tuple(
+                replace(
+                    spec,
+                    description=(
+                        "Read a text file starting at the requested 1-indexed offset. "
+                        f"Displays up to {stream_bytes:,} UTF-8 bytes per observation "
+                        "including the notice, and at most 2,000 lines. Use offset/limit "
+                        "for large files and follow the next offset in the response."
+                    ),
+                )
+                if spec.tool_id == "read"
+                else spec
+                for spec in resolved.specs
+            )
+            resolved = ResolvedMCPTools(tool_ids, specs=specs)
         if "matlab_execute" in tool_ids:
             _clear_proxy_environment()
         bridge = _local_tool_bridge(
