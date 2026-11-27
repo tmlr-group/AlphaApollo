@@ -14,12 +14,7 @@ from alphaapollo.prompts import (
     resolve_prompt,
 )
 
-_CURRENT_RESOURCES = {
-    "domains.robotics.vla_first": "resources.roles.robotics_c2",
-    "domains.math.ensemble.finalizer": "resources.roles.ensemble_finalizer",
-    "domains.math.ensemble.proposer": "resources.roles.ensemble_proposer",
-    "domains.math.ensemble.reviser": "resources.roles.ensemble_reviser",
-}
+_CURRENT_RESOURCES = {"domains.robotics.vla_first": "resources.roles.robotics_c2"}
 
 
 def _resource_ref(value):
@@ -33,7 +28,7 @@ _CONSUMER_VARIABLES = (
     ("domains.math.bash.problem_analyst", "user_template", "render_user", {"problem"}),
     ("domains.math.python_code.problem_analyst", "user_template", "render_user", {"problem"}),
     ("domains.math.vanilla.proposer", "user_template", "render_user", {"problem", "candidate"}),
-    ("resources.roles.ensemble_proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("domains.math.ensemble.proposer", "user_template", "render_user", {"problem", "candidate"}),
     ("domains.math.bash.proposer", "user_template", "render_user", {"problem", "candidate"}),
     ("domains.math.python_code.proposer", "user_template", "render_user", {"problem", "candidate"}),
     (
@@ -49,7 +44,7 @@ _CONSUMER_VARIABLES = (
         {"problem", "candidate", "feedback"},
     ),
     (
-        "resources.roles.ensemble_reviser",
+        "domains.math.ensemble.reviser",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
@@ -73,7 +68,7 @@ _CONSUMER_VARIABLES = (
         {"problem", "candidate", "feedback"},
     ),
     (
-        "resources.roles.ensemble_finalizer",
+        "domains.math.ensemble.finalizer",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
