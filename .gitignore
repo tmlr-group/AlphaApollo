@@ -30,7 +30,8 @@ ENV/
 *.swp
 
 # Local agent/planning state
-.claude/
+.claude/*
+!.claude/skills
 .planning/
 .ci-dependencies/
 CLAUDE.local.md
