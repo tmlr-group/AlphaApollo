@@ -26,223 +26,55 @@ from alphaapollo.domains.robotics.tools._default_toolset.constants import (
     _fmt,
 )
 from alphaapollo.domains.robotics.tools._default_toolset.specs import SPECS_BY_TOOLSET
+from alphaapollo.prompts import load_prompt_bundle
 
 # ---------------------------------------------------------------------------
 # System prompts (identical for every task; built from the grant, never from a config)
 # ---------------------------------------------------------------------------
 
-TASK_PREFIX = "Task (official description):\n"
+_PROMPT_TEXT = load_prompt_bundle("domains.robotics.default_toolset")
 
-_V1_OPENING = {
-    True: """You control one RoboDojo episode with a dual-arm ARX X5 robot at a table. You act
-through the robot tools, and you have a workspace in which you can write and run
-programs that call the same robot operations. Complete the task given by the user.
-Be concise in your responses.""",
-    False: """You control one RoboDojo episode with a dual-arm ARX X5 robot at a table. Act only
-through the tools. Complete the task given by the user. Be concise in your responses.""",
-}
+TASK_PREFIX = _PROMPT_TEXT["task_prefix"]
 
-_V1_ROBOT_AND_SCENE = f"""## Robot and scene
-- World frame, metres: +x is the robot's right, +y is forward away from the robot,
-  +z is up.
-- Each arm is controlled at its grasp site, the midpoint between the two finger
-  pads. A pose is [x, y, z, roll, pitch, yaw] of that site; the move tool defines
-  the angle convention. The site's local +x points toward the fingertips and the
-  fingers close along its local y.
-- The initial orientation points the fingers forward. It is not a top-down grasp:
-  pitch = 1.5708 points the fingers straight down.
-- The left arm base is at x = {ARM_BASE_X_M["left"]:+.2f} and the right arm base at x = {ARM_BASE_X_M["right"]:+.2f}. Prefer
-  the arm on the same side as the target.
-- The gripper opens to {_fmt(GRIPPER_MAX_OPENING_M)} m.
-- Cameras: head is fixed and looks down at the table from the robot's side.
-  left_wrist and right_wrist move with their arms. Images are {IMAGE_WIDTH}x{IMAGE_HEIGHT}.
-- Images from earlier turns may remain in your context. Each one shows the scene
-  at the moment it was taken; after any action only the newest images are current."""
+_V1_OPENING = _PROMPT_TEXT["v1_opening"]
 
-_V1_EVIDENCE = {
-    True: """## Work from evidence
-- A tool call or a program that ran is not a physical effect. Read stop_reason and
-  the measured numbers, and look at the newest images, before the next action that
-  depends on it.""",
-    False: """## Work from evidence
-- A tool call that ran is not a physical effect. Read stop_reason and the measured
-  numbers, and look at the newest images, before the next action that depends on it.""",
-}
-_V1_EVIDENCE_RULES = """- Reaching a pose is not contact. Contact is not a secure grasp. Confirm a grasp by
-  a short lift: the object must leave its support and follow the gripper.
-- Do not estimate metric coordinates from an image by eye. Measure with locate.
-- A measured point stays usable while the object and its support have not moved.
-  After a slip, a push or a release, measure again.
-- When the same check fails twice, question what you assumed (which object, which
-  point, which arm) before you measure the same thing again."""
+_V1_ROBOT_AND_SCENE = _PROMPT_TEXT["v1_robot_and_scene"].format(
+    left_arm_base_x_m=ARM_BASE_X_M["left"],
+    right_arm_base_x_m=ARM_BASE_X_M["right"],
+    gripper_opening=_fmt(GRIPPER_MAX_OPENING_M),
+    image_width=IMAGE_WIDTH,
+    image_height=IMAGE_HEIGHT,
+)
+
+_V1_EVIDENCE = _PROMPT_TEXT["v1_evidence"]
+_V1_EVIDENCE_RULES = _PROMPT_TEXT["v1_evidence_rules"]
 # With a workspace the record stays in workspace scripts/notes; without one it stays in replies.
-_V1_RECORD = """- Keep a short record as you go: each object, where it must end up, whether that is
-  confirmed, and the last measured positions."""
+_V1_RECORD = _PROMPT_TEXT["v1_record"]
 
-_V1_LOCATE = {
-    True: """## Locate
-- Locate the points that the next steps need, for example every object that one
-  program will handle. Do not map objects you will not touch soon.""",
-    False: """## Locate
-- Locate the points that the next steps need. Do not map objects you will not touch
-  soon.""",
-}
-_V1_LOCATE_RULES = """- A wrist camera sees only what is near its gripper. If the feature is not visible
-  or too small in a wrist image, move a free arm for a clearer view and observe
-  again."""
+_V1_LOCATE = _PROMPT_TEXT["v1_locate"]
+_V1_LOCATE_RULES = _PROMPT_TEXT["v1_locate_rules"]
 
-_V1_1_WORKSPACE = """## Workspace and programs
-- The working directory is /workspace. You can write only under notes/ and
-  scripts/. There is no network.
-- Use read to examine files instead of cat or sed.
-- Use write only for new files or complete rewrites.
-- Use edit for targeted changes. Batch changes to one file in a single call.
-- Use bash for file operations like ls, grep and find, and to run a program:
-  python scripts/<name>.py. Files cannot be executed directly.
-- In a program, `from robot import observe, locate, move, grasp, release, wait`
-  gives functions with the same arguments and the same results as the tools of
-  the same names. Every call uses control steps and time exactly as the tool does.
-  Run `python -c "import robot; help(robot)"` once to see the interface and its
-  geometry helpers.
-- A program sees numbers, not images. When it ends you receive what it printed
-  and the newest camera images.
-- Write a program only for three or more robot operations whose targets all come
-  from locate results you already have, for example the same pick and place for
-  several measured objects. For one or two operations, call the tools directly; a
-  program costs a turn like a tool call. Never put coordinates estimated from an
-  image, or a search over guessed positions, into a program. Results are the same
-  dicts as the tool results, for example r["stop_reason"] and
-  r["arms"]["left"]["contact"]. A program is stopped after the first grasp without
-  contact or the first move that ends unreachable or stalled more than 1.5 cm from
-  its target; then look at the images and measure again before you continue.
-- Call the tools directly when you must look at the images before you can decide
-  the next step."""
+_V1_1_WORKSPACE = _PROMPT_TEXT["v1_1_workspace"]
 
-_V1_SKILLS = """## Skills
-Skills are task-independent procedures with scripts that you can run or adapt.
-Read a skill's SKILL.md before you use it for the first time."""
+_V1_SKILLS = _PROMPT_TEXT["v1_skills"]
 
-_V1_SKILLS_INLINE = """## Skills
-Python helpers mounted on PYTHONPATH for bash programs (prefer them for matching rigid operations):"""
+_V1_SKILLS_INLINE = _PROMPT_TEXT["v1_skills_inline"]
 
-_V1_2_1_PICK = """## Pick, carry, place
-1. Open the gripper. Move above the object, about 0.10 m higher than the grasp
-   height. Turn to the grasp orientation while still above the object, not during
-   the descent.
-2. Descend to the grasp height. Check that both fingers have room.
-3. grasp. If contact is false and the images show the object between the fingers,
-   lift 0.03 m and check whether it follows before you decide. If it does not
-   follow, or nothing is between the fingers, release, locate again and correct
-   the pose.
-4. Lift 0.03 to 0.05 m and confirm that the object follows.
-5. Carry at a height that clears everything on the table, including the other arm.
-   The whole gripper and forearm need clearance, not only the grasp site.
-6. Move above the destination, descend, release, then lift clear. Confirm that the
-   object stayed in place.
-Build the grasp pose from a located point yourself: the height to hold the object
-at, and a yaw that closes the fingers across its narrow side. Pushing, pressing and
-folding do not follow these steps. Choose the motion the task asks for."""
+_V1_2_1_PICK = _PROMPT_TEXT["v1_2_1_pick"]
 
 # Programs toolsets on v1.2.4 (V1_2_4_PROGRAMS_TOOLSET_IDS; P1 is the default since 11-26).
-_V1_2_4_PROGRAMS_WORKSPACE = """## Workspace and programs
-- The working directory is /workspace. You can write only under notes/ and
-  scripts/. There is no network.
-- Use read to examine files instead of cat or sed. Use write only for new files or
-  complete rewrites. Use edit for targeted changes.
-- Use bash for file operations like ls, grep and find, and to run programs. Run a
-  short program in the same call, without a file:
-    python - <<'EOF'
-    from robot import move, grasp
-    ...
-    EOF
-  Save a program under scripts/ only when you will run it again.
-- In a program, `from robot import observe, locate, move, grasp, release, wait`
-  gives functions with the same keyword arguments as the tools of the same names.
-  Each returns the tool's result as a dict, for example r["stop_reason"],
-  r["arms"]["left"]["pose"], r["arms"]["left"]["opening_m"] and, after grasp,
-  r["arms"]["left"]["contact"]. The module also has above(point, height),
-  distance(a, b) and top_down_pose(point, yaw). numpy and scipy are installed.
-  Every call uses control steps and time exactly as the tool does.
-- A program sees numbers, not images. When it returns you get what it printed and
-  the newest camera images, so the end of a program is a point where you look.
-- One of your turns takes far longer than one robot operation. When the next three
-  or more operations are fixed by points you have already measured, run them as
-  one program instead of calling them one by one, also for a single object. End
-  the program where you need to look: for a pick and place, one program for open,
-  approach, descend, grasp and the short lift; after you have seen the object
-  follow, one program for carry, descend, release and lift clear.
-- In a program, check each result the next operation depends on and stop with a
-  printed reason as soon as one is not what you planned. Never put coordinates
-  estimated from an image into a program. A program is stopped after the first
-  grasp without contact or the first move that ends unreachable or stalled more
-  than 1.5 cm from its target; then look at the images and measure again.
-- Call the tools directly when the next step depends on what you will see."""
+_V1_2_4_PROGRAMS_WORKSPACE = _PROMPT_TEXT["v1_2_4_programs_workspace"]
 
-_V1_2_4_PROGRAMS_PICK = """## Pick, carry, place
-1. Open the gripper. Move above the object, about 0.10 m higher than the grasp
-   height. Turn to the grasp orientation while still above the object, not during
-   the descent.
-2. Descend to the grasp height. Check that both fingers have room.
-3. grasp. If contact is false and the images show the object between the fingers,
-   lift 0.03 m and check whether it follows before you decide. If it does not
-   follow, or nothing is between the fingers, release, locate again and correct
-   the pose.
-4. Lift 0.03 to 0.05 m and confirm that the object follows.
-5. Carry at a height that clears everything on the table, including the other arm.
-   The whole gripper and forearm need clearance, not only the grasp site.
-6. Move above the destination, descend, release, then lift clear. Confirm that the
-   object stayed in place.
-Steps 1 to 4 fit one program and steps 5 and 6 another (see Workspace and programs).
-Build the grasp pose from a located point yourself: the height to hold the object
-at, and a yaw that closes the fingers across its narrow side. Pushing, pressing and
-folding do not follow these steps. Choose the motion the task asks for."""
+_V1_2_4_PROGRAMS_PICK = _PROMPT_TEXT["v1_2_4_programs_pick"]
 
 # General baselines' "Workspace and programs" (TOOLSET_GENERAL_V1_2_4_ID).
-_GENERAL_WORKSPACE = """## Workspace and programs
-- The working directory is /workspace. You can write only under notes/ and
-  scripts/. There is no network.
-- Use read to examine files instead of cat or sed. Use write only for new files or
-  complete rewrites. Use edit for targeted changes.
-- Use bash for file operations like ls, grep and find, and to run programs. Run a
-  short program in the same call, without a file:
-    python - <<'EOF'
-    from robot import move, grasp
-    ...
-    EOF
-  Save a program under scripts/ only when you will run it again.
-- In a program, `from robot import observe, locate, move, grasp, release, wait`
-  gives functions with the same keyword arguments as the tools of the same names.
-  Each returns the tool's result as a dict, for example r["stop_reason"],
-  r["arms"]["left"]["pose"], r["arms"]["left"]["opening_m"] and, after grasp,
-  r["arms"]["left"]["contact"]. The module also has above(point, height),
-  distance(a, b) and top_down_pose(point, yaw). numpy and scipy are installed.
-  Every call uses control steps and time exactly as the tool does.
-- A program sees numbers, not images. When it returns you get what it printed and
-  the newest camera images.
-- A program is stopped after the first grasp without contact or the first move that
-  ends unreachable or stalled more than 1.5 cm from its target."""
+_GENERAL_WORKSPACE = _PROMPT_TEXT["general_workspace"]
 
-_VLA_LINES_GATED = """For continuous non-pick-and-place tasks (such as pushing, pressing or folding soft,
-deformable material), delegate the task to vla_act from the initial state in
-consecutive calls (max_actions: 100) and inspect the images after each call; do not
-mix manual move/grasp on deformable material unless finishing or clearing. For rigid
-pick-and-place tasks, do not call vla_act — stay on locate, move, grasp and release."""
+_VLA_LINES_GATED = _PROMPT_TEXT["vla_lines_gated"]
 
-_V1_RECOVER = """## Recover
-- After "stalled" or "unreachable", do not push to a lower target and do not repeat
-  the call. Move back to clear space, observe, and change the approach, the
-  orientation or the arm.
-- Never repeat an action that just failed without changing something."""
+_V1_RECOVER = _PROMPT_TEXT["v1_recover"]
 
-_V1_FINISH = """## Finish
-- When the task is done and no further contact is needed, open the grippers and
-  return each arm you used to its home_pose along a clear route. Check that both
-  arms are clear of the result.
-- Call finish only after every requirement is confirmed by current observations.
-- Keep working until then, or until the steps or the time run out. Difficulty,
-  partial completion and repeated failures are not reasons to stop: change the
-  grasp, the route or the arm, or work on another object first. Do not spend steps
-  on actions that change nothing."""
+_V1_FINISH = _PROMPT_TEXT["v1_finish"]
 
 # Where the episode workspace mounts the read-only skills (relative to /workspace).
 SKILLS_DIRECTORY = "skills"
