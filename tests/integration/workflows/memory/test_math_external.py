@@ -156,9 +156,10 @@ def test_final_response_rejects_non_native_tool_configuration(
         _external_session_options(resource, (), where="runtimes.solver", environment_backed=True)
 
 
-def test_final_response_rejects_conflicting_role_model() -> None:
+@pytest.mark.parametrize("method", _METHODS)
+def test_final_response_rejects_conflicting_role_model(method: str) -> None:
     pytest.importorskip("skydiscover")
-    config = _external_math_config()
+    config = _external_math_config(method=method)
     config = replace(
         config,
         workflow=replace(
@@ -169,7 +170,7 @@ def test_final_response_rejects_conflicting_role_model() -> None:
     with pytest.raises(ConfigError, match="model.*must match") as raised:
         validate_composition_config(config)
     message = str(raised.value)
-    assert "workflow.roles.solver.model" in message
+    assert "workflow.roles.optimizer.model" in message
     assert "runtimes.solver.options.model" in message
     assert "'other-model'" in message
     assert "'configured-model'" in message
