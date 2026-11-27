@@ -8,7 +8,7 @@ from types import ModuleType
 import numpy as np
 import pytest
 
-from alphaapollo.domains.robotics.runtime.backends.robocasa.initialization import (
+from alphaapollo.domains.robotics.runtime.backends.robocasa.runtime import (
     stabilize_counter_regions,
 )
 

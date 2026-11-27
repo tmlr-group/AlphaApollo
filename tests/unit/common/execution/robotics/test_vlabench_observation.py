@@ -16,7 +16,7 @@ from alphaapollo.domains.robotics.environment.projection import (
     direct_pose_proprioception,
 )
 from alphaapollo.domains.robotics.runtime.backends.fake import FakeBackend
-from alphaapollo.domains.robotics.runtime.backends.vlabench.observation import convert
+from alphaapollo.domains.robotics.runtime.backends.vlabench.adapter import convert
 from alphaapollo.domains.robotics.runtime.episode import BackendRobotEpisode
 from alphaapollo.domains.robotics.tools._shared import public_proprioception_payload
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
