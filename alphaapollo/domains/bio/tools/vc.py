@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 from pathlib import Path
@@ -13,6 +12,7 @@ from alphacore.environments.bio.state_model import (
     validate_digest_pinned_image_reference,
     validate_sha256_digest,
 )
+from alphacore.hashing import file_sha256 as _sha256
 from pydantic import BaseModel, ConfigDict
 
 from alphaapollo.domains.bio.tools.evidence import BioSandboxReceipt
@@ -43,14 +43,6 @@ class StateOperationResult(BaseModel):
     calibration: str
     model_spec_digest: str
     tool_contract_version: str
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 class SandboxedVCPredictor:

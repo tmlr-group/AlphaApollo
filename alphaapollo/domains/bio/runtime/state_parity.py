@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from alphacore.environments.bio.state_model import StateModelBinding
+from alphacore.hashing import file_sha256 as _sha256
 from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -27,14 +28,6 @@ _H5AD = "application/x-anndata+h5ad"
 _JSON = "application/json"
 _MAX_H5AD_BYTES = 64 * 1024**3
 _MAX_TEXT_BYTES = 16 * 1024**2
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _regular(path: Path, name: str) -> Path:

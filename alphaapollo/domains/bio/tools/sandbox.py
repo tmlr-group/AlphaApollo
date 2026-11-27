@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from alphacore.artifacts.schemas import ArtifactRef, require_json_value
 from alphacore.execution.sandbox.podman import PodmanBackend
+from alphacore.hashing import file_sha256 as _sha256_file
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from alphaapollo.domains.bio.tools.evidence import (
@@ -206,14 +207,6 @@ class BioSandboxResult(BaseModel):
     status: Literal["ok"]
     outputs: tuple[BioSandboxOutput, ...]
     data: dict[str, Any]
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _sha256_bytes(content: bytes) -> str:
