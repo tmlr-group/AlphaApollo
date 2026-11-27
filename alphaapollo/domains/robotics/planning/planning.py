@@ -274,237 +274,257 @@ class _PreparedRobotTask:
     samples: tuple[_PreparedEpisode, ...]
 
 
-def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobotTask, ...]:
+_ROBOCASA_LEGACY_FIELDS = frozenset(
+    {
+        "scenario_index",
+        "scenario_generator_seed",
+        "layout_id",
+        "style_id",
+        "obj_instance_split",
+    }
+)
+
+
+def _parse_row_identity(
+    request: EvaluationPlanRequest,
+    row: PreparedRobotRow,
+    row_index: int,
+) -> tuple[str, int, str, int] | None:
+    """Validate row header and extract ``(suite, task_index, task_name, initial_state_index)``.
+
+    Returns ``None`` when the row belongs to a valid suite outside requested coverage.
+    """
+    profile = request.profile
+    if row.instruction != row.problem:
+        raise PreparedRobotRowError(
+            f"prepared robotics row {row_index} public problem does not match its "
+            "private task instruction"
+        )
+    if row.benchmark != profile.benchmark:
+        raise PreparedRobotRowError(
+            f"prepared robotics row {row_index} benchmark {row.benchmark!r} does not "
+            f"match Profile benchmark {profile.benchmark!r}"
+        )
+
+    metadata = row.backend_metadata
+    source_revision = metadata.get("source_revision")
+    if source_revision != profile.benchmark_revision:
+        raise PreparedRobotRowError(
+            f"prepared robotics row {row_index} source_revision {source_revision!r} "
+            "does not match Profile benchmark_revision "
+            f"{profile.benchmark_revision!r}"
+        )
+    task_order_index = metadata.get("task_order_index")
+    if request.requested_scope == "formal" and (
+        isinstance(task_order_index, bool)
+        or not isinstance(task_order_index, int)
+        or task_order_index != profile.task_order_index
+    ):
+        raise PreparedRobotRowError(
+            f"prepared robotics row {row_index} task_order_index "
+            f"{task_order_index!r} does not match Profile task_order_index "
+            f"{profile.task_order_index}"
+        )
+    suite = metadata.get("suite")
+    task_index = metadata.get("task_index")
+    task_name = metadata.get("task_name")
+    sample_index_key = "initial_state_index"
+    task_stream = profile.initial_state_selection == "task_stream"
+    initial_state_index = 0 if task_stream else metadata.get(sample_index_key)
+    if not isinstance(suite, str) or not suite:
+        raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid suite")
+    # A prepared dataset can cover more suites than this evaluation.
+    # Resolve suite-specific Profile budgets only for requested coverage;
+    # build_episode_plan already checks that coverage belongs to the Profile.
+    if suite not in request.coverage.suites:
+        return None
+    if isinstance(task_index, bool) or not isinstance(task_index, int) or task_index < 0:
+        raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid task_index")
+    if not isinstance(task_name, str) or not task_name:
+        raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid task_name")
+    if (
+        isinstance(initial_state_index, bool)
+        or not isinstance(initial_state_index, int)
+        or initial_state_index < 0
+    ):
+        raise PreparedRobotRowError(
+            f"prepared robotics row {row_index} has invalid {sample_index_key}; "
+            "rebuild prepared data if it predates this planning contract"
+        )
+    return suite, task_index, task_name, initial_state_index
+
+
+def _validate_task_stream_metadata(
+    request: EvaluationPlanRequest,
+    metadata: Mapping[str, Any],
+    *,
+    suite: str,
+    default_horizon: int,
+) -> int:
+    """Validate OpenPI task-stream row metadata and return the resolved policy horizon."""
+    profile = request.profile
+    legacy_fields = {"initial_state_index", "simulator_seed"}.intersection(metadata)
+    if profile.benchmark == "robocasa":
+        legacy_fields.update(_ROBOCASA_LEGACY_FIELDS.intersection(metadata))
+    if legacy_fields:
+        raise PreparedRobotRowError(
+            f"{profile.benchmark} OpenPI task rows cannot contain "
+            f"{sorted(legacy_fields)}; "
+            "regenerate legacy prepared scenarios"
+        )
+    if metadata.get("protocol") != "openpi":
+        raise PreparedRobotRowError(f"{profile.benchmark} task rows require protocol=openpi")
+
+    policy_horizon = default_horizon
+    if profile.benchmark in {"libero", "liberopro"}:
+        initial_state_count = metadata.get("initial_state_count")
+        if type(initial_state_count) is not int or initial_state_count < profile.rollouts_per_task:
+            raise PreparedRobotRowError(
+                f"{profile.benchmark} initial_state_count must cover all Profile rollouts"
+            )
+    elif profile.benchmark == "robocasa":
+        extra = metadata.get("extra_episode_steps", 0)
+        if type(extra) is not int or extra < 0:
+            raise PreparedRobotRowError("RoboCasa extra_episode_steps must be nonnegative")
+        if request.requested_scope == "formal" and extra:
+            raise PreparedRobotRowError("formal RoboCasa evaluation requires official horizons")
+        policy_horizon = metadata.get("max_episode_steps")
+        if (
+            type(policy_horizon) is not int
+            or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
+        ):
+            raise PreparedRobotRowError(
+                "RoboCasa max_episode_steps must be positive and within the Profile suite ceiling"
+            )
+        if request.requested_scope == "formal" and metadata.get("split") != "pretrain":
+            raise PreparedRobotRowError("formal RoboCasa evaluation requires the pretrain split")
+    return policy_horizon
+
+
+def _resolve_row_metadata_and_horizon(
+    request: EvaluationPlanRequest,
+    metadata: Mapping[str, Any],
+    *,
+    suite: str,
+    initial_state_index: int,
+    row_index: int,
+) -> tuple[dict[str, Any], int]:
+    """Thaw backend metadata, enforce benchmark horizon rules, and reject Profile-owned keys."""
     profile = request.profile
     task_stream = profile.initial_state_selection == "task_stream"
-    groups: dict[tuple[str, int, str], dict[int, _PreparedEpisode]] = defaultdict(dict)
-    task_signatures: dict[tuple[str, int, str], str] = {}
-    task_names_by_index: dict[tuple[str, int], str] = {}
+    # Prepared rows freeze JSON arrays into tuples; RobotTask needs their
+    # original JSON shape, including CALVIN's instruction sequences.
+    semantic_metadata = _thaw_json(metadata)
+    policy_horizon = profile.suite(suite).policy_horizon
+    if task_stream:
+        policy_horizon = _validate_task_stream_metadata(
+            request, metadata, suite=suite, default_horizon=policy_horizon
+        )
+    else:
+        semantic_metadata.pop("initial_state_index", None)
 
-    for row_index, row in enumerate(request.rows):
-        if row.instruction != row.problem:
-            raise PreparedRobotRowError(
-                f"prepared robotics row {row_index} public problem does not match its "
-                "private task instruction"
-            )
-        if row.benchmark != profile.benchmark:
-            raise PreparedRobotRowError(
-                f"prepared robotics row {row_index} benchmark {row.benchmark!r} does not "
-                f"match Profile benchmark {profile.benchmark!r}"
-            )
-
-        metadata = row.backend_metadata
-        source_revision = metadata.get("source_revision")
-        if source_revision != profile.benchmark_revision:
-            raise PreparedRobotRowError(
-                f"prepared robotics row {row_index} source_revision {source_revision!r} "
-                "does not match Profile benchmark_revision "
-                f"{profile.benchmark_revision!r}"
-            )
-        task_order_index = metadata.get("task_order_index")
-        if request.requested_scope == "formal" and (
-            isinstance(task_order_index, bool)
-            or not isinstance(task_order_index, int)
-            or task_order_index != profile.task_order_index
-        ):
-            raise PreparedRobotRowError(
-                f"prepared robotics row {row_index} task_order_index "
-                f"{task_order_index!r} does not match Profile task_order_index "
-                f"{profile.task_order_index}"
-            )
-        suite = metadata.get("suite")
-        task_index = metadata.get("task_index")
-        task_name = metadata.get("task_name")
-        sample_index_key = "initial_state_index"
-        initial_state_index = 0 if task_stream else metadata.get(sample_index_key)
-        if not isinstance(suite, str) or not suite:
-            raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid suite")
-        # A prepared dataset can cover more suites than this evaluation.
-        # Resolve suite-specific Profile budgets only for requested coverage;
-        # build_episode_plan already checks that coverage belongs to the Profile.
-        if suite not in request.coverage.suites:
-            continue
-        if isinstance(task_index, bool) or not isinstance(task_index, int) or task_index < 0:
-            raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid task_index")
-        if not isinstance(task_name, str) or not task_name:
-            raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid task_name")
+    if profile.benchmark == "vlabench":
+        policy_horizon = metadata.get("max_episode_steps")
         if (
-            isinstance(initial_state_index, bool)
-            or not isinstance(initial_state_index, int)
-            or initial_state_index < 0
+            type(policy_horizon) is not int
+            or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
         ):
             raise PreparedRobotRowError(
-                f"prepared robotics row {row_index} has invalid {sample_index_key}; "
-                "rebuild prepared data if it predates this planning contract"
+                "VLABench horizon must be positive and within the Profile suite ceiling"
             )
-
-        index_key = (suite, task_index)
-        previous_name = task_names_by_index.setdefault(index_key, task_name)
-        if previous_name != task_name:
+    if profile.benchmark == "robodojo":
+        case = metadata.get("case")
+        if not isinstance(case, Mapping) or type(metadata.get("max_episode_steps")) is not int:
+            raise PreparedRobotRowError("RoboDojo requires a case and native horizon")
+        if (
+            case.get("eval_seed") != profile.simulator_seed
+            or case.get("rollout_index") != initial_state_index
+        ):
             raise PreparedRobotRowError(
-                f"prepared rows disagree on Task name for {suite}/{task_index}: "
-                f"{previous_name!r} vs {task_name!r}"
+                "RoboDojo prepared layout group/rollout disagrees with Profile"
             )
-        key = (suite, task_index, task_name)
-        # Prepared rows freeze JSON arrays into tuples; RobotTask needs their
-        # original JSON shape, including CALVIN's instruction sequences.
-        semantic_metadata = _thaw_json(metadata)
-        reset_seed = profile.simulator_seed
-        policy_horizon = profile.suite(suite).policy_horizon
-        if task_stream:
-            legacy_fields = {"initial_state_index", "simulator_seed"}.intersection(metadata)
-            if profile.benchmark == "robocasa":
-                legacy_fields.update(
-                    {
-                        "scenario_index",
-                        "scenario_generator_seed",
-                        "layout_id",
-                        "style_id",
-                        "obj_instance_split",
-                    }.intersection(metadata)
-                )
-            if legacy_fields:
-                raise PreparedRobotRowError(
-                    f"{profile.benchmark} OpenPI task rows cannot contain "
-                    f"{sorted(legacy_fields)}; "
-                    "regenerate legacy prepared scenarios"
-                )
-            if metadata.get("protocol") != "openpi":
-                raise PreparedRobotRowError(
-                    f"{profile.benchmark} task rows require protocol=openpi"
-                )
-            if profile.benchmark in {"libero", "liberopro"}:
-                initial_state_count = metadata.get("initial_state_count")
-                if (
-                    type(initial_state_count) is not int
-                    or initial_state_count < profile.rollouts_per_task
-                ):
-                    raise PreparedRobotRowError(
-                        f"{profile.benchmark} initial_state_count must cover all Profile rollouts"
-                    )
-            elif profile.benchmark == "robocasa":
-                extra = metadata.get("extra_episode_steps", 0)
-                if type(extra) is not int or extra < 0:
-                    raise PreparedRobotRowError("RoboCasa extra_episode_steps must be nonnegative")
-                if request.requested_scope == "formal" and extra:
-                    raise PreparedRobotRowError(
-                        "formal RoboCasa evaluation requires official horizons"
-                    )
-                policy_horizon = metadata.get("max_episode_steps")
-                if (
-                    type(policy_horizon) is not int
-                    or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
-                ):
-                    raise PreparedRobotRowError(
-                        "RoboCasa max_episode_steps must be positive and within "
-                        "the Profile suite ceiling"
-                    )
-            if (
-                profile.benchmark == "robocasa"
-                and request.requested_scope == "formal"
-                and metadata.get("split") != "pretrain"
-            ):
-                raise PreparedRobotRowError(
-                    "formal RoboCasa evaluation requires the pretrain split"
-                )
-        else:
-            semantic_metadata.pop("initial_state_index", None)
-        if profile.benchmark == "vlabench":
-            policy_horizon = metadata.get("max_episode_steps")
-            if (
-                type(policy_horizon) is not int
-                or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
-            ):
-                raise PreparedRobotRowError(
-                    "VLABench horizon must be positive and within the Profile suite ceiling"
-                )
-        if profile.benchmark == "robodojo":
-            case = metadata.get("case")
-            if not isinstance(case, Mapping) or type(metadata.get("max_episode_steps")) is not int:
-                raise PreparedRobotRowError("RoboDojo requires a case and native horizon")
-            if (
-                case.get("eval_seed") != profile.simulator_seed
-                or case.get("rollout_index") != initial_state_index
-            ):
-                raise PreparedRobotRowError(
-                    "RoboDojo prepared layout group/rollout disagrees with Profile"
-                )
-            if (
-                metadata.get("extra_episode_steps", 0)
-                and metadata["max_episode_steps"] > policy_horizon
-            ):
-                raise PreparedRobotRowError(
-                    "RoboDojo extended horizon exceeds the Profile suite ceiling"
-                )
-            policy_horizon = min(policy_horizon, metadata["max_episode_steps"])
-        # Formal planning validates task_order_index against the Profile, while
-        # the LIBERO Backend still needs the prepared copy to resolve its Task.
-        profile_owned = sorted(
-            PROFILE_OWNED_OPTION_KEYS.difference(
-                {"task_order_index", "max_episode_steps"}
-                if (task_stream and profile.benchmark == "robocasa")
-                or profile.benchmark in {"robodojo", "vlabench"}
-                else {"task_order_index"}
-            ).intersection(semantic_metadata)
+        if (
+            metadata.get("extra_episode_steps", 0)
+            and metadata["max_episode_steps"] > policy_horizon
+        ):
+            raise PreparedRobotRowError(
+                "RoboDojo extended horizon exceeds the Profile suite ceiling"
+            )
+        policy_horizon = min(policy_horizon, metadata["max_episode_steps"])
+
+    # Formal planning validates task_order_index against the Profile, while
+    # the LIBERO Backend still needs the prepared copy to resolve its Task.
+    allowed_profile_keys = (
+        {"task_order_index", "max_episode_steps"}
+        if (task_stream and profile.benchmark == "robocasa")
+        or profile.benchmark in {"robodojo", "vlabench"}
+        else {"task_order_index"}
+    )
+    profile_owned = sorted(
+        PROFILE_OWNED_OPTION_KEYS.difference(allowed_profile_keys).intersection(semantic_metadata)
+    )
+    if profile_owned:
+        raise PreparedRobotRowError(
+            f"prepared robotics row {row_index} backend_metadata contains "
+            f"Profile-owned field(s) {profile_owned}"
         )
-        if profile_owned:
-            raise PreparedRobotRowError(
-                f"prepared robotics row {row_index} backend_metadata contains "
-                f"Profile-owned field(s) {profile_owned}"
-            )
+    return semantic_metadata, policy_horizon
 
-        try:
-            task = RobotTask(
-                task_id=row.input_id,
-                benchmark=row.benchmark,
-                instruction=row.instruction,
-                environment_version=row.environment_version,
-                backend_metadata=semantic_metadata,
-            )
-            if request.task_validator is not None:
-                request.task_validator(task)
-        except (TypeError, ValueError) as exc:
-            raise PreparedRobotRowError(
-                f"invalid prepared robotics row {row_index}: {exc}"
-            ) from exc
 
-        signature_metadata = dict(semantic_metadata)
-        if profile.benchmark == "robodojo":
-            # Cases 3..5 of three tasks use their native random variant. The
-            # per-case payload remains intact in RobotTask and the schedule.
-            for field_name in ("case", "native_task"):
-                signature_metadata.pop(field_name, None)
-        signature = json.dumps(
-            {
-                "instruction": row.instruction,
-                "benchmark": row.benchmark,
-                "environment_version": row.environment_version,
-                "backend_metadata": signature_metadata,
-                "policy_horizon": policy_horizon,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
+def _build_validated_task(
+    request: EvaluationPlanRequest,
+    row: PreparedRobotRow,
+    semantic_metadata: dict[str, Any],
+    *,
+    row_index: int,
+) -> RobotTask:
+    """Construct a ``RobotTask`` from a prepared row and run any optional validator."""
+    try:
+        task = RobotTask(
+            task_id=row.input_id,
+            benchmark=row.benchmark,
+            instruction=row.instruction,
+            environment_version=row.environment_version,
+            backend_metadata=semantic_metadata,
         )
-        previous_signature = task_signatures.setdefault(key, signature)
-        if previous_signature != signature:
-            raise PreparedRobotRowError(
-                f"prepared Initial States disagree on Task metadata for {suite}/{task_index}"
-            )
-        if initial_state_index in groups[key]:
-            raise PreparedRobotRowError(
-                f"duplicate Initial State {initial_state_index} for {suite}/{task_index}"
-            )
-        groups[key][initial_state_index] = _PreparedEpisode(
-            task=task,
-            initial_state_index=(
-                metadata["case"]["layout_id"]
-                if profile.benchmark == "robodojo"
-                else initial_state_index
-            ),
-            reset_seed=reset_seed,
-            policy_horizon=policy_horizon,
-        )
+        if request.task_validator is not None:
+            request.task_validator(task)
+    except (TypeError, ValueError) as exc:
+        raise PreparedRobotRowError(f"invalid prepared robotics row {row_index}: {exc}") from exc
+    return task
 
+
+def _task_metadata_signature(
+    row: PreparedRobotRow,
+    semantic_metadata: Mapping[str, Any],
+    *,
+    benchmark: str,
+    policy_horizon: int,
+) -> str:
+    """Return a canonical JSON digest for cross-checking rows belonging to one Task."""
+    signature_metadata = dict(semantic_metadata)
+    if benchmark == "robodojo":
+        # Cases 3..5 of three tasks use their native random variant. The
+        # per-case payload remains intact in RobotTask and the schedule.
+        for field_name in ("case", "native_task"):
+            signature_metadata.pop(field_name, None)
+    return json.dumps(
+        {
+            "instruction": row.instruction,
+            "benchmark": row.benchmark,
+            "environment_version": row.environment_version,
+            "backend_metadata": signature_metadata,
+            "policy_horizon": policy_horizon,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _finalize_prepared_tasks(
+    groups: Mapping[tuple[str, int, str], Mapping[int, _PreparedEpisode]],
+) -> tuple[_PreparedRobotTask, ...]:
+    """Verify contiguous zero-based state indexes per task and assemble immutable groups."""
     tasks: list[_PreparedRobotTask] = []
     for (suite, task_index, task_name), states in groups.items():
         indexes = sorted(states)
@@ -522,6 +542,61 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             )
         )
     return tuple(tasks)
+
+
+def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobotTask, ...]:
+    profile = request.profile
+    groups: dict[tuple[str, int, str], dict[int, _PreparedEpisode]] = defaultdict(dict)
+    task_signatures: dict[tuple[str, int, str], str] = {}
+    task_names_by_index: dict[tuple[str, int], str] = {}
+
+    for row_index, row in enumerate(request.rows):
+        identity = _parse_row_identity(request, row, row_index)
+        if identity is None:
+            continue
+        suite, task_index, task_name, initial_state_index = identity
+        previous_name = task_names_by_index.setdefault((suite, task_index), task_name)
+        if previous_name != task_name:
+            raise PreparedRobotRowError(
+                f"prepared rows disagree on Task name for {suite}/{task_index}: "
+                f"{previous_name!r} vs {task_name!r}"
+            )
+        key = (suite, task_index, task_name)
+        metadata = row.backend_metadata
+        semantic_metadata, policy_horizon = _resolve_row_metadata_and_horizon(
+            request,
+            metadata,
+            suite=suite,
+            initial_state_index=initial_state_index,
+            row_index=row_index,
+        )
+        task = _build_validated_task(request, row, semantic_metadata, row_index=row_index)
+        signature = _task_metadata_signature(
+            row,
+            semantic_metadata,
+            benchmark=profile.benchmark,
+            policy_horizon=policy_horizon,
+        )
+        if task_signatures.setdefault(key, signature) != signature:
+            raise PreparedRobotRowError(
+                f"prepared Initial States disagree on Task metadata for {suite}/{task_index}"
+            )
+        if initial_state_index in groups[key]:
+            raise PreparedRobotRowError(
+                f"duplicate Initial State {initial_state_index} for {suite}/{task_index}"
+            )
+        groups[key][initial_state_index] = _PreparedEpisode(
+            task=task,
+            initial_state_index=(
+                metadata["case"]["layout_id"]
+                if profile.benchmark == "robodojo"
+                else initial_state_index
+            ),
+            reset_seed=profile.simulator_seed,
+            policy_horizon=policy_horizon,
+        )
+
+    return _finalize_prepared_tasks(groups)
 
 
 def _select_tasks(

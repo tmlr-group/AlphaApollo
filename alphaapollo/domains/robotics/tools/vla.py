@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from dataclasses import KW_ONLY, dataclass, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
 
 from alphacore.generation.vla.result import VLAResult
@@ -393,6 +393,55 @@ def _chunk_motion_summary(
 
 
 @dataclass(slots=True)
+class _VLACallState:
+    """Mutable per-call accounting and loop state shared with failure reporting."""
+
+    actions_executed: int = 0
+    actions_requested: int = 0
+    vla_inference_calls: int = 0
+    action_chunks: int = 0
+    inference_metadata: list[dict[str, Any]] = field(default_factory=list)
+    confirmed_simulator_steps: int = 0
+    episode_steps_before: int | None = None
+    action_in_flight: bool = False
+    first_observation: PublicRobotObservation | None = None
+    transition: PublicRobotTransition | None = None
+    prediction: VLAResult | None = None
+    handoff: bool = False
+    lifted_arm: str | None = None
+    stalled: bool = False
+    previous_grip: Any = None
+    closing_z: dict[str, float] = field(default_factory=dict)
+    snapshots: list[dict[str | None, Any]] = field(default_factory=list)
+    chunk_motion: list[Any] = field(default_factory=list)
+    grip_first: dict[str | None, bool | None] = field(default_factory=dict)
+    grip_now: dict[str | None, bool | None] = field(default_factory=dict)
+
+
+def _resolve_stop_reason(
+    state: _VLACallState,
+    *,
+    grip_event: str | None,
+    action_limit: int,
+    effective_requested_max_actions: int,
+) -> str:
+    """Resolve the single stop reason by priority for a completed VLA segment."""
+    assert state.transition is not None
+    if state.transition.done:
+        return "episode_terminal"
+    if state.handoff:
+        assert grip_event is not None
+        return grip_event
+    if state.lifted_arm is not None:
+        return "object_lifted"
+    if state.stalled:
+        return "no_motion"
+    if state.actions_executed < action_limit:
+        return "timeout"
+    return "step_limit" if action_limit < effective_requested_max_actions else "action_limit"
+
+
+@dataclass(slots=True)
 class VLAActTool:
     """Execute a provider-planned action chunk within a bounded action budget.
 
@@ -444,320 +493,404 @@ class VLAActTool:
         if type(self.measured_jaw_openings) is not bool:
             raise TypeError("measured_jaw_openings must be a boolean")
 
+    def _resolve_action_budget(
+        self,
+        raw_max_actions: object,
+        context: ExecutionContext,
+    ) -> tuple[int, int, int]:
+        """Validate, floor, and clamp the per-call action budget."""
+        max_actions = raw_max_actions
+        # The catalog accepts integral floats for integer parameters.
+        if isinstance(max_actions, float) and max_actions.is_integer():
+            max_actions = int(max_actions)
+        try:
+            max_actions = _positive_int(max_actions, name="max_actions")
+        except ValueError as exc:
+            raise ToolArgumentError(str(exc)) from exc
+        if max_actions > self.max_actions_limit:
+            raise ToolArgumentError(f"max_actions must be <= {self.max_actions_limit}")
+        requested_max_actions = max_actions
+        if self.min_actions is not None and max_actions < self.min_actions:
+            # The VLA re-predicts per chunk; tiny calls only add overhead.
+            max_actions = self.min_actions
+        # The environment owns the remaining episode allowance; the
+        # model-controlled max_actions can only narrow it. One RobotAction
+        # is exactly one native step, so the clamped action budget IS the
+        # step budget for this call.
+        action_limit = context.effective_max_steps(max_actions)
+        if action_limit is None or action_limit < 1:
+            raise RuntimeError("vla_act could not resolve a positive action limit")
+        return requested_max_actions, max_actions, action_limit
+
+    def _prepare_gripper_handoff(self, grip_event: object) -> tuple[str | None, Any, Any, bool]:
+        """Validate an optional gripper-command handoff request and read initial state."""
+        if grip_event is None:
+            return None, None, None, False
+        if grip_event not in ("open_to_closed", "closed_to_open"):
+            raise ToolArgumentError("unknown stop_on_gripper_change")
+        capabilities = read_robot_action_capabilities(self.episode)
+        layout = capabilities.native_layout if capabilities is not None else None
+        read_grip = getattr(self.episode, "gripper_command", None)
+        if not callable(read_grip) or layout is None or layout.binary_gripper_channel is None:
+            raise ToolArgumentError("gripper handoff requires a declared single gripper command")
+        return grip_event, read_grip, read_grip(), grip_event == "open_to_closed"
+
+    def _resolve_deadlines(self, context: ExecutionContext) -> tuple[float | None, float | None]:
+        """Compute the shared provider timeout deadline and overall loop deadline."""
+        total_timeout = context.effective_timeout_s()
+        tool_deadline = None if total_timeout is None else _monotonic() + total_timeout
+        deadline = self.episode_deadline_monotonic
+        if deadline is None:
+            deadline = tool_deadline
+        elif tool_deadline is not None:
+            deadline = min(deadline, tool_deadline)
+        return tool_deadline, deadline
+
+    def _predict_chunk(
+        self,
+        state: _VLACallState,
+        *,
+        instruction: str,
+        observation: PublicRobotObservation,
+        remaining_actions: int,
+        tool_deadline: float | None,
+        now: float,
+    ) -> tuple[VLAResult, Any]:
+        """Run one provider prediction, record evidence metadata, and validate the chunk."""
+        state.vla_inference_calls += 1
+        provider_request = VLARequest(
+            instruction=instruction,
+            observation=observation,
+            max_actions=remaining_actions,
+            # A provider timeout quarantines the shared adapter. An episode
+            # deadline only prevents dispatch of its late prediction.
+            timeout_s=None if tool_deadline is None else tool_deadline - now,
+        )
+        with occurrence(
+            "provider",
+            input=provider_request.to_payload(),
+            remote_model_evidence="unavailable",
+        ) as provider_scope:
+            prediction = self.provider.predict(provider_request)
+        # Preserve each returned result before validating or executing it.
+        # RobotEnvironment records the raw response for trajectory evidence
+        # while its Agent projection omits this private field.
+        if provider_scope is not None:
+            provider_scope.journal.update(
+                provider_scope.parent_id,
+                exposed_action_count=len(prediction.actions),
+                provider=prediction.provider,
+                model=prediction.model,
+            )
+        state.inference_metadata.append(
+            json_mapping(
+                prediction.metadata,
+                path=f"$.inference_metadata[{len(state.inference_metadata)}]",
+            )
+        )
+        if len(prediction.actions) > remaining_actions:
+            raise ValueError(
+                f"VLA provider returned {len(prediction.actions)} actions; "
+                f"limit is {remaining_actions}"
+            )
+        if not prediction.actions:
+            # A duck-typed provider can return an empty sequence on any
+            # iteration; without progress the loop would spin forever.
+            raise RuntimeError("VLA provider returned no executable actions")
+        state.prediction = prediction
+        state.action_chunks += 1
+        state.actions_requested += len(prediction.actions)
+        return prediction, provider_scope
+
+    def _execute_action(self, state: _VLACallState, action: Any) -> PublicRobotTransition:
+        """Execute one native robot action and enforce exact +1 cumulative step progress."""
+        assert state.episode_steps_before is not None
+        state.action_in_flight = True
+        transition = self.episode.execute(action)
+        if not isinstance(transition, PublicRobotTransition):
+            raise TypeError("episode.execute() must return PublicRobotTransition")
+        next_actions_executed = state.actions_executed + 1
+        expected_cumulative_steps = state.episode_steps_before + next_actions_executed
+        if transition.status.episode_steps_used != expected_cumulative_steps:
+            raise RuntimeError(
+                "one RobotAction must advance cumulative backend steps_used "
+                "by exactly one: "
+                f"expected {expected_cumulative_steps}, "
+                f"got {transition.status.episode_steps_used}"
+            )
+        state.transition = transition
+        state.actions_executed = next_actions_executed
+        state.confirmed_simulator_steps = next_actions_executed
+        state.action_in_flight = False
+        return transition
+
+    def _execute_chunk(
+        self,
+        state: _VLACallState,
+        prediction: VLAResult,
+        provider_scope: Any,
+        *,
+        deadline: float | None,
+        lift_watch: bool,
+        grip_event: str | None,
+        read_grip: Any,
+        desired_grip: bool,
+    ) -> PublicRobotTransition:
+        """Step through one predicted chunk, checking deadline and early-stop triggers."""
+        stall = self.stall_policy
+        grip_changes: dict[str | None, int] = {}
+        chunk_actions = 0
+        for action in actions_from_occurrence(prediction.actions, provider_scope):
+            # Inference and completed native steps consume the same deadline.
+            # Never abandon a step in flight or start another after expiry.
+            if deadline is not None and _monotonic() >= deadline:
+                if state.transition is None:
+                    raise TimeoutError(
+                        "vla_act timeout budget exhausted before any action executed"
+                    )
+                break
+            transition = self._execute_action(state, action)
+            if stall is not None:
+                chunk_actions += 1
+                grip_next = _gripper_closed(self.episode)
+                for arm, closed in grip_next.items():
+                    before = state.grip_now.get(arm)
+                    if type(before) is bool and type(closed) is bool and before != closed:
+                        grip_changes[arm] = grip_changes.get(arm, 0) + 1
+                state.grip_now = grip_next
+            if transition.done:
+                break
+            if lift_watch:
+                state.lifted_arm = _lifted_arm(
+                    jaw_openings_m(self.episode), transition.observation, state.closing_z
+                )
+                if state.lifted_arm is not None:
+                    break
+            if grip_event is not None:
+                current_grip = read_grip()
+                state.handoff = (
+                    state.previous_grip is (not desired_grip) and current_grip is desired_grip
+                )
+                state.previous_grip = current_grip
+                if state.handoff:
+                    break
+        assert state.transition is not None
+        if stall is not None and chunk_actions:
+            state.snapshots.append(_ee_positions(state.transition.observation))
+            before, after = state.snapshots[-2], state.snapshots[-1]
+            moved = {
+                arm: _displacement_m(before.get(arm), after.get(arm)) for arm in before | after
+            }
+            state.chunk_motion.append((chunk_actions, moved, grip_changes))
+        return state.transition
+
+    def _build_success_payload(
+        self,
+        state: _VLACallState,
+        *,
+        requested_max_actions: int,
+        effective_requested_max_actions: int,
+        action_limit: int,
+        grip_event: str | None,
+        measure_jaws: bool,
+        initial_gaps: dict[str, float],
+    ) -> dict[str, Any]:
+        """Verify final step accounting and assemble the confirmed tool response payload."""
+        assert (
+            state.transition is not None
+            and state.prediction is not None
+            and state.first_observation is not None
+            and state.episode_steps_before is not None
+        )
+        final_cumulative_steps = self.episode.status().episode_steps_used
+        expected_final_steps = state.episode_steps_before + state.confirmed_simulator_steps
+        if final_cumulative_steps != expected_final_steps:
+            raise RuntimeError(
+                "backend cumulative episode steps do not match confirmed actions: "
+                f"expected {expected_final_steps}, got {final_cumulative_steps}"
+            )
+        payload: dict[str, Any] = {
+            "actions_requested": state.actions_requested,
+            "actions_executed": state.actions_executed,
+            "simulator_steps_executed": state.confirmed_simulator_steps,
+            # Internal accounting: the Agent projection deliberately omits
+            # these provider/runtime metrics from model-visible feedback.
+            "vla_inference_calls": state.vla_inference_calls,
+            "action_chunks": state.action_chunks,
+            "inference_metadata": state.inference_metadata,
+        }
+        reason = _resolve_stop_reason(
+            state,
+            grip_event=grip_event,
+            action_limit=action_limit,
+            effective_requested_max_actions=effective_requested_max_actions,
+        )
+        if reason == "object_lifted":
+            payload["holding_arm"] = state.lifted_arm
+        if self.action_receipts:
+            payload.update(
+                stop_reason=reason,
+                requested_max_actions=requested_max_actions,
+                effective_max_actions=action_limit,
+                episode_steps_before=state.episode_steps_before,
+                episode_steps_used=final_cumulative_steps,
+            )
+            # Motion is descriptive only: an unreadable endpoint pair must
+            # not turn an executed segment into a failed call.
+            try:
+                motion = _measured_motion(state.first_observation, state.transition.observation)
+                final_gaps = jaw_openings_m(self.episode) if measure_jaws else {}
+                for arm in motion:
+                    name = arm["arm"]
+                    if name in initial_gaps and name in final_gaps:
+                        arm["jaw_opening_m"] = [initial_gaps[name], final_gaps[name]]
+                payload["measured_motion"] = motion
+            except Exception:  # noqa: BLE001 - omit the optional receipt row set
+                pass
+        elif grip_event is not None or self.stall_policy is not None:
+            # The opt-in stall policy always reports why the call ended.
+            payload["stop_reason"] = reason
+        if self.min_actions is not None:
+            payload["min_vla_actions"] = self.min_actions
+        if self.stall_policy is not None:
+            payload["chunk_motion"] = _chunk_motion_summary(
+                state.chunk_motion, state.grip_first, state.grip_now
+            )
+        return payload
+
+    def _build_failure_response(
+        self,
+        request: ToolRequest,
+        exc: Exception,
+        state: _VLACallState,
+    ) -> ToolResponse:
+        """Assemble a failure response with verified progress or explicit uncertainty."""
+        # Provider/runtime accounting stays exact in the raw tool result.
+        # Public execution counters are included only if every Backend
+        # action returned a valid transition and the cumulative snapshot is
+        # still readable and monotone. A lost response may have moved the
+        # robot, so publishing the stale cached delta as zero would invite
+        # an unsafe retry; report explicit uncertainty instead.
+        executed: dict[str, Any] = {"inference_metadata": state.inference_metadata}
+        progress_uncertain = state.action_in_flight
+        if state.episode_steps_before is not None:
+            executed.update(
+                {
+                    "actions_requested": state.actions_requested,
+                    "vla_inference_calls": state.vla_inference_calls,
+                    "action_chunks": state.action_chunks,
+                }
+            )
+            if not progress_uncertain:
+                try:
+                    simulator_steps_executed = (
+                        self.episode.status().episode_steps_used - state.episode_steps_before
+                    )
+                except Exception:  # noqa: BLE001 - snapshot loss must not mask exc
+                    progress_uncertain = True
+                else:
+                    if (
+                        simulator_steps_executed < 0
+                        or simulator_steps_executed != state.confirmed_simulator_steps
+                    ):
+                        progress_uncertain = True
+                    else:
+                        executed.update(
+                            {
+                                "actions_executed": state.actions_executed,
+                                "simulator_steps_executed": simulator_steps_executed,
+                            }
+                        )
+        return runtime_failure(
+            request,
+            exc,
+            executed=executed,
+            progress_uncertain=progress_uncertain,
+        )
+
     @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id != VLA_ACT_SPEC.tool_id:
             raise ValueError(f"VLAActTool cannot execute {request.tool_id!r}")
         instruction = request.arguments["instruction"]
-        max_actions = request.arguments.get("max_actions", self.default_max_actions)
-        actions_executed = 0
-        actions_requested = 0
-        vla_inference_calls = 0
-        action_chunks = 0
-        inference_metadata: list[dict[str, Any]] = []
-        confirmed_simulator_steps = 0
-        episode_steps_before: int | None = None
-        action_in_flight = False
+        raw_max_actions = request.arguments.get("max_actions", self.default_max_actions)
+        state = _VLACallState()
         try:
-            # The catalog accepts integral floats for integer parameters.
-            if isinstance(max_actions, float) and max_actions.is_integer():
-                max_actions = int(max_actions)
-            try:
-                max_actions = _positive_int(max_actions, name="max_actions")
-            except ValueError as exc:
-                raise ToolArgumentError(str(exc)) from exc
-            if max_actions > self.max_actions_limit:
-                raise ToolArgumentError(f"max_actions must be <= {self.max_actions_limit}")
-            requested_max_actions = max_actions
-            if self.min_actions is not None and max_actions < self.min_actions:
-                # The VLA re-predicts per chunk; tiny calls only add overhead.
-                max_actions = self.min_actions
-            # The environment owns the remaining episode allowance; the
-            # model-controlled max_actions can only narrow it. One RobotAction
-            # is exactly one native step, so the clamped action budget IS the
-            # step budget for this call.
-            action_limit = context.effective_max_steps(max_actions)
-            if action_limit is None or action_limit < 1:
-                raise RuntimeError("vla_act could not resolve a positive action limit")
+            requested_max_actions, max_actions, action_limit = self._resolve_action_budget(
+                raw_max_actions, context
+            )
             initial_status = self.episode.status()
             if initial_status.done:
                 raise RuntimeError("the episode is already terminal")
-            episode_steps_before = initial_status.episode_steps_used
-            grip_event = request.arguments.get("stop_on_gripper_change")
-            if grip_event is not None:
-                if grip_event not in ("open_to_closed", "closed_to_open"):
-                    raise ToolArgumentError("unknown stop_on_gripper_change")
-                capabilities = read_robot_action_capabilities(self.episode)
-                layout = capabilities.native_layout if capabilities is not None else None
-                read_grip = getattr(self.episode, "gripper_command", None)
-                if (
-                    not callable(read_grip)
-                    or layout is None
-                    or layout.binary_gripper_channel is None
-                ):
-                    raise ToolArgumentError(
-                        "gripper handoff requires a declared single gripper command"
-                    )
-                previous_grip = read_grip()
-                desired_grip = grip_event == "open_to_closed"
-            handoff = False
+            state.episode_steps_before = initial_status.episode_steps_used
+
+            grip_event, read_grip, state.previous_grip, desired_grip = (
+                self._prepare_gripper_handoff(request.arguments.get("stop_on_gripper_change"))
+            )
             lift_watch = request.arguments.get("stop_when_object_lifted") is True
-            lifted_arm: str | None = None
-            closing_z: dict[str, float] = {}
             if lift_watch and not jaw_openings_m(self.episode):
                 raise ToolArgumentError("stop_when_object_lifted needs measured jaw gaps")
+
             # Re-predict between chunks until the action budget is spent or the
-            # episode ends: one call completes a whole closed-loop skill
-            # segment, so task progress does not depend on how often the
-            # planner is willing to call the tool. Providers bound the chunk
-            # they return per predict; the loop supplies the fresh observation
-            # each time. The call-level timeout is one budget across every
-            # re-prediction, not a fresh allowance per iteration.
-            total_timeout = context.effective_timeout_s()
-            tool_deadline = None if total_timeout is None else _monotonic() + total_timeout
-            deadline = self.episode_deadline_monotonic
-            if deadline is None:
-                deadline = tool_deadline
-            elif tool_deadline is not None:
-                deadline = min(deadline, tool_deadline)
+            # episode ends: one call completes a whole closed-loop skill segment.
+            # The call-level timeout is one budget across every re-prediction.
+            tool_deadline, deadline = self._resolve_deadlines(context)
             # Physical pad separation is part of the grounded-grasp ablation only.
             measure_jaws = self.action_receipts and self.measured_jaw_openings
             initial_gaps = jaw_openings_m(self.episode) if measure_jaws else {}
-            first_observation = None
-            transition = None
-            prediction = None
-            stall = self.stall_policy
-            stalled = False
-            snapshots: list[dict[str | None, Any]] = []
-            chunk_motion: list[Any] = []
-            grip_now: dict[str | None, bool | None] = {}
-            grip_first = grip_now
-            while actions_executed < action_limit:
+
+            while state.actions_executed < action_limit:
                 now = _monotonic()
                 if deadline is not None and now >= deadline:
-                    if transition is None:
+                    if state.transition is None:
                         raise TimeoutError(
                             "vla_act timeout budget exhausted before any action executed"
                         )
                     break
-                if stall is not None and detect_stall(snapshots, stall):
-                    stalled = True
+                if self.stall_policy is not None and detect_stall(
+                    state.snapshots, self.stall_policy
+                ):
+                    state.stalled = True
                     break
                 observation = self.episode.observe()
-                if first_observation is None:
-                    first_observation = observation
-                    if stall is not None:
-                        snapshots.append(_ee_positions(observation))
-                        grip_now = grip_first = _gripper_closed(self.episode)
-                grip_changes: dict[str | None, int] = {}
-                chunk_actions = 0
-                vla_inference_calls += 1
-                provider_request = VLARequest(
+                if state.first_observation is None:
+                    state.first_observation = observation
+                    if self.stall_policy is not None:
+                        state.snapshots.append(_ee_positions(observation))
+                        state.grip_now = state.grip_first = _gripper_closed(self.episode)
+                prediction, provider_scope = self._predict_chunk(
+                    state,
                     instruction=instruction,
                     observation=observation,
-                    max_actions=action_limit - actions_executed,
-                    # A provider timeout quarantines the shared adapter. An episode
-                    # deadline only prevents dispatch of its late prediction.
-                    timeout_s=None if tool_deadline is None else tool_deadline - now,
+                    remaining_actions=action_limit - state.actions_executed,
+                    tool_deadline=tool_deadline,
+                    now=now,
                 )
-                with occurrence(
-                    "provider",
-                    input=provider_request.to_payload(),
-                    remote_model_evidence="unavailable",
-                ) as provider_scope:
-                    prediction = self.provider.predict(provider_request)
-                # Preserve each returned result before validating or executing
-                # it. RobotEnvironment records the raw response for trajectory
-                # evidence while its Agent projection omits this private field.
-                if provider_scope is not None:
-                    provider_scope.journal.update(
-                        provider_scope.parent_id,
-                        exposed_action_count=len(prediction.actions),
-                        provider=prediction.provider,
-                        model=prediction.model,
-                    )
-                inference_metadata.append(
-                    json_mapping(
-                        prediction.metadata,
-                        path=f"$.inference_metadata[{len(inference_metadata)}]",
-                    )
+                transition = self._execute_chunk(
+                    state,
+                    prediction,
+                    provider_scope,
+                    deadline=deadline,
+                    lift_watch=lift_watch,
+                    grip_event=grip_event,
+                    read_grip=read_grip,
+                    desired_grip=desired_grip,
                 )
-                if len(prediction.actions) > action_limit - actions_executed:
-                    raise ValueError(
-                        f"VLA provider returned {len(prediction.actions)} actions; "
-                        f"limit is {action_limit - actions_executed}"
-                    )
-                if not prediction.actions:
-                    # A duck-typed provider can return an empty sequence on any
-                    # iteration; without progress the loop would spin forever.
-                    raise RuntimeError("VLA provider returned no executable actions")
-                action_chunks += 1
-                actions_requested += len(prediction.actions)
-                for action in actions_from_occurrence(prediction.actions, provider_scope):
-                    # Inference and completed native steps consume the same deadline.
-                    # Never abandon a step in flight or start another after expiry.
-                    if deadline is not None and _monotonic() >= deadline:
-                        if transition is None:
-                            raise TimeoutError(
-                                "vla_act timeout budget exhausted before any action executed"
-                            )
-                        break
-                    action_in_flight = True
-                    transition = self.episode.execute(action)
-                    if not isinstance(transition, PublicRobotTransition):
-                        raise TypeError("episode.execute() must return PublicRobotTransition")
-                    next_actions_executed = actions_executed + 1
-                    expected_cumulative_steps = episode_steps_before + next_actions_executed
-                    if transition.status.episode_steps_used != expected_cumulative_steps:
-                        raise RuntimeError(
-                            "one RobotAction must advance cumulative backend steps_used "
-                            "by exactly one: "
-                            f"expected {expected_cumulative_steps}, "
-                            f"got {transition.status.episode_steps_used}"
-                        )
-                    actions_executed = next_actions_executed
-                    confirmed_simulator_steps = actions_executed
-                    action_in_flight = False
-                    if stall is not None:
-                        chunk_actions += 1
-                        grip_next = _gripper_closed(self.episode)
-                        for arm, closed in grip_next.items():
-                            before = grip_now.get(arm)
-                            if type(before) is bool and type(closed) is bool and before != closed:
-                                grip_changes[arm] = grip_changes.get(arm, 0) + 1
-                        grip_now = grip_next
-                    if transition.done:
-                        break
-                    if lift_watch:
-                        lifted_arm = _lifted_arm(
-                            jaw_openings_m(self.episode), transition.observation, closing_z
-                        )
-                        if lifted_arm is not None:
-                            break
-                    if grip_event is not None:
-                        current_grip = read_grip()
-                        handoff = (
-                            previous_grip is (not desired_grip) and current_grip is desired_grip
-                        )
-                        previous_grip = current_grip
-                        if handoff:
-                            break
-                assert transition is not None
-                if stall is not None and chunk_actions:
-                    snapshots.append(_ee_positions(transition.observation))
-                    before, after = snapshots[-2], snapshots[-1]
-                    moved = {
-                        arm: _displacement_m(before.get(arm), after.get(arm))
-                        for arm in before | after
-                    }
-                    chunk_motion.append((chunk_actions, moved, grip_changes))
-                if transition.done or handoff or lifted_arm is not None:
+                if transition.done or state.handoff or state.lifted_arm is not None:
                     break
-            assert (
-                transition is not None and prediction is not None and first_observation is not None
+
+            payload = self._build_success_payload(
+                state,
+                requested_max_actions=requested_max_actions,
+                effective_requested_max_actions=max_actions,
+                action_limit=action_limit,
+                grip_event=grip_event,
+                measure_jaws=measure_jaws,
+                initial_gaps=initial_gaps,
             )
-            final_cumulative_steps = self.episode.status().episode_steps_used
-            expected_final_steps = episode_steps_before + confirmed_simulator_steps
-            if final_cumulative_steps != expected_final_steps:
-                raise RuntimeError(
-                    "backend cumulative episode steps do not match confirmed actions: "
-                    f"expected {expected_final_steps}, got {final_cumulative_steps}"
-                )
-            simulator_steps_executed = confirmed_simulator_steps
-            payload = {
-                "actions_requested": actions_requested,
-                "actions_executed": actions_executed,
-                "simulator_steps_executed": simulator_steps_executed,
-                # Internal accounting: the Agent projection deliberately omits
-                # these provider/runtime metrics from model-visible feedback.
-                "vla_inference_calls": vla_inference_calls,
-                "action_chunks": action_chunks,
-                "inference_metadata": inference_metadata,
-            }
-            if transition.done:
-                reason = "episode_terminal"
-            elif handoff:
-                reason = grip_event
-            elif lifted_arm is not None:
-                reason = "object_lifted"
-                payload["holding_arm"] = lifted_arm
-            elif stalled:
-                reason = "no_motion"
-            elif actions_executed < action_limit:
-                reason = "timeout"
-            else:
-                reason = "step_limit" if action_limit < max_actions else "action_limit"
-            if self.action_receipts:
-                payload.update(
-                    stop_reason=reason,
-                    requested_max_actions=requested_max_actions,
-                    effective_max_actions=action_limit,
-                    episode_steps_before=episode_steps_before,
-                    episode_steps_used=final_cumulative_steps,
-                )
-                # Motion is descriptive only: an unreadable endpoint pair must
-                # not turn an executed segment into a failed call.
-                try:
-                    motion = _measured_motion(first_observation, transition.observation)
-                    final_gaps = jaw_openings_m(self.episode) if measure_jaws else {}
-                    for arm in motion:
-                        name = arm["arm"]
-                        if name in initial_gaps and name in final_gaps:
-                            arm["jaw_opening_m"] = [initial_gaps[name], final_gaps[name]]
-                    payload["measured_motion"] = motion
-                except Exception:  # noqa: BLE001 - omit the optional receipt row set
-                    pass
-            elif grip_event is not None or stall is not None:
-                # The opt-in stall policy always reports why the call ended.
-                payload["stop_reason"] = reason
-            if self.min_actions is not None:
-                payload["min_vla_actions"] = self.min_actions
-            if stall is not None:
-                payload["chunk_motion"] = _chunk_motion_summary(chunk_motion, grip_first, grip_now)
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
-            # Provider/runtime accounting stays exact in the raw tool result.
-            # Public execution counters are included only if every Backend
-            # action returned a valid transition and the cumulative snapshot is
-            # still readable and monotone. A lost response may have moved the
-            # robot, so publishing the stale cached delta as zero would invite
-            # an unsafe retry; report explicit uncertainty instead.
-            executed: dict[str, Any] = {"inference_metadata": inference_metadata}
-            progress_uncertain = action_in_flight
-            if episode_steps_before is not None:
-                executed.update(
-                    {
-                        "actions_requested": actions_requested,
-                        "vla_inference_calls": vla_inference_calls,
-                        "action_chunks": action_chunks,
-                    }
-                )
-                if not progress_uncertain:
-                    try:
-                        simulator_steps_executed = (
-                            self.episode.status().episode_steps_used - episode_steps_before
-                        )
-                    except Exception:  # noqa: BLE001 - snapshot loss must not mask exc
-                        progress_uncertain = True
-                    else:
-                        if (
-                            simulator_steps_executed < 0
-                            or simulator_steps_executed != confirmed_simulator_steps
-                        ):
-                            progress_uncertain = True
-                        else:
-                            executed.update(
-                                {
-                                    "actions_executed": actions_executed,
-                                    "simulator_steps_executed": simulator_steps_executed,
-                                }
-                            )
-            return runtime_failure(
-                request,
-                exc,
-                executed=executed,
-                progress_uncertain=progress_uncertain,
-            )
+            return self._build_failure_response(request, exc, state)
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,

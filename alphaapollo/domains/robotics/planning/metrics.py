@@ -338,24 +338,29 @@ def robotics_schedule_digest(schedule: Sequence[EpisodeScheduleEntry]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def aggregate_robotics_metrics(
+@dataclass(frozen=True, slots=True)
+class _EvaluationIdentity:
+    profile_id: str
+    profile_digest: str
+    driver_identity: str
+    requested_scope: str
+    run_manifest_digest: str
+    formal_suites: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _ScheduleExpectations:
+    expected_schedule: tuple[EpisodeScheduleEntry, ...] | None
+    metrics: ScheduleMetrics | None
+    matches: bool | None
+    diagnostic_suite_keys: Mapping[str, set[tuple[int, int]]]
+    diagnostic_task_rollouts: Mapping[tuple[str, str, int], set[int]]
+
+
+def _validate_episode_inputs(
     episodes: Sequence[EpisodeMetricInput],
-    *,
-    schedule: Sequence[EpisodeScheduleEntry | ScheduleTuple] | None = None,
-) -> RoboticsMetrics:
-    """Measure task, suite, and overall completeness without rendering or I/O.
-
-    Episodes must share an evaluation identity and have unique episode IDs.
-    Formal overall scores require complete, valid coverage and an exact external
-    schedule; the overall score averages suite rates without weighting by size.
-    Diagnostic coverage is measured against the supplied schedule and never
-    produces a formal overall score. Missing scores remain None, not zero.
-
-    Raises:
-        TypeError: An input has an unsupported type.
-        ValueError: Episodes are empty or their identities or declarations conflict.
-    """
-
+) -> tuple[tuple[EpisodeMetricInput, ...], _EvaluationIdentity, tuple[EpisodeScheduleEntry, ...]]:
+    """Validate input records, confirm a single shared evaluation identity, and check IDs."""
     if isinstance(episodes, (str, bytes)) or not isinstance(episodes, Sequence):
         raise TypeError("episodes must be a sequence")
     records = tuple(episodes)
@@ -395,6 +400,24 @@ def aggregate_robotics_metrics(
     observed_schedule = tuple(item.schedule_entry for item in records)
     if len({identity.episode_id for identity in observed_schedule}) != len(observed_schedule):
         raise ValueError("robotics metrics contain duplicate Episode IDs")
+    identity = _EvaluationIdentity(
+        profile_id=profile_id,
+        profile_digest=profile_digest,
+        driver_identity=driver_identity,
+        requested_scope=requested_scope,
+        run_manifest_digest=run_manifest_digest,
+        formal_suites=formal_suites,
+    )
+    return records, identity, observed_schedule
+
+
+def _resolve_schedule_expectations(
+    observed_schedule: tuple[EpisodeScheduleEntry, ...],
+    schedule: Sequence[EpisodeScheduleEntry | ScheduleTuple] | None,
+    *,
+    requested_scope: str,
+) -> _ScheduleExpectations:
+    """Compare observed episodes against an external schedule and index diagnostic expectations."""
     expected_schedule = normalize_episode_schedule(schedule)
     schedule_metrics = None
     schedule_matches: bool | None = None
@@ -416,7 +439,19 @@ def aggregate_robotics_metrics(
             diagnostic_task_rollouts[(entry.suite, entry.task_uid, entry.task_index)].add(
                 entry.rollout_index
             )
+    return _ScheduleExpectations(
+        expected_schedule=expected_schedule,
+        metrics=schedule_metrics,
+        matches=schedule_matches,
+        diagnostic_suite_keys=diagnostic_suite_keys,
+        diagnostic_task_rollouts=diagnostic_task_rollouts,
+    )
 
+
+def _partition_episodes_by_suite(
+    records: Sequence[EpisodeMetricInput],
+) -> tuple[dict[str, list[EpisodeMetricInput]], list[InvalidEpisodeMetrics]]:
+    """Group episodes by suite and collect typed records for every invalid episode."""
     by_suite: dict[str, list[EpisodeMetricInput]] = defaultdict(list)
     invalid_episodes: list[InvalidEpisodeMetrics] = []
     for record in records:
@@ -437,120 +472,186 @@ def aggregate_robotics_metrics(
                     evidence_digest=evidence.evidence_digest,
                 )
             )
+    return by_suite, invalid_episodes
+
+
+def _aggregate_suite(
+    suite_name: str,
+    suite_records: Sequence[EpisodeMetricInput],
+    *,
+    identity: _EvaluationIdentity,
+    expectations: _ScheduleExpectations,
+) -> tuple[SuiteMetrics, list[TaskMetrics]]:
+    """Validate and roll up one suite and its per-task metrics."""
+    suite_evidence = suite_records[0].evaluation
+    declarations = {
+        (item.evaluation.suite_task_count, item.evaluation.rollouts_per_task)
+        for item in suite_records
+    }
+    if len(declarations) != 1:
+        raise ValueError(f"Suite {suite_name!r} records disagree on expected coverage")
+    formal_scopes = {item.evaluation.formal_scope for item in suite_records}
+    if len(formal_scopes) != 1:
+        raise ValueError(f"Suite {suite_name!r} records disagree on formal scope")
+    if suite_evidence.formal_scope != (suite_name in identity.formal_suites):
+        raise ValueError(
+            f"Suite {suite_name!r} formal scope disagrees with the declared formal Suites"
+        )
+    episode_keys = {
+        (item.evaluation.task_index, item.evaluation.rollout_index) for item in suite_records
+    }
+    if len(episode_keys) != len(suite_records):
+        raise ValueError(f"Suite {suite_name!r} contains duplicate Episode identities")
+
+    if identity.requested_scope == "diagnostic":
+        expected_keys = expectations.diagnostic_suite_keys.get(suite_name, set())
+        expected_episodes = len(expected_keys)
+    else:
+        expected_keys = {
+            (task_index, rollout_index)
+            for task_index in range(suite_evidence.suite_task_count)
+            for rollout_index in range(suite_evidence.rollouts_per_task)
+        }
+        expected_episodes = suite_evidence.suite_task_count * suite_evidence.rollouts_per_task
+
+    invalid = sum(item.evaluation.validity != "VALID" for item in suite_records)
+    complete = episode_keys == expected_keys and invalid == 0
+    successes = sum(item.correct is True for item in suite_records)
+    failures = sum(item.correct is False for item in suite_records)
+
+    by_task: dict[str, list[EpisodeMetricInput]] = defaultdict(list)
+    task_indexes: dict[int, str] = {}
+    for item in suite_records:
+        evidence = item.evaluation
+        previous_uid = task_indexes.setdefault(evidence.task_index, evidence.task_uid)
+        if previous_uid != evidence.task_uid:
+            raise ValueError(
+                f"Suite {suite_name!r} task index {evidence.task_index} maps to multiple Task UIDs"
+            )
+        by_task[evidence.task_uid].append(item)
+
+    suite_tasks: list[TaskMetrics] = []
+    for task_uid, task_records in sorted(
+        by_task.items(), key=lambda item: item[1][0].evaluation.task_index
+    ):
+        evidence = task_records[0].evaluation
+        if identity.requested_scope == "diagnostic":
+            expected_rollouts = expectations.diagnostic_task_rollouts.get(
+                (suite_name, task_uid, evidence.task_index), set()
+            )
+        else:
+            expected_rollouts = set(range(evidence.rollouts_per_task))
+        suite_tasks.append(_task_metrics(task_records, expected_rollouts, suite_complete=complete))
+
+    suite_metrics = SuiteMetrics(
+        suite=suite_name,
+        formal_scope=suite_evidence.formal_scope,
+        status="COMPLETE" if complete else "INCOMPLETE_NOT_SCORED",
+        expected_episodes=expected_episodes,
+        observed_episodes=len(suite_records),
+        valid_episodes=len(suite_records) - invalid,
+        invalid_episodes=invalid,
+        successes=successes,
+        failures=failures,
+        tasks=tuple(task.task_uid for task in suite_tasks),
+        success_rate=successes / expected_episodes if complete and expected_episodes else None,
+    )
+    return suite_metrics, suite_tasks
+
+
+def _resolve_overall_metrics(
+    suite_results: Mapping[str, SuiteMetrics],
+    task_results: Mapping[str, TaskMetrics],
+    invalid_episodes: Sequence[InvalidEpisodeMetrics],
+    *,
+    identity: _EvaluationIdentity,
+    expectations: _ScheduleExpectations,
+) -> tuple[str, OverallMetrics]:
+    """Assemble overall status and macro score for either formal or diagnostic runs."""
+    if identity.formal_suites:
+        overall = _formal_metrics(
+            suite_results,
+            identity.formal_suites,
+            expectations.expected_schedule,
+            schedule_matches=expectations.matches,
+        )
+        return overall.status, overall
+
+    diagnostic_complete = (
+        expectations.matches is True
+        and not invalid_episodes
+        and bool(expectations.expected_schedule)
+        and all(summary.status == "COMPLETE" for summary in task_results.values())
+    )
+    overall = OverallMetrics(
+        status="NOT_APPLICABLE",
+        formal_suites=(),
+        expected_episodes=0,
+        successes=0,
+        success_rate=None,
+    )
+    status = "DIAGNOSTIC_COMPLETE" if diagnostic_complete else "DIAGNOSTIC_INCOMPLETE"
+    return status, overall
+
+
+def aggregate_robotics_metrics(
+    episodes: Sequence[EpisodeMetricInput],
+    *,
+    schedule: Sequence[EpisodeScheduleEntry | ScheduleTuple] | None = None,
+) -> RoboticsMetrics:
+    """Measure task, suite, and overall completeness without rendering or I/O.
+
+    Episodes must share an evaluation identity and have unique episode IDs.
+    Formal overall scores require complete, valid coverage and an exact external
+    schedule; the overall score averages suite rates without weighting by size.
+    Diagnostic coverage is measured against the supplied schedule and never
+    produces a formal overall score. Missing scores remain None, not zero.
+
+    Raises:
+        TypeError: An input has an unsupported type.
+        ValueError: Episodes are empty or their identities or declarations conflict.
+    """
+    records, identity, observed_schedule = _validate_episode_inputs(episodes)
+    expectations = _resolve_schedule_expectations(
+        observed_schedule,
+        schedule,
+        requested_scope=identity.requested_scope,
+    )
+    by_suite, invalid_episodes = _partition_episodes_by_suite(records)
 
     suite_results: dict[str, SuiteMetrics] = {}
     task_results: dict[str, TaskMetrics] = {}
     for suite_name, suite_records in sorted(by_suite.items()):
-        suite_evidence = suite_records[0].evaluation
-        declarations = {
-            (item.evaluation.suite_task_count, item.evaluation.rollouts_per_task)
-            for item in suite_records
-        }
-        if len(declarations) != 1:
-            raise ValueError(f"Suite {suite_name!r} records disagree on expected coverage")
-        profile_episodes = suite_evidence.suite_task_count * suite_evidence.rollouts_per_task
-        formal_scopes = {item.evaluation.formal_scope for item in suite_records}
-        if len(formal_scopes) != 1:
-            raise ValueError(f"Suite {suite_name!r} records disagree on formal scope")
-        if suite_evidence.formal_scope != (suite_name in formal_suites):
-            raise ValueError(
-                f"Suite {suite_name!r} formal scope disagrees with the declared formal Suites"
-            )
-        episode_keys = {
-            (item.evaluation.task_index, item.evaluation.rollout_index) for item in suite_records
-        }
-        if len(episode_keys) != len(suite_records):
-            raise ValueError(f"Suite {suite_name!r} contains duplicate Episode identities")
-        if requested_scope == "diagnostic":
-            expected_keys = diagnostic_suite_keys.get(suite_name, set())
-            expected_episodes = len(expected_keys)
-        else:
-            expected_keys = {
-                (task_index, rollout_index)
-                for task_index in range(suite_evidence.suite_task_count)
-                for rollout_index in range(suite_evidence.rollouts_per_task)
-            }
-            expected_episodes = profile_episodes
-        invalid = sum(item.evaluation.validity != "VALID" for item in suite_records)
-        complete = episode_keys == expected_keys and invalid == 0
-        successes = sum(item.correct is True for item in suite_records)
-        failures = sum(item.correct is False for item in suite_records)
-
-        by_task: dict[str, list[EpisodeMetricInput]] = defaultdict(list)
-        task_indexes: dict[int, str] = {}
-        for item in suite_records:
-            evidence = item.evaluation
-            previous_uid = task_indexes.setdefault(evidence.task_index, evidence.task_uid)
-            if previous_uid != evidence.task_uid:
+        suite_metrics, suite_tasks = _aggregate_suite(
+            suite_name,
+            suite_records,
+            identity=identity,
+            expectations=expectations,
+        )
+        for task_metrics in suite_tasks:
+            if task_metrics.task_uid in task_results:
                 raise ValueError(
-                    f"Suite {suite_name!r} task index {evidence.task_index} "
-                    "maps to multiple Task UIDs"
+                    f"robotics metrics contain duplicate Task UID {task_metrics.task_uid!r}"
                 )
-            by_task[evidence.task_uid].append(item)
+            task_results[task_metrics.task_uid] = task_metrics
+        suite_results[suite_name] = suite_metrics
 
-        task_uids: list[str] = []
-        for task_uid, task_records in sorted(
-            by_task.items(), key=lambda item: item[1][0].evaluation.task_index
-        ):
-            evidence = task_records[0].evaluation
-            if requested_scope == "diagnostic":
-                expected_rollouts = diagnostic_task_rollouts.get(
-                    (suite_name, task_uid, evidence.task_index), set()
-                )
-            else:
-                expected_rollouts = set(range(evidence.rollouts_per_task))
-            task_metrics = _task_metrics(task_records, expected_rollouts, suite_complete=complete)
-            if task_uid in task_results:
-                raise ValueError(f"robotics metrics contain duplicate Task UID {task_uid!r}")
-            task_results[task_uid] = task_metrics
-            task_uids.append(task_uid)
-
-        suite_results[suite_name] = SuiteMetrics(
-            suite=suite_name,
-            formal_scope=suite_evidence.formal_scope,
-            status="COMPLETE" if complete else "INCOMPLETE_NOT_SCORED",
-            expected_episodes=expected_episodes,
-            observed_episodes=len(suite_records),
-            valid_episodes=len(suite_records) - invalid,
-            invalid_episodes=invalid,
-            successes=successes,
-            failures=failures,
-            tasks=tuple(task_uids),
-            success_rate=(
-                successes / expected_episodes if complete and expected_episodes else None
-            ),
-        )
-
-    if formal_suites:
-        overall = _formal_metrics(
-            suite_results, formal_suites, expected_schedule, schedule_matches=schedule_matches
-        )
-        status = overall.status
-    else:
-        diagnostic_complete = (
-            schedule_matches is True
-            and not invalid_episodes
-            and bool(expected_schedule)
-            and all(summary.status == "COMPLETE" for summary in task_results.values())
-        )
-        overall = OverallMetrics(
-            status="NOT_APPLICABLE",
-            formal_suites=(),
-            expected_episodes=0,
-            successes=0,
-            success_rate=None,
-        )
-        status = "DIAGNOSTIC_COMPLETE" if diagnostic_complete else "DIAGNOSTIC_INCOMPLETE"
-
+    status, overall = _resolve_overall_metrics(
+        suite_results,
+        task_results,
+        invalid_episodes,
+        identity=identity,
+        expectations=expectations,
+    )
     return RoboticsMetrics(
         status=status,
-        profile_id=profile_id,
-        profile_digest=profile_digest,
-        driver_identity=driver_identity,
-        requested_scope=requested_scope,
-        run_manifest_digest=run_manifest_digest,
-        formal_suites=formal_suites,
-        schedule=schedule_metrics,
+        profile_id=identity.profile_id,
+        profile_digest=identity.profile_digest,
+        driver_identity=identity.driver_identity,
+        requested_scope=identity.requested_scope,
+        run_manifest_digest=identity.run_manifest_digest,
+        formal_suites=identity.formal_suites,
+        schedule=expectations.metrics,
         suites=tuple(suite_results[name] for name in sorted(suite_results)),
         tasks=tuple(
             sorted(
