@@ -54,7 +54,7 @@ def test_agent_package_exports_resolve_owned_objects(suffix):
     for name in module.__all__:
         value = getattr(module, name)
         if name in {"RuntimeObserver", "RuntimeStage", "RuntimeStageEvent"}:
-            owner = importlib.import_module("alphaapollo.records.runtime_events")
+            owner = importlib.import_module("alphaapollo.reasoning.agents.events")
             assert value is getattr(owner, name)
         elif name in {"BRIDGE_MODULE", "BRIDGE_SERVER_NAME"}:
             owner = importlib.import_module(
