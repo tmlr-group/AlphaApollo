@@ -7,7 +7,11 @@ from hashlib import sha256
 import pytest
 import yaml
 from alphadiana.scorer.integer import check_integer_answer
-from alphahebe.control import ExecutionEvidence, PromptOptimizationController, RolePromptTarget
+from alphahebe.optimization.control import (
+    ExecutionEvidence,
+    PromptOptimizationController,
+    RolePromptTarget,
+)
 
 from alphaapollo.integrations.hebe.adapters.prompt import (
     ConfiguredPromptSearchMethod,

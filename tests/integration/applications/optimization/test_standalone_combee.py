@@ -11,13 +11,13 @@ import pytest
 
 pytest.importorskip("gepa")
 
-from alphahebe.search.compute import ComputeBudget
-from alphahebe.search.prompt.sampling import TaskSample
-from alphahebe.text_opt_methods.gepa.reflection.combee import (
+from alphahebe.optimization.methods.text.gepa.reflection.combee import (
     AlphaHebeComBEEReflectionLM,
     build_reflection_template,
     contextualize_reflection_template,
 )
+from alphahebe.optimization.search.compute import ComputeBudget
+from alphahebe.optimization.search.prompt.sampling import TaskSample
 
 from alphaapollo.integrations.hebe.generation_sampling import GenerationMessageLLM
 from alphaapollo.reasoning.agents.model import (
@@ -475,7 +475,7 @@ def test_combee_rejects_coerced_configuration(kwargs, error) -> None:
 
 
 def test_official_gepa_engine_uses_combee_map_reduce() -> None:
-    from alphahebe.text_opt_methods.gepa.engine import optimize_text
+    from alphahebe.optimization.methods.text.gepa.engine import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -509,7 +509,7 @@ def test_official_gepa_engine_uses_combee_map_reduce() -> None:
 
 
 def test_official_gepa_combee_budget_exhaustion_keeps_last_known_best() -> None:
-    from alphahebe.text_opt_methods.gepa.engine import optimize_text
+    from alphahebe.optimization.methods.text.gepa.engine import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -609,7 +609,7 @@ def test_end_to_end_n16_has_real_map_overlap_budget_and_reloadable_state(tmp_pat
 
     task = RecordingTaskSampler()
     run_dir = tmp_path / "run"
-    from alphahebe.text_opt_methods.gepa.engine import optimize_text
+    from alphahebe.optimization.methods.text.gepa.engine import optimize_text
 
     _, extras = optimize_text(
         seed_text="seed",

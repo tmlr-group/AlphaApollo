@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from alphahebe.control import ExecutionCost, RolePromptTarget, text_digest
+from alphahebe.optimization.control import ExecutionCost, RolePromptTarget, text_digest
 
 import alphaapollo.integrations.hebe.adapters.prompt as adapter_module
 from alphaapollo.integrations.hebe.adapters.prompt import ConfiguredPromptSearchMethod

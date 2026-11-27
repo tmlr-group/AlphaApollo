@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
 from typing import Any
 
-from alphahebe.search.sampling import MessageLLMError, MessageLLMResult
+from alphahebe.optimization.search.sampling import MessageLLMError, MessageLLMResult
 
 from alphaapollo.reasoning.agents.model import (
     GenerationBackend,

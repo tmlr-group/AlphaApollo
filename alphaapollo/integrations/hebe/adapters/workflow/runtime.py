@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from alphahebe.artifacts import ArtifactPayload
-from alphahebe.control import (
+from alphahebe.optimization.control import (
     ArtifactVersion,
     ExecutionCost,
     ExecutionEvidence,

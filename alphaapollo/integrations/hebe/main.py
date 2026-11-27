@@ -10,13 +10,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphahebe.control import (
+from alphahebe.optimization.control import (
     PROMPT_CONTROL_INTERFACE_VERSION,
     PromptOptimizationController,
     PromptOptimizationResult,
     RolePromptTarget,
 )
-from alphahebe.search.sampling import MessageLLM
+from alphahebe.optimization.search.sampling import MessageLLM
 
 from alphaapollo.integrations.hebe.adapters.prompt import (
     ConfiguredPromptSearchMethod,

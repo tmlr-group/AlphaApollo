@@ -413,7 +413,7 @@ def run_reevaluation(manifest: Path, *, dry_run: bool = False) -> Path:
         raise ValueError(f"reevaluation output already exists: {output.parent}")
     output.parent.mkdir(parents=True)
 
-    from alphahebe.control import PromptPatch, RolePromptTarget, text_digest
+    from alphahebe.optimization.control import PromptPatch, RolePromptTarget, text_digest
 
     from alphaapollo.integrations.hebe.adapters.workflow import (
         WorkflowArtifactAdapter,

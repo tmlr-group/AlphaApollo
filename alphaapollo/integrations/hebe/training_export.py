@@ -40,8 +40,8 @@ def export_authorized_sft(*, trajectories, capture, authorization, checkpoint, o
     from alphadiana.benchmarks.base import BenchmarkTask
     from alphadiana.harness.base import AgentResponse
     from alphadiana.scorer.exact_match import ExactMatchScorer
-    from alphahebe.model_opt_methods.sft.selection import SFTDataset, SFTSelection
-    from alphahebe.search.model.sampling import (
+    from alphahebe.optimization.methods.model.sft.selection import SFTDataset, SFTSelection
+    from alphahebe.optimization.search.model.sampling import (
         SamplingPlan,
         TokenTurn,
         TrainingBatch,
@@ -260,7 +260,7 @@ def export_authorized_sft(*, trajectories, capture, authorization, checkpoint, o
 
 def read_authorized_sft(directory, *, manifest_sha256):
     """Verify the immutable export immediately before its permitted consumer."""
-    from alphahebe.model_opt_methods.sft.selection import SFTDataset
+    from alphahebe.optimization.methods.model.sft.selection import SFTDataset
 
     directory = Path(directory)
     manifest_bytes = _read(directory / "manifest.json")

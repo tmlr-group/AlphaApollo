@@ -210,7 +210,7 @@ def _claim_worker(directory, launch_id):
 def train(directory, launch_id=None):
     _claim_worker(directory, launch_id)
     _, request = _bound_request(directory)
-    from alphahebe.improvement_service.api import run_apple_metal_sft
+    from alphahebe.api import run_apple_metal_sft
 
     result = run_apple_metal_sft(request["training"])
     _write(directory, "trained.json", result)

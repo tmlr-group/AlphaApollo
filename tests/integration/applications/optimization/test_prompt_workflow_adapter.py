@@ -6,7 +6,12 @@ from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
-from alphahebe.control import ExecutionEvidence, PromptPatch, RolePromptTarget, text_digest
+from alphahebe.optimization.control import (
+    ExecutionEvidence,
+    PromptPatch,
+    RolePromptTarget,
+    text_digest,
+)
 
 from alphaapollo.integrations.hebe.adapters.prompt import (
     PromptArtifactAdapter,

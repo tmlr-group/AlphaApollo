@@ -41,6 +41,20 @@ Resume identity binds a hash of the endpoint and provider options plus SDK retry
 timeout, model, sampling, tokenizer, and concurrency settings without persisting
 API keys or raw endpoint URLs.
 
+## Python integration
+
+Apollo's adapters use the canonical interfaces provided by Hebe 0.2:
+
+| Responsibility | Python package |
+| --- | --- |
+| Candidate lifecycle and promotion | `alphahebe.optimization.control` |
+| Search budgets, sampling and scoring | `alphahebe.optimization.search` |
+| Text optimization methods | `alphahebe.optimization.methods.text` |
+| Model optimization methods | `alphahebe.optimization.methods.model` |
+| Training service entry points | `alphahebe.api` |
+
+Workflow adapters, verification scripts and examples use these same owners.
+
 ## Configuration
 
 Bounded transport concurrency is owned by the generation endpoint:

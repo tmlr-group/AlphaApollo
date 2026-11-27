@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from alphahebe.control import (
+from alphahebe.optimization.control import (
     ArtifactVersion,
     ExecutionEvidence,
     TrialBudget,
