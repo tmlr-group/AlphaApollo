@@ -1198,7 +1198,7 @@ def test_robot_environment_grasp_vla_act_move_resyncs_telemetry(tmp_path: Path) 
         tool_bridge=ExecutorToolBridge(
             RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
         ),
-        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.VLA_ACT_SPEC, dt.FINISH_SPEC)),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.VLA_ACT_GATED_SPEC, dt.FINISH_SPEC)),
         max_episode_steps=200,
         deadline_monotonic=None,
         tool_timeout_s=30,
@@ -1255,7 +1255,7 @@ def test_robot_environment_grasp_vla_act_move_resyncs_telemetry(tmp_path: Path) 
                 "function": {
                     "name": "vla_act",
                     "arguments": json.dumps(
-                        {"instruction": "re-grasp the block", "max_actions": 5}
+                        {"max_actions": 5}
                     ),
                 },
             }

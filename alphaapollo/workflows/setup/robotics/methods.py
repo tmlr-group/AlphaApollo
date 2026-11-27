@@ -330,7 +330,7 @@ def _resolve_toolset_capabilities(
             f"{list(default_toolset.MODEL_IMAGE_FORMATS)}"
         )
     if config.evaluation_profile.benchmark != "robodojo":
-        raise ConfigError(f"{default_toolset.TOOLSET_ID} requires the RoboDojo backend")
+        raise ConfigError(f"{options['toolset']} requires the RoboDojo backend")
     clashing = sorted(
         key
         for key in (
@@ -355,7 +355,7 @@ def _resolve_toolset_capabilities(
         raise ConfigError(f"driver.options.toolset owns its prompt and tools; remove {clashing}")
     if config.memory is not None:
         raise ConfigError(
-            f"{default_toolset.TOOLSET_ID} sends only the official task description; "
+            f"{options['toolset']} sends only the official task description; "
             "remove cross-episode memory"
         )
     # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.

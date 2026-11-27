@@ -210,11 +210,11 @@ def test_script_matches_the_merged_macro_constants():
             names[node.targets[0].id] = node.value.value
     assert names == {
         "TABLE_Z_M": toolset.TABLE_HEIGHT_M,
-        "CLEARANCE_M": toolset.PICK_CLEARANCE_M,
-        "GRASP_DEPTH_M": toolset.PICK_DEFAULT_DEPTH_M,
-        "MAX_GRASP_DEPTH_M": toolset.PICK_MAX_DEPTH_M,
-        "LIFT_M": toolset.PICK_LIFT_M,
-        "MOVE_CALLS": toolset.PICK_MOVE_CALLS,
+        "CLEARANCE_M": 0.10,
+        "GRASP_DEPTH_M": 0.02,
+        "MAX_GRASP_DEPTH_M": 0.08,
+        "LIFT_M": 0.05,
+        "MOVE_CALLS": 3,
         "MIN_HELD_OPENING_M": toolset.CONTACT_MIN_OPENING_M,
         "DESCEND_TOLERANCE_M": 0.015,
     }

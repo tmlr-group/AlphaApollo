@@ -114,11 +114,12 @@ def test_descriptions_are_generated_from_constants():
     for spec in (*dt.TOOL_SPECS, dt.FINISH_SPEC):
         assert "{" not in spec.description.replace('{"', "").replace("{'", ""), spec.tool_id
     move = dt.SPECS_BY_ID["move"].description
-    assert f"1 to {dt.MOVE_MAX_STEPS} control steps" in move
+    assert f"1 to {dt.MOVE_DISTANCE_MAX_STEPS}" in move
     assert f"steps of up to {dt.PROFILES['approach']['step_m']:g} m" in move
     assert f"to {dt.GRIPPER_MAX_OPENING_M:g} (open)" in dt.SPECS_BY_ID["observe"].description
-    assert "x = -0.30" in dt.SYSTEM_PROMPT and "x = +0.30" in dt.SYSTEM_PROMPT
-    assert "{" not in dt.SYSTEM_PROMPT
+    prompt = dt.system_prompt(dt.DEFAULT_TOOLSET_ID)
+    assert "x = -0.30" in prompt and "x = +0.30" in prompt
+    assert "{" not in prompt
     assert [spec.tool_id for spec in (*dt.TOOL_SPECS, dt.FINISH_SPEC)] == list(dt.TOOL_IDS)
 
 
@@ -208,7 +209,7 @@ def test_move_unreachable_moves_nothing(rig):
     [
         ({"targets": [{"arm": "left", "pose": [0, 0, 0]}]}, "six numbers"),
         ({"targets": [{"arm": "middle", "pose": [0] * 6}]}, "left or right"),
-        ({"targets": [{"arm": "left", "pose": [0] * 6}], "max_steps": 99}, "from 1 to 24"),
+        ({"targets": [{"arm": "left", "pose": [0] * 6}], "max_steps": 99}, "from 1 to 96"),
         ({"targets": [{"arm": "left", "pose": [0] * 6}], "profile": "fast"}, "profile"),
     ],
 )
@@ -224,7 +225,7 @@ def test_grasp_contact_from_official_opening(rig):
     rpc, _, tools = rig
     rpc.object_width_m["left"] = 0.03
     _, receipt = call(tools, "grasp", arms=["left", "right"], steps=4)
-    assert receipt["steps_used"] == 4
+    assert receipt["steps_used"] == 3
     assert receipt["arms"]["left"]["contact"] is True
     assert receipt["arms"]["left"]["opening_m"] == pytest.approx(0.03, abs=1e-4)
     assert receipt["arms"]["right"]["contact"] is False
@@ -390,12 +391,11 @@ def test_locate_names_an_unseen_point_and_flags_repeats(rig, monkeypatch):
     assert "repeated" not in third
 
 
-def _single_view_rig(rig, monkeypatch, client, *, faults=True):
+def _single_view_rig(rig, monkeypatch, client):
     from types import SimpleNamespace
 
     _, episode, _ = rig
-    # faults: the v1 family's service-fault receipts and audit; off is v0 single view.
-    tools = dt.DefaultToolset(episode, single_view=client, single_view_faults=faults)
+    tools = dt.DefaultToolset(episode, single_view=client)
     tools._start()
     head = _calibration("fixed_camera", [0, -0.4, 1.3], [0, 0.1, 0.75])
     meta = {
@@ -501,32 +501,6 @@ def test_single_view_service_fault_is_reported_and_recorded_never_silent(
     ((entry),) = audit["faults"]
     assert entry["camera"] == "head" and fault in entry["fault"]
     assert entry["step"] == tools._steps_used() and entry["timeout_s"] > 0
-
-
-@pytest.mark.parametrize(
-    ("client", "fragment"),
-    [
-        (_refused, "single-view depth is unavailable (OSError); use two cameras"),
-        (_http_500, "single-view depth is unavailable (HTTPError); use two cameras"),
-        (lambda **kwargs: None, "unusable reply; use two cameras"),
-        (lambda **kwargs: [], "unusable reply; use two cameras"),
-        (lambda **kwargs: {"valid": True}, "unusable point"),
-        (lambda **kwargs: {"valid": True, "point": [math.nan, 0, 0.8]}, "unusable point"),
-        (lambda **kwargs: {"valid": "yes", "point": [0.1, 0.2, 0.8]}, "no depth at this pixel"),
-        (lambda **kwargs: {}, "no depth at this pixel"),
-        (lambda **kwargs: {"valid": False}, "no depth at this pixel"),
-        (lambda **kwargs: {"valid": False, "reason": "pixel outside"}, "pixel outside"),
-        (lambda **kwargs: {"valid": True, "point": [1e30, 0, 0]}, "outside the workspace"),
-    ],
-)
-def test_v0_single_view_keeps_every_fault_a_failed_measurement(rig, monkeypatch, client, fragment):
-    # v0 single view is unchanged from earlier methods: no service_fault, nothing counted.
-    tools = _single_view_rig(rig, monkeypatch, client, faults=False)
-    response, receipt = call(tools, "locate", points=_ONE_MARK)
-    assert response.exit_code == 0 and receipt["valid"] is False and "point" not in receipt
-    assert receipt["method"] == "single_view" and fragment in receipt["reason"]
-    assert "error" not in receipt
-    assert tools.single_view_audit["calls"] == 0
 
 
 def test_single_view_audit_counts_every_call_and_keeps_the_first_faults(rig, monkeypatch):
@@ -687,57 +661,9 @@ def test_one_mark_is_refused_without_single_view(rig):
     _, _, tools = rig
     tools._start()
     _, receipt = call(tools, "locate", points=[{"camera": "head", "x": 300, "y": 200}])
-    assert receipt["error"] == "bad_argument: points must list exactly two marks"
-
-
-def _pick_place_tools(rig):
-    _, episode, _ = rig
-    tools = dt.DefaultToolset(episode)
-    tools._start()
-    return tools
-
-
-def test_pick_and_place_runs_every_stage_and_counts_steps(rig):
-    rpc, episode, _ = rig
-    tools = _pick_place_tools(rig)
-    rpc.object_width_m["left"] = 0.04
-    _, start = call(tools, "observe")
-    x, y, z = start["arms"]["left"]["pose"][:3]
-    before = episode.status().episode_steps_used
-    response, receipt = call(
-        tools,
-        "pick_and_place",
-        arm="left",
-        pick=[x, y, z - 0.10],
-        place=[x + 0.05, y, z - 0.10],
-        yaw=0.0,
-        object_height_m=0.04,
+    assert receipt["error"] == (
+        f"bad_argument: points must list one to {dt.LOCATE_MAX_PAIRS} pairs of marks"
     )
-    assert response.exit_code == 0
-    assert receipt["result"] == "placed", receipt
-    assert receipt["contact_at_grasp"] is True
-    stages = [stage["stage"] for stage in receipt["stages"]]
-    assert stages[:4] == ["open", "approach_pick", "descend_pick", "grasp"]
-    assert stages[-2:] == ["release", "retreat"]
-    assert receipt["steps_used"] == episode.status().episode_steps_used - before
-    assert list(response.cameras) == ["head", "left_wrist"]
-
-
-def test_pick_and_place_without_contact_opens_and_rises(rig):
-    _, _, _ = rig
-    tools = _pick_place_tools(rig)
-    _, start = call(tools, "observe")
-    x, y, z = start["arms"]["left"]["pose"][:3]
-    _, receipt = call(
-        tools,
-        "pick_and_place",
-        arm="left",
-        pick=[x, y, z - 0.10],
-        place=[x, y + 0.05, z - 0.10],
-        yaw=0.0,
-    )
-    assert receipt["result"] == "grasp" and receipt["contact_at_grasp"] is False
-    assert [stage["stage"] for stage in receipt["stages"]][-2:] == ["recover_open", "recover_rise"]
 
 
 class ScriptedRPC(GripperRPC):
@@ -776,124 +702,6 @@ def _scripted(tmp_path, **script):
     return rpc, episode
 
 
-def _pick_place_call(tools, budget=None, place_drop=0.10, **extra):
-    _, start = call(tools, "observe")
-    x, y, z = start["arms"]["left"]["pose"][:3]
-    arguments = dict(
-        arm="left",
-        pick=[x, y, z - 0.10],
-        place=[x + 0.05, y, z - place_drop],
-        yaw=0.0,
-        object_height_m=0.04,
-    )
-    return call(tools, "pick_and_place", budget=budget, **{**arguments, **extra})
-
-
-def _stage_rows(receipt):
-    return [(row["stage"], row["stop_reason"], row["steps"]) for row in receipt["stages"]]
-
-
-# The undisturbed macro: open 1-10, approach_pick 11-18, descend_pick 19-30, grasp 31-40,
-# lift 41-45, carry 46-48, descend_place 49-58, release 59-68, retreat 69-70.
-@pytest.mark.parametrize(
-    ("end_at", "kind", "stage"),
-    [
-        (5, "terminated", "open"),
-        (25, "terminated", "descend_pick"),
-        (35, "terminated", "grasp"),
-        (35, "truncated", "grasp"),
-        (43, "terminated", "lift"),
-        (45, "terminated", "lift"),
-        (47, "terminated", "carry"),
-        (62, "terminated", "release"),
-    ],
-)
-def test_pick_and_place_sends_nothing_after_the_episode_ended(tmp_path, end_at, kind, stage):
-    rpc, episode = _scripted(tmp_path, end_at=end_at, kind=kind)
-    episode.reset()
-    tools = dt.DefaultToolset(episode)
-    try:
-        response, receipt = _pick_place_call(tools)
-        assert response.exit_code == 0
-        assert (receipt["result"], receipt["reason"]) == (stage, "episode_ended")
-        rows = _stage_rows(receipt)
-        assert rows[-1][:2] == (stage, "episode_ended")
-        assert not [row for row in rows if row[0].startswith("recover")]
-        # Not one control step after the one that ended the episode.
-        assert rpc.chunks == end_at == receipt["steps_used"] == sum(row[2] for row in rows)
-        # The gap of fingers that were still closing says nothing about contact.
-        assert ("contact_at_grasp" in receipt) == (end_at > 40)
-        assert episode.status().done
-    finally:
-        episode.close()
-
-
-@pytest.mark.parametrize("end_at", [25, 45])
-def test_environment_keeps_a_success_that_ends_the_episode_inside_the_macro(tmp_path, end_at):
-    import time
-
-    from alphaapollo.domains.robotics.environment.environment import RobotEnvironment
-    from alphaapollo.domains.robotics.tools import RoboticsToolExecutor
-    from alphaapollo.tool_execution.environments import EnvironmentContext
-    from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
-    from alphaapollo.tool_execution.tools import ToolCatalog
-
-    rpc, episode = _scripted(tmp_path, end_at=end_at)
-    toolset = dt.DefaultToolset(episode)
-    tool_ids = dt.TOOL_IDS_BY_TOOLSET[dt.TOOLSET_PICK_PLACE_ID]
-    specs = dt.SPECS_BY_TOOLSET[dt.TOOLSET_PICK_PLACE_ID]
-    executors = {tool_id: toolset for tool_id in tool_ids if tool_id != "finish"}
-    png = _png()
-    env = RobotEnvironment(
-        episode=episode,
-        instruction=dt.task_message("Stack the blocks."),
-        task_id="tower-3",
-        benchmark="robodojo",
-        tool_bridge=ExecutorToolBridge(
-            RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
-        ),
-        catalog=ToolCatalog(tuple(specs[tool_id] for tool_id in tool_ids)),
-        max_episode_steps=400,
-        deadline_monotonic=time.monotonic() + 600,
-        load_artifact=lambda ref: png,
-        toolset=toolset,
-        toolset_finish_spec=dt.FINISH_SPEC,
-    )
-    try:
-        start = env.init(
-            EnvironmentContext(
-                session_id="toolset",
-                actor="solver",
-                task_id="tower-3",
-                user_prompt=dt.task_message("Stack the blocks."),
-                task_payload={},
-            )
-        )
-        first = json.loads([b["text"] for b in start.observation if b.get("type") == "text"][1])
-        x, y, z = first["arms"]["left"]["pose"][:3]
-        arguments = dict(
-            arm="left",
-            pick=[x, y, z - 0.10],
-            place=[x + 0.05, y, z - 0.10],
-            yaw=0.0,
-            object_height_m=0.04,
-        )
-        transition = env.step(
-            {
-                "id": "macro",
-                "type": "function",
-                "function": {"name": "pick_and_place", "arguments": json.dumps(arguments)},
-            }
-        )
-        assert transition.done and transition.success is True
-        assert transition.metadata["termination_reason"] == "task_success"
-        assert "internal_error" not in transition.metadata
-        assert rpc.chunks == end_at
-    finally:
-        env.close()
-        episode.close()
-
-
 def test_tools_report_a_finished_episode_instead_of_raising(tmp_path):
     rpc, episode = _scripted(tmp_path, end_at=2)
     episode.reset()
@@ -914,8 +722,6 @@ def test_tools_report_a_finished_episode_instead_of_raising(tmp_path):
             assert response.exit_code == 0, tool_id
             assert (receipt["stop_reason"], receipt["steps_used"]) == ("episode_ended", 0)
             assert receipt["executed"] is False
-        response, receipt = _pick_place_call(tools)
-        assert (receipt["result"], receipt["reason"]) == ("open", "episode_ended")
         assert rpc.chunks == 2
     finally:
         episode.close()
@@ -933,137 +739,15 @@ def test_other_backend_errors_still_raise(rig, monkeypatch):
         call(tools, "wait", steps=1)
 
 
-@pytest.mark.parametrize("budget", [30, 35])
-def test_pick_and_place_stops_where_the_step_limit_runs_out(rig, budget):
-    rpc, episode, _ = rig
-    tools = _pick_place_tools(rig)
-    rpc.object_width_m["left"] = 0.04
-    before = episode.status().episode_steps_used
-    response, receipt = _pick_place_call(tools, budget=budget)
-    assert response.exit_code == 0
-    # As for grasp itself, an episode whose step limit is used up is over; fingers that
-    # did not finish closing (or never started) say nothing about contact.
-    assert (receipt["result"], receipt["reason"]) == ("grasp", "episode_ended")
-    assert "contact_at_grasp" not in receipt
-    rows = _stage_rows(receipt)
-    assert rows[3:] == [("grasp", "episode_ended", budget - 30)]
-    assert sum(row[2] for row in rows) == receipt["steps_used"] == budget
-    assert episode.status().episode_steps_used - before == budget
-
-
-def test_pick_and_place_does_not_call_an_unfinished_grasp_no_contact(rig, monkeypatch):
-    rpc, _, _ = rig
-    tools = _pick_place_tools(rig)
-    rpc.object_width_m["left"] = 0.04
-
-    def timed_out(request, *, deadline, remaining_steps):
-        receipt = {"executed": False, "stop_reason": "timeout", "steps_used": 0, "arms": {}}
-        return dt.ToolsetResponse(request, receipt)
-
-    monkeypatch.setattr(tools, "_grasp", timed_out)
-    _, receipt = _pick_place_call(tools)
-    assert receipt["result"] == "grasp"
-    assert receipt["reason"] == (
-        "the gripper did not finish closing (timeout), so contact was not measured"
-    )
-    assert "contact_at_grasp" not in receipt
-    assert [row[0] for row in _stage_rows(receipt)][-2:] == ["recover_open", "recover_rise"]
-
-
-def test_pick_and_place_keeps_the_other_arm_partly_open(tmp_path):
-    rpc, episode = _scripted(tmp_path)
-    episode.reset()
-    tools = dt.DefaultToolset(episode)
-    try:
-        call(tools, "release", arms=["left", "right"], opening_m=0.03)
-        assert set(tools._partial) == {"left", "right"}
-        response, receipt = _pick_place_call(tools)
-        assert receipt["result"] == "placed", receipt
-        assert receipt["contact_at_grasp"] is True
-        # The macro's own arm opened fully, closed on the object and opened again; the
-        # other arm kept the opening it was released to through every step.
-        assert tools._partial == {"right": pytest.approx(0.03 / dt.GRIPPER_MAX_OPENING_M)}
-        assert receipt["arms"]["right"]["opening_m"] == 0.03
-        assert receipt["arms"]["left"]["opening_m"] == dt.GRIPPER_MAX_OPENING_M
-    finally:
-        episode.close()
-
-
-def test_pick_and_place_counts_every_move_call_of_a_stage(rig):
-    rpc, episode, _ = rig
-    tools = _pick_place_tools(rig)
-    rpc.object_width_m["left"] = 0.04
-    before = episode.status().episode_steps_used
-    _, receipt = _pick_place_call(tools, place_drop=0.35)
-    assert receipt["result"] == "placed", receipt
-    steps = {row[0]: row[2] for row in _stage_rows(receipt)}
-    # 0.35 m at 0.01 m per step needs more than one move call (24 steps each).
-    assert steps["descend_place"] > dt.MOVE_MAX_STEPS
-    total = sum(row[2] for row in _stage_rows(receipt))
-    assert total == receipt["steps_used"] == episode.status().episode_steps_used - before
-
-
-def test_pick_and_place_recovers_when_the_object_slips_during_the_lift(tmp_path):
-    rpc, episode = _scripted(tmp_path, slip_at=42)
-    episode.reset()
-    tools = dt.DefaultToolset(episode)
-    try:
-        response, receipt = _pick_place_call(tools)
-        assert response.exit_code == 0
-        assert receipt["result"] == "lift"
-        assert receipt["reason"] == "the object slipped out during the lift"
-        assert receipt["contact_at_grasp"] is True
-        rows = _stage_rows(receipt)
-        assert [row[0] for row in rows[-3:]] == ["lift", "recover_open", "recover_rise"]
-        assert rows[-2][1] == "completed" and rows[-1][1] == "reached"
-        assert receipt["arms"]["left"]["opening_m"] == dt.GRIPPER_MAX_OPENING_M
-    finally:
-        episode.close()
-
-
-def test_variant_identities_differ_and_none_of_them_moved():
-    identities = {toolset: dt.toolset_identity(toolset)["sha256"] for toolset in dt.V0_TOOLSET_IDS}
-    # Results were measured with exactly these texts: a new hash is a new method.
-    assert identities == {
-        dt.TOOLSET_ID: "624dbb12b614ff90495aa6f4e228f43e9b1f2fe70b9bcaa5c8d451b6feeecdcd",
-        dt.TOOLSET_SINGLE_VIEW_ID: (
-            "9e182005cbe36f958e279992b1a5762648ea781c5a0ca3ed42a4eaeef2f1c29e"
-        ),
-        dt.TOOLSET_PICK_PLACE_ID: (
-            "14c09b07e6bebc7920b68cce752b85c52c996d73a518a7a323b7cec211f904fd"
-        ),
-    }
-    assert len(set(identities.values())) == 3
-    assert dt.toolset_identity() == dt.toolset_identity(dt.TOOLSET_ID)
-
-
 def test_a_variant_cannot_be_granted_without_its_own_tool():
-    with pytest.raises(ValueError, match="needs the tools \\['pick_and_place'\\]"):
-        dt.validate_tool_ids(dt.TOOL_IDS, dt.TOOLSET_PICK_PLACE_ID)
+    with pytest.raises(ValueError, match="needs the tools \\['vla_act'\\]"):
+        dt.validate_tool_ids(dt.TOOL_IDS, dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID)
     without_locate = [tool_id for tool_id in dt.TOOL_IDS if tool_id != "locate"]
     with pytest.raises(ValueError, match="needs the tools \\['locate'\\]"):
-        dt.validate_tool_ids(without_locate, dt.TOOLSET_SINGLE_VIEW_ID)
+        dt.validate_tool_ids(without_locate, dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID)
     # The base toolset keeps accepting any subset of its tools.
     assert dt.validate_tool_ids(without_locate) == tuple(without_locate)
-
-
-def test_pick_and_place_refuses_bad_arguments_and_is_not_in_the_default_grant(rig):
-    tools = _pick_place_tools(rig)
-    _, receipt = call(tools, "pick_and_place", arm="left", pick=[0, 0], place=[0, 0, 0.8], yaw=0.0)
-    assert receipt["error"] == "bad_argument: pick must be three numbers [x, y, z] in metres"
-    _, receipt = call(
-        tools,
-        "pick_and_place",
-        arm="left",
-        pick=[0, 0, 0.8],
-        place=[0, 0, 0.8],
-        yaw=0.0,
-        grasp_depth_m=0.5,
-    )
-    assert receipt["error"].startswith("bad_argument: grasp_depth_m = 0.5")
-    with pytest.raises(ValueError, match="pick_and_place"):
-        dt.validate_tool_ids([*dt.TOOL_IDS, "pick_and_place"])
-    assert dt.validate_tool_ids([*dt.TOOL_IDS, "pick_and_place"], dt.TOOLSET_PICK_PLACE_ID)
+    assert dt.toolset_identity() == dt.toolset_identity(dt.DEFAULT_TOOLSET_ID)
 
 
 def test_projection_keeps_workspace_file_text(rig):
@@ -1293,7 +977,7 @@ def test_environment_says_episode_ended_when_the_step_limit_cuts_a_wait_short(tm
 
 
 # ---------------------------------------------------------------------------
-# robodojo_default_v1: grants, descriptions, system prompt, identity
+# Active toolsets (v1.2.4 / P1 / general): grants, descriptions, prompt, identity
 # ---------------------------------------------------------------------------
 
 SKILLS = (("pick_and_place", "Pick one object and place it at a measured point."),)
@@ -1305,111 +989,44 @@ def _sha256(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def test_v0_texts_and_identities_are_pinned_whatever_v1_adds():
-    """v0 and v0.1 results stay comparable: their texts and identities are byte-identical."""
-
+def test_active_toolsets_and_descriptions_match_contract():
     assert dt.TOOLSET_IDS == (
-        *dt.V0_TOOLSET_IDS,
-        *dt.V1_TOOLSET_IDS,
-        *dt.V1_1_PROMPT_TOOLSET_IDS,
-        *dt.V1_2_TOOLSET_IDS,
-        *dt.V1_2_1_TOOLSET_IDS,
+        "robodojo_default_v1_2_4",
+        "robodojo_default_v1_2_4_programs",
+        "robodojo_default_v1_2_4_programs_vla",
+        "robodojo_default_v1_2_4_programs_single_view",
+        "robodojo_default_v1_2_4_programs_single_view_vla",
+        "robodojo_general_v1_2_4",
     )
-    assert dt.V0_TOOLSET_IDS == (
-        "robodojo_default_v0",
-        "robodojo_default_v0_single_view",
-        "robodojo_default_v0_pick_place",
-    )
-    prompt = "ba6a3fd03cf8fc02e56a0454af48a803592024a38eec2856cc3793ebc3561179"
-    assert {t: _sha256(dt.SYSTEM_PROMPT_BY_TOOLSET[t]) for t in dt.V0_TOOLSET_IDS} == {
-        dt.TOOLSET_ID: prompt,
-        dt.TOOLSET_SINGLE_VIEW_ID: prompt,
-        dt.TOOLSET_PICK_PLACE_ID: (
-            "6164345d248ae7f8ba99048e4394591056546acc7ef3835b4e327b0e30f610c8"
-        ),
-    }
-    assert set(dt.SYSTEM_PROMPT_BY_TOOLSET) == set(dt.V0_TOOLSET_IDS)
-    base = {
-        "toolset": dt.TOOLSET_ID,
-        "version": "v0",
-        "sha256": "624dbb12b614ff90495aa6f4e228f43e9b1f2fe70b9bcaa5c8d451b6feeecdcd",
-    }
-    # The grant never enters a v0 identity: v0 with the workspace file tools is v0.
-    for general_tools in (True, False):
-        assert dt.toolset_identity(dt.TOOLSET_ID, general_tools=general_tools) == base
-        for toolset in dt.V0_TOOLSET_IDS:
-            assert (
-                dt.system_prompt(toolset, general_tools=general_tools)
-                == (dt.SYSTEM_PROMPT_BY_TOOLSET[toolset])
-            )
-            assert dt.is_system_prompt(toolset, dt.SYSTEM_PROMPT_BY_TOOLSET[toolset])
-    with pytest.raises(ValueError, match="has no skills"):
-        dt.toolset_identity(dt.TOOLSET_ID, skills=SKILLS)
-    assert not dt.is_system_prompt(dt.TOOLSET_ID, dt.build_system_prompt())
-
-
-def test_v1_keeps_the_seven_tools_and_their_schemas():
-    for toolset in dt.V1_TOOLSET_IDS:
-        specs = dt.SPECS_BY_TOOLSET[toolset]
-        assert dt.TOOL_IDS_BY_TOOLSET[toolset] == dt.TOOL_IDS == tuple(specs)
-        v0 = dt.SPECS_BY_TOOLSET[toolset.replace("_v1", "_v0")]
-        for tool_id in dt.TOOL_IDS:
-            assert specs[tool_id].parameters == v0[tool_id].parameters, tool_id
-            assert specs[tool_id].adaptations == v0[tool_id].adaptations
-            # finish repeats v0's condition on purpose (see FINISH_V1_DESCRIPTION).
-            if tool_id != "finish":
-                assert specs[tool_id].description != v0[tool_id].description
-    single = dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_SINGLE_VIEW_ID]
-    assert single["locate"].parameters["properties"]["points"]["minItems"] == 1
-    assert {k: v for k, v in single.items() if k != "locate"} == {
-        k: v for k, v in dt.V1_SPECS_BY_ID.items() if k != "locate"
-    }
     assert dt.GENERAL_TOOL_IDS == ("read", "bash", "edit", "write")
-
-
-def test_v1_descriptions_state_one_tool_contract_generated_from_constants():
-    specs = dt.V1_SPECS_BY_ID
-    single = dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_SINGLE_VIEW_ID]["locate"]
-    for spec in (*specs.values(), single):
+    single = dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID]["locate"]
+    assert single.parameters["properties"]["points"]["minItems"] == 1
+    for spec in (*dt.SPECS_BY_ID.values(), single, dt.VLA_ACT_GATED_SPEC):
         text = spec.description
         assert "{" not in text.replace('{"', "").replace("{'", ""), spec.tool_id
-        # No cross-tool procedure: the v0 "When to use" paragraphs are gone, except
-        # finish's, a deliberate repeat of the prompt's Finish rule (early termination
-        # was a frequent failure).
-        assert ("When to use" in text) == (spec.tool_id == "finish"), spec.tool_id
-        assert "Call: " in text or "One camera: " in text
-    move = specs["move"].description
-    assert f"1 to {dt.MOVE_MAX_STEPS} control steps" in move
+        assert ("When to use" in text) == (spec.tool_id in {"finish", "vla_act"}), spec.tool_id
+        assert "Call: " in text
+    move = dt.SPECS_BY_ID["move"].description
+    assert f"1 to {dt.MOVE_DISTANCE_MAX_STEPS}" in move and "plus 6" in move
     assert f"steps of up to {dt.PROFILES['approach']['step_m']:g} m" in move
-    assert f"to {dt.GRIPPER_MAX_OPENING_M:g} (open)" in specs["observe"].description
-    assert f"1 to {dt.WAIT_MAX_STEPS} control steps" in specs["wait"].description
-    assert f"at most {dt.LOCATE_MAX_REPROJECTION_PX:g} px" in specs["locate"].description
-    # What a stop reason means stays with move; what to do next is the prompt's.
+    assert f"to {dt.GRIPPER_MAX_OPENING_M:g} (open)" in dt.SPECS_BY_ID["observe"].description
+    assert f"1 to {dt.WAIT_MAX_STEPS} control steps" in dt.SPECS_BY_ID["wait"].description
+    assert f"at most {dt.LOCATE_MAX_REPROJECTION_PX:g} px" in dt.SPECS_BY_ID["locate"].description
     assert '"stalled": the arm stopped making progress' in move
     assert '"unreachable": no joint solution' in move
-    for procedure in ("Move back to clear space", "Try the other arm", "return home"):
-        assert procedure not in move
-    assert "locate the object again" not in specs["grasp"].description
-    # The one deliberate duplicate: finish states the prompt's Finish rule again.
-    assert "confirmed by\ncurrent observations" in specs["finish"].description
-    assert "home_pose" in specs["finish"].description
-    assert "Add your own offset" not in specs["locate"].description
-    total = sum(len(spec.description) for spec in specs.values())
-    assert total < sum(len(spec.description) for spec in dt.SPECS_BY_ID.values())
+    assert "confirmed by\ncurrent observations" in dt.SPECS_BY_ID["finish"].description
+    assert "home_pose" in dt.SPECS_BY_ID["finish"].description
 
 
-def test_v1_prompt_and_descriptions_split_the_text_and_repeat_four_rules():
-    prompt = dt.build_system_prompt()
-    descriptions = "\n".join(spec.description for spec in dt.V1_SPECS_BY_ID.values())
-    # Only in the description of the tool that owns it.
+def test_prompt_and_descriptions_split_the_text_and_repeat_four_rules():
+    prompt = dt.system_prompt(dt.DEFAULT_TOOLSET_ID)
+    descriptions = "\n".join(spec.description for spec in dt.SPECS_BY_ID.values())
     for owned in ("Rz(yaw) Ry(pitch) Rx(roll)", "reprojection_error_px", 'profile "approach"'):
         assert owned in descriptions and owned not in prompt
     assert "the move tool defines\n  the angle convention" in prompt
-    # Only in the prompt: robot and scene facts, and procedure across tools.
     for owned in ("The left arm base is at x = -0.30", "## Pick, carry, place", "## Finish"):
         assert owned in prompt and owned not in descriptions
     assert "Call finish only after every requirement is confirmed" in prompt
-    # The deliberate duplicates.
     repeated = {
         "a call that ran is not a physical effect": (
             "A tool call or a program that ran is not a physical effect",
@@ -1433,10 +1050,11 @@ def test_v1_prompt_and_descriptions_split_the_text_and_repeat_four_rules():
         assert in_description in descriptions, rule
 
 
-def test_v1_prompt_variants_follow_the_grant():
-    full = dt.build_system_prompt()
-    assert full == dt.build_system_prompt(None) == dt.build_system_prompt([])
-    assert full == dt.build_system_prompt(general_tools=True)
+def test_prompt_variants_follow_the_grant():
+    full = dt.system_prompt(dt.DEFAULT_TOOLSET_ID)
+    assert full == dt.system_prompt(dt.DEFAULT_TOOLSET_ID, skills=None)
+    assert full == dt.system_prompt(dt.DEFAULT_TOOLSET_ID, skills=[])
+    assert full == dt.system_prompt(dt.DEFAULT_TOOLSET_ID, general_tools=True)
     assert "{" not in full and "x = -0.30" in full and "x = +0.30" in full
     assert f"opens to {dt.GRIPPER_MAX_OPENING_M:g} m" in full
     headings = [line for line in full.splitlines() if line.startswith("## ")]
@@ -1452,12 +1070,10 @@ def test_v1_prompt_variants_follow_the_grant():
     for tool_id in dt.GENERAL_TOOL_IDS:
         assert f"Use {tool_id} " in full
     assert "from robot import observe, locate, move, grasp, release, wait" in full
-    assert "Keep a short record in notes/ as you go" in full
-    # True with every image kept and with a window of the latest images.
     assert "Images from earlier turns may remain in your context" in full
     assert "0.765" not in full and "table height" not in full.lower()
 
-    with_skills = dt.build_system_prompt(SKILLS)
+    with_skills = dt.system_prompt(dt.DEFAULT_TOOLSET_ID, skills=SKILLS)
     assert [line for line in with_skills.splitlines() if line.startswith("## ")] == [
         *headings[:4],
         "## Skills",
@@ -1470,13 +1086,14 @@ def test_v1_prompt_variants_follow_the_grant():
         "- pick_and_place (skills/pick_and_place/SKILL.md): "
         "Pick one object and place it at a measured point.",
     ]
-    # The section is the only difference, and it disappears as a whole.
     assert with_skills.replace("## Skills\n" + section + "\n\n", "") == full
-    two = dt.build_system_prompt([*SKILLS, ("push", "Push an object along the table.")])
+    two = dt.system_prompt(
+        dt.DEFAULT_TOOLSET_ID, skills=[*SKILLS, ("push", "Push an object along the table.")]
+    )
     assert two.count("/SKILL.md): ") == 2
     assert two.index("- pick_and_place") < two.index("- push")
 
-    robot_only = dt.build_system_prompt(general_tools=False)
+    robot_only = dt.system_prompt(dt.DEFAULT_TOOLSET_ID, general_tools=False)
     assert [line for line in robot_only.splitlines() if line.startswith("## ")] == [
         *headings[:3],
         *headings[4:],
@@ -1485,13 +1102,10 @@ def test_v1_prompt_variants_follow_the_grant():
         assert absent not in robot_only, absent
     assert "Act only\nthrough the tools." in robot_only
     assert "Keep a short record as you go" in robot_only
-    # Everything from the pick procedure on is shared.
-    tail = full[full.index("## Pick, carry, place") :]
-    assert robot_only.endswith(tail) and with_skills.endswith(tail)
     with pytest.raises(ValueError, match="general tools"):
-        dt.build_system_prompt(SKILLS, general_tools=False)
+        dt.system_prompt(dt.DEFAULT_TOOLSET_ID, skills=SKILLS, general_tools=False)
     with pytest.raises(TypeError):
-        dt.build_system_prompt(general_tools=1)
+        dt.system_prompt(dt.DEFAULT_TOOLSET_ID, general_tools=1)
 
 
 @pytest.mark.parametrize(
@@ -1508,35 +1122,31 @@ def test_v1_prompt_variants_follow_the_grant():
         ["ab"],
     ),
 )
-def test_v1_prompt_refuses_malformed_skills(skills):
+def test_prompt_refuses_malformed_skills(skills):
     with pytest.raises(ValueError):
-        dt.build_system_prompt(skills)
+        dt.system_prompt(dt.DEFAULT_TOOLSET_ID, skills=skills)
 
 
-def test_v1_text_is_the_same_for_every_task():
+def test_text_is_the_same_for_every_task():
     import inspect
 
     from alphaapollo.domains.robotics.robodojo_requirements import DETAIL_DESCRIPTION_SHA256
 
-    # The prompt is a function of the grant only: nothing about a task can reach it.
-    assert list(inspect.signature(dt.build_system_prompt).parameters) == ["skills", "general_tools"]
     assert list(inspect.signature(dt.system_prompt).parameters) == [
         "toolset",
         "general_tools",
         "skills",
     ]
-    prompts = {
-        dt.system_prompt(toolset, general_tools=general_tools)
-        for toolset in dt.V1_TOOLSET_IDS
-        for general_tools in (True, False)
-    }
-    assert prompts == {dt.build_system_prompt(), dt.build_system_prompt(general_tools=False)}
     texts = [
-        *prompts,
-        dt.build_system_prompt(SKILLS),
+        *(
+            dt.system_prompt(toolset, general_tools=general_tools)
+            for toolset in dt.TOOLSET_IDS
+            for general_tools in (True, False)
+        ),
+        dt.system_prompt(dt.DEFAULT_TOOLSET_ID, skills=SKILLS),
         *(
             spec.description
-            for toolset in dt.V1_TOOLSET_IDS
+            for toolset in dt.TOOLSET_IDS
             for spec in dt.SPECS_BY_TOOLSET[toolset].values()
         ),
     ]
@@ -1550,86 +1160,78 @@ def test_v1_text_is_the_same_for_every_task():
     assert dt.task_message("Stack the blocks.") == "Task (official description):\nStack the blocks."
 
 
-def test_v1_identity_differs_per_variant_and_covers_the_grant():
+def test_identity_differs_per_variant_and_covers_the_grant():
     identities = {
         (toolset, general_tools, skills): dt.toolset_identity(
             toolset, general_tools=general_tools, skills=skills
         )
-        for toolset in dt.V1_TOOLSET_IDS
+        for toolset in (
+            dt.TOOLSET_V1_2_4_PROGRAMS_ID,
+            dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+        )
         for general_tools, skills in ((True, None), (False, None), (True, SKILLS))
     }
     hashes = {key: identity["sha256"] for key, identity in identities.items()}
     assert len(set(hashes.values())) == 6
-    v0 = {dt.toolset_identity(toolset)["sha256"] for toolset in dt.V0_TOOLSET_IDS}
-    assert not v0 & set(hashes.values())
-    # The default call is the default system: general tools granted, no skills.
-    assert dt.toolset_identity(dt.TOOLSET_V1_ID) == identities[dt.TOOLSET_V1_ID, True, None]
-    assert identities[dt.TOOLSET_V1_ID, True, None] == {
-        "toolset": "robodojo_default_v1",
-        "version": "v1",
-        "sha256": "69028d771470b637c578d93862bce7c4363fa2eb6e71c876d87b914249c8620e",
-        "general_tools": ["read", "bash", "edit", "write"],
-        "skills": [],
-    }
-    # A new hash is a new method: these texts are what the v1 runs measure.
-    assert hashes[dt.TOOLSET_V1_SINGLE_VIEW_ID, True, None] == (
-        "e5d7b24fd14393156e6939e083f4182ea861910eafc32851462a3a5ac06aa23a"
-    )
-    assert hashes[dt.TOOLSET_V1_ID, False, None] == (
-        "d4ec70071842cc33b292a8bf29e1ae67a5605655915107c632d44b1663fe422d"
-    )
-    assert identities[dt.TOOLSET_V1_ID, False, None]["general_tools"] == []
-    assert identities[dt.TOOLSET_V1_ID, True, SKILLS]["skills"] == ["pick_and_place"]
-    # A reworded skill description is another prompt, so another identity.
-    reworded = dt.toolset_identity(dt.TOOLSET_V1_ID, skills=[("pick_and_place", "Other.")])
-    assert reworded["sha256"] != hashes[dt.TOOLSET_V1_ID, True, SKILLS]
+    p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
+    assert dt.toolset_identity(p1) == identities[p1, True, None]
+    assert identities[p1, False, None]["general_tools"] == []
+    assert identities[p1, True, SKILLS]["skills"] == ["pick_and_place"]
+    reworded = dt.toolset_identity(p1, skills=[("pick_and_place", "Other.")])
+    assert reworded["sha256"] != hashes[p1, True, SKILLS]
     assert reworded["skills"] == ["pick_and_place"]
 
 
-def test_v1_grant_is_the_seven_tools_plus_all_or_none_of_the_general_tools():
-    v1 = dt.TOOLSET_V1_ID
+def test_grant_is_the_seven_tools_plus_all_or_none_of_the_general_tools():
+    p1 = dt.DEFAULT_TOOLSET_ID
     with_shell = ("read", "ls", "grep", "find", "write", "bash", "edit")
     robot = list(dt.TOOL_IDS)
-    assert dt.validate_tool_ids(robot, v1) == dt.TOOL_IDS
-    assert dt.validate_general_tool_ids(robot, v1, available=with_shell) == ()
-    # Robot tools only needs nothing from the workspace.
-    assert dt.validate_general_tool_ids(robot, v1, available=()) == ()
+    assert dt.validate_tool_ids(robot, p1) == dt.TOOL_IDS
+    assert dt.validate_general_tool_ids(robot, p1, available=with_shell) == ()
+    assert dt.validate_general_tool_ids(robot, p1, available=()) == ()
     grant = [*robot, "write", "edit", "bash", "read"]
-    assert dt.validate_general_tool_ids(grant, v1, available=with_shell) == dt.GENERAL_TOOL_IDS
-    # Before the container shell exists the missing tools are named.
+    assert dt.validate_general_tool_ids(grant, p1, available=with_shell) == dt.GENERAL_TOOL_IDS
     today = ("read", "ls", "grep", "find", "write")
     with pytest.raises(ValueError, match=r"needs the workspace tools \['bash', 'edit'\]"):
-        dt.validate_general_tool_ids(grant, v1, available=today)
+        dt.validate_general_tool_ids(grant, p1, available=today)
     with pytest.raises(ValueError, match=r"all of .* or none of them; missing \['bash', 'edit'\]"):
-        dt.validate_general_tool_ids([*robot, "read", "write"], v1, available=with_shell)
+        dt.validate_general_tool_ids([*robot, "read", "write"], p1, available=with_shell)
     for tool_id in dt.UNGRANTED_GENERAL_TOOL_IDS:
         with pytest.raises(ValueError, match=rf"does not grant \['{tool_id}'\]"):
-            dt.validate_general_tool_ids([*grant, tool_id], v1, available=with_shell)
+            dt.validate_general_tool_ids([*grant, tool_id], p1, available=with_shell)
     with pytest.raises(ValueError, match="does not own general tools"):
-        dt.validate_general_tool_ids(grant, dt.TOOLSET_ID, available=with_shell)
-    # General tools are the workspace's, never the toolset's own.
+        dt.validate_general_tool_ids(grant, "unknown_toolset", available=with_shell)
     with pytest.raises(ValueError, match="has no tools"):
-        dt.validate_tool_ids(grant, v1)
+        dt.validate_tool_ids(grant, p1)
     without_locate = [tool_id for tool_id in robot if tool_id != "locate"]
-    assert dt.validate_tool_ids(without_locate, v1) == tuple(without_locate)
+    assert dt.validate_tool_ids(without_locate, p1) == tuple(without_locate)
     with pytest.raises(ValueError, match="needs the tools \\['locate'\\]"):
-        dt.validate_tool_ids(without_locate, dt.TOOLSET_V1_SINGLE_VIEW_ID)
+        dt.validate_tool_ids(without_locate, dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID)
 
 
-def test_v1_session_prompt_must_be_one_the_toolset_builds():
-    for toolset in dt.V1_TOOLSET_IDS:
+def test_session_prompt_must_be_one_the_toolset_builds():
+    for toolset in (
+        dt.TOOLSET_V1_2_4_ID,
+        dt.TOOLSET_V1_2_4_PROGRAMS_ID,
+        dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+    ):
         for prompt in (
-            dt.build_system_prompt(),
-            dt.build_system_prompt(general_tools=False),
-            dt.build_system_prompt(SKILLS),
-            dt.build_system_prompt([*SKILLS, ("push", "Push an object along the table.")]),
+            dt.system_prompt(toolset),
+            dt.system_prompt(toolset, general_tools=False),
+            dt.system_prompt(toolset, skills=SKILLS),
+            dt.system_prompt(
+                toolset, skills=[*SKILLS, ("push", "Push an object along the table.")]
+            ),
         ):
             assert dt.is_system_prompt(toolset, prompt)
         for prompt in (
-            dt.SYSTEM_PROMPT,
-            dt.build_system_prompt() + "\nPut the red block on the blue block.",
-            dt.build_system_prompt(SKILLS).replace("## Recover", "## Recover\n- Task hint."),
-            dt.build_system_prompt(general_tools=False).replace("## Finish", "## Skills\n- a: b"),
+            dt.system_prompt(toolset) + "\nPut the red block on the blue block.",
+            dt.system_prompt(toolset, skills=SKILLS).replace(
+                "## Recover", "## Recover\n- Task hint."
+            ),
+            dt.system_prompt(toolset, general_tools=False).replace(
+                "## Finish", "## Skills\n- a: b"
+            ),
             "",
         ):
             assert not dt.is_system_prompt(toolset, prompt)
@@ -1637,8 +1239,7 @@ def test_v1_session_prompt_must_be_one_the_toolset_builds():
 
 def test_actions_record_the_toolset_family_that_sent_them(rig, monkeypatch):
     rpc, episode, tools = rig
-    assert tools.provider == dt.TOOLSET_ID
-    v1 = dt.DefaultToolset(episode, provider=dt.TOOLSET_V1_ID)
+    assert tools.provider == dt.PROVENANCE_PROVIDER
     seen = []
     execute = type(episode).execute
 
@@ -1647,10 +1248,9 @@ def test_actions_record_the_toolset_family_that_sent_them(rig, monkeypatch):
         return execute(self, action)
 
     monkeypatch.setattr(type(episode), "execute", record)
-    for toolset in (tools, v1):
-        _, receipt = call(toolset, "wait", steps=1)
-        assert receipt["executed"] is True
-    assert seen == [dt.TOOLSET_ID, dt.TOOLSET_V1_ID]
+    _, receipt = call(tools, "wait", steps=1)
+    assert receipt["executed"] is True
+    assert seen == [dt.PROVENANCE_PROVIDER]
 
 
 def test_images_reach_the_model_as_jpeg_on_request():

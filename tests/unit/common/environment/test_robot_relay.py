@@ -321,7 +321,7 @@ print(sorted(robot.tools), hasattr(robot, "finish"))
 
 
 def test_vla_act_is_granted_to_the_model_but_never_to_programs(rigs, monkeypatch):
-    monkeypatch.setattr(dt, "TOOL_SPECS", (*dt.TOOL_SPECS, dt.VLA_ACT_SPEC))
+    monkeypatch.setattr(dt, "TOOL_SPECS", (*dt.TOOL_SPECS, dt.VLA_ACT_GATED_SPEC))
     rig = rigs()
     assert "vla_act" in {spec.tool_id for spec in rig.env._catalog.list_specs()}
     rig.bash(

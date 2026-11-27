@@ -27,7 +27,7 @@ MOUNT = "skills"
 SKILLS_MODES = ("pull", "inline")
 # Opt-in skills mounted/listed only when explicitly named (so default skills: {enabled: true}
 # keeps mounting and identifying only the default shipped skills).
-OPT_IN_SKILLS: frozenset[str] = frozenset({"c5_stage_skills", "centered_grasp", "precision_place"})
+OPT_IN_SKILLS: frozenset[str] = frozenset()
 _NAME = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*")
 _MAX_NAME, _MAX_DESCRIPTION = 64, 1024
 _TOP_HEADING = re.compile(r"^(#{1,2})\s+(.*)$")

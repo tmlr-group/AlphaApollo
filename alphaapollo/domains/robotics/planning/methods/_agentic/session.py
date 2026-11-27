@@ -212,14 +212,9 @@ class AgentEpisodeSession:
                 raise ValueError(
                     "locate_service is required by, and only allowed with, single view"
                 )
-            # The v1 family checks its locate service (/health identity); v0 does not.
-            checked = (
-                locate_service is not None and toolset in default_toolset.V1_FAMILY_TOOLSET_IDS
-            )
-            if checked != (locate_service_identity is not None):
+            if (locate_service is not None) != (locate_service_identity is not None):
                 raise ValueError(
-                    "a v1 single-view locate_service needs the identity its /health "
-                    "reported; v0 takes none"
+                    "a single-view locate_service needs the identity its /health reported"
                 )
             self._tool_ids = default_toolset.validate_tool_ids(tool_ids, toolset)
             # The toolset owns its vla_act contract (bounds, receipts, instruction).
@@ -236,21 +231,18 @@ class AgentEpisodeSession:
                 raise ValueError(f"the robotics toolset owns vla_act; remove {clashing}")
             if vla_service is not None and toolset not in default_toolset.VLA_TOOLSET_IDS:
                 raise ValueError("vla_service is only allowed with a vla_act toolset")
-            if toolset in default_toolset.V1_FAMILY_TOOLSET_IDS:
-                if (
-                    toolset == default_toolset.TOOLSET_GENERAL_V1_2_4_ID
-                    and workspace is not None
-                    and workspace.get("skills")
-                ):
-                    raise ValueError(f"toolset {toolset!r} has no skills")
-                # A v1 prompt depends on the grant (general tools, skills), which the
-                # caller knows; it must still be one the toolset builds.
-                if not default_toolset.is_system_prompt(toolset, system_prompt):
-                    raise ValueError(
-                        f"toolset {toolset!r} needs a prompt from default_toolset.system_prompt"
-                    )
-            else:
-                system_prompt = default_toolset.SYSTEM_PROMPT_BY_TOOLSET[toolset]
+            if (
+                toolset == default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+                and workspace is not None
+                and workspace.get("skills")
+            ):
+                raise ValueError(f"toolset {toolset!r} has no skills")
+            # A toolset prompt depends on the grant (general tools, skills), which the
+            # caller knows; it must still be one the toolset builds.
+            if not default_toolset.is_system_prompt(toolset, system_prompt):
+                raise ValueError(
+                    f"toolset {toolset!r} needs a prompt from default_toolset.system_prompt"
+                )
             public_time_budget = True
         else:
             self._tool_ids = validate_evaluation_tool_ids(tool_ids)
@@ -818,9 +810,7 @@ class AgentEpisode:
         toolset = None
         if self._session._toolset is not None:
             from alphaapollo.domains.robotics.tools.default_toolset import (
-                TOOLSET_ID,
-                TOOLSET_V1_ID,
-                V1_FAMILY_TOOLSET_IDS,
+                PROVENANCE_PROVIDER,
                 DefaultToolset,
                 SingleViewClient,
                 toolset_behavior,
@@ -850,10 +840,8 @@ class AgentEpisode:
             toolset = DefaultToolset(
                 episode,
                 single_view=SingleViewClient(service) if service else None,
-                single_view_faults=self._session._toolset in V1_FAMILY_TOOLSET_IDS,
-                provider=(
-                    TOOLSET_V1_ID if self._session._toolset in V1_FAMILY_TOOLSET_IDS else TOOLSET_ID
-                ),
+                single_view_faults=True,
+                provider=PROVENANCE_PROVIDER,
                 vla=vla,
                 vla_task_instruction=None if vla is None else interaction.task.instruction,
                 behavior=toolset_behavior(self._session._toolset),

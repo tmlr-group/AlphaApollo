@@ -780,18 +780,6 @@ def test_agent_recipe_publishes_dual_arm_tools_and_rejects_single_arm_review(pre
         validate_composition_config(parse_run_config(raw))
 
 
-def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
-    raw = compose_config_mapping(
-        Path("examples/robotics/configs/runs/robodojo_claude_code_agentic.yaml")
-    )
-    validate_composition_config(parse_run_config(raw))
-    runtime = raw["runtimes"]["robot_agent"]["options"]
-    assert runtime["agent"] == "claude_code"
-    assert runtime["session"]["effort"] == "xhigh"
-    assert len(runtime["tools"]) == 9 and "finish" not in runtime["tools"]
-    assert raw["driver"]["options"]["max_vla_actions"] == 50
-
-
 def test_monocular_depth_grants_depth_tools_only_in_the_rgb_calibration_setting(
     prepared, monkeypatch
 ):
@@ -979,54 +967,6 @@ def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(
                 "left",
                 "right",
             }
-
-
-def test_operator_hybrid_recipe_uses_independent_config_and_shared_episode(prepared, monkeypatch):
-    import alphaapollo.workflows.setup.runtime as runtime
-    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import ACTION_LAYOUT
-    from alphaapollo.workflows.robotics import compose_robotics_evaluation_resources
-    from alphaapollo.workflows.setup.robotics import providers
-    from alphaapollo.workflows.setup.robotics.config import RoboticsRunConfig
-
-    monkeypatch.setenv("APOLLO_ROBODOJO_PUBLIC_TASK", str(prepared.dataset.public_splits["test"]))
-    monkeypatch.setenv("APOLLO_ROBODOJO_PRIVATE_TASK", str(prepared.dataset.private_splits["test"]))
-    monkeypatch.setenv("APOLLO_ROBODOJO_TASK_ID", "robodojo:6:build_tower")
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_gpt_hybrid.yaml"))
-    config = parse_run_config(raw)
-    assert isinstance(config, RoboticsRunConfig)
-    validate_composition_config(config)
-    plan = build_robotics_episode_plan(
-        config, load_prepared_inputs(config), driver_identity="hybrid-fixture"
-    )
-    assert len(plan) == 1
-    closed = []
-    monkeypatch.setattr(
-        providers,
-        "_RoboDojoPolicyConnection",
-        lambda *a, **k: SimpleNamespace(
-            action_layout=ACTION_LAYOUT,
-            infer=lambda **kwargs: None,
-            close=lambda: closed.append(True),
-        ),
-    )
-    monkeypatch.setattr(
-        runtime, "_build_runtime", lambda *a, **k: (SimpleNamespace(close=lambda: None), None)
-    )
-    with compose_robotics_evaluation_resources(config) as owned:
-        assert set(owned.method["tools"]) == {"control_arm", "vla_act"}
-        assert owned.checkpoint_identity_verified is False
-        assert owned.backend_identity["type"] == "robodojo"
-    assert closed == [True]
-
-
-def test_operator_policy_rejects_a_non_native_horizon_before_connecting(prepared, monkeypatch):
-    monkeypatch.setenv("APOLLO_ROBODOJO_PUBLIC_TASK", str(prepared.dataset.public_splits["test"]))
-    monkeypatch.setenv("APOLLO_ROBODOJO_PRIVATE_TASK", str(prepared.dataset.private_splits["test"]))
-    monkeypatch.setenv("APOLLO_ROBODOJO_TASK_ID", "robodojo:6:build_tower")
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_gpt_hybrid.yaml"))
-    raw["evaluation_profile"]["prediction_horizon"] = 15
-    with pytest.raises(ConfigError, match="50-action chunks"):
-        validate_composition_config(parse_run_config(raw))
 
 
 @pytest.mark.parametrize("missing", ["harness_revision", "episode_lifecycle", "capture_lifecycle"])

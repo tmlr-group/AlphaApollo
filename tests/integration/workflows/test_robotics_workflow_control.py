@@ -80,7 +80,7 @@ def _make_toolset_env(
     executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
     png = _png()
     specs = (
-        (*dt.TOOL_SPECS, dt.VLA_ACT_SPEC, dt.FINISH_SPEC)
+        (*dt.TOOL_SPECS, dt.VLA_ACT_GATED_SPEC, dt.FINISH_SPEC)
         if include_vla_tool
         else (*dt.TOOL_SPECS, dt.FINISH_SPEC)
     )

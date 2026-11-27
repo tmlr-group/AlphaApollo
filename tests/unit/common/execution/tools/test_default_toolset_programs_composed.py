@@ -8,7 +8,32 @@ import pytest
 from alphaapollo.domains.robotics.tools import default_toolset as dt
 from tests.unit.common.execution.tools.test_default_toolset import SKILLS, call
 from tests.unit.common.execution.tools.test_default_toolset import rig as rig
-from tests.unit.common.execution.tools.test_default_toolset_v1_1_vla import FakePolicy
+
+
+class FakePolicy:
+    """Minimal fake VLA policy that holds both arms still."""
+
+    def __init__(self) -> None:
+        self.instructions: list[str] = []
+
+    def predict(self, request):
+        from alphaapollo.domains.robotics.runtime import RobotAction
+        from alphaapollo.domains.robotics.tools.vla import VLAResult
+
+        self.instructions.append(request.instruction)
+        observation = request.observation
+        targets = {
+            arm: {
+                "position": list(observation.arms[arm].end_effector_position_m),
+                "quaternion_xyzw": list(observation.arms[arm].end_effector_quaternion_xyzw),
+                "gripper_closed": False,
+            }
+            for arm in dt.ARMS
+        }
+        action = RobotAction(
+            kind="eef_pose", arguments={"targets": targets}, provenance={"provider": "fake-vla"}
+        )
+        return VLAResult(actions=(action,) * min(4, request.max_actions), provider="fake-vla")
 
 P1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
 P1_VLA = dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID
@@ -68,7 +93,6 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
         assert toolset in dt.V1_2_1_TOOLSET_IDS
         assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
         assert toolset in dt.PROGRAM_STOP_TOOLSET_IDS
-        assert toolset not in dt.V1_1_PROMPT_TOOLSET_IDS
         assert toolset in dt.TOOL_IDS_BY_TOOLSET
         assert toolset in dt.REQUIRED_TOOL_IDS_BY_TOOLSET
         assert dt.V1_2_1_VERSION_BY_TOOLSET[toolset] == "v1.2.4"
@@ -114,9 +138,6 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
 @pytest.mark.parametrize("general_tools, skills", [(True, None), (False, None), (True, SKILLS)])
 def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skills):
     p1_prompt = dt.system_prompt(P1, general_tools=general_tools, skills=skills)
-    v1_1_vla_prompt = dt.system_prompt(
-        dt.TOOLSET_V1_1_VLA_ID, general_tools=general_tools, skills=skills
-    )
 
     sv_prompt = dt.system_prompt(P1_SV, general_tools=general_tools, skills=skills)
     assert sv_prompt == p1_prompt
@@ -129,15 +150,13 @@ def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skill
         assert prompt == dt.build_system_prompt_v1_2_4_programs(
             skills, general_tools=general_tools, vla=VLA_LINES_GATED
         )
-        assert prompt != v1_1_vla_prompt
         if general_tools:
-            # Must keep P1's heredoc / programs guidance, not fall back to v1.1 prompt.
+            # Must keep P1's heredoc / programs guidance.
             assert "python - <<'EOF'" in prompt
             assert "Steps 1 to 4 fit one program" in prompt
         assert dt.is_system_prompt(toolset, prompt)
         assert not dt.is_system_prompt(toolset, p1_prompt)
         assert not dt.is_system_prompt(P1, prompt)
-        assert not dt.is_system_prompt(dt.TOOLSET_V1_1_VLA_ID, prompt)
 
 
 def test_b2_single_view_locate_spec_keeps_v1_2_4_features_and_single_view():
@@ -297,8 +316,8 @@ def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
         assert tools.single_view_audit["measured"] - before_audit["measured"] == 1
         assert tools.single_view_audit["not_measured"] - before_audit["not_measured"] == 1
         assert tools.single_view_audit["service_faults"] - before_audit["service_faults"] == 1
-        # Legacy v1.1 single-view (locate_several=False) still rejects 2 marks in the same camera
-        tools.behavior = dt.toolset_behavior(dt.TOOLSET_V1_1_SINGLE_VIEW_ID)
+        # With locate_several=False, 2 marks in the same camera are still rejected.
+        tools.behavior = replace(dt.V1_2_4_BEHAVIOR, locate_several=False)
         resp, receipt = call(
             tools,
             "locate",
@@ -435,7 +454,7 @@ def _gated_tools(rig, policy, behavior=None):
         episode,
         vla=vla,
         vla_task_instruction="native task instruction",
-        provider=dt.TOOLSET_V1_ID,
+        provider=dt.PROVENANCE_PROVIDER,
         behavior=behavior or dt.toolset_behavior(P1_VLA),
     )
     tools._start()
@@ -492,7 +511,7 @@ def test_vla_phase_interrupts_does_not_report_holding_on_empty_close(rig):
 @pytest.mark.parametrize("keep", [True, False])
 def test_vla_keep_policy_grip_preserves_partial_close_across_handoff_to_move(rig, keep):
     rpc, _, _ = rig
-    behavior = replace(dt.V1_2_4_BEHAVIOR, vla_keep_policy_grip=keep)
+    behavior = replace(dt.V1_2_4_VLA_GATED_BEHAVIOR, vla_keep_policy_grip=keep)
     tools = _gated_tools(rig, _PartialGripPolicy(), behavior=behavior)
     call(tools, "vla_act", max_actions=10)
     if keep:
@@ -531,7 +550,7 @@ def test_vla_native_instruction_requires_non_empty_task_instruction(rig):
                 episode,
                 vla=vla,
                 vla_task_instruction=bad,
-                provider=dt.TOOLSET_V1_ID,
+                provider=dt.PROVENANCE_PROVIDER,
                 behavior=dt.toolset_behavior(P1_VLA),
             )
 
