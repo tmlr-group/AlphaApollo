@@ -1,4 +1,4 @@
-# Build the same provider wheels for source and offline Bio installations.
+# Build provider wheels for Bio source installations.
 
 source "$kit/source-revisions.env"
 
