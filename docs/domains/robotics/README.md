@@ -1,41 +1,32 @@
-# Robotics documentation
+# RoboDojo Documentation
 
-| Document | Purpose |
-|---|---|
-| [eval_setting.md](eval_setting.md) | Evaluation settings for RoboDojo, LIBERO-Pro and RoboCasa: budgets, tiers, tools, VLA, simulator version and protocol rules; agent and model settings are in [shared_setting.md](../shared_setting.md) |
-| [robotics-default-toolset-fixed-system.md](robotics-default-toolset-fixed-system.md) | RoboDojo default toolset (Chinese): update log (versions, default, what is being validated or not merged), design of the default system (v0.1 → v1.x; the default, for GPT and Qwen, is v1.2.4 with a lean image context), components on top of it, round-2 results and the GPT harness debugging |
-| [robotics-default-toolset-metrics.md](robotics-default-toolset-metrics.md) | RoboDojo default toolset (Chinese): per-tool evaluation metrics (observe, locate, move, grasp/release, episode end) and their values for each version |
+Public documentation for running, configuring, evaluating, and inspecting **RoboDojo** agents and policies in AlphaApollo.
 
-## evaluation/
+## Recommended Reading Path
 
-| Document | Purpose |
-|---|---|
-| [robodojo-agent-track-compliance.md](evaluation/robodojo-agent-track-compliance.md) | RoboDojo Agent Track protocol summary, our compliance audit and external baseline review |
+### 1. Quickstart
+- [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md) — Hands-on quickstart: architecture overview, dataset preparation, promoted run configs, and launcher usage.
 
-## design/
+### 2. Default Toolset & Recipes
+- [robodojo-default-toolset.md](robodojo-default-toolset.md) — Core default toolset architecture (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`, opt-in `vla_act`), container workspace helpers, promoted and optional run recipes, and known limitations.
 
-| Document | Purpose |
-|---|---|
-| [robotics-harness-design.md](design/robotics-harness-design.md) | Research notes: what RoboDojo provides natively, what a harness can add, and how open-source agents compare |
-| [robotics-memory-design.md](design/robotics-memory-design.md) | Context and memory design draft: layers, directories, read/write flow and experiment conditions |
-| [robotics-memory-architecture.png](design/robotics-memory-architecture.png) | Memory architecture diagram; editable source is `robotics-memory-architecture.drawio` |
+### 3. Simulation Environment & Installation
+- [robodojo-sim-env.md](robodojo-sim-env.md) — Unified rootless Apptainer simulation environment (`rd-sim`, `rd-setup`, `rd-slots`, `rd-sync`), GPU capacity sizing, and cross-GPU validation.
+- [install/robotics-robodojo/README.md](../../../install/robotics-robodojo/README.md) — Verification toolkit (`rd-verify` L0–L3), `rd-setup`, `rd-sync`, and `rd-slots` CLI reference.
+- [install/robotics-robodojo/RD_SIM_INTERFACE.md](../../../install/robotics-robodojo/RD_SIM_INTERFACE.md) — `rd-sim` CLI and manifest contract.
+- [components/rdsim-worker.md](components/rdsim-worker.md) — Opt-in RoboDojo worker launch inside the verified `rd-sim` image, host environment setup, and preflight checks.
+- [robodojo-shared-vla.md](../../guides/robodojo-shared-vla.md) — Running an operator-owned shared RoboDojo π0.5 VLA policy server across serial evaluation runs.
 
-## components/
+### 4. Evaluation Settings & Compliance
+- [eval_setting.md](eval_setting.md) — Evaluation tiers (Single, Fast, Formal, Full), layout/seed conventions, reported metrics, simulator pins, and protocol rules.
+- [evaluation/robodojo-agent-track-compliance.md](evaluation/robodojo-agent-track-compliance.md) — RoboDojo Agent Track protocol summary, compliance checklist, and external baseline audit.
+- [evaluation/replay-equivalence.md](evaluation/replay-equivalence.md) — Deterministic trace replay verification (`replay` driver and `replay_compare`) across launch paths.
+- [evaluation/tool-metrics/README.md](evaluation/tool-metrics/README.md) — Offline read-only per-tool and program-relay metrics scripts (`tool_metrics.py`, `compare_metrics.py`).
 
-| Document | Purpose |
-|---|---|
-| [readonly-workspace.md](components/readonly-workspace.md) | Optional read-only Podman episode workspace (`read`, `ls`, `grep`, `find`) |
-| [bounded-workspace-write.md](components/bounded-workspace-write.md) | Opt-in bounded text writes and script-request routing on top of the read-only workspace |
-| [rdsim-worker.md](components/rdsim-worker.md) | Opt-in RoboDojo worker launch in the verified rd-sim image: config, harness host env recipe and preflight, Qwen endpoint per host class |
+### 5. Episode Workspace
+- [episode-workspace.md](episode-workspace.md) — Opt-in per-episode rootless Podman workspace: layout, file tools, bounded shell (`bash`/`edit`), `robot` relay module, memory aids, and skills.
+- [components/readonly-workspace.md](components/readonly-workspace.md) — Foundational read-only Podman episode workspace (`read`, `ls`, `grep`, `find`) and kernel isolation checks.
+- [components/bounded-workspace-write.md](components/bounded-workspace-write.md) — Bounded text writes (`notes/`, `scripts/`) and `ScriptRequestBroker` typed request routing.
 
-## plans/
-
-| Document | Purpose |
-|---|---|
-| [robotics-harness-optimization-plan.md](plans/robotics-harness-optimization-plan.md) | Harness optimization plan: current status, priorities, experiment matrix and milestones |
-
-## robodojo-inspector/
-
-| Document | Purpose |
-|---|---|
-| [robodojo-inspector/README.md](robodojo-inspector/README.md) | Zero-dependency read-only web inspector for live RoboDojo run/batch directories: planner context & input images, calibrated camera projections, 3D dual-arm kinematics and harness diagnostics |
+### 6. Inspection Tooling
+- [robodojo-inspector/README.md](robodojo-inspector/README.md) — Zero-dependency read-only web UI for inspecting live RoboDojo run/batch directories: dual timelines, calibrated camera overlays, 3D dual-arm kinematics, planner context, and program telemetry.

@@ -151,7 +151,7 @@ These follow the [Agent Track compliance review](evaluation/robodojo-agent-track
 | `libero_10_task / 2` | Turn on the stove and put the pan on it | 1,520 |
 | `libero_10_task / 3` | Put the bottle in the bottom drawer of the cabinet and close it | 1,520 |
 
-**Tools (13; [recipe](https://github.com/tmlr-group/AlphaApollo/blob/a7697092b32cbdef519597c76f1edda128c7b99e/examples/robotics/configs/agent_all_tools/liberopro.yaml))**
+**Tools (13)**
 
 | Tool name | Tool description v1 |
 |---|---|
@@ -171,7 +171,7 @@ These follow the [Agent Track compliance review](evaluation/robodojo-agent-track
 
 Perception tools require **SAM3 and live depth**.
 
-**VLA:** [Official OpenPI `pi05_libero`](https://console.cloud.google.com/storage/browser/openpi-assets/checkpoints/pi05_libero), with its matching preprocessing and normalization. Predict **10 actions**; execute **5** before the framework calls the VLA again; at most **100 steps per `vla_act`**. Pass the complete original task instruction verbatim. [VLA recipe](https://github.com/tmlr-group/AlphaApollo/blob/a7697092b32cbdef519597c76f1edda128c7b99e/examples/robotics/configs/agent_vla/liberopro.yaml)
+**VLA:** [Official OpenPI `pi05_libero`](https://console.cloud.google.com/storage/browser/openpi-assets/checkpoints/pi05_libero), with its matching preprocessing and normalization. Predict **10 actions**; execute **5** before the framework calls the VLA again; at most **100 steps per `vla_act`**. Pass the complete original task instruction verbatim.
 
 ## RoboCasa
 
@@ -193,7 +193,7 @@ Perception tools require **SAM3 and live depth**.
 
 Task IDs and native horizons follow the [pinned RoboCasa registry](https://github.com/robocasa/robocasa/blob/921c9a5736a8d0ea5589657898aadcfa55a6a195/robocasa/utils/dataset_registry.py).
 
-**Tools (10; [recipe](https://github.com/tmlr-group/AlphaApollo/blob/a7697092b32cbdef519597c76f1edda128c7b99e/examples/robotics/configs/runs/robocasa365_agent_all_tools.yaml))**
+**Tools (10; recipe: `examples/robotics/configs/runs/robocasa365_agent_all_tools.yaml`)**
 
 | Tool name | Tool description v1 |
 |---|---|
@@ -210,6 +210,6 @@ Task IDs and native horizons follow the [pinned RoboCasa registry](https://githu
 
 Perception tools require **SAM3 and live depth**.
 
-**VLA:** [`pi05_pretrain_human300/multitask_learning/75000`](https://huggingface.co/robocasa/robocasa365_checkpoints/tree/c484448aba1a9b60a04c9b0ca117241518ea69f3/pi05_pretrain_human300/multitask_learning/75000), with its matching preprocessing and normalization. Predict **50 actions**; execute **5** before the framework calls the VLA again; at most **200 steps per `vla_act`**. Pass the complete original task instruction verbatim. [Profile](https://github.com/tmlr-group/AlphaApollo/blob/a7697092b32cbdef519597c76f1edda128c7b99e/alphaapollo/configs/robotics/profiles/robocasa/robocasa365_v1.yaml) · [VLA recipe](https://github.com/tmlr-group/AlphaApollo/blob/a7697092b32cbdef519597c76f1edda128c7b99e/examples/robotics/configs/runs/robocasa365_agent_vla.yaml)
+**VLA:** [`pi05_pretrain_human300/multitask_learning/75000`](https://huggingface.co/robocasa/robocasa365_checkpoints/tree/c484448aba1a9b60a04c9b0ca117241518ea69f3/pi05_pretrain_human300/multitask_learning/75000), with its matching preprocessing and normalization. Predict **50 actions**; execute **5** before the framework calls the VLA again; at most **200 steps per `vla_act`**. Pass the complete original task instruction verbatim. Profile: `alphaapollo/configs/robotics/profiles/robocasa/robocasa365_v1.yaml` · VLA recipe: `examples/robotics/configs/runs/robocasa365_agent_vla.yaml`.
 
-Sources: [RoboDojo settings](https://github.com/tmlr-group/AlphaApollo/issues/647#issuecomment-6813921828) · [LIBERO-Pro / RoboCasa settings](https://github.com/tmlr-group/AlphaApollo/issues/647#issuecomment-6814679776). This draft applies the shared Pi 0.85.1 settings above to all three datasets.
+This specification applies the shared Pi runtime settings above consistently across all three datasets.
