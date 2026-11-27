@@ -10,7 +10,15 @@ it has no backend access. Tool schemas live in
 
 | Module | Owns |
 | --- | --- |
-| `environment.py` | Episode lifecycle, request authorization, budgets, dispatch order, and terminal decisions. |
+| `environment.py` | Thin stable facade re-exporting `RobotEnvironment` from `_environment/`. |
+| `_environment/core.py` | `RobotEnvironment` class surface, configuration hooks, runtime projection, and session/budget helpers. |
+| `_environment/setup.py` | Construction-time validation and catalog/extension wiring (workspace, harness, relay, prompt layers). |
+| `_environment/lifecycle.py` | Episode `init()` reset/opening-context assembly, `current_input()` handoff projection, and `close()` cleanup. |
+| `_environment/step.py` | Single-turn step pipeline: action normalization, budget checks, preflight/workflow-pause, dispatch routing, and terminal decisions. |
+| `_environment/dispatch.py` | Request authorization, schema/expectation checks, local tool handlers (`read_feedback`, `read_robotics_skill`, observation tools), and bridge dispatch. |
+| `_environment/feedback.py` | `TurnFeedback`, public observation payloads, budget/observation context fields, image loading/selection, action feedback recording, and turn formatting. |
+| `_environment/transitions.py` | Input/turn metadata and running, terminal, internal-failure, and post-program `EnvironmentTransition` builders. |
+| `_environment/evidence.py` | Thread-safe `execution_evidence` snapshots and per-turn ledger/harness recording. |
 | `projection.py` | Thin stable facade re-exporting public projection APIs from `_projection/`. |
 | `_projection/messages.py` | Model action normalization and multimodal turn/continuation message assembly. |
 | `_projection/observation.py` | Public observation allowlist, direct-pose proprioception, action-feedback attachment, and JSON formatting. |
