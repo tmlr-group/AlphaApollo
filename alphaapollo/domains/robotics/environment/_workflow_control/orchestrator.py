@@ -635,21 +635,24 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
     # ------------------------------------------------------------------
     @property
     def state(self) -> EnvironmentState:
-        return self._environment.state
+        return getattr(self._environment, "state", self._robot.state)
 
     @property
     def session(self) -> Any:
-        return getattr(self._environment, "session", None)
+        inner = getattr(self._environment, "session", None)
+        return inner if inner is not None else getattr(self._robot, "session", None)
 
     @property
     def execution_evidence(self) -> dict[str, Any]:
-        return self._environment.execution_evidence
+        return getattr(self._environment, "execution_evidence", self._robot.execution_evidence)
 
     def current_input(self) -> EnvironmentInitResult:
-        return self._environment.current_input()
+        fn = getattr(self._environment, "current_input", None)
+        return fn() if callable(fn) else self._robot.current_input()
 
     def last_image_blocks(self) -> tuple[Mapping[str, Any], ...]:
-        return self._environment.last_image_blocks()
+        fn = getattr(self._environment, "last_image_blocks", None)
+        return fn() if callable(fn) else self._robot.last_image_blocks()
 
     def tool_specs(self) -> tuple[Any, ...]:
         return self._environment.tool_specs()
