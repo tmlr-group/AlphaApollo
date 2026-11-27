@@ -10,7 +10,14 @@ reasoning/
 ├── _immutable.py                 # Immutable reasoning record payloads
 ├── agents/                       # AgentTask, AgentResult, runtimes and external agents
 │   ├── agent_runtime.py
-│   ├── alphaapollo_agent_runtime.py
+│   ├── alphaapollo_agent_runtime.py  # Stable facade for native agent runtime
+│   ├── _alphaapollo_agent_runtime/   # Split native runtime implementation
+│   │   ├── contracts.py              # Protocols, transitions, and boundary validators
+│   │   ├── observations.py           # Image-history windowing and tool schema indexing
+│   │   ├── generation.py             # Request/response validation, group hashing, termination
+│   │   ├── environment_batch.py      # Thread-affine per-slot Environment batch adapter
+│   │   ├── turns.py                  # Batch-round execution, history, and turn recording
+│   │   └── runtime.py                # AlphaApolloAgentRuntime scheduling and lifecycle
 │   ├── native_scheduling.py       # Explicit batch_rounds/independent policy
 │   ├── independent_rollout.py     # Bounded per-trajectory progression and drain
 │   ├── slot_environment.py        # Core-owned operations on per-slot workers
