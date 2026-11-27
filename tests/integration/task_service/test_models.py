@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
+import alphaapollo.task_service.models.manager as models
 from alphaapollo.reasoning.agents.model.local import file_sha256
-from alphaapollo.task_service import model_binding as models
 from alphaapollo.task_service.errors import RequestError
+from alphaapollo.task_service.models import config as model_config
 from alphaapollo.task_service.tasks.recovery import execution_lease
 from alphaapollo.workflows.config import compose_config_mapping
 
@@ -194,12 +195,12 @@ def test_external_port_is_not_adopted_or_stopped(manager):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", owner.entries["small"]["spec"]["port"]))
         listener.listen()
-        for action, body in (("load", {}), ("unload", {}), ("settings", models.DEFAULTS)):
+        for action, body in (("load", {}), ("unload", {}), ("settings", model_config.DEFAULTS)):
             with pytest.raises(ValueError, match="external"):
                 owner.action("small", action, body)
         assert owner.inventory()[0]["state"] == "external"
         assert owner.entries["small"]["process"] is None
-        assert models.port_open(listener.getsockname()[1])
+        assert model_config.port_open(listener.getsockname()[1])
 
 
 def test_artifact_drift_refuses_load_with_no_process(manager):
@@ -250,7 +251,9 @@ def test_inherited_backend_options_cannot_expand_local_scope(monkeypatch):
         "DYLD_INSERT_LIBRARIES",
     ):
         monkeypatch.setenv(name, "untrusted-inherited-value")
-    assert not any(key.startswith(("LLAMA_", "DYLD_")) for key in models.backend_environment())
+    assert not any(
+        key.startswith(("LLAMA_", "DYLD_")) for key in model_config.backend_environment()
+    )
 
 
 def test_closed_during_checksum_never_spawns(manager, monkeypatch):

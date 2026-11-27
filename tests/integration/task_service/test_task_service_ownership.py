@@ -14,7 +14,7 @@ OWNERS = {
     "tasks.control": "tasks.control",
     "conversations": "conversations",
     "migrate": "migrate",
-    "models": "model_binding",
+    "models": "models.manager",
     "notes": "project_notes",
     "tasks.progress": "tasks.progress",
     "projection": "display_data",

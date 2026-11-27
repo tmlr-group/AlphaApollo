@@ -10,7 +10,8 @@ from pathlib import Path
 from alphaapollo.task_service.display_data import settings
 from alphaapollo.task_service.errors import RequestError as RequestError
 from alphaapollo.task_service.migrate import MARKER, PENDING, storage_description
-from alphaapollo.task_service.model_binding import LIMITS, LocalModels
+from alphaapollo.task_service.models.config import LIMITS
+from alphaapollo.task_service.models.manager import LocalModels
 from alphaapollo.task_service.storage import read_json
 from alphaapollo.task_service.tasks.actions import TaskActions
 from alphaapollo.task_service.tasks.lifecycle import TaskLifecycle

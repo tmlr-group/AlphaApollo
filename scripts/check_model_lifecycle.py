@@ -17,7 +17,7 @@ from pathlib import Path
 
 import alphaapollo
 from alphaapollo.task_service.errors import RequestError
-from alphaapollo.task_service.model_binding import port_open
+from alphaapollo.task_service.models.config import port_open
 from alphaapollo.task_service.service import TaskService
 from alphaapollo.task_service.storage import atomic_json, read_json
 
