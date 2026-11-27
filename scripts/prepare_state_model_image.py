@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -19,7 +18,7 @@ from alphaapollo.domains.bio.tools.state_image_identity import (
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binding", type=Path, required=True)
-    parser.add_argument("--mapping-root", type=Path, required=True)
+    parser.add_argument("--mapping-root", type=Path)
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument(
@@ -28,7 +27,8 @@ def main() -> None:
     args = parser.parse_args()
 
     binding = load_state_model_binding(args.binding)
-    mapping = load_state_public_mapping(binding.model_spec, mapping_root=args.mapping_root)
+    mapping_options = {} if args.mapping_root is None else {"mapping_root": args.mapping_root}
+    mapping = load_state_public_mapping(binding.model_spec, **mapping_options)
     release_mode = "fewshot" if binding.model_spec.mode == "fewshot" else "zeroshot"
     identity = {
         "schema_version": 1,
@@ -44,8 +44,15 @@ def main() -> None:
         json.dumps(identity, sort_keys=True, separators=(",", ":")),
         encoding="utf-8",
     )
-    source_mapping = args.mapping_root / f"sha256-{mapping.digest}.json"
-    shutil.copyfile(source_mapping, mapping_path)
+    mapping_path.write_text(
+        json.dumps(
+            mapping.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
     if args.model_python is None:
         verify_state_image_identity(
             identity_path=identity_path,
