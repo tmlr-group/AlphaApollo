@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
@@ -15,6 +16,29 @@ from typing import Any
 
 from alphaapollo.domains.robotics.environment._environment.setup import TERMINATION_INTERNAL
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
+
+logger = logging.getLogger(__name__)
+
+
+def handle_workflow_control_error(env: Any, stage: str, exc: Exception) -> None:
+    """Fail open on a workflow-control exception, record it, and disable for this episode."""
+
+    errors = getattr(env, "_workflow_control_errors", None)
+    if isinstance(errors, list):
+        errors.append(
+            {
+                "stage": stage,
+                "type": type(exc).__name__,
+                "message": str(exc)[:200],
+            }
+        )
+    logger.warning(
+        "workflow_control raised %s at %s; failing open and disabling for this episode",
+        type(exc).__name__,
+        stage,
+        exc_info=True,
+    )
+    env._workflow_control = None
 
 
 class ExecutionTurnLedger:
@@ -79,8 +103,21 @@ def build_execution_evidence(env: Any) -> dict[str, Any]:
         workspace_evidence["harness_complete"] = not workspace_evidence["harness_errors"]
     if env._physical_form_routing_evidence is not None:
         evidence["physical_form_routing"] = deepcopy(env._physical_form_routing_evidence)
+    wf_errors = getattr(env, "_workflow_control_errors", None)
     if env._workflow_control is not None:
-        evidence["workflow_control"] = env._workflow_control.snapshot()
+        try:
+            wf_snapshot = env._workflow_control.snapshot()
+        except Exception as exc:  # noqa: BLE001 - control plane must fail open
+            handle_workflow_control_error(env, "snapshot", exc)
+            wf_snapshot = {"disabled_after_error": True}
+        if wf_errors:
+            wf_snapshot = {**wf_snapshot, "errors": deepcopy(wf_errors)}
+        evidence["workflow_control"] = wf_snapshot
+    elif wf_errors:
+        evidence["workflow_control"] = {
+            "disabled_after_error": True,
+            "errors": deepcopy(wf_errors),
+        }
     return evidence
 
 

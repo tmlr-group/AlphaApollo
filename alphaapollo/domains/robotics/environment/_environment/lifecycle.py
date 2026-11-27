@@ -13,6 +13,9 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.domains.robotics.environment._environment.evidence import (
+    handle_workflow_control_error,
+)
 from alphaapollo.domains.robotics.environment._environment.feedback import (
     build_observation_payload,
     load_images,
@@ -203,12 +206,15 @@ def init_environment(env: Any, context: EnvironmentContext) -> EnvironmentInitRe
         if env._physical_form_routing_config is not None:
             initial_view = _apply_opening_physical_form_route(env, initial_view)
         if env._workflow_control is not None:
-            env._workflow_control.reset(
-                instruction=env._instruction,
-                initial_arms=initial_view.get("arms")
-                if isinstance(initial_view, Mapping)
-                else None,
-            )
+            try:
+                env._workflow_control.reset(
+                    instruction=env._instruction,
+                    initial_arms=initial_view.get("arms")
+                    if isinstance(initial_view, Mapping)
+                    else None,
+                )
+            except Exception as exc:  # noqa: BLE001 - control plane must fail open
+                handle_workflow_control_error(env, "reset", exc)
         observation_text = format_observation(initial_view)
         model_content = initial_model_content(
             instruction=env._instruction,

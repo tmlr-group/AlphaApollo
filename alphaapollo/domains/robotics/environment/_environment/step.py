@@ -18,6 +18,9 @@ from alphaapollo.domains.robotics.environment._environment.dispatch import (
     execute_observation_tool,
     validate_tool_request,
 )
+from alphaapollo.domains.robotics.environment._environment.evidence import (
+    handle_workflow_control_error,
+)
 from alphaapollo.domains.robotics.environment._environment.feedback import (
     PendingActionFeedback,
     TurnFeedback,
@@ -122,9 +125,13 @@ def _preflight_request(
         and env._workflow_control is not None
         and request.tool_id not in {env._finish_tool_id, "vla_act"}
     ):
-        pre_pause = env._workflow_control.before_tool(
-            request.tool_id, request.arguments, is_relayed=is_relayed
-        )
+        try:
+            pre_pause = env._workflow_control.before_tool(
+                request.tool_id, request.arguments, is_relayed=is_relayed
+            )
+        except Exception as exc:  # noqa: BLE001 - control plane must fail open
+            handle_workflow_control_error(env, "before_tool", exc)
+            pre_pause = None
         if pre_pause is not None:
             workflow_pause = pre_pause
             outcome = ToolError(
@@ -170,14 +177,18 @@ def _resolve_post_tool_workflow(
                 tool_section.get("result"), Mapping
             ):
                 receipt = tool_section["result"]
-        post_pause, post_push = env._workflow_control.after_tool(
-            request.tool_id,
-            request.arguments,
-            receipt if isinstance(receipt, Mapping) else None,
-            steps_used=env._steps_used,
-            remaining_steps=env._remaining_steps(),
-            is_relayed=is_relayed,
-        )
+        try:
+            post_pause, post_push = env._workflow_control.after_tool(
+                request.tool_id,
+                request.arguments,
+                receipt if isinstance(receipt, Mapping) else None,
+                steps_used=env._steps_used,
+                remaining_steps=env._remaining_steps(),
+                is_relayed=is_relayed,
+            )
+        except Exception as exc:  # noqa: BLE001 - control plane must fail open
+            handle_workflow_control_error(env, "after_tool", exc)
+            post_pause, post_push = None, None
         # Hard guard (PR #887): vla_act only resyncs arm telemetry; never attach pause/push.
         if request.tool_id != "vla_act":
             if post_pause is not None:

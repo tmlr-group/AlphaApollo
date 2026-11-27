@@ -8,11 +8,12 @@ Classifies a robotics task at episode start into either:
   or continuous tabletop non-pick contact (pushing/sliding/sweeping/wiping)
   suited to a pluggable closed-loop visuomotor policy (VLA).
 
-Routing depends solely on the natural-language instruction text—never on task
-IDs or hardcoded task names. Any trailing ``Scoring:`` block and ``snake_case``
-identifiers are stripped before linguistic morphology matching, and passive
-failure conditionals or prohibitive guard clauses are masked so safety warnings
-do not cause false-positive VLA routing.
+Implementation note: this is a deterministic rule-based physical-cue classifier
+(verb/noun/guard-clause patterns validated offline on the 42 RoboDojo task
+descriptions). It does not read task IDs (any trailing ``Scoring:`` block and
+``snake_case`` identifiers are stripped before matching, and passive failure
+conditionals or prohibitive guard clauses are masked), while its generalization
+coverage is naturally bounded by its physical-cue lexicon.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ __all__ = [
     "ROUTE_PROGRAMMATIC_GEOMETRY",
     "ROUTE_VLA",
     "classify_opening_physical_form",
+    "has_deformable_material_cue",
     "parse_physical_form_routing_config",
     "resolve_opening_route",
 ]
@@ -292,6 +294,27 @@ def _normalize_text(instruction: str) -> tuple[str, bool]:
     text = _SNAKE_CASE_ID_RE.sub(" ", text)
     text = _WHITESPACE_RE.sub(" ", text).strip().lower()
     return text, stripped_scoring
+
+
+def has_deformable_material_cue(instruction: str) -> bool:
+    """Return True when the instruction mentions cloth/soft/1D deformable material nouns.
+
+    Used by ``WorkflowTelemetryController`` to suppress rigid jaw-opening alerts even on
+    pick-and-place instructions involving cloth/soft objects (e.g., picking up a towel).
+    """
+
+    if not isinstance(instruction, str) or not instruction.strip():
+        return False
+    normalized, _ = _normalize_text(instruction)
+    for sentence in _SENTENCE_SPLIT_RE.split(normalized):
+        cleaned = _PASSIVE_FAULT_CONDITIONAL_RE.sub(" ", sentence)
+        cleaned = _PROHIBITIVE_SPAN_RE.sub(" ", cleaned)
+        cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+        if cleaned and (
+            _DEFORMABLE_CLOTH_NOUN_RE.search(cleaned) or _DEFORMABLE_1D_NOUN_RE.search(cleaned)
+        ):
+            return True
+    return False
 
 
 def classify_opening_physical_form(instruction: str) -> PhysicalFormRouteDecision:

@@ -1,0 +1,17 @@
+# Composed P1 + single-view locate (MoGe-2) + pluggable VLA + Workflow V3.2 (GPT via Pi).
+# Inherits robodojo_default_toolset_programs_single_view_vla_gpt unchanged (its single-factor
+# control) and enables opt-in non-destructive Workflow V3.2 telemetry pushes plus passive
+# advisory physical-form routing telemetry (no prompt/tool/observation changes).
+defaults:
+  - robodojo_default_toolset_programs_single_view_vla_gpt
+  - _self_
+
+driver:
+  options:
+    workflow_control:
+      enabled: true
+    physical_form_routing:
+      enabled: true
+      mode: advisory
+execution:
+  run_id: robodojo-default-toolset-programs-single-view-vla-workflow-gpt

@@ -332,6 +332,7 @@ def wire_workspace_and_relay(
         raise ValueError("workspace_compaction_guide requires an episode workspace")
     env._compaction_guide = workspace_compaction_guide
     env._workflow_control = None
+    env._workflow_control_errors = []
     env._physical_form_routing_config = None
     env._physical_form_routing_vla_available = False
     env._physical_form_routing_evidence = None

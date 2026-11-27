@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -129,11 +130,15 @@ def test_workflow_off_matches_p1_baseline_byte_for_byte(
     spec_omitted = _validate(raw_omitted)
     spec_disabled = _validate(raw_disabled)
 
-    # 1a. Effective system prompt is byte-for-byte identical to P1 default_toolset prompt.
+    # 1a. Effective system prompt is byte-for-byte identical to canonical P1 default_toolset prompt.
     expected_prompt = dt.system_prompt(dt.TOOLSET_V1_2_4_PROGRAMS_ID, general_tools=True)
+    expected_digest = hashlib.sha256(expected_prompt.encode("utf-8")).hexdigest()
     assert spec_omitted.system_prompt == expected_prompt
     assert spec_disabled.system_prompt == expected_prompt
+    assert hashlib.sha256(spec_omitted.system_prompt.encode("utf-8")).hexdigest() == expected_digest
     assert spec_omitted.system_prompt.encode("utf-8") == spec_disabled.system_prompt.encode("utf-8")
+    assert spec_omitted.capabilities.runtime_tool_ids == tuple(V1_GRANT)
+    assert spec_disabled.capabilities.runtime_tool_ids == tuple(V1_GRANT)
     assert spec_omitted.workflow_control is None
     assert spec_disabled.workflow_control is None
     assert spec_omitted.physical_form_routing is None
@@ -164,9 +169,13 @@ def test_workflow_off_matches_p1_baseline_byte_for_byte(
     env_a, _, ep_a = _make_toolset_env(dir_a, configure_disabled_explicitly=False)
     env_b, _, ep_b = _make_toolset_env(dir_b, configure_disabled_explicitly=True)
     try:
+        expected_specs = [
+            json.dumps(s.to_openai_tool(), sort_keys=True) for s in (*dt.TOOL_SPECS, dt.FINISH_SPEC)
+        ]
         specs_a = [json.dumps(s.to_openai_tool(), sort_keys=True) for s in env_a.tool_specs()]
         specs_b = [json.dumps(s.to_openai_tool(), sort_keys=True) for s in env_b.tool_specs()]
-        assert specs_a == specs_b
+        assert specs_a == expected_specs
+        assert specs_b == expected_specs
 
         ctx = EnvironmentContext(
             session_id="invariant",
@@ -632,3 +641,58 @@ def test_vla_direct_with_adapter_none_and_vla_act_tool_records_vla_unavailable(
     finally:
         env.close()
         episode.close()
+
+
+@pytest.mark.parametrize(
+    ("recipe_name", "base_recipe", "expected_toolset", "has_vla"),
+    [
+        (
+            "robodojo_default_toolset_programs_single_view_workflow_gpt.yaml",
+            "robodojo_default_toolset_programs_single_view_gpt.yaml",
+            dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+            False,
+        ),
+        (
+            "robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml",
+            "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
+            dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+            True,
+        ),
+    ],
+)
+def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prompt(
+    prepared,
+    monkeypatch,
+    tmp_path,
+    integrated,
+    recipe_name: str,
+    base_recipe: str,
+    expected_toolset: str,
+    has_vla: bool,
+) -> None:
+    if has_vla:
+        monkeypatch.setenv("APOLLO_ROBODOJO_CHECKPOINT_SHA256", "d" * 64)
+    base_raw = _compose_v1(monkeypatch, tmp_path, base_recipe)
+    wf_raw = _compose_v1(monkeypatch, tmp_path, recipe_name)
+
+    assert _changed(base_raw, wf_raw) == {
+        "execution.run_id",
+        "driver.options.workflow_control",
+        "driver.options.physical_form_routing",
+    }
+
+    wf_config = parse_robotics_run_config(wf_raw)
+    validate_composition_config(wf_config)
+    base_spec = _validate(base_raw)
+    wf_spec = _validate(wf_raw)
+
+    assert wf_spec.toolset == base_spec.toolset == expected_toolset
+    assert wf_spec.system_prompt == base_spec.system_prompt
+    assert wf_spec.capabilities.runtime_tool_ids == base_spec.capabilities.runtime_tool_ids
+    assert wf_spec.workflow_control == WorkflowControlConfig()
+    wf_identity = wf_spec.workflow_control.identity()
+    assert wf_identity["protocol"] == "workflow_control_v3_2"
+    assert len(wf_identity["implementation_sha256"]) == 16
+    assert wf_spec.physical_form_routing == PhysicalFormRoutingConfig(
+        mode="advisory", publish_in_observation=False, allow_vla_fallback=True
+    )
