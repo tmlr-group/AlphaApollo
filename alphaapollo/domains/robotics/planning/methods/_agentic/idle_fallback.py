@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from alphaapollo.domains.robotics.environment.projection import format_observation
+from alphaapollo.domains.robotics.planning.interaction import _positive_int
 from alphaapollo.tool_execution.environments import (
     BaseEnvironment,
     EnvironmentContext,
@@ -24,12 +25,6 @@ from alphaapollo.tool_execution.environments import (
 )
 
 __all__ = ["IdleFallbackEnvironment", "IdleFallbackPolicy"]
-
-
-def _positive_int(value: object, *, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-    return value
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,12 +12,16 @@ from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from alphacore.artifacts.schemas import require_json_value
 
-if TYPE_CHECKING:
-    pass
+from alphaapollo.domains.robotics.planning.interaction import (
+    _non_negative_int as _non_negative_int,
+)
+from alphaapollo.domains.robotics.planning.interaction import (
+    _positive_int as _positive_int,
+)
 
 
 class AgenticRunFailure(RuntimeError):
@@ -113,19 +117,6 @@ def context_exhaustion_stop(exc: BaseException) -> AgenticRunOutcome | None:
         usage=dict(failure.usage) if failure is not None else {},
         evidence=evidence,
     )
-
-
-def _non_negative_int(value: object, *, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer")
-    return value
-
-
-def _positive_int(value: object, *, name: str) -> int:
-    normalized = _non_negative_int(value, name=name)
-    if normalized == 0:
-        raise ValueError(f"{name} must be positive")
-    return normalized
 
 
 def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
