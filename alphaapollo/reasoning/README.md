@@ -61,8 +61,16 @@ for affinity, lifecycle, evidence and recovery limits.
 `agents/external/` is the registry the composition root selects a vendor
 through: `cli.py` owns spawning, timeouts, and process groups for print-mode
 agents; `agents/` holds their protocol adapters, including the bidirectional
-Codex app-server transport. `bridge/` serves AlphaApollo's tools to external
-agents, and only `bridge/mcp_server.py` needs the optional `mcp` extra.
+Codex app-server transport. `agents/pi.py` is a thin stable facade over
+`agents/_pi/` (`config.py` constants, normalization and error types;
+`options.py` session option validation, env assembly and argv building;
+`events.py` assistant/tool event projection and usage aggregation; `stream.py`
+JSONL stream parsing, identity and image-isolation checks; `probes.py` CLI/RPC
+preflight probes; `observation.py` initial multimodal sidecar staging;
+`postprocess.py` audit capture and stderr budget/compaction/sampling checks;
+`session.py` `PiSession`/`CodexViaPiSession` lifecycle and continuation). `bridge/` serves
+AlphaApollo's tools to external agents, and only `bridge/mcp_server.py` needs
+the optional `mcp` extra.
 
 `ExternalAgentRuntime` creates a fresh `EnvironmentEpisode` for a session that
 declares `episode_options` and accepts `episode` in `run()`. This shared owner
