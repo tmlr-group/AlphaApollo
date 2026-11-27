@@ -7,6 +7,11 @@
 - `integration/` exercises workflows, task service, replay and runnable examples.
 - `fixtures/` contains shared immutable test inputs.
 
+Apollo's generation bridge regressions are in
+`integration/applications/optimization/test_generation_sampling.py`. Hebe's
+compute-budget and metering implementation regressions are in its
+`tests/unit/search/prompt/test_metering.py`; Apollo retains the consumer checks.
+
 Run tests using the selected documented dependency profile. Optional native stacks,
 model credentials and GPU/container profiles must be reported as selected, skipped
 or deferred; fixture success is not real-provider acceptance. Installed-wheel
