@@ -340,7 +340,7 @@ def test_saved_completion_survives_service_crash(registry, tmp_path, monkeypatch
     atomic_json(folder / "task.json", job)
     service.lock_file.close()  # Controlled parent crash fixture; no child exists.
     monkeypatch.setattr(
-        "alphaapollo.task_service.service.project_run",
+        "alphaapollo.task_service.tasks.views.project_run",
         lambda p: {
             "complete": True,
             "outputs": [{"text": "answer", "input_id": job["id"]}],

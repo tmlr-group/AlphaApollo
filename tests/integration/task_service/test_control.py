@@ -32,7 +32,7 @@ def active_job(service, name="controlled"):
 def test_stop_completion_race_and_idempotency(service, monkeypatch):
     job = active_job(service)
     monkeypatch.setattr(
-        "alphaapollo.task_service.service.project_run",
+        "alphaapollo.task_service.tasks.views.project_run",
         lambda p: {
             "complete": True,
             "outputs": [{"text": "done", "input_id": job["id"]}],
