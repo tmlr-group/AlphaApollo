@@ -1,8 +1,9 @@
 # Packaged configuration
 
 Shared groups and the `workflow.yaml` composition root live under `shared/`.
-Domain-specific groups live under their domain directory. Runnable experiments
-select these resources from `examples/` or a downstream configuration directory.
+Domain-specific groups live under their domain directory. FlashInfer experiments
+live under `experiments/flashinfer_bench/`; other runnable recipes select resources
+from `examples/` or a downstream configuration directory.
 
 Select Math search workflows with `math/preset@workflow`, for example
 `math/preset@workflow: beam_search`. Hydra resolves these resources from the

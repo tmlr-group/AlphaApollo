@@ -49,14 +49,14 @@ In Pi1.5.0, compaction summaries use the model output limit, not `reserveTokens`
 as an output cap. Preserve that native request, constrain it to remaining context,
 and record the emitted summary budget.
 
-Install the exact package with the [runtime lockfile](../../../examples/software/flashinfer_bench/configs/pi-runtime/package-lock.json).
-Use its [model profile](../../../examples/software/flashinfer_bench/configs/pi-runtime/models.example.json)
-and [settings](../../../examples/software/flashinfer_bench/configs/pi-runtime/settings.json).
+Install the exact package with the [runtime lockfile](../../../alphaapollo/configs/experiments/flashinfer_bench/pi-runtime/package-lock.json).
+Use its [model profile](../../../alphaapollo/configs/experiments/flashinfer_bench/pi-runtime/models.example.json)
+and [settings](../../../alphaapollo/configs/experiments/flashinfer_bench/pi-runtime/settings.json).
 Set the model profile's native `samplingParams` to `{top_k: 20, reasoning_effort: medium}`.
 These fields do not need an Apollo sampling override. Set `session.context_limit: 131072`, remove `sampling.max_tokens`, and use the
 matching model's `/tokenize` endpoint. Keep `pi.max_turns: 128`, fresh conversations,
 `reuse_workspace: true`, and `revision_budget: 9` in the
-[recipe](../../../examples/software/flashinfer_bench/config_iterative.yaml).
+[recipe](../../../alphaapollo/configs/experiments/flashinfer_bench/iterative.yaml).
 The [context contract](../../guides/reasoning/external-agent-tool-bridge.md#pi-context-compaction-and-accounting)
 requires accounting for generation and native compaction separately.
 
