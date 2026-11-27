@@ -25,7 +25,7 @@ flowchart LR
 ```
 
 The GUI package (`alphacore-gui`) ships browser-native JavaScript, CSS, and
-HTML assets owned by `AlphaCore/apps/gui` (see
+HTML assets owned by `AlphaCore/alphacore/interfaces/gui` (see
 [package ownership](../../architecture/layout.md)). Installing
 `alphaapollo[web]` requires no Node build. `http.py` owns access checks and
 routes, `service.py` owns admission and task state, `worker.py` runs
@@ -340,17 +340,20 @@ JSON envelopes carry `api_version: 1`. Security boundaries:
 
 ## Validation
 
-Run offline backend and frontend checks from a development environment:
+Run offline backend and browser checks from a development environment. Set
+`ALPHA_CORE_CHECKOUT` to the reviewed Core source selected for that environment.
+Workbench assets are static files; its `build` script checks asset references.
 
 ```bash
 python scripts/check_dev.py
 python -m pytest -q tests/integration/task_service
-# Frontend checks run in the reviewed AlphaCore/apps/gui checkout:
-cd "$ALPHA_CORE_GUI_SOURCE/frontend"
-pnpm install --frozen-lockfile
-pnpm run check
-pnpm run build
-pnpm test
+# Browser checks run in the reviewed Core GUI source:
+export ALPHA_CORE_GUI_SOURCE="$ALPHA_CORE_CHECKOUT/alphacore/interfaces/gui"
+cd "$ALPHA_CORE_GUI_SOURCE/browser-tests"
+corepack pnpm install --frozen-lockfile
+corepack pnpm run check
+corepack pnpm run build
+corepack pnpm test
 ```
 
 For installed-wheel verification (using verified wheel paths and SHA-256 hashes
