@@ -213,7 +213,7 @@ include-package-data = true
 ]
 "alphaapollo.domains.robotics.tools.serving" = ["README.md"]
 "alphaapollo.domains.robotics.policy.serving.openpi" = ["*.sh", "README.md"]
-"alphaapollo.configs" = ["**/*.yaml", "robotics/README.md", "bio/state/public_mappings/*.json"]
+"alphaapollo.configs" = ["**/*.yaml", "robotics/README.md"]
 "alphaapollo.domains.bio.runtime" = ["json/*.json"]
 "alphaapollo.records.trajectory" = ["json/*.json"]
 "alphaapollo.prompts" = ["README.md"]
