@@ -111,8 +111,5 @@ Workflow resume and task-service recovery have distinct entry points.
 
 ### Retired environments
 
-The older grouped training guide for [Sokoban](guides/environments/sokoban.md)
-documents the retired
-`make_envs` interface, and the [WebShop guide](guides/environments/webshop.md)
-documents WebShop retirement. Use the current software and integration guides
+The [WebShop guide](guides/environments/webshop.md) documents WebShop retirement. Use the current software and integration guides
 above for new work.

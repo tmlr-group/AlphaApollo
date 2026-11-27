@@ -7,38 +7,23 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 
 _ROOT = Path(__file__).resolve().parents[3]
 _EXAMPLES = _ROOT / "examples"
-_TASK_PATHS = {
-    "circle_packing": "math/circle_packing",
-    "sokoban": "software/sokoban",
-}
+_CIRCLE_PACKING = _EXAMPLES / "math/circle_packing"
 
 
 def test_environment_examples_are_grouped_by_task() -> None:
     assert not (_EXAMPLES / "_unowned").exists()
-    expected = {
-        "circle_packing": (
-            "Containerfile",
-            "README.md",
-            "initial_program.py",
-            "run_candidate.py",
-        ),
-        "sokoban": ("configs/sokoban.yaml",),
-    }
-    for task, relative_paths in expected.items():
-        for relative_path in relative_paths:
-            assert (_EXAMPLES / _TASK_PATHS[task] / relative_path).is_file()
+    for relative_path in ("Containerfile", "README.md", "initial_program.py", "run_candidate.py"):
+        assert (_CIRCLE_PACKING / relative_path).is_file()
 
 
 def test_task_owned_python_examples_parse() -> None:
-    for task in ("circle_packing",):
-        paths = tuple((_EXAMPLES / _TASK_PATHS[task]).rglob("*.py"))
-        assert paths
-        for path in paths:
-            ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    paths = tuple(_CIRCLE_PACKING.rglob("*.py"))
+    assert paths
+    for path in paths:
+        ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
 def test_circle_packing_image_bounds_native_thread_pools() -> None:
@@ -51,6 +36,11 @@ def test_circle_packing_image_bounds_native_thread_pools() -> None:
         "NUMEXPR_NUM_THREADS",
     ):
         assert f"{variable}=1" in containerfile
+
+
+@pytest.mark.parametrize("relative_path", ["software/alfworld", "basic/search", "software/sokoban"])
+def test_removed_benchmark_examples_are_absent(relative_path: str) -> None:
+    assert not (_EXAMPLES / relative_path).exists()
 
 
 def test_docs_do_not_reference_the_removed_holding_area() -> None:
@@ -90,17 +80,3 @@ def test_relocated_launcher_resolves_repository_root(relative_path, tmp_path) ->
         timeout=5,
     )
     assert Path(result.stdout) == _ROOT
-
-
-def test_environment_fragments_name_their_task() -> None:
-    expected = {"sokoban": "sokoban"}
-    for task, env_name in expected.items():
-        config = yaml.safe_load(
-            (_EXAMPLES / _TASK_PATHS[task] / "configs" / f"{task}.yaml").read_text()
-        )
-        assert config["env"]["env_name"] == env_name
-
-
-@pytest.mark.parametrize("relative_path", ["software/alfworld", "basic/search"])
-def test_removed_benchmark_examples_are_absent(relative_path: str) -> None:
-    assert not (_EXAMPLES / relative_path).exists()
