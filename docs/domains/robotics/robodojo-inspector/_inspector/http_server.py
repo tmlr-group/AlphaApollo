@@ -213,7 +213,9 @@ class InspectorHTTPHandler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8") or "{}")
             path_str = str(body.get("path", "")).strip()
             if not path_str:
-                return self._send_json({"error": "请输入服务器上的目录路径"}, status=400)
+                return self._send_json(
+                    {"error": "Please enter a directory path on the server"}, status=400
+                )
             added = self.catalog.add_root(path_str)
             cat = self.catalog.list_catalog()
             return self._send_json({"added": str(added), "catalog": cat})

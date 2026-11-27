@@ -32,7 +32,7 @@ class TrajectoryCatalog:
     def add_root(self, raw_path: str, *, must_exist: bool = True) -> Path:
         p = Path(raw_path).expanduser()
         if must_exist and not p.exists():
-            raise FileNotFoundError(f"路径不存在: {raw_path}")
+            raise FileNotFoundError(f"Path not found: {raw_path}")
         if p.exists() and p.is_file():
             p = p.parent
         resolved = p.resolve()
@@ -323,14 +323,14 @@ class TrajectoryCatalog:
             with self._lock:
                 ep = self._episodes.get(ep_id)
         if ep is None or not ep.is_dir():
-            raise KeyError(f"未找到回合 ID: {ep_id}")
+            raise KeyError(f"Episode ID not found: {ep_id}")
         return ep
 
     @staticmethod
     def _episode_stamp(ep_dir: Path) -> tuple[int, int]:
         ep_json = next((ep_dir / "run" / "episodes").glob("*/episode.json"), None)
         if ep_json is None:
-            raise FileNotFoundError(f"未找到 episode.json: {ep_dir}")
+            raise FileNotFoundError(f"episode.json not found: {ep_dir}")
         st = ep_json.stat()
         rc_file = next(
             (ep_dir / "run" / "workspace-archive").glob("*/harness/receipts.jsonl"), None

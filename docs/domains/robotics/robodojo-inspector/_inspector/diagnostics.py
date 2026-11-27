@@ -191,7 +191,7 @@ def compute_diagnostics(
     ) -> None:
         nonlocal locate_valid, locate_invalid, grasp_contact_true, grasp_contact_false
         prefix = (
-            f"Turn {turn_idx} · 子动作 #{sub_idx + 1}"
+            f"Turn {turn_idx} · Sub-action #{sub_idx + 1}"
             if sub_idx is not None
             else f"Turn {turn_idx}"
         )
@@ -236,7 +236,7 @@ def compute_diagnostics(
                         "turn": turn_idx,
                         "kind": "max_steps",
                         "severity": "low",
-                        "label": f"{prefix}: move max_steps 截断 ({prof}, {s_used} 步)",
+                        "label": f"{prefix}: move max_steps truncated ({prof}, {s_used} steps)",
                     }
                 )
         elif act_tool == "locate":
@@ -246,7 +246,7 @@ def compute_diagnostics(
                         "turn": turn_idx,
                         "kind": "stale_image",
                         "severity": "medium",
-                        "label": f"{prefix}: locate 错误 — {str(act_rc.get('error'))[:60]}",
+                        "label": f"{prefix}: locate error — {str(act_rc.get('error'))[:60]}",
                     }
                 )
             else:
@@ -261,7 +261,7 @@ def compute_diagnostics(
                             "kind": "outline_error",
                             "severity": "medium",
                             "label": (
-                                f"{prefix}: locate 轮廓估算失败 (outline_error) — "
+                                f"{prefix}: locate outline estimation failed (outline_error) — "
                                 f"{str(act_rc.get('outline_error'))[:60]}"
                             ),
                         }
@@ -293,7 +293,7 @@ def compute_diagnostics(
                         "kind": "slip_suspected",
                         "severity": "medium",
                         "label": (
-                            f"{prefix}: {act_tool}({arm_name}) 检测到夹爪滑脱风险 "
+                            f"{prefix}: {act_tool}({arm_name}) gripper slip suspected "
                             "(slip_suspected=true)"
                         ),
                     }
@@ -319,7 +319,7 @@ def compute_diagnostics(
                     "turn": idx,
                     "kind": "text_only_stop",
                     "severity": "high",
-                    "label": f"Turn {idx}: 无工具纯文本输出（直接触发会话停止）",
+                    "label": f"Turn {idx}: text-only output without tool call (stops session)",
                 }
             )
         elif tool in ("move", "locate", "grasp", "release", "observe", "wait"):
@@ -345,7 +345,7 @@ def compute_diagnostics(
                         "kind": "runner_error",
                         "severity": "high",
                         "label": (
-                            f"Turn {idx}: bash 沙箱执行故障 (runner_error) — "
+                            f"Turn {idx}: bash sandbox runner error (runner_error) — "
                             f"{str(sh['runner_error'])[:80]}"
                         ),
                     }
@@ -356,7 +356,7 @@ def compute_diagnostics(
                         "turn": idx,
                         "kind": "no_exit_code",
                         "severity": "high",
-                        "label": f"Turn {idx}: bash 进程异常丢失无退出码 (no_exit_code)",
+                        "label": f"Turn {idx}: bash exited without exit code (no_exit_code)",
                     }
                 )
             elif sh.get("exit_class") == "nonzero" or sh.get("traceback"):
@@ -366,7 +366,7 @@ def compute_diagnostics(
                         "kind": "program_error",
                         "severity": "medium",
                         "label": (
-                            f"Turn {idx}: {prog.get('tool') or 'bash'} 脚本报错 "
+                            f"Turn {idx}: {prog.get('tool') or 'bash'} script error "
                             f"(exit={sh.get('exit_code')}, traceback={sh.get('traceback')})"
                         ),
                     }
@@ -377,7 +377,9 @@ def compute_diagnostics(
                         "turn": idx,
                         "kind": f"relay_refused_{ref_code}",
                         "severity": "high" if ref_code in FINAL_REFUSAL_CODES else "medium",
-                        "label": (f"Turn {idx}: robot_relay 拒绝子动作 ({ref_code} ×{ref_cnt})"),
+                        "label": (
+                            f"Turn {idx}: robot_relay refused sub-action ({ref_code} ×{ref_cnt})"
+                        ),
                     }
                 )
             if rl.get("consistent") is False:
@@ -387,7 +389,7 @@ def compute_diagnostics(
                         "kind": "program_inconsistent",
                         "severity": "high",
                         "label": (
-                            f"Turn {idx}: 程序动作计数不一致 "
+                            f"Turn {idx}: program action count mismatch "
                             f"(recorded={rl.get('program_actions_recorded')} vs "
                             f"receipts={rl.get('origin_receipts_count')})"
                         ),
@@ -456,9 +458,9 @@ def compute_diagnostics(
         "move_profiles": move_profiles,
         "items": all_items,
         "groups": [
-            {"id": "robot", "label": "机器人工具", "items": robot_items},
-            {"id": "general", "label": "通用编程工具", "items": general_items},
-            {"id": "other", "label": "其他 / 纯文本", "items": other_items},
+            {"id": "robot", "label": "Robot Tools", "items": robot_items},
+            {"id": "general", "label": "General Coding Tools", "items": general_items},
+            {"id": "other", "label": "Other / Text-Only", "items": other_items},
         ],
     }
     skill_stats = compute_skill_stats(turns, system_prompt=system_prompt, recipe_yaml=recipe_yaml)

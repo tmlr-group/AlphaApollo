@@ -97,7 +97,7 @@ def build_turn_context(
                     blocks_out.append(
                         {
                             "type": "image_placeholder",
-                            "summary": f"[内联图像 #{total_img_blocks}]",
+                            "summary": f"[Inline image #{total_img_blocks}]",
                         }
                     )
                 else:
@@ -135,7 +135,7 @@ def build_turn_context(
                 for cam in pt.get("returned_cameras") or []:
                     h = step_views.get(cam)
                     if h:
-                        mark_note = " (带 locate 标记)" if pt["primary_tool"] == "locate" else ""
+                        mark_note = " (locate marks)" if pt["primary_tool"] == "locate" else ""
                         attached_images.append(
                             {
                                 "camera": cam,

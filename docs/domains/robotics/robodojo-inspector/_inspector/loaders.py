@@ -41,7 +41,7 @@ class RoboticsExecutionIndex:
 def load_episode_json(ep_dir: Path) -> dict[str, Any]:
     ep_json = next((ep_dir / "run" / "episodes").glob("*/episode.json"), None)
     if ep_json is None:
-        raise FileNotFoundError(f"未找到 episode.json: {ep_dir}")
+        raise FileNotFoundError(f"episode.json not found: {ep_dir}")
     return json.loads(ep_json.read_text(encoding="utf-8"))
 
 

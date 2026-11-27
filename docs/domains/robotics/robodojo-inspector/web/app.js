@@ -81,7 +81,7 @@
     const markCopied = () => {
       if (!btn) return;
       const prev = btn.textContent;
-      btn.textContent = "已复制 ✓";
+      btn.textContent = "Copied ✓";
       setTimeout(() => {
         btn.textContent = prev;
       }, 1400);
@@ -125,7 +125,7 @@
 
   function renderMarkdown(rawText) {
     const text = String(rawText ?? "").replace(/\r\n/g, "\n");
-    if (!text.trim()) return `<div class="muted-note">无内容</div>`;
+    if (!text.trim()) return `<div class="muted-note">No content</div>`;
     const lines = text.split("\n");
     const out = [];
     let i = 0;
@@ -404,9 +404,9 @@
     }
     const credText = typeof b.total_credits === "number" ? b.total_credits.toFixed(1) : "—";
     box.innerHTML = `
-      <div><b>${b.success_count}/${b.episode_count}</b><span>成功回合</span></div>
-      <div><b>${b.mean_score !== null ? b.mean_score.toFixed(3) : "—"}</b><span>平均原生分</span></div>
-      <div><b>${credText}</b><span>总 Credits</span></div>
+      <div><b>${b.success_count}/${b.episode_count}</b><span>Succeeded</span></div>
+      <div><b>${b.mean_score !== null ? b.mean_score.toFixed(3) : "—"}</b><span>Mean score</span></div>
+      <div><b>${credText}</b><span>Total credits</span></div>
     `;
   }
 
@@ -423,7 +423,7 @@
     const batches = (state.catalog && state.catalog.batches) || [];
     const batch = batches[state.batchIndex];
     if (!batch) {
-      listEl.innerHTML = `<div class="empty-hint">未发现任何轨迹，请在上方输入目录路径加载</div>`;
+      listEl.innerHTML = `<div class="empty-hint">No trajectories found. Enter a directory path above to load.</div>`;
       return;
     }
     const filtered = batch.episodes.filter((ep) => {
@@ -432,7 +432,7 @@
     });
 
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="empty-hint">当前筛选条件下无回合</div>`;
+      listEl.innerHTML = `<div class="empty-hint">No episodes match the current filter</div>`;
       return;
     }
 
@@ -442,9 +442,9 @@
         const scCls = sc === 1 ? "ok" : sc && sc > 0 ? "part" : "zero";
         const activeCls = state.episode && state.episode.id === ep.id ? "active" : "";
         const termShort = (ep.terminal_reason || ep.outcome || "")
-          .replace("driver_stop:completed", "早停(无finish)")
-          .replace("native_step_limit", "步数用尽")
-          .replace("task_success", "任务成功");
+          .replace("driver_stop:completed", "Early stop (no finish)")
+          .replace("native_step_limit", "Step limit")
+          .replace("task_success", "Succeeded");
         return `
           <div class="ep-item ${activeCls}" data-ep-id="${esc(ep.id)}">
             <div class="ep-item-top">
@@ -453,7 +453,7 @@
             </div>
             <div class="ep-item-sub">
               <span>${esc(termShort)}</span>
-              <span class="mono">${ep.turns ?? "?"}轮 · ${ep.policy_steps ?? "?"}步</span>
+              <span class="mono">${ep.turns ?? "?"} turns · ${ep.policy_steps ?? "?"} steps</span>
             </div>
           </div>
         `;
@@ -467,11 +467,11 @@
 
   async function loadEpisode(epId) {
     stopPlayback();
-    $("ep-title").textContent = "正在加载回合数据…";
+    $("ep-title").textContent = "Loading episode…";
     const resp = await fetch(`/api/episode?id=${encodeURIComponent(epId)}`);
     const data = await resp.json();
     if (!resp.ok || data.error) {
-      $("ep-title").textContent = `加载失败: ${data.error || resp.status}`;
+      $("ep-title").textContent = `Load failed: ${data.error || resp.status}`;
       return;
     }
     state.episode = data;
@@ -564,7 +564,7 @@
     const toolLabel = curTurn ? curTurn.primary_tool : "—";
     const activeSub = curTurn ? getActiveSubAction(curTurn, state.stepIndex, ep) : null;
     const subNote = activeSub
-      ? ` · 子动作 #${activeSub.sub_index + 1}/${curTurn.program.sub_actions.length} ${activeSub.tool}`
+      ? ` · Sub-action #${activeSub.sub_index + 1}/${curTurn.program.sub_actions.length} ${activeSub.tool}`
       : "";
     $("step-readout").textContent =
       `Step ${state.stepIndex} / ${ep.steps.length - 1} · Turn ${state.turnIndex}/${ep.turns.length - 1} (${toolLabel}${subNote})`;
@@ -614,22 +614,22 @@
         typeof pm.s1a?.call_share === "number"
           ? `${(pm.s1a.call_share * 100).toFixed(0)}% (${pm.s1a.program_n}/${pm.s1a.n})`
           : `${pm.s1a?.program_n || 0}/${pm.s1a?.n || 0}`;
-      progKpis += `<span title="S-1a: 通过程序(bash/run_python)中继执行的物理动作占比">程序比 S-1a<b>${esc(s1aPct)}</b></span>`;
+      progKpis += `<span title="S-1a: Share of physical actions executed via program relay (bash/run_python)">Prog S-1a<b>${esc(s1aPct)}</b></span>`;
       if (typeof pm.s3?.mean_actions === "number") {
-        progKpis += `<span title="S-3: 每次驱动机器人的程序平均中继动作数">S-3<b>${pm.s3.mean_actions.toFixed(2)}</b></span>`;
+        progKpis += `<span title="S-3: Mean relayed actions per robot-acting program call">S-3<b>${pm.s3.mean_actions.toFixed(2)}</b></span>`;
       }
       if (typeof pm.m5t?.mean_turns === "number") {
-        progKpis += `<span title="M-5t: 每次成功刚体搬运耗费的模型轮数">M-5t<b>${pm.m5t.mean_turns.toFixed(2)}轮</b></span>`;
+        progKpis += `<span title="M-5t: Mean model turns per successful rigid-body transport">M-5t<b>${pm.m5t.mean_turns.toFixed(2)}t</b></span>`;
       }
     }
     $("ep-kpis").innerHTML = `
-      <span>模型<b>${esc(m.model || "—")}</b></span>
+      <span>Model<b>${esc(m.model || "—")}</b></span>
       <span>Agent<b>${esc(m.agent)}</b></span>
-      <span>轮数<b>${m.turn_count}</b></span>
-      <span>控制步<b>${m.policy_steps}/${m.max_episode_steps}</b></span>
+      <span>Turns<b>${m.turn_count}</b></span>
+      <span>Steps<b>${m.policy_steps}/${m.max_episode_steps}</b></span>
       ${progKpis}
-      <span>墙钟<b>${m.wall_s !== null ? m.wall_s + "s" : "—"}</b></span>
-      <span>Tokens<b>${totM} (缓存 ${cachePct})</b></span>
+      <span>Wall<b>${m.wall_s !== null ? m.wall_s + "s" : "—"}</b></span>
+      <span>Tokens<b>${totM} (cache ${cachePct})</b></span>
       <span>Credits<b>${u.est_credits || "—"} ($${u.cost_usd ? u.cost_usd.toFixed(2) : "—"})</b></span>
     `;
   }
@@ -690,13 +690,13 @@
         const warn = isTurnWarn(t) ? "warn" : "";
         const subs = t.program?.sub_actions || [];
         const hasSubs = subs.length > 0 ? "has-subactions" : "";
-        const sum = t.tool_calls[0] ? t.tool_calls[0].summary : "纯文本输出 (无工具调用)";
+        const sum = t.tool_calls[0] ? t.tool_calls[0].summary : "Text-only output (no tool call)";
         let sr = t.receipt && t.receipt.stop_reason ? ` → ${t.receipt.stop_reason}` : "";
         if (t.program) {
           const out = t.program.relay?.primary_outcome || t.program.shell?.exit_class || "";
           const subTools = subs.map((s) => s.tool).join("→");
           sr = subs.length
-            ? ` · 中继 ${subs.length} 动作 [${subTools}] (${out})`
+            ? ` · relayed ${subs.length} actions [${subTools}] (${out})`
             : out
             ? ` (${out})`
             : "";
@@ -734,16 +734,16 @@
         .join("");
       const warnHtml = `
         <span class="legend-warn-wrap" tabindex="0">
-          <i class="dot error"></i>异常/早停 ⓘ
+          <i class="dot error"></i>Anomaly / Stop ⓘ
           <div class="legend-warn-tip">
-            <b>红点异常触发条件（6 类）</b>
+            <b>Red-Dot Anomaly Triggers (6 types)</b>
             <ul>
-              <li><code>text_only</code>：无工具调用纯文本输出（直接结束回合）</li>
-              <li><code>receipt.error</code>：工具执行或校验报错（如旧图/非法参数）</li>
-              <li><code>move unreachable / stalled</code>：运动不可达或卡死</li>
-              <li><code>locate valid=false</code>：双视角三角化重投影超差 (&gt; 3.0 px)</li>
-              <li><code>grasp contact=false / slip</code>：闭合空抓 (≤ 4.0 mm) 或疑似滑脱</li>
-              <li><code>bash 程序/中继异常</code>：沙箱报错、非零退出、relay 拒绝或子动作失败</li>
+              <li><code>text_only</code>: plain-text output without a tool call (ends episode immediately)</li>
+              <li><code>receipt.error</code>: tool execution or validation error (e.g., stale image / invalid args)</li>
+              <li><code>move unreachable / stalled</code>: motion target unreachable or stalled</li>
+              <li><code>locate valid=false</code>: stereo triangulation reprojection error exceeded (&gt; 3.0 px)</li>
+              <li><code>grasp contact=false / slip</code>: empty grasp (≤ 4.0 mm) or suspected slip</li>
+              <li><code>bash program / relay fault</code>: sandbox error, non-zero exit, relay refusal, or failed sub-action</li>
             </ul>
           </div>
         </span>
@@ -835,11 +835,11 @@
       if (state.camMode === "planner_in") {
         tags.push(
           isStale
-            ? `<span class="mini-tag stale" title="该腕部图像来自早期 step ${stepForCam}，落后于本轮决策时刻 step ${turn.step_before}">旧图(STALE)</span>`
-            : `<span class="mini-tag fresh">最新输入</span>`
+            ? `<span class="mini-tag stale" title="This wrist frame is from earlier step ${stepForCam}, behind current turn decision step ${turn.step_before}">STALE</span>`
+            : `<span class="mini-tag fresh">Fresh</span>`
         );
       } else if (isReturned) {
-        tags.push(`<span class="mini-tag fresh">本轮返回</span>`);
+        tags.push(`<span class="mini-tag fresh">Returned</span>`);
       }
       badgeEl.innerHTML = tags.join("");
     }
@@ -858,14 +858,14 @@
       ctx.fillRect(542, 8, 90, 22);
       ctx.fillStyle = "#cbd5e1";
       ctx.font = "11px sans-serif";
-      ctx.fillText("缓冲中…", 564, 23);
+      ctx.fillText("Loading…", 560, 23);
       ctx.restore();
     } else {
       ctx.fillStyle = "#090d16";
       ctx.fillRect(0, 0, 640, 480);
       ctx.fillStyle = "#64748b";
       ctx.font = "14px sans-serif";
-      ctx.fillText(hash ? "加载相机图像中…" : "该步无此视角图像", 250, 240);
+      ctx.fillText(hash ? "Loading camera image…" : "No image for this view", 240, 240);
     }
 
     if (!state.showOverlay || !turn) return;
@@ -929,7 +929,7 @@
             pair.suggestion.x,
             pair.suggestion.y,
             "#fbbf24",
-            `极线建议 (${pair.suggestion.x},${pair.suggestion.y})`,
+            `Epipolar hint (${pair.suggestion.x},${pair.suggestion.y})`,
             "diamond"
           );
         }
@@ -957,7 +957,7 @@
             uvC[0],
             uvC[1],
             "#a78bfa",
-            `中心 [${loc.outline.center.map((x) => x.toFixed(2)).join(",")}]`,
+            `Center [${loc.outline.center.map((x) => x.toFixed(2)).join(",")}]`,
             "diamond"
           );
         }
@@ -999,7 +999,7 @@
                 uvGoal[0],
                 uvGoal[1],
                 "#fbbf24",
-                `目标(${arm[0].toUpperCase()})`,
+                `Target(${arm[0].toUpperCase()})`,
                 "target"
               );
             }
@@ -1113,8 +1113,8 @@
     }
     $("cam-mode-desc").textContent =
       state.camMode === "planner_in"
-        ? "显示 Planner 生成本轮 Tool Call 时上下文里的真实输入图像（标黄表示旧帧未刷新）"
-        : "显示当前仿真控制步实测画面 · 悬停读取像素坐标，点击图像放大";
+        ? "Actual input images in the Planner context for this turn (amber = stale frame)"
+        : "Live simulation frames · hover for pixel coords, click to zoom";
   }
 
   function renderLightbox() {
@@ -1413,7 +1413,7 @@
       (turn && turn.receipt && turn.receipt.arms) ||
       {};
 
-    $("step-score-pill").textContent = `当前步原生分: ${(stepObj.score ?? 0).toFixed(2)}`;
+    $("step-score-pill").textContent = `Step Native Score: ${(stepObj.score ?? 0).toFixed(2)}`;
 
     $("arm-cards").innerHTML = ["left", "right"]
       .map((arm) => {
@@ -1425,13 +1425,13 @@
 
         let extraBadges = "";
         if (typeof ra.pose_reached === "boolean") {
-          extraBadges += `<span class="mini-tag ${ra.pose_reached ? "fresh" : "stale"}">${ra.pose_reached ? "到位" : "未到位"}</span> `;
+          extraBadges += `<span class="mini-tag ${ra.pose_reached ? "fresh" : "stale"}">${ra.pose_reached ? "Reached" : "Not reached"}</span> `;
         }
         if (typeof ra.contact === "boolean") {
           extraBadges += `<span class="mini-tag ${ra.contact ? "fresh" : "stale"}">contact=${ra.contact}</span> `;
         }
         if (ra.slip_suspected === true) {
-          extraBadges += `<span class="mini-tag stale" title="gripwatch: 闭合后夹爪开口下降或疑似滑脱">⚠ 疑似滑脱</span>`;
+          extraBadges += `<span class="mini-tag stale" title="gripwatch: gripper opening dropped after grasp or slip suspected">⚠ Slip suspected</span>`;
         }
         const errParts = [];
         if (ra.position_error_m !== undefined) {
@@ -1440,11 +1440,11 @@
           );
         }
         if (typeof ra.opening_change_since_grasp_m === "number") {
-          errParts.push(`Δ抓后开口=${(ra.opening_change_since_grasp_m * 1000).toFixed(1)} mm`);
+          errParts.push(`Δgrip=${(ra.opening_change_since_grasp_m * 1000).toFixed(1)} mm`);
         }
         if (Array.isArray(ra.position_residual_m) && ra.position_residual_m.length === 3) {
           errParts.push(
-            `残差=[${ra.position_residual_m.map((v) => (Number(v) * 1000).toFixed(0)).join(",")}] mm`
+            `resid=[${ra.position_residual_m.map((v) => (Number(v) * 1000).toFixed(0)).join(",")}] mm`
           );
         }
         const errLine = errParts.length ? `<div>${esc(errParts.join(" · "))}</div>` : "";
@@ -1452,21 +1452,21 @@
         return `
           <div class="arm-card">
             <div class="arm-card-head">
-              <span class="arm-name ${arm}">${arm.toUpperCase()} ARM (${arm === "left" ? "左臂" : "右臂"})</span>
+              <span class="arm-name ${arm}">${arm.toUpperCase()} ARM</span>
               <span>${extraBadges}</span>
             </div>
             <div class="arm-kv">
-              <div>抓取点 (xyz): [${sp}] m</div>
+              <div>Grasp site (xyz): [${sp}] m</div>
               ${errLine}
             </div>
-            <div class="grip-meter" title="红色竖线为 4mm (0.004m) contact 判定阈值">
+            <div class="grip-meter" title="Red vertical marker indicates the 4mm (0.004m) contact threshold">
               <div class="grip-fill" style="width:${pct.toFixed(1)}%"></div>
               <div class="grip-thresh"></div>
             </div>
             <div class="grip-caption">
-              <span>闭合 0mm (4mm阈值)</span>
-              <span>开口: ${(op * 1000).toFixed(1)} mm</span>
-              <span>全开 88mm</span>
+              <span>Closed 0mm (4mm thresh)</span>
+              <span>Opening: ${(op * 1000).toFixed(1)} mm</span>
+              <span>Open 88mm</span>
             </div>
           </div>
         `;
@@ -1512,7 +1512,7 @@
       <details class="raw-json-details">
         <summary>
           <span>▸ ${esc(label)}</span>
-          <button type="button" class="copy-json-btn">复制</button>
+          <button type="button" class="copy-json-btn">Copy</button>
         </summary>
         <pre class="code-box">${encoded}</pre>
       </details>
@@ -1521,11 +1521,11 @@
 
   function renderStructuredFooter(t, rc) {
     const parts = [];
-    parts.push(`耗步: ${t.steps_used} (${t.step_before}→${t.step_after})`);
-    if (rc.steps_remaining !== undefined) parts.push(`剩余步数: ${rc.steps_remaining}`);
-    if (rc.seconds_remaining !== undefined) parts.push(`剩余墙钟: ${rc.seconds_remaining}s`);
+    parts.push(`Steps: ${t.steps_used} (${t.step_before}→${t.step_after})`);
+    if (rc.steps_remaining !== undefined) parts.push(`Remaining steps: ${rc.steps_remaining}`);
+    if (rc.seconds_remaining !== undefined) parts.push(`Remaining wall: ${rc.seconds_remaining}s`);
     if (t.returned_cameras && t.returned_cameras.length) {
-      parts.push(`返回相机: ${t.returned_cameras.join(", ")}`);
+      parts.push(`Returned cameras: ${t.returned_cameras.join(", ")}`);
     }
     return `<div class="struct-footer">${parts.map((p) => `<span>${esc(p)}</span>`).join(" · ")}</div>`;
   }
@@ -1537,7 +1537,7 @@
     const dotColor = TOOL_COLORS[name] || "#64748b";
     const errCallout =
       isPrimary && rc.error
-        ? `<div class="struct-callout bad"><b>执行错误：</b>${esc(rc.error)}</div>`
+        ? `<div class="struct-callout bad"><b>Execution error: </b>${esc(rc.error)}</div>`
         : "";
 
     if (name === "move") {
@@ -1552,7 +1552,7 @@
         .map((tgt) => {
           const arm = tgt.arm || "?";
           const armCls = arm === "left" ? "info" : arm === "right" ? "orange" : "";
-          const armCn = arm === "left" ? "LEFT 左臂" : arm === "right" ? "RIGHT 右臂" : arm;
+          const armLabel = arm === "left" ? "LEFT ARM" : arm === "right" ? "RIGHT ARM" : arm;
           const startPos = startStep.arms?.[arm]?.site_pos || null;
           const endPos = endStep.arms?.[arm]?.site_pos || null;
           const pose = Array.isArray(tgt.pose) ? tgt.pose : null;
@@ -1561,11 +1561,11 @@
           const ra = rcArms[arm] || {};
           const reachedBadge =
             typeof ra.pose_reached === "boolean"
-              ? `<span class="badge ${ra.pose_reached ? "ok" : "warn"}">${ra.pose_reached ? "✓ 到位" : "✗ 未到位"}</span>`
+              ? `<span class="badge ${ra.pose_reached ? "ok" : "warn"}">${ra.pose_reached ? "✓ Reached" : "✗ Not reached"}</span>`
               : "";
           const slipBadge =
             ra.slip_suspected === true
-              ? `<span class="badge bad" title="gripwatch: 夹爪开口在抓持后异常缩小">⚠ slip_suspected</span>`
+              ? `<span class="badge bad" title="gripwatch: gripper opening narrowed unexpectedly after grasp">⚠ slip_suspected</span>`
               : "";
           const errPos =
             typeof ra.position_error_m === "number"
@@ -1587,31 +1587,31 @@
           return `
             <div class="arm-move-box">
               <div class="arm-move-head">
-                <span class="badge ${armCls}">${esc(armCn)}</span>
+                <span class="badge ${armCls}">${esc(armLabel)}</span>
                 <div style="display:flex;gap:5px;flex-wrap:wrap">
-                  ${distGoalCm !== null ? `<span class="badge">目标距离 ${distGoalCm.toFixed(1)} cm</span>` : ""}
-                  ${distActualCm !== null ? `<span class="badge">实移 ${distActualCm.toFixed(1)} cm</span>` : ""}
+                  ${distGoalCm !== null ? `<span class="badge">Target dist ${distGoalCm.toFixed(1)} cm</span>` : ""}
+                  ${distActualCm !== null ? `<span class="badge">Moved ${distActualCm.toFixed(1)} cm</span>` : ""}
                   ${reachedBadge}
                   ${slipBadge}
                 </div>
               </div>
               <div class="pose-flow">
-                <span>起点 XYZ ${esc(fmtXYZ(startPos))}</span>
+                <span>Start XYZ ${esc(fmtXYZ(startPos))}</span>
                 <span class="pose-arrow">→</span>
-                <span>目标 XYZ ${esc(fmtXYZ(pose))}</span>
+                <span>Target XYZ ${esc(fmtXYZ(pose))}</span>
                 ${rpyStr ? `<span class="muted-note">RPY ${esc(rpyStr)} rad</span>` : ""}
               </div>
               <div class="pose-flow" style="margin-bottom:0">
-                <span>误差 Δpos: <b>${errPos}</b></span>
+                <span>Error Δpos: <b>${errPos}</b></span>
                 <span>·</span>
                 <span>Δori: <b>${errOri}</b></span>
-                ${residStr ? `<span>·</span><span>残差: ${esc(residStr)}</span>` : ""}
+                ${residStr ? `<span>·</span><span>Resid: ${esc(residStr)}</span>` : ""}
                 ${
                   typeof ra.opening_m === "number"
-                    ? `<span>·</span><span>夹爪开口: ${(ra.opening_m * 1000).toFixed(1)} mm</span>`
+                    ? `<span>·</span><span>Gripper: ${(ra.opening_m * 1000).toFixed(1)} mm</span>`
                     : ""
                 }
-                ${gripDeltaStr ? `<span>·</span><span>Δ抓后: ${esc(gripDeltaStr)}</span>` : ""}
+                ${gripDeltaStr ? `<span>·</span><span>Δpost-grasp: ${esc(gripDeltaStr)}</span>` : ""}
               </div>
             </div>
           `;
@@ -1628,7 +1628,7 @@
             </div>
           </div>
           ${errCallout}
-          ${armBoxes || `<div class="muted-note">无 targets 字段</div>`}
+          ${armBoxes || `<div class="muted-note">No targets field</div>`}
           ${isPrimary ? renderStructuredFooter(t, rc) : ""}
         </div>
       `;
@@ -1646,8 +1646,8 @@
       const validBadge = hasValid
         ? `<span class="badge ${overallValid ? "ok" : "bad"}">${
             overallValid
-              ? `✓ valid (${multiPairs ? `${multiPairs.length}对全部有效` : "三角化有效"})`
-              : "✗ invalid (三角化失败)"
+              ? `✓ valid (${multiPairs ? `${multiPairs.length} pairs ok` : "triangulated"})`
+              : "✗ invalid (triangulation failed)"
           }</span>`
         : "";
       const reproj = rc.reprojection_error_px;
@@ -1658,7 +1658,7 @@
         reprojText = `[${reproj.map((x) => fmtNum(Number(x), 1)).join(", ")}] px (max ${mx.toFixed(1)} / ≤3.0 px)`;
         reprojCls = mx <= 3.0 ? "ok" : "bad";
       } else if (typeof reproj === "number") {
-        reprojText = `${reproj.toFixed(1)} px (参考 ≤3.0 px)`;
+        reprojText = `${reproj.toFixed(1)} px (limit ≤3.0 px)`;
         reprojCls = reproj <= 3.0 ? "ok" : "bad";
       }
 
@@ -1674,9 +1674,9 @@
         const pairLines = multiPairs
           .map((pr, idxP) => {
             if (pr && pr.valid && Array.isArray(pr.point)) {
-              return `<div><b>Pair #${idxP + 1}：</b><span class="mono">[${pr.point.map((x) => fmtNum(Number(x), 4)).join(", ")}] m</span></div>`;
+              return `<div><b>Pair #${idxP + 1}: </b><span class="mono">[${pr.point.map((x) => fmtNum(Number(x), 4)).join(", ")}] m</span></div>`;
             }
-            return `<div><b>Pair #${idxP + 1} 失败：</b>${esc(pr?.reason || "invalid")}</div>`;
+            return `<div><b>Pair #${idxP + 1} failed: </b>${esc(pr?.reason || "invalid")}</div>`;
           })
           .join("");
         let outLine = "";
@@ -1693,27 +1693,27 @@
           if (typeof rc.outline.width_m === "number") {
             dimParts.push(`width=${(rc.outline.width_m * 100).toFixed(1)} cm`);
           }
-          outLine = `<div style="margin-top:4px"><b>轮廓几何 (outline)：</b><span class="mono">[${rc.outline.center.map((x) => fmtNum(Number(x), 4)).join(", ")}] m${dimParts.length ? " · " + dimParts.join(" · ") : ""}</span></div>`;
+          outLine = `<div style="margin-top:4px"><b>Outline geometry: </b><span class="mono">[${rc.outline.center.map((x) => fmtNum(Number(x), 4)).join(", ")}] m${dimParts.length ? " · " + dimParts.join(" · ") : ""}</span></div>`;
         }
         const outErrLine = rc.outline_error
-          ? `<div style="margin-top:4px;color:#fcd34d"><b>轮廓异常 (outline_error)：</b>${esc(rc.outline_error)}</div>`
+          ? `<div style="margin-top:4px;color:#fcd34d"><b>Outline error (outline_error): </b>${esc(rc.outline_error)}</div>`
           : "";
         const boxCls = !overallValid ? "bad" : rc.outline_error ? "warn" : "ok";
         resultBlock = `<div class="struct-callout ${boxCls}">${pairLines}${outLine}${outErrLine}</div>`;
       } else if (rc.valid && Array.isArray(rc.point) && rc.point.length === 3) {
         resultBlock = `
           <div class="struct-callout ok">
-            <b>三角化 3D 世界坐标：</b> <span class="mono">[${rc.point.map((x) => fmtNum(Number(x), 4)).join(", ")}] m</span>
+            <b>Triangulated 3D world coords: </b> <span class="mono">[${rc.point.map((x) => fmtNum(Number(x), 4)).join(", ")}] m</span>
           </div>
         `;
       } else if (hasValid && !rc.valid) {
         const sug =
           rc.suggestion && typeof rc.suggestion === "object"
-            ? `<div style="margin-top:4px"><b>极线纠偏建议：</b><span class="mono">${esc(rc.suggestion.camera || "?")} (${esc(rc.suggestion.x)}, ${esc(rc.suggestion.y)})</span></div>`
+            ? `<div style="margin-top:4px"><b>Epipolar correction hint: </b><span class="mono">${esc(rc.suggestion.camera || "?")} (${esc(rc.suggestion.x)}, ${esc(rc.suggestion.y)})</span></div>`
             : "";
         resultBlock = `
           <div class="struct-callout bad">
-            <b>失败原因：</b>${esc(rc.reason || "重投影误差超出阈值")}
+            <b>Failure reason: </b>${esc(rc.reason || "Reprojection error exceeded threshold")}
             ${sug}
           </div>
         `;
@@ -1726,18 +1726,18 @@
             <div style="display:flex;gap:5px;flex-wrap:wrap">
               ${validBadge}
               ${rc.outline_error ? `<span class="badge warn">⚠ outline_error</span>` : ""}
-              ${reprojCls ? `<span class="badge ${reprojCls}">重投影 ${esc(reprojText)}</span>` : ""}
+              ${reprojCls ? `<span class="badge ${reprojCls}">Reproj ${esc(reprojText)}</span>` : ""}
             </div>
           </div>
           ${errCallout}
           <div class="struct-grid">
             <div class="struct-kv">
-              <div class="struct-kv-label">标注像素点 (Camera &amp; Pixel)</div>
+              <div class="struct-kv-label">Marked Pixels (Camera &amp; Pixel)</div>
               <div class="struct-kv-val" style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px">${ptsHtml || "—"}</div>
             </div>
             ${
               !reprojCls && reprojText !== "—"
-                ? `<div class="struct-kv"><div class="struct-kv-label">重投影误差 (≤ 3.0 px 参考)</div><div class="struct-kv-val">${esc(reprojText)}</div></div>`
+                ? `<div class="struct-kv"><div class="struct-kv-label">Reprojection Error (≤ 3.0 px limit)</div><div class="struct-kv-val">${esc(reprojText)}</div></div>`
                 : ""
             }
           </div>
@@ -1758,7 +1758,7 @@
           const armCls = arm === "left" ? "info" : arm === "right" ? "orange" : "";
           const contactBadge =
             typeof contact === "boolean"
-              ? `<span class="badge ${contact ? "ok" : "bad"}">${contact ? "✓ contact=true (已夹持)" : "✗ contact=false (空抓 ≤4.0mm)"}</span>`
+              ? `<span class="badge ${contact ? "ok" : "bad"}">${contact ? "✓ contact=true (grasped)" : "✗ contact=false (empty ≤4.0mm)"}</span>`
               : "";
           const slipBadge =
             ra.slip_suspected === true
@@ -1766,16 +1766,16 @@
               : "";
           const reqOpen =
             name === "release" && typeof args.opening_m === "number"
-              ? `<span class="badge">指令目标 ${(args.opening_m * 1000).toFixed(1)} mm</span>`
+              ? `<span class="badge">Target ${(args.opening_m * 1000).toFixed(1)} mm</span>`
               : "";
           const gripDelta =
             typeof ra.opening_change_since_grasp_m === "number"
-              ? `<span>· Δ抓后开口 ${(ra.opening_change_since_grasp_m * 1000).toFixed(1)} mm</span>`
+              ? `<span>· Δpost-grasp ${(ra.opening_change_since_grasp_m * 1000).toFixed(1)} mm</span>`
               : "";
           return `
             <div class="arm-move-box">
               <div class="arm-move-head">
-                <span class="badge ${armCls}">${esc(arm.toUpperCase())} ${arm === "left" ? "左臂" : arm === "right" ? "右臂" : ""}</span>
+                <span class="badge ${armCls}">${esc(arm.toUpperCase())} ARM</span>
                 <div style="display:flex;gap:5px;flex-wrap:wrap">
                   ${contactBadge}
                   ${slipBadge}
@@ -1783,10 +1783,10 @@
                 </div>
               </div>
               <div class="pose-flow" style="margin-bottom:0">
-                <span>实测夹爪开口: <b>${opMm !== null ? opMm.toFixed(1) + " mm" : "—"}</b></span>
-                <span class="muted-note">(contact 判定阈值: 4.0 mm)</span>
+                <span>Measured opening: <b>${opMm !== null ? opMm.toFixed(1) + " mm" : "—"}</b></span>
+                <span class="muted-note">(contact threshold: 4.0 mm)</span>
                 ${gripDelta}
-                ${ra.pose ? `<span>· 位姿 ${esc(fmtXYZ(ra.pose))}</span>` : ""}
+                ${ra.pose ? `<span>· Pose ${esc(fmtXYZ(ra.pose))}</span>` : ""}
               </div>
             </div>
           `;
@@ -1803,7 +1803,7 @@
             </div>
           </div>
           ${errCallout}
-          ${armRows || `<div class="muted-note">无夹爪状态回执</div>`}
+          ${armRows || `<div class="muted-note">No gripper receipt</div>`}
           ${isPrimary ? renderStructuredFooter(t, rc) : ""}
         </div>
       `;
@@ -1817,19 +1817,19 @@
         .map((a) => {
           const ra = rcArms[a];
           const op = typeof ra.opening_m === "number" ? `${(ra.opening_m * 1000).toFixed(1)}mm` : "—";
-          return `${a}: ${fmtXYZ(ra.pose)} (开口 ${op})`;
+          return `${a}: ${fmtXYZ(ra.pose)} (opening ${op})`;
         })
         .join("\n");
       return `
         <div class="struct-card">
           <div class="struct-card-head">
             <span class="struct-tool-tag"><i class="dot" style="background:${dotColor}"></i>observe</span>
-            <span class="badge info">观测刷新</span>
+            <span class="badge info">Observation refresh</span>
           </div>
           ${errCallout}
           <div class="struct-grid">
-            <div class="struct-kv"><div class="struct-kv-label">请求相机</div><div class="struct-kv-val">${esc(cams)}</div></div>
-            <div class="struct-kv"><div class="struct-kv-label">实际返回相机</div><div class="struct-kv-val">${esc((t.returned_cameras || []).join(", ") || "—")}</div></div>
+            <div class="struct-kv"><div class="struct-kv-label">Requested cameras</div><div class="struct-kv-val">${esc(cams)}</div></div>
+            <div class="struct-kv"><div class="struct-kv-label">Returned cameras</div><div class="struct-kv-val">${esc((t.returned_cameras || []).join(", ") || "—")}</div></div>
           </div>
           ${armSummary ? `<pre class="code-box" style="max-height:90px">${esc(armSummary)}</pre>` : ""}
           ${isPrimary ? renderStructuredFooter(t, rc) : ""}
@@ -1841,12 +1841,12 @@
       const kvs =
         name === "wait"
           ? [
-              ["请求等待步数", args.steps !== undefined ? `${args.steps} steps` : "—"],
-              ["实际耗步", `${t.steps_used} steps`],
+              ["Requested wait steps", args.steps !== undefined ? `${args.steps} steps` : "—"],
+              ["Actual steps used", `${t.steps_used} steps`],
             ]
           : [
-              ["提交状态 (status)", args.status || rc.status || "completed"],
-              ["说明", args.reason || args.message || args.summary || "—"],
+              ["Submitted status", args.status || rc.status || "completed"],
+              ["Notes", args.reason || args.message || args.summary || "—"],
             ];
       return `
         <div class="struct-card">
@@ -1903,19 +1903,19 @@
 
       const refusedEntries = Object.entries(rl.refused || {});
       const runnerCallout = sh.runner_error
-        ? `<div class="struct-callout bad"><b>工作区沙箱故障 (runner_error)：</b><span class="mono">${esc(sh.runner_error)}</span>${sh.container_restarted ? " · 容器已自动重启" : ""}</div>`
+        ? `<div class="struct-callout bad"><b>Workspace sandbox error (runner_error): </b><span class="mono">${esc(sh.runner_error)}</span>${sh.container_restarted ? " · container restarted" : ""}</div>`
         : "";
       const toolErrCallout = prog.tool_error
-        ? `<div class="struct-callout bad"><b>工具异常：</b><span class="mono">${esc(JSON.stringify(prog.tool_error))}</span></div>`
+        ? `<div class="struct-callout bad"><b>Tool error: </b><span class="mono">${esc(JSON.stringify(prog.tool_error))}</span></div>`
         : "";
       const refusedCallout = refusedEntries.length
-        ? `<div class="struct-callout warn"><b>robot_relay 拒绝子动作：</b>${refusedEntries
+        ? `<div class="struct-callout warn"><b>robot_relay refused sub-actions: </b>${refusedEntries
             .map(([k, v]) => `<span class="badge bad" style="margin-right:4px">${esc(k)} ×${v}</span>`)
             .join("")}</div>`
         : "";
       const inconsCallout =
         rl.consistent === false
-          ? `<div class="struct-callout bad"><b>中继计数不一致 (INCONSISTENT)：</b>recorded=${rl.program_actions_recorded} vs origin_receipts=${rl.origin_receipts_count}</div>`
+          ? `<div class="struct-callout bad"><b>Relay count mismatch (INCONSISTENT): </b>recorded=${rl.program_actions_recorded} vs origin_receipts=${rl.origin_receipts_count}</div>`
           : "";
 
       // Sub-action proportional timeline + clickable list
@@ -1930,7 +1930,7 @@
                 : TOOL_COLORS[s.tool] || "#64748b";
             const wFlex = Math.max(1, Number(s.steps_used) || 1);
             const isCur = activeSub && activeSub.sub_index === s.sub_index;
-            return `<div class="subtape-seg ${isCur ? "active" : ""} ${s.warn ? "warn" : ""}" data-sub-step="${s.step_after}" style="flex:${wFlex} 0 8px;background:${segCol}" title="#${s.sub_index + 1} ${esc(s.summary)} (Step ${s.step_before}→${s.step_after}, ${s.steps_used}步)"></div>`;
+            return `<div class="subtape-seg ${isCur ? "active" : ""} ${s.warn ? "warn" : ""}" data-sub-step="${s.step_after}" style="flex:${wFlex} 0 8px;background:${segCol}" title="#${s.sub_index + 1} ${esc(s.summary)} (Step ${s.step_before}→${s.step_after}, ${s.steps_used} steps)"></div>`;
           })
           .join("");
 
@@ -1962,7 +1962,7 @@
                 if (!ar || typeof ar !== "object") continue;
                 if (s.tool === "grasp" && typeof ar.contact === "boolean") {
                   metaTags.push(
-                    `<span class="badge ${ar.contact ? "ok" : "bad"}">${esc(aName[0].toUpperCase())}:${ar.contact ? "夹持" : "空抓"}</span>`
+                    `<span class="badge ${ar.contact ? "ok" : "bad"}">${esc(aName[0].toUpperCase())}:${ar.contact ? "contact" : "empty"}</span>`
                   );
                 } else if (s.tool === "move" && typeof ar.position_error_m === "number") {
                   metaTags.push(
@@ -1979,7 +1979,7 @@
             }
             const playBtn =
               s.step_after > s.step_before
-                ? `<button type="button" class="sub-play-btn" data-sub-start="${s.step_before}" data-sub-end="${s.step_after}" title="循环回放该子动作 (Step ${s.step_before}→${s.step_after})">▶</button>`
+                ? `<button type="button" class="sub-play-btn" data-sub-start="${s.step_before}" data-sub-end="${s.step_after}" title="Loop this sub-action (Step ${s.step_before}→${s.step_after})">▶</button>`
                 : "";
             return `
               <div class="subaction-row ${isCur ? "active" : ""} ${s.warn ? "warn" : ""}" data-sub-step="${s.step_after}">
@@ -1990,7 +1990,7 @@
                 </div>
                 <div class="subaction-meta">
                   ${metaTags.join("")}
-                  <span class="mono muted-note">${s.step_before}→${s.step_after} (${s.steps_used}步)</span>
+                  <span class="mono muted-note">${s.step_before}→${s.step_after} (${s.steps_used} steps)</span>
                   ${playBtn}
                 </div>
               </div>
@@ -2001,7 +2001,7 @@
         subBlockHtml = `
           <div class="subaction-section">
             <div class="subaction-head">
-              <span>程序内中继子动作流 (${subs.length} 次调用 · 点击切换仿真步)</span>
+              <span>Relayed sub-action stream (${subs.length} calls · click to jump step)</span>
               ${typeof rl.elapsed_s === "number" ? `<span class="mono muted-note">relay ${rl.elapsed_s.toFixed(2)}s</span>` : ""}
             </div>
             <div class="subaction-tape">${tapeSegs}</div>
@@ -2011,12 +2011,12 @@
       }
 
       const codeTitle = prog.is_heredoc
-        ? "内联 Python 程序 (提取自 bash heredoc)"
+        ? "Inline Python program (extracted from bash heredoc)"
         : prog.shipped_script
-        ? `执行技能脚本 (${prog.shipped_script})`
+        ? `Skill script (${prog.shipped_script})`
         : name === "run_python"
-        ? "Python 程序代码"
-        : "Shell 命令 (command)";
+        ? "Python program code"
+        : "Shell command";
       const codeText = prog.code || prog.raw_command || "";
       const outCombined = [prog.stdout, prog.stderr ? `[stderr]\n${prog.stderr}` : ""]
         .filter(Boolean)
@@ -2029,11 +2029,11 @@
             <span class="struct-tool-tag"><i class="dot" style="background:${dotColor}"></i>${esc(name)}</span>
             <div style="display:flex;gap:5px;flex-wrap:wrap">
               ${prog.is_heredoc ? `<span class="badge indigo">python heredoc</span>` : ""}
-              ${prog.shipped_script ? `<span class="badge warn" title="${esc(prog.shipped_script)}">技能脚本</span>` : ""}
+              ${prog.shipped_script ? `<span class="badge warn" title="${esc(prog.shipped_script)}">Skill script</span>` : ""}
               <span class="badge ${exitCls}">${esc(exitLabel)}</span>
               ${sh.timed_out ? `<span class="badge bad">TIMEOUT</span>` : ""}
               ${sh.traceback ? `<span class="badge bad">Traceback</span>` : ""}
-              <span class="badge ${subs.length ? "info" : ""}">中继 ${subs.length} 动作</span>
+              <span class="badge ${subs.length ? "info" : ""}">${subs.length} relayed</span>
               ${pOut ? `<span class="badge ${pOutCls}">S-2: ${esc(pOut)}</span>` : ""}
               ${typeof sh.duration_s === "number" ? `<span class="badge">${sh.duration_s.toFixed(2)}s</span>` : ""}
             </div>
@@ -2047,18 +2047,18 @@
           <div class="struct-kv" style="margin-bottom:6px">
             <div class="struct-kv-label" style="display:flex;justify-content:space-between;align-items:center">
               <span>${esc(codeTitle)}</span>
-              <button type="button" class="copy-code-btn copy-json-btn">复制代码</button>
+              <button type="button" class="copy-code-btn copy-json-btn">Copy code</button>
             </div>
             <pre class="code-box prog-code-box" style="max-height:220px;margin-top:4px">${esc(codeText || "—")}</pre>
           </div>
           ${
             prog.is_heredoc && prog.raw_command && prog.raw_command !== prog.code
-              ? renderRawDetails("完整原始 bash 命令 (含 heredoc 包装)", prog.raw_command)
+              ? renderRawDetails("Full raw bash command (with heredoc wrapper)", prog.raw_command)
               : ""
           }
           ${
             outCombined
-              ? `<div class="struct-kv" style="margin-top:6px"><div class="struct-kv-label">程序标准输出 / 错误 (stdout &amp; stderr)</div><pre class="code-box" style="max-height:150px;margin-top:4px">${esc(outCombined.slice(0, 1600))}</pre></div>`
+              ? `<div class="struct-kv" style="margin-top:6px"><div class="struct-kv-label">Program output (stdout &amp; stderr)</div><pre class="code-box" style="max-height:150px;margin-top:4px">${esc(outCombined.slice(0, 1600))}</pre></div>`
               : ""
           }
           ${isPrimary || isProgTarget ? renderStructuredFooter(t, rc) : ""}
@@ -2088,12 +2088,12 @@
           </div>
           ${errCallout}
           <div class="struct-kv" style="margin-bottom:6px">
-            <div class="struct-kv-label">${name === "bash" ? "执行命令 (command)" : "目标文件 (path)"}</div>
+            <div class="struct-kv-label">${name === "bash" ? "Command" : "Target file (path)"}</div>
             <div class="struct-kv-val">${esc(String(cmdOrPath).slice(0, 320) || "—")}</div>
           </div>
           ${
             outPreview
-              ? `<div class="struct-kv"><div class="struct-kv-label">输出预览</div><pre class="code-box" style="max-height:140px;margin-top:4px">${esc(String(outPreview).slice(0, 800))}</pre></div>`
+              ? `<div class="struct-kv"><div class="struct-kv-label">Output preview</div><pre class="code-box" style="max-height:140px;margin-top:4px">${esc(String(outPreview).slice(0, 800))}</pre></div>`
               : ""
           }
           ${isPrimary ? renderStructuredFooter(t, rc) : ""}
@@ -2118,7 +2118,7 @@
                     `<div class="struct-kv"><div class="struct-kv-label">${esc(k)}</div><div class="struct-kv-val">${esc(typeof v === "string" ? v.slice(0, 120) : JSON.stringify(v).slice(0, 120))}</div></div>`
                 )
                 .join("")}</div>`
-            : `<div class="muted-note">无参数</div>`
+            : `<div class="muted-note">No arguments</div>`
         }
         ${isPrimary ? renderStructuredFooter(t, rc) : ""}
       </div>
@@ -2130,7 +2130,7 @@
     const ep = state.episode;
     const box = $("tab-turn");
     if (!ep || !ep.turns.length) {
-      box.innerHTML = `<div class="empty-hint">无轮次数据</div>`;
+      box.innerHTML = `<div class="empty-hint">No turn data</div>`;
       return;
     }
     const t = ep.turns[state.turnIndex];
@@ -2145,18 +2145,18 @@
     const ctxBlock = `
       <div class="io-block">
         <div class="io-head">
-          <span>1. Planner 决策输入上下文 (Turn ${t.index})</span>
+          <span>1. Planner Input Context (Turn ${t.index})</span>
           <span class="mono">Step ${t.step_before}</span>
         </div>
         <div class="kv-pills" style="margin-bottom:0">
-          <span class="kv-pill">消息数: ${t.context_stats.message_count}</span>
-          <span class="kv-pill">历史图像累计: ${t.context_stats.images_in_context} 张</span>
-          <span class="kv-pill">Prompt: ${totIn.toLocaleString()} tok (缓存 ${cachePct}%)</span>
+          <span class="kv-pill">Messages: ${t.context_stats.message_count}</span>
+          <span class="kv-pill">Context images: ${t.context_stats.images_in_context}</span>
+          <span class="kv-pill">Prompt: ${totIn.toLocaleString()} tok (cache ${cachePct}%)</span>
           <span class="kv-pill">Output: ${t.usage.output} tok</span>
           ${
             staleList.length
-              ? `<span class="kv-pill warn" title="点击上方『Planner 决策输入图』查看具体旧帧">旧腕部图: ${staleList.join(", ")}</span>`
-              : `<span class="kv-pill ok">三路相机均为最新</span>`
+              ? `<span class="kv-pill warn" title="Switch to 'Planner Input Views' above to inspect stale frames">Stale wrist views: ${staleList.join(", ")}</span>`
+              : `<span class="kv-pill ok">All 3 cameras fresh</span>`
           }
         </div>
       </div>
@@ -2164,7 +2164,7 @@
 
     // 2. Structured Tool Call & Receipt Cards + Collapsible Raw JSON
     const reasonHtml = t.reasoning_content
-      ? `<details class="raw-json-details" style="margin-bottom:8px"><summary><span>▸ 展开思维链 (Reasoning)</span></summary><pre class="code-box">${esc(t.reasoning_content)}</pre></details>`
+      ? `<details class="raw-json-details" style="margin-bottom:8px"><summary><span>▸ Show reasoning</span></summary><pre class="code-box">${esc(t.reasoning_content)}</pre></details>`
       : "";
     const textHtml = t.assistant_text
       ? `<div class="prose-box" style="margin-bottom:8px">${esc(t.assistant_text)}</div>`
@@ -2172,7 +2172,7 @@
 
     const cardsHtml = t.tool_calls.length
       ? t.tool_calls.map((tc, i) => renderStructuredCard(tc, t, ep, i === 0)).join("")
-      : `<div class="struct-callout bad"><b>无工具调用 (text_only)：</b>纯文本输出在 Pi 单次模式下会直接触发回合结束！</div>`;
+      : `<div class="struct-callout bad"><b>No tool call (text_only): </b>Plain-text output ends the episode immediately in single-turn Pi mode.</div>`;
 
     const rawArgsText = t.tool_calls.length
       ? JSON.stringify(
@@ -2183,19 +2183,19 @@
       : "{}";
     const rawRcText = Object.keys(rc).length
       ? JSON.stringify(rc, null, 2)
-      : t.observation_raw || "(本轮未执行环境步)";
+      : t.observation_raw || "(No environment step executed this turn)";
 
     const actionBlock = `
       <div class="io-block ${warn ? "warn" : "good"}">
         <div class="io-head">
-          <span>2. 工具调用与执行回执 (结构化视图)</span>
+          <span>2. Tool Call &amp; Execution Receipt (Structured)</span>
           <span class="mono">Step ${t.step_before}→${t.step_after}${t.finish_reason ? ` · ${esc(t.finish_reason)}` : ""}</span>
         </div>
         ${reasonHtml}
         ${textHtml}
         ${cardsHtml}
-        ${t.tool_calls.length ? renderRawDetails("原始 Arguments JSON", rawArgsText) : ""}
-        ${renderRawDetails("原始 Receipt JSON", rawRcText)}
+        ${t.tool_calls.length ? renderRawDetails("Raw Arguments JSON", rawArgsText) : ""}
+        ${renderRawDetails("Raw Receipt JSON", rawRcText)}
       </div>
     `;
 
@@ -2205,12 +2205,12 @@
       const tiersHtml = (ep.meta.score_tiers || [])
         .map(
           (st) =>
-            `<span class="kv-pill ${st.achieved ? "ok" : "bad"}">Tier ${st.score}: ${st.achieved ? "✓ 达成" : "✗ 未达成"} (${esc(st.label || st.name || "")})</span>`
+            `<span class="kv-pill ${st.achieved ? "ok" : "bad"}">Tier ${st.score}: ${st.achieved ? "✓ Met" : "✗ Missed"} (${esc(st.label || st.name || "")})</span>`
         )
         .join("");
       finalBlock = `
         <div class="io-block">
-          <div class="io-head"><span>回合结束总结 &amp; 官方评分档</span><span>Score ${fmtNum(ep.meta.native_score, 2)}</span></div>
+          <div class="io-head"><span>Episode Summary &amp; Official Score Tiers</span><span>Score ${fmtNum(ep.meta.native_score, 2)}</span></div>
           ${tiersHtml ? `<div class="kv-pills">${tiersHtml}</div>` : ""}
           ${ep.meta.final_text ? `<div class="prose-box">${esc(ep.meta.final_text)}</div>` : ""}
         </div>
@@ -2277,13 +2277,13 @@
 
     $("stream-list").innerHTML = rows
       .map((t) => {
-        const sum = t.tool_calls[0] ? t.tool_calls[0].summary : "text_only (无工具调用)";
+        const sum = t.tool_calls[0] ? t.tool_calls[0].summary : "text_only (no tool call)";
         const rc = t.receipt || {};
         const subN = t.program?.sub_actions?.length || 0;
         const pOut = t.program?.relay?.primary_outcome || t.program?.shell?.exit_class || "";
         const tag =
           (t.program && (subN > 0 || pOut)
-            ? `${subN ? `中继${subN}动作` : ""}${subN && pOut ? "·" : ""}${pOut}`
+            ? `${subN ? `${subN} relayed` : ""}${subN && pOut ? "·" : ""}${pOut}`
             : "") ||
           rc.stop_reason ||
           (rc.valid !== undefined ? `valid=${rc.valid}` : "") ||
@@ -2298,10 +2298,10 @@
           <div class="stream-row ${active}" data-turn="${t.index}" ${warnCls}>
             <div class="stream-row-top">
               <span><b>#${t.index}</b> ${esc(sum)}</span>
-              <span>${esc(tag)} · ${t.steps_used}步</span>
+              <span>${esc(tag)} · ${t.steps_used} steps</span>
             </div>
             <div class="stream-row-sub">
-              Step ${t.step_before}→${t.step_after} · 剩 ${rc.steps_remaining ?? "—"} 步${esc(subToolsHint)}
+              Step ${t.step_before}→${t.step_after} · ${rc.steps_remaining ?? "—"} left${esc(subToolsHint)}
               ${t.assistant_text ? " · 💬 " + esc(t.assistant_text.slice(0, 60)) : ""}
             </div>
           </div>
@@ -2316,10 +2316,10 @@
 
   function summarizeTurnGroupHeader(turnObj, msgs) {
     const imgCount = msgs.reduce((acc, m) => acc + ((m.images && m.images.length) || 0), 0);
-    const imgNote = imgCount > 0 ? ` · +${imgCount}图` : "";
+    const imgNote = imgCount > 0 ? ` · +${imgCount} img` : "";
     if (!turnObj) {
       const roles = msgs.map((m) => m.role).join("+");
-      return `消息组 (${roles})${imgNote}`;
+      return `Message group (${roles})${imgNote}`;
     }
     const tc = turnObj.tool_calls && turnObj.tool_calls[0];
     const rc = turnObj.receipt || {};
@@ -2350,7 +2350,7 @@
       const subN = turnObj.program.sub_actions?.length || 0;
       const pOut = turnObj.program.relay?.primary_outcome || turnObj.program.shell?.exit_class || "";
       if (subN > 0 || pOut) {
-        outcome = ` → ${subN ? `中继${subN}动作` : ""}${subN && pOut ? "·" : ""}${pOut}`;
+        outcome = ` → ${subN ? `${subN} relayed` : ""}${subN && pOut ? "·" : ""}${pOut}`;
       }
     } else if (rc.error) outcome = " → error";
     else if (rc.stop_reason) outcome = ` → ${rc.stop_reason}`;
@@ -2377,7 +2377,7 @@
         id: "sys",
         kind: "system",
         turnIndex: -1,
-        title: `System & Task · ${sysMsgs.length} 条消息${initImgs ? ` · ${initImgs} 张初始图` : ""}`,
+        title: `System & Task · ${sysMsgs.length} msgs${initImgs ? ` · ${initImgs} init imgs` : ""}`,
         color: "#fbbf24",
         warn: false,
         imgCount: initImgs,
@@ -2472,7 +2472,7 @@
     });
 
     if (!filtered.length) {
-      container.innerHTML = `<div class="empty-hint">当前筛选/搜索条件下无匹配消息</div>`;
+      container.innerHTML = `<div class="empty-hint">No messages match the current filter / search</div>`;
       return;
     }
 
@@ -2490,9 +2490,9 @@
           isOpen = g.turnIndex >= totalTurns - 3;
         }
         const badges = [];
-        if (isLatest) badges.push(`<span class="badge info">本轮新增</span>`);
-        if (g.warn) badges.push(`<span class="badge bad">异常</span>`);
-        if (g.imgCount > 0) badges.push(`<span class="badge ok">${g.imgCount} 图</span>`);
+        if (isLatest) badges.push(`<span class="badge info">New this turn</span>`);
+        if (g.warn) badges.push(`<span class="badge bad">Anomaly</span>`);
+        if (g.imgCount > 0) badges.push(`<span class="badge ok">${g.imgCount} img</span>`);
         const innerHtml = g.messages.map((m) => renderSingleMsgCard(m, ep.id)).join("");
         return `
           <details class="msg-group ${isLatest ? "latest-group" : ""} ${g.warn ? "warn-group" : ""}" ${isOpen ? "open" : ""}>
@@ -2515,7 +2515,7 @@
     if (!btn) return;
     const show = state.ctxSubtab === "task" || state.ctxSubtab === "sys";
     btn.hidden = !show;
-    btn.textContent = state.ctxMarkdownMode ? "排版视图 ✓" : "纯文本原文";
+    btn.textContent = state.ctxMarkdownMode ? "Markdown ✓" : "Raw text";
     btn.classList.toggle("active", state.ctxMarkdownMode);
   }
 
@@ -2527,29 +2527,29 @@
     syncMdToggleButton();
 
     if (state.ctxSubtab === "task") {
-      const txt = p.context_md || p.task_prompt || "无任务描述";
+      const txt = p.context_md || p.task_prompt || "No task description";
       body.innerHTML = state.ctxMarkdownMode
         ? renderMarkdown(txt)
         : `<pre class="code-box" style="max-height:none">${esc(txt)}</pre>`;
     } else if (state.ctxSubtab === "sys") {
-      const txt = p.system_prompt || "无系统提示词";
+      const txt = p.system_prompt || "No system prompt";
       body.innerHTML = state.ctxMarkdownMode
         ? renderMarkdown(txt)
         : `<pre class="code-box" style="max-height:none">${esc(txt)}</pre>`;
     } else if (state.ctxSubtab === "recipe") {
       body.innerHTML = `
         <div class="io-block" style="margin-bottom:8px">
-          <div class="io-head"><span>source.txt (代码版本)</span></div>
-          <pre class="code-box">${esc(p.source_txt || "未记录")}</pre>
+          <div class="io-head"><span>source.txt (code version)</span></div>
+          <pre class="code-box">${esc(p.source_txt || "Not recorded")}</pre>
         </div>
         <div class="io-block">
-          <div class="io-head"><span>recipe.yaml (实际运行配方)</span></div>
-          <pre class="code-box" style="max-height:none">${esc(p.recipe_yaml || "未记录")}</pre>
+          <div class="io-head"><span>recipe.yaml (active run recipe)</span></div>
+          <pre class="code-box" style="max-height:none">${esc(p.recipe_yaml || "Not recorded")}</pre>
         </div>
       `;
     } else if (state.ctxSubtab === "messages") {
       const key = `${ep.id}:${state.turnIndex}`;
-      body.innerHTML = `<div class="empty-hint">正在读取 Turn ${state.turnIndex} 的完整请求消息栈…</div>`;
+      body.innerHTML = `<div class="empty-hint">Loading full request message stack for Turn ${state.turnIndex}…</div>`;
       let ctxData = state.turnContextCache.get(key);
       if (!ctxData) {
         const resp = await fetch(`/api/turn_context?id=${encodeURIComponent(ep.id)}&turn=${state.turnIndex}`);
@@ -2562,22 +2562,22 @@
       }
       state.msgForceExpand = null;
       const filterChips = [
-        ["all", "全部"],
-        ["recent5", "仅最近5轮"],
-        ["images", "仅含图"],
-        ["warn", "仅异常"],
+        ["all", "All"],
+        ["recent5", "Last 5 turns"],
+        ["images", "With images"],
+        ["warn", "Anomalies"],
       ];
       body.innerHTML = `
         <div class="msg-controls">
           <div class="msg-controls-row">
             <div class="kv-pills" style="margin-bottom:0">
-              <span class="kv-pill">Turn ${ctxData.turn_index} 请求上下文</span>
-              <span class="kv-pill">消息数: ${ctxData.message_count}</span>
-              <span class="kv-pill ok">累计图像: ${ctxData.image_block_count} 张</span>
+              <span class="kv-pill">Turn ${ctxData.turn_index} request context</span>
+              <span class="kv-pill">Messages: ${ctxData.message_count}</span>
+              <span class="kv-pill ok">Total images: ${ctxData.image_block_count}</span>
             </div>
             <div style="display:flex;gap:5px">
-              <button type="button" id="btn-msg-expand-all" class="mini-action-btn">展开全部</button>
-              <button type="button" id="btn-msg-collapse-all" class="mini-action-btn">折叠全部</button>
+              <button type="button" id="btn-msg-expand-all" class="mini-action-btn">Expand all</button>
+              <button type="button" id="btn-msg-collapse-all" class="mini-action-btn">Collapse all</button>
             </div>
           </div>
           <div class="msg-controls-row">
@@ -2589,7 +2589,7 @@
                 )
                 .join("")}
             </div>
-            <input type="search" id="msg-search-input" class="msg-search-input" value="${esc(state.msgSearch)}" placeholder="搜索工具名 / 坐标 / 关键词…" />
+            <input type="search" id="msg-search-input" class="msg-search-input" value="${esc(state.msgSearch)}" placeholder="Search tool / coords / keyword…" />
           </div>
         </div>
         <div id="msg-groups-container"></div>
@@ -2637,7 +2637,7 @@
       groups: [
         {
           id: "all",
-          label: "全部工具",
+          label: "All Tools",
           items: Object.entries(d.tool_counts || {}).map(([name, count]) => ({ name, count })),
         },
       ],
@@ -2653,12 +2653,12 @@
             const dotColor = TOOL_COLORS[it.name] || "#64748b";
             const extraNote =
               it.name === "move"
-                ? ` title="直调 ${c} 次 + 中继 ${rcCnt} 次 · approach: ${app.calls}次(${app.steps}步) / precision: ${prec.calls}次(${prec.steps}步)"`
+                ? ` title="Direct: ${c} + Relayed: ${rcCnt} · approach: ${app.calls} (${app.steps} steps) / precision: ${prec.calls} (${prec.steps} steps)"`
                 : anyUsed
-                ? ` title="模型直调 ${c} 次 · 程序内中继 ${rcCnt} 次（点击在『全部轮次流』中筛选）"`
-                : ` title="本回合未调用 ${esc(it.name)}"`;
+                ? ` title="Direct: ${c} · Relayed: ${rcCnt} (click to filter in All Turns)"`
+                : ` title="${esc(it.name)} was not called in this episode"`;
             const relayBadge =
-              rcCnt > 0 ? `<small class="relayed-pill">+${rcCnt}中继</small>` : "";
+              rcCnt > 0 ? `<small class="relayed-pill">+${rcCnt} relayed</small>` : "";
             return `
               <div class="tool-inv-cell ${anyUsed ? "nonzero" : "zero"}" data-filter-tool="${anyUsed ? esc(it.name) : ""}" data-direct-count="${c}" data-relayed-count="${rcCnt}"${extraNote}>
                 <span class="tool-inv-name"><i class="dot" style="background:${dotColor};flex-shrink:0"></i>${esc(it.name)}</span>
@@ -2684,10 +2684,10 @@
       const consBadgeCls = cons === "ok" ? "ok" : cons === "INCONSISTENT" ? "bad" : "";
       const consLabel =
         cons === "ok"
-          ? `一致性 ok (${pm.origin_receipts} 条中继)`
+          ? `P_consistency ok (${pm.origin_receipts} relayed)`
           : cons === "INCONSISTENT"
           ? `INCONSISTENT (recorded=${pm.program_actions_recorded} vs receipts=${pm.origin_receipts})`
-          : "未校验 / 无程序回执";
+          : "Unchecked / no program receipts";
       const fmtShare = (sh) =>
         sh && typeof sh.call_share === "number"
           ? `${(sh.call_share * 100).toFixed(1)}%`
@@ -2722,67 +2722,67 @@
               : c.primary === "ended_episode"
               ? ""
               : "bad";
-          return `<span class="kv-pill ${cls}" style="cursor:pointer" data-turn="${c.turn}" title="点击跳转到 Turn ${c.turn}">T${c.turn}: ${c.actions}动作·${esc(c.primary)}</span>`;
+          return `<span class="kv-pill ${cls}" style="cursor:pointer" data-turn="${c.turn}" title="Jump to Turn ${c.turn}">T${c.turn}: ${c.actions} act · ${esc(c.primary)}</span>`;
         })
         .join("");
       const m5TransPills = (m5t.transports || [])
         .map(
           (tr, idxT) =>
-            `<span class="kv-pill ${tr.used_program ? "ok" : ""}" style="cursor:pointer" data-turn="${tr.turn_end}" title="刚体 ${esc(tr.body)} (Step ${tr.step_start}→${tr.step_end})">搬运#${idxT + 1}(${esc(tr.arm[0].toUpperCase())}): T${tr.turn_start}→T${tr.turn_end} (${tr.turns}轮/${tr.calls}动作${tr.used_program ? "·含程序" : ""})</span>`
+            `<span class="kv-pill ${tr.used_program ? "ok" : ""}" style="cursor:pointer" data-turn="${tr.turn_end}" title="Rigid body ${esc(tr.body)} (Step ${tr.step_start}→${tr.step_end})">Transport #${idxT + 1}(${esc(tr.arm[0].toUpperCase())}): T${tr.turn_start}→T${tr.turn_end} (${tr.turns}t/${tr.calls} act${tr.used_program ? "·prog" : ""})</span>`
         )
         .join("");
 
       progDiagHtml = `
         <div class="io-block ${cons === "INCONSISTENT" ? "warn" : ""}">
           <div class="io-head">
-            <span>程序化控制与中继指标 (S-0..S-3, M-5t)</span>
+            <span>Program Control &amp; Relay Metrics (S-0..S-3, M-5t)</span>
             <span class="badge ${consBadgeCls}">${esc(consLabel)}</span>
           </div>
           <div class="diag-grid" style="margin-bottom:8px">
             <div class="diag-stat">
               <b>${fmtShare(s1a)} <small class="muted-note">(${s1a.program_n}/${s1a.n})</small></b>
-              <span>S-1a 物理动作程序比 · 步数比 ${s1a.step_share !== null && s1a.step_share !== undefined ? `${(s1a.step_share * 100).toFixed(1)}%` : "—"}</span>
+              <span>S-1a physical program share · step share ${s1a.step_share !== null && s1a.step_share !== undefined ? `${(s1a.step_share * 100).toFixed(1)}%` : "—"}</span>
             </div>
             <div class="diag-stat">
               <b>${fmtShare(s1b)} <small class="muted-note">(${s1b.program_n}/${s1b.n})</small></b>
-              <span>S-1b 含感知总程序比 (move/grasp/release/wait/observe/locate)</span>
+              <span>S-1b total program share incl. sensing (move/grasp/release/wait/observe/locate)</span>
             </div>
             <div class="diag-stat">
-              <b>${s3.mean_actions !== null && s3.mean_actions !== undefined ? s3.mean_actions.toFixed(2) : "—"} <small class="muted-note">(中位 ${s3.median_actions ?? "—"})</small></b>
-              <span>S-3 单次有效程序动作均值 (物理均值 ${s3.mean_physical_actions ?? "—"} · 最大 ${s3.max_actions ?? "—"})</span>
+              <b>${s3.mean_actions !== null && s3.mean_actions !== undefined ? s3.mean_actions.toFixed(2) : "—"} <small class="muted-note">(median ${s3.median_actions ?? "—"})</small></b>
+              <span>S-3 mean actions per acting program (physical ${s3.mean_physical_actions ?? "—"} · max ${s3.max_actions ?? "—"})</span>
             </div>
             <div class="diag-stat">
               <b>${
                 m5t.has_rigid_truth
-                  ? `${m5t.mean_turns !== null && m5t.mean_turns !== undefined ? m5t.mean_turns.toFixed(2) + " 轮" : "0 次搬运"}`
+                  ? `${m5t.mean_turns !== null && m5t.mean_turns !== undefined ? m5t.mean_turns.toFixed(2) + " turns" : "0 transports"}`
                   : "—"
               }</b>
               <span>${
                 m5t.has_rigid_truth
-                  ? `M-5t 每次成功搬运模型轮数 (${m5t.transports_n}次搬运 · 动作均值 ${m5t.mean_calls ?? "—"})`
-                  : "M-5t 刚体搬运轮数 (无刚体真值或 T8 折衣)"
+                  ? `M-5t model turns per transport (${m5t.transports_n} transports · mean calls ${m5t.mean_calls ?? "—"})`
+                  : "M-5t rigid-body transport turns (no rigid ground truth or T8 fold_clothes)"
               }</span>
             </div>
           </div>
           <div class="struct-kv" style="margin-bottom:6px">
-            <div class="struct-kv-label">S-0 程序执行漏斗 (bash / run_python)</div>
+            <div class="struct-kv-label">S-0 Program Execution Funnel (bash / run_python)</div>
             <div class="kv-pills" style="margin-top:4px;margin-bottom:0">
-              <span class="kv-pill">总调用: ${s0.attempts}</span>
-              <span class="kv-pill ${s0.acted_calls > 0 ? "ok" : ""}">驱动机器人: ${s0.acted_calls}</span>
+              <span class="kv-pill">Attempts: ${s0.attempts}</span>
+              <span class="kv-pill ${s0.acted_calls > 0 ? "ok" : ""}">Robot-acting: ${s0.acted_calls}</span>
               <span class="kv-pill ok">exit0: ${s0.exit_counts?.exit0 || 0}</span>
               ${s0.exit_counts?.nonzero ? `<span class="kv-pill bad">nonzero: ${s0.exit_counts.nonzero}</span>` : ""}
               ${s0.exit_counts?.no_exit_code ? `<span class="kv-pill bad">no_exit_code: ${s0.exit_counts.no_exit_code}</span>` : ""}
               ${s0.traceback_calls ? `<span class="kv-pill bad">Traceback: ${s0.traceback_calls}</span>` : ""}
               ${s0.runner_error_calls ? `<span class="kv-pill bad">runner_error: ${s0.runner_error_calls}</span>` : ""}
-              ${s0.timed_out_calls ? `<span class="kv-pill warn">超时: ${s0.timed_out_calls}</span>` : ""}
-              <span class="kv-pill">技能脚本执行: ${s0.shipped_script_calls || 0}</span>
-              <span class="kv-pill">读 SKILL.md: ${s0.read_skill_md ? "是" : "否"}</span>
+              ${s0.timed_out_calls ? `<span class="kv-pill warn">Timed out: ${s0.timed_out_calls}</span>` : ""}
+              <span class="kv-pill">Skill scripts: ${s0.shipped_script_calls || 0}</span>
+              <span class="kv-pill">Read SKILL.md: ${s0.read_skill_md ? "Yes" : "No"}</span>
             </div>
           </div>
           ${
             s2CountPills || s2RefusalPills || s2TurnPills
               ? `<div class="struct-kv" style="margin-bottom:6px">
-                  <div class="struct-kv-label">S-2 程序结束归因与点击定位 (${s2.total_acting_or_refused || 0} 次触达 Relay)</div>
+                  <div class="struct-kv-label">S-2 Program Outcome Breakdown (${s2.total_acting_or_refused || 0} relay calls)</div>
                   <div class="kv-pills" style="margin-top:4px;margin-bottom:4px">${s2CountPills}${s2RefusalPills}</div>
                   ${s2TurnPills ? `<div class="kv-pills" style="margin-bottom:0">${s2TurnPills}</div>` : ""}
                 </div>`
@@ -2790,7 +2790,7 @@
           }
           ${
             m5TransPills
-              ? `<div class="struct-kv"><div class="struct-kv-label">M-5 / M-5t 成功刚体搬运明细 (点击跳转释放轮)</div><div class="kv-pills" style="margin-top:4px;margin-bottom:0">${m5TransPills}</div></div>`
+              ? `<div class="struct-kv"><div class="struct-kv-label">M-5 / M-5t Successful Rigid-Body Transports (click to jump to release turn)</div><div class="kv-pills" style="margin-top:4px;margin-bottom:0">${m5TransPills}</div></div>`
               : ""
           }
         </div>
@@ -2801,7 +2801,7 @@
     const sk = d.skill_stats || { enabled: false, mounted_count: 0, mounted: [], calls: [] };
     let skillsBodyHtml = "";
     if (!sk.enabled && (!sk.mounted || !sk.mounted.length) && (!sk.calls || !sk.calls.length)) {
-      skillsBodyHtml = `<div class="muted-note">本回合未挂载 Skill（Recipe 未启用 skills，System Prompt 无 <code>## Skills</code> 段落）</div>`;
+      skillsBodyHtml = `<div class="muted-note">No skills mounted for this episode (skills disabled in Recipe and no <code>## Skills</code> section in System Prompt)</div>`;
     } else if (sk.calls && sk.calls.length) {
       const rows = sk.calls
         .map((c) => {
@@ -2815,7 +2815,7 @@
           return `
             <tr class="${muted}">
               <td>
-                <div class="mono"><b>${esc(c.name)}</b> ${c.mounted ? "" : `<span class="badge warn">未声明</span>`}</div>
+                <div class="mono"><b>${esc(c.name)}</b> ${c.mounted ? "" : `<span class="badge warn">Undeclared</span>`}</div>
                 ${c.description ? `<div class="skill-desc">${esc(c.description)}</div>` : ""}
               </td>
               <td class="mono">${c.doc_reads} ${rTurns}</td>
@@ -2828,16 +2828,16 @@
         <table class="skill-table">
           <thead>
             <tr>
-              <th>Skill 名称与说明</th>
-              <th>SKILL.md 阅读</th>
-              <th>脚本执行</th>
+              <th>Skill Name &amp; Description</th>
+              <th>SKILL.md Reads</th>
+              <th>Script Runs</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>
       `;
     } else {
-      skillsBodyHtml = `<div class="muted-note">Recipe 已启用 skills，但未在 System Prompt 或工具调用中解析到具体 Skill 条目</div>`;
+      skillsBodyHtml = `<div class="muted-note">Skills enabled in Recipe, but no skill entries were found in System Prompt or tool calls</div>`;
     }
 
     const anomaliesHtml = d.anomalies.length
@@ -2847,14 +2847,14 @@
               `<div class="anomaly-item ${esc(a.severity)}" data-turn="${a.turn}">${esc(a.label)}</div>`
           )
           .join("")
-      : `<div class="muted-note">未检测到异常事件</div>`;
+      : `<div class="muted-note">No anomalies detected</div>`;
 
     const longPrecHtml = d.long_precision_turns.length
       ? `<div class="kv-pills" style="margin-top:6px">` +
         d.long_precision_turns
           .map(
             (lp) =>
-              `<span class="kv-pill warn jump-turn" style="cursor:pointer" data-turn="${lp.turn}">T${lp.turn}: ${(lp.dist_m * 100).toFixed(0)}cm/${lp.steps_used}步</span>`
+              `<span class="kv-pill warn jump-turn" style="cursor:pointer" data-turn="${lp.turn}">T${lp.turn}: ${(lp.dist_m * 100).toFixed(0)}cm/${lp.steps_used} steps</span>`
           )
           .join("") +
         `</div>`
@@ -2864,26 +2864,26 @@
       <div class="diag-grid">
         <div class="diag-stat">
           <b>${d.locate_valid} / ${d.locate_valid + d.locate_invalid}</b>
-          <span>locate 单次三角化有效率</span>
+          <span>locate valid triangulation rate</span>
         </div>
         <div class="diag-stat">
           <b>${d.grasp_contact_true} / ${d.grasp_contact_true + d.grasp_contact_false}</b>
-          <span>grasp 接触率 (contact=true)</span>
+          <span>grasp contact rate (contact=true)</span>
         </div>
         <div class="diag-stat">
-          <b>${app.calls} 次 (${app.steps} 步)</b>
-          <span>move(approach, 4cm/步)</span>
+          <b>${app.calls} calls (${app.steps} steps)</b>
+          <span>move(approach, 4cm/step)</span>
         </div>
         <div class="diag-stat">
-          <b>${prec.calls} 次 (${prec.steps} 步)</b>
-          <span>move(precision, 1cm/步)</span>
+          <b>${prec.calls} calls (${prec.steps} steps)</b>
+          <span>move(precision, 1cm/step)</span>
         </div>
       </div>
 
       <div class="io-block">
         <div class="io-head">
-          <span>全量 Tool Call 统计（含 0 次）</span>
-          <span class="mono">直调 ${inv.total_calls} 次${inv.relayed_total ? ` · 程序中继 ${inv.relayed_total} 次` : ""} · 纯文本 ${inv.text_only_turns || 0} 轮</span>
+          <span>Full Tool Call Inventory (incl. 0-count)</span>
+          <span class="mono">Direct: ${inv.total_calls}${inv.relayed_total ? ` · Relayed: ${inv.relayed_total}` : ""} · Text-only: ${inv.text_only_turns || 0}</span>
         </div>
         ${toolGroupsHtml}
       </div>
@@ -2892,20 +2892,20 @@
 
       <div class="io-block">
         <div class="io-head">
-          <span>Skills 挂载与调用统计</span>
-          <span class="badge ${sk.enabled ? "ok" : ""}">${sk.enabled ? `已挂载 ${sk.mounted_count} 个` : "未挂载"}</span>
+          <span>Skills Mount &amp; Invocation Stats</span>
+          <span class="badge ${sk.enabled ? "ok" : ""}">${sk.enabled ? `${sk.mounted_count} mounted` : "Not mounted"}</span>
         </div>
         ${skillsBodyHtml}
       </div>
 
       <div class="io-block ${d.long_precision_count > 5 ? "warn" : ""}">
-        <div class="io-head"><span>长距离 (>8cm) precision 慢速搬运检测</span><span>${d.long_precision_count} 次 / 共 ${d.long_precision_steps} 步</span></div>
-        <div class="muted-note">点击轮次标签可直接跳转到对应慢速搬运动作：</div>
-        ${longPrecHtml || `<div class="muted-note" style="margin-top:4px">无长距离 precision 浪费</div>`}
+        <div class="io-head"><span>Long-Range (&gt;8cm) Precision Move Detection</span><span>${d.long_precision_count} calls / ${d.long_precision_steps} steps</span></div>
+        <div class="muted-note">Click a turn pill to jump to that slow move:</div>
+        ${longPrecHtml || `<div class="muted-note" style="margin-top:4px">No long-range precision move waste</div>`}
       </div>
 
       <div class="io-block">
-        <div class="io-head"><span>关键异常 / 截断 / 无接触事件 (${d.anomalies.length})</span><span>点击跳转</span></div>
+        <div class="io-head"><span>Anomalies / Truncations / Missed Grasps (${d.anomalies.length})</span><span>Click to jump</span></div>
         <div>${anomaliesHtml}</div>
       </div>
     `;
@@ -3023,7 +3023,7 @@
       clearTimeout(state.playTimer);
       state.playTimer = null;
     }
-    $("btn-play").textContent = "▶ 播放";
+    $("btn-play").textContent = "▶ Play";
     $("btn-play-turn").classList.remove("primary");
   }
 
@@ -3036,7 +3036,7 @@
     state.camMode = "live";
     syncCamModeButtons();
     state.stepIndex = startStep;
-    $("btn-play").textContent = "⏸ 暂停";
+    $("btn-play").textContent = "⏸ Pause";
     updateAllViews();
     state.playLastAdvanceTs = performance.now();
     scheduleNextPlaybackTick();
@@ -3057,7 +3057,7 @@
       updateAllViews();
     } else {
       if (state.stepIndex >= ep.steps.length - 1) state.stepIndex = 0;
-      $("btn-play").textContent = "⏸ 暂停";
+      $("btn-play").textContent = "⏸ Pause";
     }
     state.playLastAdvanceTs = performance.now();
     scheduleNextPlaybackTick();
@@ -3082,7 +3082,7 @@
       const msg = $("path-msg");
       if (!val) return;
       msg.hidden = false;
-      msg.textContent = "正在扫描目录…";
+      msg.textContent = "Scanning directory…";
       const resp = await fetch("/api/roots", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3090,7 +3090,7 @@
       });
       const data = await resp.json();
       if (!resp.ok || data.error) {
-        msg.textContent = `错误: ${data.error || resp.status}`;
+        msg.textContent = `Error: ${data.error || resp.status}`;
         return;
       }
       state.catalog = data.catalog;
@@ -3100,7 +3100,7 @@
       if (addedIdx >= 0) state.batchIndex = addedIdx;
       renderBatchSelect();
       renderEpisodeList();
-      msg.textContent = `已加载: ${data.added}`;
+      msg.textContent = `Loaded: ${data.added}`;
       setTimeout(() => (msg.hidden = true), 3000);
       const b = state.catalog.batches[state.batchIndex];
       if (b && b.episodes[0]) loadEpisode(b.episodes[0].id);
@@ -3213,7 +3213,7 @@
       const rect = ev.currentTarget.getBoundingClientRect();
       const px = Math.max(0, Math.min(639, Math.round(((ev.clientX - rect.left) / rect.width) * 640)));
       const py = Math.max(0, Math.min(479, Math.round(((ev.clientY - rect.top) / rect.height) * 480)));
-      $("lightbox-pixel").textContent = `像素坐标: x=${px}, y=${py}`;
+      $("lightbox-pixel").textContent = `Pixel: x=${px}, y=${py}`;
     });
     $("lightbox-close").addEventListener("click", () => {
       state.lightboxCam = null;
@@ -3281,11 +3281,11 @@
       if (backdrop) backdrop.hidden = !state.wideInspector;
       if (btnHead) {
         btnHead.classList.toggle("active", state.wideInspector);
-        btnHead.textContent = state.wideInspector ? "✕ 退出宽屏" : "⛶ 宽屏阅读";
+        btnHead.textContent = state.wideInspector ? "✕ Exit Wide" : "⛶ Wide View";
       }
       if (btnCtx) {
         btnCtx.classList.toggle("active", state.wideInspector);
-        btnCtx.textContent = state.wideInspector ? "✕ 退出宽屏" : "⛶ 宽屏阅读";
+        btnCtx.textContent = state.wideInspector ? "✕ Exit Wide" : "⛶ Wide View";
       }
     };
     const wideHeadBtn = $("btn-wide-inspector");
