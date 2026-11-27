@@ -1,24 +1,56 @@
-# Packaged configuration
+# AlphaApollo configs
 
-Shared groups and the `workflow.yaml` composition root live under `shared/`.
-Domain-specific groups live under `domains/{bio,math,robotics,software}/`.
-Runnable recipes select these resources from `examples/` or downstream configs;
-FlashInfer recipes live under `domains/software/flashinfer_bench/`.
+`alphaapollo.configs` provides packaged configuration for task runners and
+Workflow composition. Shared defaults and domain resources are selected through
+Hydra; runnable recipes supply inputs, outputs, models and deployment settings.
 
-Select Math search workflows with `domains/math/preset@workflow`, for example
-`domains/math/preset@workflow: beam_search`. Hydra resolves these resources from the
-installed AlphaApollo package, including for recipes outside the source checkout.
+## Layout
 
-## Configuration path migration
+```text
+alphaapollo/configs/
+├── shared/
+└── domains/
+    ├── bio/
+    │   ├── dataset/
+    │   ├── grader/
+    │   └── state/models/
+    ├── math/
+    │   ├── ale_bench/
+    │   ├── environment/
+    │   └── preset/
+    ├── robotics/
+    │   ├── deployment/
+    │   ├── environment/
+    │   ├── preset/
+    │   └── profiles/
+    └── software/
+        └── flashinfer_bench/
+```
 
-Update downstream defaults lists and any direct file references when upgrading.
+## Ownership
 
-| Previous selection | Current selection |
-| --- | --- |
-| `math/preset@workflow: beam_search` | `domains/math/preset@workflow: beam_search` |
-| `bio/grader@grading: bio_perturb_hd` | `domains/bio/grader@grading: bio_perturb_hd` |
-| `math/environment@environment: circle_packing` | `domains/math/environment@environment: circle_packing` |
-| `bio/dataset/perturbhd.yaml` | `domains/bio/dataset/perturbhd.yaml` |
+| Configuration | Location | Reader |
+| --- | --- | --- |
+| Cross-domain dataset, environment, runtime, verifier and workflow defaults | `shared/` | Workflow composition |
+| Bio task settings, prompts, dataset/grading and STATE model bindings | `domains/bio/` | Bio preparation and task runners |
+| Math workflows, search presets and environments | `domains/math/` | Math preparation and Workflow execution |
+| Robotics evaluation profiles, deployment settings and environments | `domains/robotics/` | Robotics composition and task runners |
+| Software workflows, prompts, backend settings and runtime profiles | `domains/software/` | Software task runners and deployment setup |
 
-Prefix existing domain groups with `domains/<domain>/`. FlashInfer moves from
-`experiments/flashinfer_bench/` to `domains/software/flashinfer_bench/`.
+## Using configuration
+
+Hydra loads these groups from the installed package. A recipe combines groups
+through its `defaults` list, for example:
+
+```yaml
+defaults:
+  - /shared/runtime@runtimes.solver: alphaapollo
+  - /domains/math/environment@environment: circle_packing
+  - /domains/math/preset@workflow: topk
+  - _self_
+```
+
+`@workflow` places the selected preset under the recipe's `workflow` field;
+`_self_` applies local overrides last. Relative file paths resolve beside the
+runnable recipe. This fragment still needs the remaining run settings; see the
+[complete recipe](../../examples/math/circle_packing/configs/topk.yaml).
