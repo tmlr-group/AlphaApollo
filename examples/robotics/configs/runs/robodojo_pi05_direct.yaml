@@ -1,7 +1,7 @@
 defaults:
-  - robotics/evaluation
-  - robotics/deployment/openpi@deployment: robodojo_native
-  - robotics/environment@environment: robodojo
+  - domains/robotics/evaluation
+  - domains/robotics/deployment/openpi@deployment: robodojo_native
+  - domains/robotics/environment@environment: robodojo
   - override /domains/robotics/profiles@evaluation_profile: robodojo/panel60_v1
   - _self_
 
