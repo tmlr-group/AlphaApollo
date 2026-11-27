@@ -161,6 +161,12 @@ def compute_skill_stats(
     }
 
 
+def _add_anomaly(
+    anomalies: list[dict[str, Any]], turn: int, kind: str, severity: str, label: str
+) -> None:
+    anomalies.append({"turn": turn, "kind": kind, "severity": severity, "label": label})
+
+
 @dataclass
 class _ActionDiagnostics:
     move_profiles: dict[str, dict[str, int]] = field(
@@ -217,22 +223,20 @@ def _record_move_action(
 
     sr = act_rc.get("stop_reason")
     if sr in ("unreachable", "stalled"):
-        acc.anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": sr,
-                "severity": "high" if sr == "unreachable" else "medium",
-                "label": f"{prefix}: move {sr} ({act_summary})",
-            }
+        _add_anomaly(
+            acc.anomalies,
+            turn_idx,
+            sr,
+            "high" if sr == "unreachable" else "medium",
+            f"{prefix}: move {sr} ({act_summary})",
         )
     elif sr == "max_steps":
-        acc.anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": "max_steps",
-                "severity": "low",
-                "label": f"{prefix}: move max_steps truncated ({prof}, {s_used} steps)",
-            }
+        _add_anomaly(
+            acc.anomalies,
+            turn_idx,
+            "max_steps",
+            "low",
+            f"{prefix}: move max_steps truncated ({prof}, {s_used} steps)",
         )
 
 
@@ -244,13 +248,12 @@ def _record_locate_action(
     prefix: str,
 ) -> None:
     if "error" in act_rc:
-        acc.anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": "stale_image",
-                "severity": "medium",
-                "label": f"{prefix}: locate error — {str(act_rc.get('error'))[:60]}",
-            }
+        _add_anomaly(
+            acc.anomalies,
+            turn_idx,
+            "stale_image",
+            "medium",
+            f"{prefix}: locate error — {str(act_rc.get('error'))[:60]}",
         )
         return
     if locate_receipt_valid(act_rc):
@@ -258,16 +261,13 @@ def _record_locate_action(
     else:
         acc.locate_invalid += 1
     if act_rc.get("outline_error"):
-        acc.anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": "outline_error",
-                "severity": "medium",
-                "label": (
-                    f"{prefix}: locate outline estimation failed (outline_error) — "
-                    f"{str(act_rc.get('outline_error'))[:60]}"
-                ),
-            }
+        _add_anomaly(
+            acc.anomalies,
+            turn_idx,
+            "outline_error",
+            "medium",
+            f"{prefix}: locate outline estimation failed (outline_error) — "
+            f"{str(act_rc.get('outline_error'))[:60]}",
         )
 
 
@@ -287,13 +287,12 @@ def _record_grasp_action(
             acc.grasp_contact_true += 1
         elif c is False:
             acc.grasp_contact_false += 1
-            acc.anomalies.append(
-                {
-                    "turn": turn_idx,
-                    "kind": "grasp_no_contact",
-                    "severity": "high",
-                    "label": f"{prefix}: grasp({arm}) contact=false (opening_m={op})",
-                }
+            _add_anomaly(
+                acc.anomalies,
+                turn_idx,
+                "grasp_no_contact",
+                "high",
+                f"{prefix}: grasp({arm}) contact=false (opening_m={op})",
             )
 
 
@@ -340,16 +339,12 @@ def _record_robot_action(
     arms_any = act_rc.get("arms") if isinstance(act_rc.get("arms"), dict) else {}
     for arm_name, arm_info in arms_any.items():
         if isinstance(arm_info, dict) and arm_info.get("slip_suspected") is True:
-            acc.anomalies.append(
-                {
-                    "turn": turn_idx,
-                    "kind": "slip_suspected",
-                    "severity": "medium",
-                    "label": (
-                        f"{prefix}: {act_tool}({arm_name}) gripper slip suspected "
-                        "(slip_suspected=true)"
-                    ),
-                }
+            _add_anomaly(
+                acc.anomalies,
+                turn_idx,
+                "slip_suspected",
+                "medium",
+                f"{prefix}: {act_tool}({arm_name}) gripper slip suspected (slip_suspected=true)",
             )
 
 
@@ -359,59 +354,48 @@ def _record_program_turn_anomalies(
     sh = prog.get("shell") or {}
     rl = prog.get("relay") or {}
     if sh.get("runner_error"):
-        anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": "runner_error",
-                "severity": "high",
-                "label": (
-                    f"Turn {turn_idx}: bash sandbox runner error (runner_error) — "
-                    f"{str(sh['runner_error'])[:80]}"
-                ),
-            }
+        _add_anomaly(
+            anomalies,
+            turn_idx,
+            "runner_error",
+            "high",
+            f"Turn {turn_idx}: bash sandbox runner error (runner_error) — "
+            f"{str(sh['runner_error'])[:80]}",
         )
     elif sh.get("exit_class") == "no_exit_code":
-        anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": "no_exit_code",
-                "severity": "high",
-                "label": f"Turn {turn_idx}: bash exited without exit code (no_exit_code)",
-            }
+        _add_anomaly(
+            anomalies,
+            turn_idx,
+            "no_exit_code",
+            "high",
+            f"Turn {turn_idx}: bash exited without exit code (no_exit_code)",
         )
     elif sh.get("exit_class") == "nonzero" or sh.get("traceback"):
-        anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": "program_error",
-                "severity": "medium",
-                "label": (
-                    f"Turn {turn_idx}: {prog.get('tool') or 'bash'} script error "
-                    f"(exit={sh.get('exit_code')}, traceback={sh.get('traceback')})"
-                ),
-            }
+        _add_anomaly(
+            anomalies,
+            turn_idx,
+            "program_error",
+            "medium",
+            f"Turn {turn_idx}: {prog.get('tool') or 'bash'} script error "
+            f"(exit={sh.get('exit_code')}, traceback={sh.get('traceback')})",
         )
     for ref_code, ref_cnt in (rl.get("refused") or {}).items():
-        anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": f"relay_refused_{ref_code}",
-                "severity": "high" if ref_code in FINAL_REFUSAL_CODES else "medium",
-                "label": f"Turn {turn_idx}: robot_relay refused sub-action ({ref_code} ×{ref_cnt})",
-            }
+        _add_anomaly(
+            anomalies,
+            turn_idx,
+            f"relay_refused_{ref_code}",
+            "high" if ref_code in FINAL_REFUSAL_CODES else "medium",
+            f"Turn {turn_idx}: robot_relay refused sub-action ({ref_code} ×{ref_cnt})",
         )
     if rl.get("consistent") is False:
-        anomalies.append(
-            {
-                "turn": turn_idx,
-                "kind": "program_inconsistent",
-                "severity": "high",
-                "label": (
-                    f"Turn {turn_idx}: program action count mismatch "
-                    f"(recorded={rl.get('program_actions_recorded')} vs "
-                    f"receipts={rl.get('origin_receipts_count')})"
-                ),
-            }
+        _add_anomaly(
+            anomalies,
+            turn_idx,
+            "program_inconsistent",
+            "high",
+            f"Turn {turn_idx}: program action count mismatch "
+            f"(recorded={rl.get('program_actions_recorded')} vs "
+            f"receipts={rl.get('origin_receipts_count')})",
         )
 
 
@@ -491,13 +475,12 @@ def compute_diagnostics(
             raw_counts["text_only"] = raw_counts.get("text_only", 0) + 1
 
         if tool == "text_only":
-            acc.anomalies.append(
-                {
-                    "turn": idx,
-                    "kind": "text_only_stop",
-                    "severity": "high",
-                    "label": f"Turn {idx}: text-only output without tool call (stops session)",
-                }
+            _add_anomaly(
+                acc.anomalies,
+                idx,
+                "text_only_stop",
+                "high",
+                f"Turn {idx}: text-only output without tool call (stops session)",
             )
         elif tool in _DIRECT_ROBOT_ACTIONS:
             _record_robot_action(

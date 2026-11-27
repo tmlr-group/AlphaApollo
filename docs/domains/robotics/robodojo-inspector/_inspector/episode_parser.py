@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 from typing import Any
 
 from .actions import (
-    build_locate_overlay,
     index_receipts,
-    parse_turn_program,
-    summarize_tool_call,
+    parse_turn_receipt,
+    parse_turn_tool_calls,
+    resolve_returned_cameras,
 )
-from .constants import CAM_TO_ROLE
 from .diagnostics import compute_diagnostics
 from .kinematics import build_step_entry
 from .loaders import (
@@ -25,6 +23,7 @@ from .loaders import (
     load_workspace_artifacts,
 )
 from .program_metrics import compute_program_metrics
+from .program_turns import parse_turn_program
 
 
 def _extract_initial_prompts(raw_turns: list[dict[str, Any]]) -> tuple[str, str, list[str]]:
@@ -53,72 +52,6 @@ def _extract_initial_prompts(raw_turns: list[dict[str, Any]]) -> tuple[str, str,
                 b.get("text", "") for b in c1 if isinstance(b, dict) and b.get("type") == "text"
             )
     return system_prompt, task_prompt, declared_tools
-
-
-def _resolve_returned_cameras(
-    *,
-    turn_index: int,
-    step_after: int,
-    primary_tool: str | None,
-    primary_args: dict[str, Any],
-    primary_call_id: str,
-    receipt: dict[str, Any],
-    env_trans: dict[str, Any],
-    program_info: dict[str, Any] | None,
-    origin_by_call: dict[str, list[tuple[int, dict[str, Any]]]],
-    locate_points_3d: list[dict[str, Any]],
-    current_locate_overlay: dict[str, Any] | None,
-) -> tuple[list[str], dict[str, Any] | None]:
-    returned_cameras: list[str] = []
-    if primary_tool == "observe" and receipt.get("executed") is not False:
-        req_cams = primary_args.get("cameras")
-        returned_cameras = (
-            [c for c in req_cams if c in CAM_TO_ROLE]
-            if isinstance(req_cams, list) and req_cams
-            else ["head", "left_wrist", "right_wrist"]
-        )
-    elif primary_tool == "locate" and "error" not in receipt:
-        pts = primary_args.get("points") or []
-        returned_cameras = list(
-            dict.fromkeys(
-                p["camera"] for p in pts if isinstance(p, dict) and p.get("camera") in CAM_TO_ROLE
-            )
-        )
-        current_locate_overlay = build_locate_overlay(
-            turn_index=turn_index,
-            step=step_after,
-            args=primary_args,
-            receipt=receipt,
-            locate_points_3d=locate_points_3d,
-        )
-    elif primary_tool == "move":
-        arms = [
-            tgt.get("arm")
-            for tgt in (primary_args.get("targets") or [])
-            if isinstance(tgt, dict) and tgt.get("arm") in ("left", "right")
-        ]
-        returned_cameras = ["head", *[f"{a}_wrist" for a in ("left", "right") if a in arms]]
-    elif primary_tool in ("grasp", "release") and "error" not in receipt:
-        arms = [a for a in (primary_args.get("arms") or []) if a in ("left", "right")]
-        returned_cameras = ["head", *[f"{a}_wrist" for a in ("left", "right") if a in arms]]
-    elif primary_tool == "wait":
-        returned_cameras = ["head"]
-    elif primary_tool == "pick_and_place":
-        arm = primary_args.get("arm")
-        returned_cameras = ["head", f"{arm}_wrist"] if arm in ("left", "right") else ["head"]
-    elif primary_tool == "vla_act":
-        returned_cameras = ["head", "left_wrist", "right_wrist"]
-
-    if program_info is not None:
-        acted_any = (program_info["relay"]["program_actions_recorded"] or 0) > 0 or bool(
-            program_info["sub_actions"]
-        )
-        if acted_any and not env_trans.get("done") and not program_info["relay"]["ended_episode"]:
-            returned_cameras = ["head", "left_wrist", "right_wrist"]
-    elif primary_call_id and primary_call_id in origin_by_call and not env_trans.get("done"):
-        returned_cameras = ["head", "left_wrist", "right_wrist"]
-
-    return returned_cameras, current_locate_overlay
 
 
 def _build_control_steps(
@@ -155,42 +88,6 @@ def _build_control_steps(
     return control_steps, reset_obs, raw_actions
 
 
-def _parse_turn_tool_calls(raw_tcs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    parsed_tcs: list[dict[str, Any]] = []
-    for tc in raw_tcs:
-        fn = tc.get("function") or {}
-        name = fn.get("name") or tc.get("name") or "unknown"
-        raw_args = fn.get("arguments")
-        if isinstance(raw_args, str):
-            try:
-                args = json.loads(raw_args)
-            except ValueError:
-                args = {"_raw": raw_args}
-        elif isinstance(raw_args, dict):
-            args = raw_args
-        else:
-            args = {}
-        parsed_tcs.append(
-            {
-                "id": tc.get("id", ""),
-                "name": name,
-                "args": args,
-                "summary": summarize_tool_call(name, args),
-            }
-        )
-    return parsed_tcs
-
-
-def _parse_turn_receipt(obs_str: Any) -> dict[str, Any]:
-    if not isinstance(obs_str, str) or not obs_str.strip():
-        return {}
-    try:
-        parsed_obs = json.loads(obs_str)
-        return parsed_obs if isinstance(parsed_obs, dict) else {}
-    except ValueError:
-        return {"_text": obs_str}
-
-
 def _resolve_turn_step_bounds(
     rob_turn: dict[str, Any],
     obs_meta: dict[str, Any],
@@ -211,6 +108,159 @@ def _resolve_turn_step_bounds(
     )
 
 
+def _build_turn_entry(
+    idx: int,
+    step_before: int,
+    step_after: int,
+    gen_req: dict[str, Any],
+    gen_resp: dict[str, Any],
+    parsed_tcs: list[dict[str, Any]],
+    primary_tool: str | None,
+    obs_str: Any,
+    receipt: dict[str, Any],
+    planner_input_views: dict[str, Any],
+    planner_locate_seen: dict[str, Any] | None,
+    returned_cameras: list[str],
+    current_locate_overlay: dict[str, Any] | None,
+    program_info: dict[str, Any] | None,
+    ctx_images_before: int,
+    usage: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "index": idx,
+        "step_before": step_before,
+        "step_after": step_after,
+        "steps_used": max(0, step_after - step_before),
+        "assistant_text": gen_resp.get("content") or "",
+        "reasoning_content": gen_resp.get("reasoning_content") or "",
+        "finish_reason": gen_resp.get("finish_reason"),
+        "tool_calls": parsed_tcs,
+        "primary_tool": primary_tool or "text_only",
+        "observation_raw": obs_str or "",
+        "receipt": receipt,
+        "planner_input_views": planner_input_views,
+        "planner_locate_seen": planner_locate_seen,
+        "returned_cameras": returned_cameras,
+        "locate_overlay": current_locate_overlay,
+        "program": program_info,
+        "context_stats": {
+            "message_count": len(gen_req.get("messages") or []),
+            "images_in_context": ctx_images_before,
+        },
+        "usage": {
+            "input": usage.get("input") or usage.get("prompt_tokens") or 0,
+            "cacheRead": usage.get("cacheRead") or 0,
+            "output": usage.get("output") or usage.get("completion_tokens") or 0,
+            "reasoning": usage.get("reasoning") or 0,
+            "totalTokens": usage.get("totalTokens") or usage.get("total_tokens") or 0,
+            "cost_usd": ((usage.get("cost") or {}).get("total"))
+            if isinstance(usage.get("cost"), dict)
+            else 0.0,
+        },
+    }
+
+
+def _parse_single_turn(
+    *,
+    idx: int,
+    t: dict[str, Any],
+    prev_step_after: int,
+    max_step: int,
+    delivered_step: dict[str, int],
+    last_locate_overlay: dict[str, Any] | None,
+    ctx_images_before: int,
+    usage_by_msg: list[dict[str, Any]],
+    control_steps: list[dict[str, Any]],
+    raw_receipts: list[dict[str, Any]],
+    receipt_spans: list[tuple[int, int, int]],
+    origin_by_call: dict[str, list[tuple[int, dict[str, Any]]]],
+    outer_receipt_by_call: dict[str, dict[str, Any]],
+    rob_idx: RoboticsExecutionIndex,
+    locate_points_3d: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any] | None, int | None]:
+    gen_req = t.get("generation_request") or {}
+    gen_resp = t.get("generation_response") or {}
+    env_trans = t.get("environment_transition") or {}
+    trans_meta = env_trans.get("metadata") or {}
+    obs_meta = trans_meta.get("observation") or {}
+    rob_turn = ((trans_meta.get("robotics_execution") or {}).get("turn")) or {}
+    max_ep = int(obs_meta["max_episode_steps"]) if obs_meta.get("max_episode_steps") else None
+
+    step_before, step_after = _resolve_turn_step_bounds(
+        rob_turn, obs_meta, prev_step_after, max_step
+    )
+    planner_input_views = {
+        cam: {
+            "step": (d_step := max(0, min(delivered_step[cam], max_step))),
+            "hash": control_steps[d_step]["views"].get(cam),
+            "is_stale": d_step < step_before,
+        }
+        for cam in ("head", "left_wrist", "right_wrist")
+    }
+    parsed_tcs = parse_turn_tool_calls(gen_resp.get("tool_calls") or [])
+    obs_str = env_trans.get("observation")
+    receipt = parse_turn_receipt(obs_str)
+    primary_tool = parsed_tcs[0]["name"] if parsed_tcs else None
+    primary_args = parsed_tcs[0]["args"] if parsed_tcs else {}
+    primary_call_id = parsed_tcs[0]["id"] if parsed_tcs else ""
+
+    program_info, current_locate_overlay = parse_turn_program(
+        turn_index=idx,
+        parsed_tcs=parsed_tcs,
+        receipt=receipt,
+        obs_str=obs_str,
+        control_steps=control_steps,
+        raw_receipts=raw_receipts,
+        receipt_spans=receipt_spans,
+        origin_by_call=origin_by_call,
+        outer_receipt_by_call=outer_receipt_by_call,
+        exec_turns_raw=rob_idx.exec_turns_raw,
+        exec_turn_by_call=rob_idx.exec_turn_by_call,
+        shell_by_call=rob_idx.shell_by_call,
+        relay_by_call=rob_idx.relay_by_call,
+        locate_points_3d=locate_points_3d,
+    )
+    returned_cameras, current_locate_overlay = resolve_returned_cameras(
+        turn_index=idx,
+        step_after=step_after,
+        primary_tool=primary_tool,
+        primary_args=primary_args,
+        primary_call_id=primary_call_id,
+        receipt=receipt,
+        env_trans=env_trans,
+        program_info=program_info,
+        origin_by_call=origin_by_call,
+        locate_points_3d=locate_points_3d,
+        current_locate_overlay=current_locate_overlay,
+    )
+    for cam in returned_cameras:
+        delivered_step[cam] = step_after
+    for s in range(step_before + 1, step_after + 1):
+        if 0 <= s < len(control_steps):
+            control_steps[s]["turn_index"] = idx
+
+    usage = usage_by_msg[idx] if idx < len(usage_by_msg) else (gen_resp.get("usage") or {})
+    entry = _build_turn_entry(
+        idx,
+        step_before,
+        step_after,
+        gen_req,
+        gen_resp,
+        parsed_tcs,
+        primary_tool,
+        obs_str,
+        receipt,
+        planner_input_views,
+        last_locate_overlay,
+        returned_cameras,
+        current_locate_overlay,
+        program_info,
+        ctx_images_before,
+        usage,
+    )
+    return entry, current_locate_overlay, max_ep
+
+
 def _parse_turns(
     *,
     raw_turns: list[dict[str, Any]],
@@ -225,121 +275,33 @@ def _parse_turns(
     delivered_step: dict[str, int] = {"head": 0, "left_wrist": 0, "right_wrist": 0}
     last_locate_overlay: dict[str, Any] | None = None
     cumulative_images_in_ctx = 3
-
     turns_out: list[dict[str, Any]] = []
     locate_points_3d: list[dict[str, Any]] = []
     max_episode_steps: int | None = None
     max_step = len(control_steps) - 1
 
     for idx, t in enumerate(raw_turns):
-        gen_req = t.get("generation_request") or {}
-        gen_resp = t.get("generation_response") or {}
-        env_trans = t.get("environment_transition") or {}
-        trans_meta = env_trans.get("metadata") or {}
-        obs_meta = trans_meta.get("observation") or {}
-        rob_turn = ((trans_meta.get("robotics_execution") or {}).get("turn")) or {}
-
-        if max_episode_steps is None and obs_meta.get("max_episode_steps"):
-            max_episode_steps = int(obs_meta["max_episode_steps"])
-
-        prev_step_after = turns_out[-1]["step_after"] if turns_out else 0
-        step_before, step_after = _resolve_turn_step_bounds(
-            rob_turn, obs_meta, prev_step_after, max_step
-        )
-
-        planner_input_views = {
-            cam: {
-                "step": (d_step := max(0, min(delivered_step[cam], max_step))),
-                "hash": control_steps[d_step]["views"].get(cam),
-                "is_stale": d_step < step_before,
-            }
-            for cam in ("head", "left_wrist", "right_wrist")
-        }
-        planner_locate_seen = last_locate_overlay
-
-        parsed_tcs = _parse_turn_tool_calls(gen_resp.get("tool_calls") or [])
-        obs_str = env_trans.get("observation")
-        receipt = _parse_turn_receipt(obs_str)
-        primary_tool = parsed_tcs[0]["name"] if parsed_tcs else None
-        primary_args = parsed_tcs[0]["args"] if parsed_tcs else {}
-        primary_call_id = parsed_tcs[0]["id"] if parsed_tcs else ""
-
-        program_info, current_locate_overlay = parse_turn_program(
-            turn_index=idx,
-            parsed_tcs=parsed_tcs,
-            receipt=receipt,
-            obs_str=obs_str,
+        entry, last_locate_overlay, turn_max = _parse_single_turn(
+            idx=idx,
+            t=t,
+            prev_step_after=turns_out[-1]["step_after"] if turns_out else 0,
+            max_step=max_step,
+            delivered_step=delivered_step,
+            last_locate_overlay=last_locate_overlay,
+            ctx_images_before=cumulative_images_in_ctx,
+            usage_by_msg=usage_by_msg,
             control_steps=control_steps,
             raw_receipts=raw_receipts,
             receipt_spans=receipt_spans,
             origin_by_call=origin_by_call,
             outer_receipt_by_call=outer_receipt_by_call,
-            exec_turns_raw=rob_idx.exec_turns_raw,
-            exec_turn_by_call=rob_idx.exec_turn_by_call,
-            shell_by_call=rob_idx.shell_by_call,
-            relay_by_call=rob_idx.relay_by_call,
+            rob_idx=rob_idx,
             locate_points_3d=locate_points_3d,
         )
-        returned_cameras, current_locate_overlay = _resolve_returned_cameras(
-            turn_index=idx,
-            step_after=step_after,
-            primary_tool=primary_tool,
-            primary_args=primary_args,
-            primary_call_id=primary_call_id,
-            receipt=receipt,
-            env_trans=env_trans,
-            program_info=program_info,
-            origin_by_call=origin_by_call,
-            locate_points_3d=locate_points_3d,
-            current_locate_overlay=current_locate_overlay,
-        )
-
-        for cam in returned_cameras:
-            delivered_step[cam] = step_after
-        last_locate_overlay = current_locate_overlay
-
-        for s in range(step_before + 1, step_after + 1):
-            if 0 <= s < len(control_steps):
-                control_steps[s]["turn_index"] = idx
-
-        usage = usage_by_msg[idx] if idx < len(usage_by_msg) else (gen_resp.get("usage") or {})
-        ctx_images_before = cumulative_images_in_ctx
-        cumulative_images_in_ctx += len(returned_cameras)
-
-        turns_out.append(
-            {
-                "index": idx,
-                "step_before": step_before,
-                "step_after": step_after,
-                "steps_used": max(0, step_after - step_before),
-                "assistant_text": gen_resp.get("content") or "",
-                "reasoning_content": gen_resp.get("reasoning_content") or "",
-                "finish_reason": gen_resp.get("finish_reason"),
-                "tool_calls": parsed_tcs,
-                "primary_tool": primary_tool or "text_only",
-                "observation_raw": obs_str or "",
-                "receipt": receipt,
-                "planner_input_views": planner_input_views,
-                "planner_locate_seen": planner_locate_seen,
-                "returned_cameras": returned_cameras,
-                "locate_overlay": current_locate_overlay,
-                "program": program_info,
-                "context_stats": {
-                    "message_count": len(gen_req.get("messages") or []),
-                    "images_in_context": ctx_images_before,
-                },
-                "usage": {
-                    "input": usage.get("input") or usage.get("prompt_tokens") or 0,
-                    "cacheRead": usage.get("cacheRead") or 0,
-                    "output": usage.get("output") or usage.get("completion_tokens") or 0,
-                    "reasoning": usage.get("reasoning") or 0,
-                    "totalTokens": usage.get("totalTokens") or usage.get("total_tokens") or 0,
-                    "cost_usd": ((usage.get("cost") or {}).get("total"))
-                    if isinstance(usage.get("cost"), dict)
-                    else 0.0,
-                },
-            }
-        )
+        if max_episode_steps is None and turn_max is not None:
+            max_episode_steps = turn_max
+        cumulative_images_in_ctx += len(entry["returned_cameras"])
+        turns_out.append(entry)
     return turns_out, locate_points_3d, max_episode_steps
 
 
