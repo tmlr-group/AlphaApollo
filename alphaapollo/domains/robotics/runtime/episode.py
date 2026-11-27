@@ -183,6 +183,63 @@ def _public_camera_failure(operation: str, *, camera: str | None = None) -> Runt
     return RuntimeError(f"{operation} failed for public camera {camera!r}")
 
 
+def _resolve_stored_pixel(
+    observation: Any,
+    *,
+    registry: Mapping[str, str],
+    camera: str,
+    backend_camera: str,
+    pixel_x: int,
+    pixel_y: int,
+) -> tuple[int, int, dict[str, int] | None]:
+    """Convert one planner-visible pixel to stored backend coordinates and dimensions."""
+
+    public_observation = to_public_robot_observation(
+        observation,
+        camera_name_map=registry,
+    )
+    current_view = next(
+        (view for view in public_observation.rgb_views if view.name == camera),
+        None,
+    )
+    if current_view is not None:
+        orientation = current_view.orientation
+    else:
+        # The stored orientation is currently declared once for every
+        # view. Preserve it even when a v1 Backend advertises a camera
+        # without a resolvable image artifact: RAW must never enter the
+        # identity fallback merely because the public view is absent.
+        environment = observation.backend_metadata.get("environment")
+        orientation = (
+            environment.get("image_orientation") if isinstance(environment, Mapping) else None
+        )
+    transform = planner_image_transform(orientation)
+    cameras = _public_camera_metadata(observation.backend_metadata)
+    camera_record = cameras.get(backend_camera, _MISSING)
+    dimensions = (
+        _public_camera_dimensions(camera_record, camera=camera)
+        if camera_record is not _MISSING
+        else None
+    )
+    if dimensions is None:
+        if transform is not PlannerImageTransform.IDENTITY:
+            raise ValueError(
+                "stored-to-visible pixel conversion requires trusted camera dimensions"
+            )
+        # RobotGeometryBackend v1 did not require calibration metadata.
+        # Identity orientations need no conversion, so preserve that
+        # contract and validate the backend-returned dimensions below.
+        return pixel_x, pixel_y, None
+    backend_pixel_x, backend_pixel_y = transform_stored_visible_pixel(
+        pixel_x=pixel_x,
+        pixel_y=pixel_y,
+        image_width=dimensions["width"],
+        image_height=dimensions["height"],
+        orientation=orientation,
+    )
+    return backend_pixel_x, backend_pixel_y, dimensions
+
+
 class BackendRobotEpisode:
     """Bind one private task/reset selection to a public episode capability.
 
@@ -626,55 +683,14 @@ class BackendRobotEpisode:
         if backend_camera is None:
             raise ValueError(f"unknown camera {camera!r}; available: {sorted(registry)}")
         try:
-            public_observation = to_public_robot_observation(
+            backend_pixel_x, backend_pixel_y, dimensions = _resolve_stored_pixel(
                 observation,
-                camera_name_map=registry,
+                registry=registry,
+                camera=camera,
+                backend_camera=backend_camera,
+                pixel_x=pixel_x,
+                pixel_y=pixel_y,
             )
-            current_view = next(
-                (view for view in public_observation.rgb_views if view.name == camera),
-                None,
-            )
-            if current_view is not None:
-                orientation = current_view.orientation
-            else:
-                # The stored orientation is currently declared once for every
-                # view. Preserve it even when a v1 Backend advertises a camera
-                # without a resolvable image artifact: RAW must never enter the
-                # identity fallback merely because the public view is absent.
-                environment = observation.backend_metadata.get("environment")
-                orientation = (
-                    environment.get("image_orientation")
-                    if isinstance(environment, Mapping)
-                    else None
-                )
-            transform = planner_image_transform(orientation)
-            cameras = _public_camera_metadata(observation.backend_metadata)
-            camera_record = cameras.get(backend_camera, _MISSING)
-            dimensions = (
-                _public_camera_dimensions(
-                    camera_record,
-                    camera=camera,
-                )
-                if camera_record is not _MISSING
-                else None
-            )
-            if dimensions is None:
-                if transform is not PlannerImageTransform.IDENTITY:
-                    raise ValueError(
-                        "stored-to-visible pixel conversion requires trusted camera dimensions"
-                    )
-                # RobotGeometryBackend v1 did not require calibration metadata.
-                # Identity orientations need no conversion, so preserve that
-                # contract and validate the backend-returned dimensions below.
-                backend_pixel_x, backend_pixel_y = pixel_x, pixel_y
-            else:
-                backend_pixel_x, backend_pixel_y = transform_stored_visible_pixel(
-                    pixel_x=pixel_x,
-                    pixel_y=pixel_y,
-                    image_width=dimensions["width"],
-                    image_height=dimensions["height"],
-                    orientation=orientation,
-                )
             point = self._backend.back_project(
                 camera=backend_camera,
                 pixel_x=backend_pixel_x,
