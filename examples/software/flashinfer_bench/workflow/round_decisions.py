@@ -9,17 +9,12 @@ from collections import Counter
 from flashinfer_bench.pipeline import immutable
 from flashinfer_bench.workflow.jev import native_config
 
+from alphaapollo.prompts import load_prompt_bundle
 from alphaapollo.workflows import decisions
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.setup.composition import validate_composition_config
 
-FOCUS = {
-    "baseline": "Build a simple correct implementation before speculative optimization.",
-    "repair": "Repair the latest reported correctness or candidate execution failure first.",
-    "optimize": "Keep the correct semantics and use available timing or profiling evidence "
-    "to target a measured bottleneck.",
-    "redesign": "Try another kernel decomposition; keep the public interface and correctness.",
-}
+FOCUS = load_prompt_bundle("domains.software.flashinfer_bench.focus")
 
 
 def best_index(records):

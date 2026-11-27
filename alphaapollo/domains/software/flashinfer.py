@@ -13,6 +13,7 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 
+from alphaapollo.prompts import prompt_resource
 from alphaapollo.reasoning.verification.base import VerificationResult, Verifier
 
 # The standard per-task runner composes distinct verifier instances in threads.
@@ -28,17 +29,13 @@ def load_tasks(data):
     from alphadiana.data_preprocess.flashinfer import digest
 
     tasks = FlashInferBenchmark().load_tasks(data)
+    template = prompt_resource("domains.software.flashinfer_bench.task", suffix=".txt").read_text(
+        encoding="utf-8"
+    )
     for task in tasks:
         binding = task.metadata["flashinfer"]
-        task.problem = (
-            f"Implement this FlashInfer-Bench definition using {binding['language']}.\n"
-            "Write one complete main.py exporting run. Inputs and outputs follow the "
-            "definition order; use return-style, not destination-passing. Handle all "
-            "valid shapes. You may edit and inspect your source. Do not read benchmark "
-            "datasets, workloads, optimized solutions or evaluator artifacts, or import "
-            "flashinfer_bench. Official feedback will be supplied between revisions. "
-            "The reference specifies semantics, not an optimized solution.\n"
-            + json.dumps(binding["definition"], ensure_ascii=False, indent=2)
+        task.problem = template.format(language=binding["language"]) + json.dumps(
+            binding["definition"], ensure_ascii=False, indent=2
         )
         binding.update(prompt_version=PROMPT_VERSION, prompt_sha256=digest(task.problem))
     return tasks

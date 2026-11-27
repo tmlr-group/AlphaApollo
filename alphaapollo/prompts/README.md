@@ -1,111 +1,98 @@
 # AlphaApollo prompts
 
-`alphaapollo.prompts` is the canonical source for model-facing prompts
-shared by Learning, Reasoning, Workflow composition, and dataset export.
+Canonical model-facing templates and fixed instructions shared by Workflow,
+domain renderers and dataset export.
+
+## Layout
+
+```text
+alphaapollo/prompts/
+├── config.py                 # PromptSpec validation, rendering and digests
+├── resolver.py               # Packaged resources and stable public IDs
+├── shared/                   # Model default and generic problem analysis
+└── domains/
+    ├── bio/                  # Ranking, agent-state and Mini_Cell instructions
+    ├── math/                 # Verifier, solver variants and Circle Packing
+    ├── robotics/             # Default toolset, prompt layers and VLA-first policy
+    └── software/             # FlashInfer instructions and attributed templates
+```
 
 ## Ownership
 
-| Content | Canonical location | Reader |
+| Content | Owner | Reader |
 | --- | --- | --- |
-| Role system and user prompts | `shared/`, `domains/` | Workflow and dataset export |
-| Native tool schemas | `../execution/tools/base.py` | `ToolCatalog` and Workflow composition |
-| Dynamic observations and legal actions | `../environment/` | Environment adapters |
-| Provider message conversion | `../generation/` | Generation backends |
-| Algorithm-only optimization prompts | owning package under `learning/` | owning algorithm |
+| Complete role templates | `shared/`, `domains/math/`, `domains/robotics/vla_first.yaml` | Workflow and dataset export |
+| Instruction bundles and text templates | `domains/` | Domain renderers and example entry points |
+| Tool schemas | `../tool_execution/tools/base.py` | `ToolCatalog` and Workflow composition |
+| Dynamic observations, legal actions and task facts | Domain and Environment code | Environment adapters |
+| Provider message conversion | `alphacore.generation` | Generation backends |
+| Algorithm-only optimization prompts | Owning AlphaHebe algorithm | Owning algorithm |
 
-Shared prompt resources are data and rendering contracts. Consumers still own
-prompt selection, orchestration, termination, visibility, reward, and retry
-policy. Runtime and Generation code transport resolved messages without adding
-prompt policy.
+Consumers own selection, dynamic data, orchestration, grants, termination,
+visibility, rewards and retries. Runtime and Generation transport resolved
+messages without adding prompt policy. Explicit experiment overrides remain
+owned by their run recipe.
 
 ## Reading prompts
 
-Published `roles.*` IDs stay stable while their resources move into shared and
-domain folders. `prompt_resource()` also accepts dotted resource paths below
-this package; `load_prompt_bundle()` reads current domain-owned instructions.
+Resource paths define dotted references: `shared/model_default.yaml` is
+`shared.model_default`, and `domains/math/bash/proposer.yaml` is
+`domains.math.bash.proposer`. Published `roles.*` IDs remain stable aliases to
+these same files, preserving existing configs, records and memory identities.
+Resources are stored once; IDs are not repeated inside YAML files.
 
 ```python
 from alphaapollo.prompts import resolve_prompt
 
-prompt = resolve_prompt("roles.model_default")
-initial = prompt.render_user(problem="What is AlphaApollo?")
+prompt = resolve_prompt("shared.model_default")
+messages = prompt.render_messages(problem="What is AlphaApollo?")
 ```
 
-`resolve_prompt()` caches immutable `PromptSpec` records, rejects unknown YAML
-keys, and derives each template's required variables from its `{placeholders}`.
-Rendering rejects missing and unexpected variables.
+`resolve_prompt()` caches immutable `PromptSpec` records and rejects unknown
+YAML keys. Required variables come from `{placeholders}`; rendering rejects
+missing and unexpected variables. An empty `system` sends only a user message,
+without promising that a model or provider supplies a default system instruction.
 
-`prompt_ref` names a complete resource, not a default that later configuration
-may partially replace. It owns both `system` and `user_template`. A Workflow
-step cannot override the referenced user template. During dataset export,
-`task.public.prompt` (when present) is passed as the value of `{problem}` rather
-than replacing the resource template; `{statement}` remains the raw public
-statement.
+Domain bundles use `load_prompt_bundle(ref)`, which returns an independent
+mapping for consumer-owned validation. Text templates use
+`prompt_resource(ref, suffix=".txt").read_text(encoding="utf-8")`; `read_bytes()`
+supports exact protocol hash checks. Hydra composition searches this package
+after `alphaapollo.configs`, so configs select instructions without copying text.
 
-An empty `system` means no system message. `roles.model_default` therefore sends
-only its rendered user message. This makes no promise that a provider or model
-will add a semantic default system instruction.
-
-Only resources packaged below `alphaapollo.prompts` can be
-resolved by `prompt_ref`. Project-defined prompt text remains supported through
-the inline fields offered by each consumer; arbitrary filesystem paths and
-plugin search paths are intentionally outside the current resolver contract.
+Only packaged resources can be resolved. Custom inline prompts remain supported
+by each consumer; arbitrary file paths and plugin search paths are outside the
+resolver contract. A Workflow role uses either a complete `prompt_ref` or inline
+`system_prompt`/`input_template`. Combining them, including a step-level input
+override, is rejected. References own both system and user templates.
 
 ## Versions and digests
 
-`version` is an author-maintained revision number, not a historical version
-selector. Any change to `system`, `user_template`, `continuation_template`, or
-`visual_template` that can change rendered text—including whitespace—must
-increment it. Comments and formatting outside scalar values do not. Historical
-reproduction uses the Git commit containing the resource together with the
-recorded `prompt_digest`; the resolver always loads the resource in the current
-installation.
+`version` is an author-maintained revision, not a historical version selector.
+Changes to rendered `system`, `user_template`, `continuation_template` or
+`visual_template`, including whitespace, require a version increment. Comments,
+formatting outside scalar values and path-only moves do not. Historical
+reproduction uses the Git commit containing the resource and its recorded digest.
 
-`prompt_digest` is a digest of the rendered first-turn system/user text only. It
-does not cover tool schemas, continuation or visual prompts, provider chat
-templates, model identity, or sampling parameters, and must not be treated as a
-complete Generation request fingerprint.
+`prompt_digest` covers rendered first-turn system/user text. It excludes tool
+schemas, continuation/visual prompts, provider chat templates, model identity
+and sampling parameters; it is not a complete request fingerprint. Domain
+protocols retain their own version and exact-byte checks.
 
 ## Consumer variables
 
-Prompt syntax is validated centrally, while each consumer owns the variables it
-can supply. Built-in resources and consumers have these contracts:
+| Consumer | Available user-template variables |
+| --- | --- |
+| Workflow role templates | `branch_index`, `candidate`, `feedback`, `input_id`, `iteration`, `metadata`, `model`, `previous_output`, `problem`, `request_id`, `role`, `tools` |
+| Dataset export with `prompt_ref` | `problem`, `statement` |
 
-| Resource or consumer | Template | Available variables |
-| --- | --- | --- |
-| Workflow `roles.*` | `user_template` | `branch_index`, `candidate`, `feedback`, `input_id`, `iteration`, `metadata`, `model`, `previous_output`, `problem`, `request_id`, `role`, `tools` |
-| Dataset export with `prompt_ref` | `user_template` | `problem`, `statement` |
-
-A referenced resource is rejected if its placeholders exceed its consumer's
-available variables. Contract tests render every variant of every packaged
-resource with the variables supplied by its corresponding consumer.
+A resource whose placeholders exceed its consumer's variables is rejected.
+Dataset export passes `task.public.prompt`, when present, as `{problem}`;
+`{statement}` stays the raw public statement. It does not replace the template.
+Contract tests render every packaged role with its consumer's variables.
 
 ## Tool schemas
 
-Tool schemas are execution contracts, not duplicated prompt text. Grant tools
-by ID and resolve their schemas from the canonical catalog:
-
-```python
-from alphaapollo.tool_execution.tools import ToolCatalog
-
-schema = ToolCatalog().get("bash").to_openai_tool()
-```
-
-Workflow composition reads role tool IDs, resolves them through `ToolCatalog`,
-and passes the schemas as `GenerationRequest.tools`. Prompt resources never
-copy tool names, parameters, or descriptions.
-
-## Composition
-
-1. A Workflow or Learning configuration selects a `prompt_ref`.
-2. `resolve_prompt()` validates and loads the packaged resource.
-3. The consumer renders task or environment variables.
-4. Workflow resolves granted tools separately through `ToolCatalog`.
-5. Runtime receives resolved messages and tool schemas without rewriting them.
-6. Dataset exports record the rendered prompt digest and, when used, the prompt
-   reference and version.
-
-Inline Workflow prompts remain supported for compatibility. A role must use
-either `prompt_ref` or inline `system_prompt`/`input_template`; combining them,
-including a step-level input override, is rejected instead of relying on
-implicit precedence or string merging.
+Grant tools by ID and resolve their schemas through `ToolCatalog`. Workflow
+passes them separately as `GenerationRequest.tools`; prompt resources do not
+copy tool names, parameters or descriptions. Runtime receives the rendered
+messages and granted schemas without rewriting them.
