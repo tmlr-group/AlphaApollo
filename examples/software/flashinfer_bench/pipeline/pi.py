@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from flashinfer_bench.pipeline import AgentAdapter, immutable, run_chain
-from flashinfer_bench.pipeline.prompts.profile import (
+from flashinfer_bench.pipeline.prompt_profile import (
     history_indices,
     render,
     validate_history_window,

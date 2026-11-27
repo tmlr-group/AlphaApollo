@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from flashinfer_bench.pipeline import AgentAdapter, immutable, run_chain
 from flashinfer_bench.pipeline.apollo_session import make_runtime
 from flashinfer_bench.pipeline.pi import evaluate, summarize  # noqa: E402
-from flashinfer_bench.pipeline.prompts.profile import (
+from flashinfer_bench.pipeline.prompt_profile import (
     history_indices,
     render,
     validate_history_window,

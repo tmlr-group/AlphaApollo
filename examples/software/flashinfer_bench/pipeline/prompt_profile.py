@@ -1,7 +1,8 @@
 """Explicit official-baseline prompt adaptation for the A100 experiment."""
 
 import json
-from pathlib import Path
+
+from alphaapollo.prompts import prompt_resource
 
 PROFILE = "official-baseline-pi-3x100x5-v1"
 TIMING = {"warmup_runs": 3, "iterations": 100, "num_trials": 5}
@@ -51,5 +52,6 @@ def render(config, task, number, history):
         "dtype_str": ", ".join(sorted({v["dtype"] for v in definition["inputs"].values()})),
         "previous_kernels_and_metrics": "\n".join(history),
     }
-    name = "proposer.txt" if number == 1 else "tuner.txt"
-    return (Path(__file__).parent / name).read_text().format(**params)
+    name = "proposer" if number == 1 else "tuner"
+    resource = prompt_resource(f"domains.software.flashinfer_bench.official.{name}", suffix=".txt")
+    return resource.read_text(encoding="utf-8").format(**params)

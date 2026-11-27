@@ -166,7 +166,7 @@ def test_controlled_chain_restores_parent_resets_session_and_stops(
 ):
     config["ncu_config"] = "ncu.json" if ncu_available else None
     if profile:
-        from flashinfer_bench.pipeline.prompts.profile import PROFILE, TIMING
+        from flashinfer_bench.pipeline.prompt_profile import PROFILE, TIMING
 
         config.update(prompt_profile=PROFILE, timing_protocol=TIMING)
         task.metadata["flashinfer"]["definition"] = {"inputs": {"x": {"dtype": "float32"}}}

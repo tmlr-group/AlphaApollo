@@ -2,9 +2,8 @@
 
 import hashlib
 import json
-from pathlib import Path
 
-TEMPLATES = Path(__file__).resolve().parent / "prompts"
+from alphaapollo.prompts import prompt_resource
 
 
 def history_entry(number, source, record):
@@ -21,7 +20,9 @@ def history_entry(number, source, record):
 
 def render(task, history):
     definition = task["metadata"]["flashinfer"]["definition"]
-    template = (TEMPLATES / ("tuner.txt" if history else "proposer.txt")).read_text()
+    name = "tuner" if history else "proposer"
+    resource = prompt_resource(f"domains.software.flashinfer_bench.official.{name}", suffix=".txt")
+    template = resource.read_text(encoding="utf-8")
     template = template.replace(
         "Write the complete implementation to main.py using the available file-editing tools. "
         "The evaluator reads main.py, not your final response.",

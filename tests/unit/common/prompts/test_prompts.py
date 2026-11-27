@@ -232,6 +232,15 @@ def test_resource_loaders_reject_paths_and_malformed_references(loader, referenc
         loader(reference)
 
 
+def test_text_resource_has_an_explicit_format_and_fails_for_missing_assets() -> None:
+    resource = prompt_resource("domains.software.flashinfer_bench.official.proposer", suffix=".txt")
+    assert "{definition}" in resource.read_text(encoding="utf-8")
+    with pytest.raises(PromptConfigError, match="suffix"):
+        prompt_resource("shared.model_default", suffix="/../../config.py")
+    with pytest.raises(PromptConfigError, match="unknown prompt_ref"):
+        prompt_resource("domains.bio.missing", suffix=".txt")
+
+
 @pytest.mark.parametrize(
     ("stable", "canonical"),
     [
