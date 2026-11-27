@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alphacore.environments.robotics.protocol import (
     ActionCapabilityError,
@@ -20,29 +21,15 @@ from alphaapollo.domains.robotics.runtime import (
 )
 from alphaapollo.domains.robotics.tools._shared import runtime_failure
 from alphaapollo.domains.robotics.tools.catalog import (
-    DEFAULT_ROBOTICS_EXECUTABLE_SPECS,
-    ROBOTICS_EXECUTABLE_SPECS,
-    ROBOTICS_TOOL_SPECS,
+    DEFAULT_ROBOTICS_EXECUTABLE_TOOL_IDS,
+    ROBOTICS_EXECUTABLE_TOOL_IDS,
+    ROBOTICS_TOOL_IDS,
 )
 from alphaapollo.domains.robotics.tools.control_arm import (
     CONTROL_ARM_ACTION_REQUIREMENTS,
     DirectPoseTool,
 )
-from alphaapollo.domains.robotics.tools.control_body import (
-    CONTROL_BODY_ACTION_REQUIREMENTS,
-    DirectBodyTool,
-)
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
-from alphaapollo.domains.robotics.tools.navigation import NavigateToTool
-from alphaapollo.domains.robotics.tools.perception import (
-    PerceptionCapabilities,
-    PerceptionProvider,
-    PerceptionTools,
-)
-from alphaapollo.domains.robotics.tools.primitives import (
-    PRIMITIVE_ACTION_REQUIREMENTS,
-    PrimitiveTools,
-)
 from alphaapollo.domains.robotics.tools.vla import (
     MAX_ACTIONS_LIMIT,
     VLAActTool,
@@ -55,6 +42,12 @@ from alphaapollo.tool_execution.tools.base import (
     ToolRequest,
     ToolResponse,
 )
+
+if TYPE_CHECKING:
+    from alphaapollo.domains.robotics.tools.perception import (
+        PerceptionCapabilities,
+        PerceptionProvider,
+    )
 
 
 def _merge_action_requirements(
@@ -139,7 +132,7 @@ class RoboticsToolExecutor:
             EXECUTABLE_TOOL_IDS as TOOLSET_TOOL_IDS,
         )
 
-        expected = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS} | set(TOOLSET_TOOL_IDS)
+        expected = set(ROBOTICS_EXECUTABLE_TOOL_IDS) | set(TOOLSET_TOOL_IDS)
         unexpected = sorted(set(materialized) - expected)
         if unexpected:
             raise ValueError(f"robotics executors contain unknown tool ids: {unexpected}")
@@ -180,7 +173,12 @@ class RoboticsToolExecutor:
             ) as check:
                 try:
                     capabilities = read_robot_action_capabilities(self._episode)
-                    if isinstance(executor, PrimitiveTools):
+                    primitives_module = sys.modules.get(
+                        "alphaapollo.domains.robotics.tools._primitives.executor"
+                    )
+                    if primitives_module is not None and isinstance(
+                        executor, primitives_module.PrimitiveTools
+                    ):
                         requirements = executor.action_requirements(capabilities)
                     require_action_capabilities(requirements, capabilities)
                 except Exception as exc:  # noqa: BLE001 - refusal must not enter a handler
@@ -260,16 +258,16 @@ def build_robotics_tool_executors(
     RoboticsToolExecutor owns handler cleanup, including shared overrides.
     """
 
-    executable_ids = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
+    executable_ids = set(ROBOTICS_EXECUTABLE_TOOL_IDS)
     if tool_ids is None:
-        granted = tuple(spec.tool_id for spec in DEFAULT_ROBOTICS_EXECUTABLE_SPECS)
+        granted = DEFAULT_ROBOTICS_EXECUTABLE_TOOL_IDS
     else:
         if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
             raise TypeError("tool_ids must be a sequence of tool IDs")
         if any(not isinstance(tool_id, str) for tool_id in tool_ids):
             raise TypeError("tool_ids must contain strings")
         granted = tuple(dict.fromkeys(tool_ids))
-        unknown = sorted(set(granted) - {spec.tool_id for spec in ROBOTICS_TOOL_SPECS})
+        unknown = sorted(set(granted) - set(ROBOTICS_TOOL_IDS))
         if unknown:
             raise ValueError(f"robotics grants contain unknown tool ids: {unknown}")
     if overrides is not None and not isinstance(overrides, Mapping):
@@ -287,10 +285,11 @@ def build_robotics_tool_executors(
         raise TypeError("robotics override values must implement ToolExecutor")
     if not is_robot_episode(episode):
         raise TypeError("episode must implement RobotEpisode")
-    if perception_capabilities is None:
-        perception_capabilities = PerceptionCapabilities()
-    if not isinstance(perception_capabilities, PerceptionCapabilities):
-        raise TypeError("perception_capabilities must be PerceptionCapabilities")
+    if perception_capabilities is not None:
+        from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
+
+        if not isinstance(perception_capabilities, PerceptionCapabilities):
+            raise TypeError("perception_capabilities must be PerceptionCapabilities")
 
     pending = (set(granted) & executable_ids) - set(supplied)
     perception_ids = pending & {"segment", "detect_objects"}
@@ -304,10 +303,19 @@ def build_robotics_tool_executors(
     # family. The caller still owns all supplied providers on validation failure.
     if "vla_act" in pending and not isinstance(vla_provider, VLAProvider):
         raise TypeError("vla_act requires vla_provider implementing VLAProvider")
-    if perception_ids and not isinstance(perception_provider, PerceptionProvider):
-        raise TypeError(
-            "perception tools require perception_provider implementing PerceptionProvider"
+    if perception_ids:
+        from alphaapollo.domains.robotics.tools.perception import (
+            PerceptionCapabilities,
+            PerceptionProvider,
+            PerceptionTools,
         )
+
+        if not isinstance(perception_provider, PerceptionProvider):
+            raise TypeError(
+                "perception tools require perception_provider implementing PerceptionProvider"
+            )
+        if perception_capabilities is None:
+            perception_capabilities = PerceptionCapabilities()
 
     # back_project needs simulator depth; its grant selects the grounded
     # ablation contract for primitives and VLA receipts.
@@ -336,6 +344,8 @@ def build_robotics_tool_executors(
         inspection = InspectionTools(episode=episode)
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
+        from alphaapollo.domains.robotics.tools.primitives import PrimitiveTools
+
         primitives = PrimitiveTools(
             episode=episode,
             allow_target_ref=grounded and "back_project" in granted,
@@ -345,23 +355,39 @@ def build_robotics_tool_executors(
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)
     if "control_body" in pending:
+        from alphaapollo.domains.robotics.tools.control_body import DirectBodyTool
+
         supplied["control_body"] = DirectBodyTool(episode=episode)
     if "navigate_to" in pending:
+        from alphaapollo.domains.robotics.tools.navigation import NavigateToTool
+
         supplied["navigate_to"] = NavigateToTool(episode)
     bound = {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
     action_requirements: dict[str, RobotActionRequirements] = {}
-    for tool_id in {"control_body", "navigate_to"} & bound.keys():
-        action_requirements[tool_id] = CONTROL_BODY_ACTION_REQUIREMENTS
-    for tool_id in primitive_ids | (
-        set(supplied)
-        & {
-            "set_gripper",
-            "retreat",
-            "move_to",
-            "rotate_wrist",
-        }
-    ):
-        if tool_id in bound:
+    body_bound = {"control_body", "navigate_to"} & bound.keys()
+    if body_bound:
+        from alphaapollo.domains.robotics.tools.control_body import (
+            CONTROL_BODY_ACTION_REQUIREMENTS,
+        )
+
+        for tool_id in body_bound:
+            action_requirements[tool_id] = CONTROL_BODY_ACTION_REQUIREMENTS
+    primitive_bound = (
+        primitive_ids
+        | (
+            set(supplied)
+            & {
+                "set_gripper",
+                "retreat",
+                "move_to",
+                "rotate_wrist",
+            }
+        )
+    ) & bound.keys()
+    if primitive_bound:
+        from alphaapollo.domains.robotics.tools.primitives import PRIMITIVE_ACTION_REQUIREMENTS
+
+        for tool_id in primitive_bound:
             action_requirements[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
     vla_requirements = None
     if "vla_act" in bound:

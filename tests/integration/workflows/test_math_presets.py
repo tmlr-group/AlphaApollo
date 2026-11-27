@@ -90,9 +90,9 @@ def test_math_preset_composes_from_a_recipe_outside_the_checkout(
         f"""\
 defaults:
   - math/preset@workflow: {method}
-  - dataset: default
-  - runtime@runtimes.solver: alphaapollo
-  - environment: none
+  - /shared/dataset@dataset: default
+  - /shared/runtime@runtimes.solver: alphaapollo
+  - /shared/environment@environment: none
   - _self_
 version: 1
 dataset:
@@ -114,7 +114,7 @@ def test_only_complete_math_search_methods_are_packaged() -> None:
     assert not (EXAMPLE_ROOT / "gepa_native.yaml").exists()
     assert not (EXAMPLE_ROOT / "evox.yaml").exists()
     assert not list(
-        (REPOSITORY_ROOT / "alphaapollo/configs/preset/search/skydiscover").glob("*.yaml")
+        (REPOSITORY_ROOT / "alphaapollo/configs/shared/preset/search/skydiscover").glob("*.yaml")
     )
 
     packaged = importlib.resources.files("alphaapollo.configs").joinpath("math/preset")

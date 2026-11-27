@@ -43,8 +43,9 @@ memory storage lives in Core. The former `resources`, `records`, `persistence`
 and `visualize` forwarding modules are removed; see the
 [breaking migration guide](../../docs/migrations/canonical-only-4.0.md).
 
-Reusable topology presets live in `alphaapollo/configs/preset/` beside the
-other Hydra config groups, rather than inside the execution package.
+Reusable topology presets live in `alphaapollo/configs/shared/preset/` beside the
+other shared Hydra groups. [Packaged configuration](../configs/README.md) explains
+the shared root, domain groups, local inheritance, and downstream migration.
 
 `config.py` owns configuration models and parser/binding compatibility. `graph.py`
 owns route semantics consumed by both config validation and the executor.
@@ -260,7 +261,7 @@ Robotics-specific resources live together under
 the evaluation root, profiles, deployments, environments, and Workflow presets,
 and documents migration of older Hydra defaults lists.
 
-The packaged Hydra root `alphaapollo/configs/workflow.yaml` composes the generic
+The packaged Hydra root `alphaapollo/configs/shared/workflow.yaml` composes the generic
 dataset, runtime, verifier, Environment, and Workflow preset groups. Each runnable
 config under `examples/math/aime/configs/` inherits that root and directly overrides
 only its dataset, runtime, tool, scoring, and output differences; examples do not

@@ -318,7 +318,6 @@ def validate_config(config):
             "grasp",
             "release",
             "wait",
-            "pick_and_place",
         }
         if unsupported:
             raise ConfigError(

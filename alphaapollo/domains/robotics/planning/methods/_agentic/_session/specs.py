@@ -10,14 +10,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
-from alphaapollo.domains.robotics.planning.methods._agentic.grants import _PRIMITIVE_TOOL_IDS
-from alphaapollo.domains.robotics.tools.perception import (
-    PerceptionCapabilities,
-    perception_tool_spec,
+from alphaapollo.domains.robotics.planning.methods._agentic.grants import (
+    _PERCEPTION_TOOL_IDS,
+    _PRIMITIVE_TOOL_IDS,
 )
+
+if TYPE_CHECKING:
+    from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 
 
 def toolset_spec_by_id(toolset: str | None, tool_id: str) -> Any:
@@ -38,7 +40,7 @@ def resolve_session_tool_specs(
     max_vla_actions: int,
     vla_action_receipts: bool,
     arm_names: tuple[str, ...],
-    perception_capabilities: PerceptionCapabilities,
+    perception_capabilities: PerceptionCapabilities | None,
     prompt_layers: Any,
     action_feedback: bool,
 ) -> tuple[Any, ...]:
@@ -69,7 +71,7 @@ def _base_tool_specs(
     max_vla_actions: int,
     vla_action_receipts: bool,
     arm_names: tuple[str, ...],
-    perception_capabilities: PerceptionCapabilities,
+    perception_capabilities: PerceptionCapabilities | None,
     prompt_layers: Any,
 ) -> tuple[Any, ...]:
     if toolset is not None:
@@ -82,9 +84,10 @@ def _base_tool_specs(
 
         return reviewed_control_specs(body_control="control_body" in tool_ids)
 
-    from alphaapollo.domains.robotics.tools import ROBOTICS_TOOL_SPECS, vla_act_spec
+    from alphaapollo.domains.robotics.tools.catalog import robotics_tool_specs
+    from alphaapollo.domains.robotics.tools.vla import vla_act_spec
 
-    granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in tool_ids)
+    granted = robotics_tool_specs(tool_ids)
     if "read_robotics_skill" in tool_ids:
         from alphaapollo.domains.robotics.prompt_layers import skill_spec
 
@@ -95,29 +98,46 @@ def _base_tool_specs(
     )
     published = tuple(narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted)
     grounded = "back_project" in tool_ids
-    if grounded:
+    has_primitives = any(tool_id in _PRIMITIVE_TOOL_IDS for tool_id in tool_ids)
+    if grounded and has_primitives:
         from alphaapollo.domains.robotics.tools.primitives import grounded_primitive_spec
 
         published = tuple(grounded_primitive_spec(spec) for spec in published)
     if arm_names:
-        from alphaapollo.domains.robotics.tools.control_arm import control_arm_spec
-        from alphaapollo.domains.robotics.tools.primitives import primitive_spec
+        if "control_arm" in tool_ids:
+            from alphaapollo.domains.robotics.tools.control_arm import control_arm_spec
 
-        published = tuple(
-            control_arm_spec(arm_names)
-            if spec.tool_id == "control_arm"
-            else primitive_spec(spec, arm_names, grounded=grounded)
-            if spec.tool_id in _PRIMITIVE_TOOL_IDS
-            else spec
-            for spec in published
-        )
-    if grounded:
+            published = tuple(
+                control_arm_spec(arm_names) if spec.tool_id == "control_arm" else spec
+                for spec in published
+            )
+        if has_primitives:
+            from alphaapollo.domains.robotics.tools.primitives import primitive_spec
+
+            published = tuple(
+                primitive_spec(spec, arm_names, grounded=grounded)
+                if spec.tool_id in _PRIMITIVE_TOOL_IDS
+                else spec
+                for spec in published
+            )
+    if grounded and "move_to" in tool_ids:
         from alphaapollo.domains.robotics.tools.primitives import measured_move_spec
 
         published = tuple(
             measured_move_spec(spec) if spec.tool_id == "move_to" else spec for spec in published
         )
-    published = tuple(perception_tool_spec(spec, perception_capabilities) for spec in published)
+    if any(spec.tool_id in _PERCEPTION_TOOL_IDS for spec in published):
+        from alphaapollo.domains.robotics.tools.perception import (
+            PerceptionCapabilities,
+            perception_tool_spec,
+        )
+
+        capabilities = (
+            perception_capabilities
+            if perception_capabilities is not None
+            else PerceptionCapabilities(point_prompts=False)
+        )
+        published = tuple(perception_tool_spec(spec, capabilities) for spec in published)
     if prompt_layers is not None:
         from alphaapollo.domains.robotics.prompt_layers import enabled, tool_spec
 

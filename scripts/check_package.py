@@ -8,6 +8,7 @@ import importlib.util
 import json
 import sys
 import sysconfig
+import tempfile
 import time
 from importlib import resources
 from pathlib import Path
@@ -98,11 +99,33 @@ def main() -> int:
         if not origin.is_relative_to(expected):
             raise RuntimeError(f"public entry point escaped package: {name}")
         report["origins"][name] = str(origin)
-    packaged_config = yaml.safe_load(
-        resources.files("alphaapollo.configs").joinpath("workflow.yaml").read_text()
-    )
-    if not isinstance(packaged_config, dict):
-        raise RuntimeError("packaged workflow config did not load")
+    with tempfile.TemporaryDirectory(prefix="alpha-shared-config-") as temporary:
+        primary = Path(temporary) / "operator.yaml"
+        primary.write_text(
+            yaml.safe_dump(
+                {
+                    "defaults": [
+                        "/shared/workflow",
+                        {"override /shared/preset@workflow": "vanilla_ensemble"},
+                        "_self_",
+                    ],
+                    "dataset": {"path": "questions.jsonl"},
+                    "runtimes": {"solver": {"options": {"model": "package-config-check"}}},
+                    "output": {"directory": "output"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        shared_config = load_run_config(primary)
+        if shared_config.workflow.name != "vanilla_ensemble":
+            raise RuntimeError("packaged workflow override selected the wrong topology")
+        if shared_config.runtimes["solver"].options["model"] != "package-config-check":
+            raise RuntimeError("operator runtime settings did not reach the solver")
+        report["shared_configuration"] = {
+            "workflow": shared_config.workflow.name,
+            "environment": shared_config.environment.type,
+            "runtimes": sorted(shared_config.runtimes),
+        }
     resolve_prompt("roles.model_default")
     raw = yaml.safe_load(args.recipe.read_text())
     backend = raw["runtimes"]["solver"]["options"]["backend"]

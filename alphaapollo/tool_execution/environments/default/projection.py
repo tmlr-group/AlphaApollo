@@ -57,7 +57,7 @@ from alphaapollo.tool_execution.tools.registry import ToolCatalog
 # failure asymmetry argues for the raised ``max_tool_calls`` instead: the shell
 # path needs retries the python path does not.
 #
-# Solving the bound for the shipped budgets in ``configs/environment/default.yaml``
+# Solving the bound for the shipped budgets in ``configs/shared/environment/default.yaml``
 # and the AIME presets (max_turns 8, max_tokens 6,000, max_tool_calls 6):
 #
 #     2,500 + 8 * 6,000 + 6 * observation <= 65,536  =>  observation <= 2,506 tokens

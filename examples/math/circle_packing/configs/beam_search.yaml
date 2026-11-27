@@ -1,5 +1,5 @@
 defaults:
-  - runtime@runtimes.solver: alphaapollo
+  - /shared/runtime@runtimes.solver: alphaapollo
   - math/environment@environment: circle_packing
   - math/preset@workflow: beam_search
   - _self_

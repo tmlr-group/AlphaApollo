@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.domains.robotics.planning.manifests import validate_location_free_identity
-from alphaapollo.domains.robotics.policy.serving.openpi import SERVICE_ROOT
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -46,10 +45,39 @@ if TYPE_CHECKING:
     )
 
 
-_OPENPI_SERVICE_ROOT = SERVICE_ROOT
-_MANAGED_OPENPI_LAUNCHER = _OPENPI_SERVICE_ROOT / "serve_openpi_server.sh"
-_MANAGED_OPENPI_RUNTIME = _OPENPI_SERVICE_ROOT / "_openpi_runtime.sh"
-_MANAGED_OPENPI_SERVER = _OPENPI_SERVICE_ROOT / "openpi_policy_server.py"
+_OPENPI_SERVICE_FILES: dict[str, str] = {
+    "_MANAGED_OPENPI_LAUNCHER": "serve_openpi_server.sh",
+    "_MANAGED_OPENPI_RUNTIME": "_openpi_runtime.sh",
+    "_MANAGED_OPENPI_SERVER": "openpi_policy_server.py",
+}
+
+
+def _openpi_service_root() -> Path:
+    override = globals().get("_OPENPI_SERVICE_ROOT")
+    if override is not None:
+        return override
+    from alphaapollo.domains.robotics.policy.serving.openpi import SERVICE_ROOT
+
+    return SERVICE_ROOT
+
+
+def _openpi_service_file(attr_name: str) -> Path:
+    override = globals().get(attr_name)
+    if override is not None:
+        return override
+    return _openpi_service_root() / _OPENPI_SERVICE_FILES[attr_name]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_OPENPI_SERVICE_ROOT":
+        return _openpi_service_root()
+    if name in _OPENPI_SERVICE_FILES:
+        return _openpi_service_file(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"_OPENPI_SERVICE_ROOT"} | set(_OPENPI_SERVICE_FILES))
 
 
 def _openpi_adapter_for_benchmark(
@@ -59,39 +87,45 @@ def _openpi_adapter_for_benchmark(
 ) -> tuple[OpenPIAdapterIdentity, OpenPIAdapterFactory]:
     """The pinned OpenPI adapter (identity, class) a benchmark evaluates with."""
 
-    from alphaapollo.domains.robotics.policy import (
-        LIBERO_OPENPI_ADAPTER_IDENTITY,
-        ROBOCASA_OPENPI_ADAPTER_IDENTITY,
-        VLABENCH_OPENPI_ADAPTER_IDENTITY,
-        LiberoOpenPIAdapter,
-        RoboCasaOpenPIAdapter,
-        VLABenchOpenPIAdapter,
+    if benchmark in {"libero", "liberopro"}:
+        from alphaapollo.domains.robotics.policy import (
+            LIBERO_OPENPI_ADAPTER_IDENTITY,
+            LiberoOpenPIAdapter,
+        )
+
+        return LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter
+
+    if benchmark == "robocasa":
+        from alphaapollo.domains.robotics.policy import (
+            ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+            RoboCasaOpenPIAdapter,
+        )
+
+        if source_revision is not None:
+            from functools import partial
+
+            from alphaapollo.domains.robotics.policy.adapters.robocasa_openpi import (
+                robocasa_openpi_identity,
+            )
+
+            try:
+                identity = robocasa_openpi_identity(source_revision)
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
+            return identity, partial(RoboCasaOpenPIAdapter, source_revision=source_revision)
+        return ROBOCASA_OPENPI_ADAPTER_IDENTITY, RoboCasaOpenPIAdapter
+
+    if benchmark == "vlabench":
+        from alphaapollo.domains.robotics.policy import (
+            VLABENCH_OPENPI_ADAPTER_IDENTITY,
+            VLABenchOpenPIAdapter,
+        )
+
+        return VLABENCH_OPENPI_ADAPTER_IDENTITY, VLABenchOpenPIAdapter
+
+    raise ConfigError(
+        f"robotics evaluation has no pinned OpenPI adapter for benchmark {benchmark!r}"
     )
-
-    if benchmark == "robocasa" and source_revision is not None:
-        from functools import partial
-
-        from alphaapollo.domains.robotics.policy.adapters.robocasa_openpi import (
-            robocasa_openpi_identity,
-        )
-
-        try:
-            identity = robocasa_openpi_identity(source_revision)
-        except ValueError as exc:
-            raise ConfigError(str(exc)) from exc
-        return identity, partial(RoboCasaOpenPIAdapter, source_revision=source_revision)
-
-    selected = {
-        "libero": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
-        "liberopro": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
-        "robocasa": (ROBOCASA_OPENPI_ADAPTER_IDENTITY, RoboCasaOpenPIAdapter),
-        "vlabench": (VLABENCH_OPENPI_ADAPTER_IDENTITY, VLABenchOpenPIAdapter),
-    }.get(benchmark)
-    if selected is None:
-        raise ConfigError(
-            f"robotics evaluation has no pinned OpenPI adapter for benchmark {benchmark!r}"
-        )
-    return selected
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,7 +447,7 @@ def _start_managed_openpi(
     environment["ALPHAAPOLLO_OPENPI_SOURCE"] = str(
         Path(deployment.source_checkout).expanduser().resolve()
     )
-    command = ["bash", str(_MANAGED_OPENPI_LAUNCHER)]
+    command = ["bash", str(_openpi_service_file("_MANAGED_OPENPI_LAUNCHER"))]
     extra = []
     if deployment.cuda_visible_devices is not None:
         environment["CUDA_VISIBLE_DEVICES"] = deployment.cuda_visible_devices
@@ -427,7 +461,11 @@ def _start_managed_openpi(
             .expanduser()
             .resolve()
         )
-        command = [str(runtime / "bin/python"), "-I", str(_MANAGED_OPENPI_SERVER)]
+        command = [
+            str(runtime / "bin/python"),
+            "-I",
+            str(_openpi_service_file("_MANAGED_OPENPI_SERVER")),
+        ]
         extra = [
             "--benchmark",
             deployment.benchmark,
@@ -468,9 +506,9 @@ def _start_managed_openpi(
 def _managed_openpi_code_identity() -> dict[str, str]:
     identity: dict[str, str] = {}
     for label, path in (
-        ("launcher_content_sha256", _MANAGED_OPENPI_LAUNCHER),
-        ("runtime_content_sha256", _MANAGED_OPENPI_RUNTIME),
-        ("server_content_sha256", _MANAGED_OPENPI_SERVER),
+        ("launcher_content_sha256", _openpi_service_file("_MANAGED_OPENPI_LAUNCHER")),
+        ("runtime_content_sha256", _openpi_service_file("_MANAGED_OPENPI_RUNTIME")),
+        ("server_content_sha256", _openpi_service_file("_MANAGED_OPENPI_SERVER")),
     ):
         if not path.is_file():
             raise ConfigError(f"fixed OpenPI service file is missing: {path}")

@@ -22,7 +22,6 @@ from alphaapollo.domains.robotics.runtime import is_robot_episode
 from alphaapollo.domains.robotics.tools import (
     FINISH_SPEC,
     OBSERVATION_TOOL_SPECS,
-    ROBOTICS_EXECUTABLE_SPECS,
 )
 from alphaapollo.tool_execution.environments.default.bridge import ToolBridge
 from alphaapollo.tool_execution.environments.default.projection import FEEDBACK_MODES
@@ -155,11 +154,18 @@ def build_catalog_setup(
         )
     # Absolute pose control needs measured-pose feedback and an explicit
     # grant; keep the legacy default catalog's observation boundary intact.
-    supplied = catalog or ToolCatalog(
-        tuple(
-            spec for spec in ROBOTICS_EXECUTABLE_SPECS if spec.tool_id not in _DIRECT_POSE_TOOL_IDS
+    if catalog is None:
+        from alphaapollo.domains.robotics.tools import ROBOTICS_EXECUTABLE_SPECS
+
+        supplied = ToolCatalog(
+            tuple(
+                spec
+                for spec in ROBOTICS_EXECUTABLE_SPECS
+                if spec.tool_id not in _DIRECT_POSE_TOOL_IDS
+            )
         )
-    )
+    else:
+        supplied = catalog
     supplied_specs = supplied.list_specs(include_internal=True)
     if feedback_budget is not None:
         if not isinstance(feedback_budget, FeedbackBudget):

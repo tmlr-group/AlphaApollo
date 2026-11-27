@@ -410,7 +410,7 @@ be role-specific. Each stage enforces its effective grant, including the local
 Roles may use native `alphaapollo` or existing `external` runtimes, including a
 mixture in one graph. External evaluation remains diagnostic. To use Codex for
 the example, change the runtime defaults entry to
-`runtime@runtimes.robot_agent: external` and replace the entire `robot_agent`
+`/shared/runtime@runtimes.robot_agent: external` and replace the entire `robot_agent`
 runtime block with:
 
 ```yaml

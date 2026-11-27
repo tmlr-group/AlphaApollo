@@ -1,12 +1,14 @@
+# @package _global_
+
 # General Workflow composition root. Task-specific datasets, scoring inputs,
 # model profiles, and output directories belong in examples or downstream configs.
 defaults:
-  - preset@workflow: vanilla_reasoning
-  - dataset: default
-  - runtime@runtimes.solver: alphaapollo
-  - runtime@runtimes.verifier_runtime: alphaapollo_verifier
-  - verifier@verifiers.verifier: agent
-  - environment: default
+  - /shared/preset@workflow: vanilla_reasoning
+  - /shared/dataset@dataset: default
+  - /shared/runtime@runtimes.solver: alphaapollo
+  - /shared/runtime@runtimes.verifier_runtime: alphaapollo_verifier
+  - /shared/verifier@verifiers.verifier: agent
+  - /shared/environment@environment: default
   - _self_
 
 version: 1
