@@ -82,13 +82,15 @@ attempt. Workflow resume and task-service recovery have distinct entry points.
 - [Shared evaluation settings](domains/shared_setting.md) give the Pi Coding
   Agent version, Qwen sampling, context, compaction and Qwen server used by every
   domain.
-- [Robotics examples](../examples/robotics/README.md),
-  [simulator setup](guides/environments/robotics.md) and
-  [shared robotics harness](guides/environments/robotics-harness.md) cover
+- [Robotics domain documentation](domains/robotics/README.md),
+  [RoboDojo guide](../examples/robotics/ROBODOJO.md) and
+  [Robotics examples](../examples/robotics/README.md) cover the primary
+  RoboDojo default toolset, evaluation settings, workspace components and
+  run recipes.
+- [Simulator setup](guides/environments/robotics.md),
+  [shared robotics harness](guides/environments/robotics-harness.md) and
+  [VLABench](guides/robotics/vlabench.md) cover non-RoboDojo benchmark
   environments, images and policy servers.
-- [VLABench](guides/robotics/vlabench.md) and
-  [Robotics evaluation settings](domains/robotics/eval_setting.md) describe
-  benchmark-specific evaluation or iteration settings.
 - [Software examples](../examples/software/README.md) cover workspace and
   application tasks. The [standalone recipes](../examples/basic/standalone_domains/README.md)
   include executable repair and its evidence boundary.

@@ -8,10 +8,10 @@ Shared Agent runtimes, datasets, and cross-domain presets live under
 | Resource | Responsibility |
 | --- | --- |
 | `evaluation.yaml` | Compose the evaluation root and declare the execution mode, scoring, and required run inputs. |
-| `profiles/` | Define benchmark protocols: seeds, resets, camera shape, rollout counts, horizons, and success metrics. Reserved profile IDs are validated against these packaged resources. |
-| `deployment/openpi/` | Launch a managed OpenPI service or connect to an operator-owned service; declare endpoints, checkpoint identity, and timeouts. |
-| `environment/` | Select the simulator backend and artifact storage. Benchmark protocol values come from the profile. |
-| `preset/` | Define explicit multi-stage Robotics Workflow roles, prompts, stages, and transitions. |
+| `profiles/` | Define benchmark protocols (`robodojo/`, `libero/`, `liberopro_native_v1.yaml`, `robocasa/`, `vlabench/`): seeds, resets, camera shape, rollout counts, horizons, and success metrics. Reserved profile IDs are validated against these packaged resources. |
+| `deployment/openpi/` | Launch a managed OpenPI service or connect to an operator-owned service (`local`, `remote`, `robodojo_native`, `robodojo_shared`, `robocasa365_external`, `vlabench_external`); declare endpoints, checkpoint identity, and timeouts. |
+| `environment/` | Select the simulator backend (`robodojo`, `libero`, `robocasa`, `vlabench`) and artifact storage. Benchmark protocol values come from the profile. |
+| `preset/` | Define explicit multi-stage Robotics Workflow roles, prompts, stages, and transitions (`plan_execute_review`, `plan_execute_self_revise`). |
 
 A run selects these resources independently. The Agent runtime controls the
 language-model loop; the OpenPI deployment supplies the robot action policy.
@@ -59,9 +59,9 @@ the paired examples use a total Environment-turn limit of 200 so stalled runs
 reach an auditable method budget before the graph fallback. A method limit is
 not physical budget exhaustion or benchmark success.
 
-See [the recovery experiment protocol](../../../docs/archive/design/robotics-verifier-recovery-experiment.md)
-for paired configuration, physical budgets, prompt-policy limits, and evidence
-requirements. The concrete examples are
+When comparing the paired presets, keep physical budgets, datasets, and
+prompt-policy limits matched across both arms and inspect the persisted stage
+and action evidence. The concrete examples are
 [`libero_openpi_pi05_workflow.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml)
 and [`libero_openpi_pi05_self_revise.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_self_revise.yaml).
 

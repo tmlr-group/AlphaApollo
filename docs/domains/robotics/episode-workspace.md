@@ -1,11 +1,11 @@
 # Episode workspace (harness-written, opt-in)
 
-This implements M0 of the [memory design](design/robotics-memory-design.md) on top of
-the [bounded workspace](components/bounded-workspace-write.md). Each episode gets its own
-rootless Podman workspace. The harness records the episode's public history
-there as files, and the agent reads them with ordinary file tools. The
-workspace is destroyed when the episode ends; nothing carries over to another
-episode.
+This opt-in component provides an episode-local, harness-written workspace on top of
+the [bounded workspace](components/bounded-workspace-write.md) so the agent can inspect
+earlier observations, tool receipts, and compaction summaries as files. Each episode
+gets its own rootless Podman workspace. The harness records the episode's public history
+there as files, and the agent reads them with ordinary file tools. The workspace is
+destroyed when the episode ends; nothing carries over to another episode.
 
 ## Layout and ownership
 
@@ -317,7 +317,8 @@ locations and stay out of it.
 
 With `archive_dir`, the Environment copies the harness files and agent notes to
 `<archive_dir>/<environment_execution_id>/` just before the workspace is
-removed. These archives are the M1 episode records of the memory design.
+removed. These archives provide per-episode records for offline inspection and
+replay analysis.
 
 ## Memory aids (opt-in)
 
@@ -349,9 +350,9 @@ driver:
 A robot episode is one long Pi turn: the task message, then tool calls. When the
 context reaches Pi's limit, Pi summarizes the task message alone as "history" and
 the tool calls as a separate "split-turn" prefix, and joins the two. The history
-part then reads as if nothing had happened yet. In the one compaction seen in
-#676 runs, it said "Awaiting first observation image" while the other part said
-all objects were sorted.
+part then reads as if nothing had happened yet. In an earlier long-horizon run
+that triggered compaction, the history summary said "Awaiting first observation
+image" while the split-turn part said all objects were sorted.
 
 With `compaction_guide`, the Environment writes a fixed focus (`COMPACTION_GUIDE`
 in `episode_workspace.py`) into the endpoint file the Pi extension already
@@ -370,7 +371,7 @@ unchanged. The audit records a `compaction_guide` event for each guided
 compaction.
 
 The choice was tested by re-running Pi 1.5.0's `compact()` with Qwen3.8-27B
-(thinking medium) on the recorded input of that #676 compaction (115,860
+(thinking medium) on the recorded input of that compaction (115,860
 tokens). Each variant ran twice:
 
 | Variant | History part says nothing has happened yet | Current state correct | Stale ids flagged, workspace named |
@@ -463,6 +464,9 @@ driver:
   protocol, limits), and `interface_sha256` then covers the README paragraph
   about the module. Without the option nothing changes.
 
+```yaml
+driver:
+  options:
     workspace:
       skills: {enabled: true}   # requires shell.enabled and robot_cli.enabled
 ```

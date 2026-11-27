@@ -49,13 +49,25 @@ Kept for offline host parity and deterministic trace replay checks:
 | `robodojo/rdsim_agent/rdverify_agent.py`, `agent_replay_v1.json` | In-container agent-path replay entrypoint and trace fixture for `rd-sim replay`. |
 | `robodojo/replay_compare.py` | Step-by-step comparison of two RoboDojo episodes replaying the same native action sequence. |
 
+### Parent `runtime/` modules
+
+The parent `alphaapollo/domains/robotics/runtime/` package owns shared episode,
+geometry, service, and container infrastructure:
+
+| Module | Owns |
+| --- | --- |
+| `containers.py`, `_containers/` | Stdlib-only container build/exec facade over `_containers/{catalog,recipe,lifecycle,cli}.py` (pinned versions, provider wheel checks, Dockerfile rendering, Podman/Docker lifecycle, and CLI forwarding). |
+| `episode.py`, `evidence.py`, `pose.py` | `RobotEpisode` lifecycle, episode evidence contracts, and pose utilities. |
+| `grasp_geometry.py`, `locate_geometry.py`, `gripper_commands.py` | Shared grasp/locate geometry helpers and boolean gripper-command intent handling. |
+| `services.py`, `_service_supervisor.py`, `sources.py`, `versions.json` | Service/process lifecycle supervision, pinned source verification, and shared runtime version manifest. |
+
 ### Non-RoboDojo Benchmarks (excluded from RoboDojo release)
 
 Active and tested on `main`, but excluded when cutting a RoboDojo-only release:
 
 | Package / Module | Benchmark | Owns |
 | --- | --- | --- |
-| `libero/` | LIBERO & LIBERO-Pro | Official OpenPI LIBERO/LIBERO-Pro adapter, contracts, control, depth/observation projection, model cache, protocol, recording, runtime, and task validation. |
-| `robocasa/` | RoboCasa365 | Official OpenPI RoboCasa adapter, mobile/arm control, initialization, observation projection, protocol, and runtime. |
-| `vlabench/` | VLABench | VLABench adapter, observation projection, protocol, recording, and runtime (lazy simulator import). |
+| `libero/` | LIBERO & LIBERO-Pro | Official OpenPI LIBERO/LIBERO-Pro adapter (`adapter`, `control`, `injected`, `observation`, `protocol`, `runtime`, `validation`). |
+| `robocasa/` | RoboCasa365 | Official OpenPI RoboCasa adapter (`adapter`, `control`, `observation`, `protocol`, `runtime`). |
+| `vlabench/` | VLABench | VLABench adapter (`adapter`, `protocol`, `runtime`) with lazy simulator import. |
 | `../body.py` | RoboCasa365 / mobile base | Mobile base and torso command schemas used only by RoboCasa and `control_body`/`review`. |
