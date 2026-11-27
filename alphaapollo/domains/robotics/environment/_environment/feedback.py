@@ -25,6 +25,17 @@ from alphaapollo.domains.robotics.runtime import PublicRobotObservation
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 
 
+@dataclass(slots=True)
+class PendingActionFeedback:
+    """One normalized action awaiting dispatch and measured feedback."""
+
+    request: ToolRequest
+    before_observation: PublicRobotObservation | None
+    before_steps: int
+    dispatched: bool = False
+    recorded: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class TurnFeedback:
     """Completed feedback retained for Runtime continuation and stage handoff.
@@ -191,23 +202,23 @@ def record_action_feedback(
     pending = env._pending_action_feedback
     if env._action_feedback is None:
         return
-    if pending is not None and not pending["recorded"]:
+    if pending is not None and not pending.recorded:
         from alphaapollo.domains.robotics.environment.projection import attach_action_feedback
 
-        request = pending["request"]
+        request = pending.request
         public_tool = payload.get("tool", {})
         feedback = env._action_feedback.record(
             request,
             public_tool=public_tool,
-            before_observation=pending["before"],
+            before_observation=pending.before_observation,
             after_observation=observation,
-            before_steps=pending["before_steps"],
+            before_steps=pending.before_steps,
             after_steps=None if uncertain else env._steps_used,
-            dispatched=pending["dispatched"],
+            dispatched=pending.dispatched,
             remaining_steps=env._remaining_steps(),
             uncertain=uncertain,
         )
-        pending["recorded"] = True
+        pending.recorded = True
         env._last_action_feedback = feedback
         payload.setdefault("tool", {"tool_id": request.tool_id, "call_id": request.call_id})
         attach_action_feedback(payload, feedback)

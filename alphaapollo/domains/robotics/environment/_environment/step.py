@@ -18,6 +18,7 @@ from alphaapollo.domains.robotics.environment._environment.dispatch import (
     validate_tool_request,
 )
 from alphaapollo.domains.robotics.environment._environment.feedback import (
+    PendingActionFeedback,
     TurnFeedback,
     build_observation_payload,
     record_action_feedback,
@@ -55,13 +56,11 @@ def _record_normalization_evidence(env: Any, projected: Any, evidence: dict[str,
             from alphaapollo.domains.robotics.environment.action_feedback import ACTION_TOOL_IDS
 
             if projected.tool_id in ACTION_TOOL_IDS:
-                env._pending_action_feedback = {
-                    "request": projected,
-                    "before": env._feedback_observation,
-                    "before_steps": env._steps_used,
-                    "dispatched": False,
-                    "recorded": False,
-                }
+                env._pending_action_feedback = PendingActionFeedback(
+                    request=projected,
+                    before_observation=env._feedback_observation,
+                    before_steps=env._steps_used,
+                )
         evidence.update(
             normalization="request",
             request_id=f"{env._environment_execution_id}/request/{env._request_sequence}",
@@ -280,7 +279,7 @@ def execute_step(
             try:
                 evidence["disposition"] = "dispatch_entered"
                 if env._pending_action_feedback is not None:
-                    env._pending_action_feedback["dispatched"] = True
+                    env._pending_action_feedback.dispatched = True
                 env._execution_ledger.publish(evidence)
                 with execution_scope(env._boundary_journal, evidence["request_id"]):
                     outcome = execute_bridge_tool(env, request, session)

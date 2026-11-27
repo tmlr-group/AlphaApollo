@@ -274,7 +274,7 @@ def build_current_input(env: Any) -> EnvironmentInitResult:
 
             pending = env._pending_action_feedback
             if pending is not None:
-                request = pending["request"]
+                request = pending.request
                 payload.setdefault("tool", {"tool_id": request.tool_id, "call_id": request.call_id})
             attach_action_feedback(payload, env._last_action_feedback)
     if env._initial_prompt_context is not None:

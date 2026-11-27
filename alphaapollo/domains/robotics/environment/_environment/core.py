@@ -28,6 +28,7 @@ from alphaapollo.domains.robotics.environment._environment.evidence import (
     record_step,
 )
 from alphaapollo.domains.robotics.environment._environment.feedback import (
+    PendingActionFeedback,
     TurnFeedback,
     add_observation_context,
     format_turn,
@@ -159,7 +160,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._finish_catalog = catalogs.finish_catalog
         self._action_feedback = catalogs.action_feedback_ledger
         self._feedback_observation = None
-        self._pending_action_feedback = None
+        self._pending_action_feedback: PendingActionFeedback | None = None
         self._last_action_feedback = None
         self._catalog = catalogs.executable_catalog
         self._recorder = RobotEventRecorder(event_sink or NullEnvironmentEventSink())
