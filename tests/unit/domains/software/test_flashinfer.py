@@ -59,7 +59,9 @@ def prepared(tmp_path, monkeypatch):
         "FLASHINFER_PI_PROVIDER": "fixture",
     }.items():
         monkeypatch.setenv(key, value)
-    raw = compose_config_mapping(REPO / "examples/software/flashinfer_bench/configs/iterative.yaml")
+    raw = compose_config_mapping(
+        REPO / "alphaapollo/configs/experiments/flashinfer_bench/iterative.yaml"
+    )
     raw["verifiers"]["benchmark"]["options"]["config"]["allow_execution"] = True
     config = tmp_path / "config.yaml"
     config.write_text(yaml.safe_dump(raw))

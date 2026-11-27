@@ -1,5 +1,6 @@
 """Operator recipes load domain resources outside the source tree."""
 
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ def test_ale_recipe_loads_without_a_sibling_workflow(name: str, tmp_path: Path) 
 
 @pytest.mark.parametrize("backend", ["direct", "pi", "apollo"])
 def test_flashinfer_recipe_keeps_backend_specific_workflow(backend: str, tmp_path: Path) -> None:
-    directory = ROOT / "examples/software/flashinfer_bench/configs"
+    directory = files("alphaapollo.configs").joinpath("experiments/flashinfer_bench")
     source = directory / f"{backend}.yaml"
     copied = tmp_path / source.name
     copied.write_bytes(source.read_bytes())
