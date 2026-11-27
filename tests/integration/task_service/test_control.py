@@ -145,7 +145,7 @@ def test_shutdown_storage_failure_still_stops_and_releases(service, monkeypatch)
     def fail(*args, **kwargs):
         raise OSError("injected disk failure")
 
-    monkeypatch.setattr("alphaapollo.task_service.service.atomic_json", fail)
+    monkeypatch.setattr("alphaapollo.task_service.tasks.lifecycle.atomic_json", fail)
     service.shutdown()
     process.terminate.assert_called_once()
     process.wait.assert_called_once_with(timeout=12)
