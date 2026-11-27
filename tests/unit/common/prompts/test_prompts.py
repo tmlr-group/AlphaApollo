@@ -22,13 +22,9 @@ _CURRENT_RESOURCES = {
     "domains.math.python_code.finalizer": "resources.roles.python_code_finalizer",
     "domains.math.python_code.reviser": "resources.roles.python_code_reviser",
     "domains.math.ensemble.finalizer": "resources.roles.ensemble_finalizer",
-    "domains.math.vanilla.finalizer": "resources.roles.finalizer",
     "domains.math.ensemble.proposer": "resources.roles.ensemble_proposer",
-    "domains.math.vanilla.proposer": "resources.roles.proposer",
-    "domains.math.vanilla.reviser": "resources.roles.reviser",
     "domains.math.ensemble.reviser": "resources.roles.ensemble_reviser",
     "domains.math.bash.problem_analyst": "resources.roles.bash_problem_analyst",
-    "domains.math.verifier": "resources.roles.verifier",
     "domains.math.python_code.problem_analyst": "resources.roles.python_code_problem_analyst",
     "domains.math.python_code.proposer": "resources.roles.python_code_proposer",
 }
@@ -44,7 +40,7 @@ _CONSUMER_VARIABLES = (
     ("shared.problem_analyst", "user_template", "render_user", {"problem"}),
     ("resources.roles.bash_problem_analyst", "user_template", "render_user", {"problem"}),
     ("resources.roles.python_code_problem_analyst", "user_template", "render_user", {"problem"}),
-    ("resources.roles.proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("domains.math.vanilla.proposer", "user_template", "render_user", {"problem", "candidate"}),
     ("resources.roles.ensemble_proposer", "user_template", "render_user", {"problem", "candidate"}),
     ("resources.roles.bash_proposer", "user_template", "render_user", {"problem", "candidate"}),
     (
@@ -54,13 +50,13 @@ _CONSUMER_VARIABLES = (
         {"problem", "candidate"},
     ),
     (
-        "resources.roles.verifier",
+        "domains.math.verifier",
         "user_template",
         "render_user",
         {"request_id", "problem", "candidate"},
     ),
     (
-        "resources.roles.reviser",
+        "domains.math.vanilla.reviser",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
@@ -84,7 +80,7 @@ _CONSUMER_VARIABLES = (
         {"problem", "candidate", "feedback"},
     ),
     (
-        "resources.roles.finalizer",
+        "domains.math.vanilla.finalizer",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
@@ -111,11 +107,11 @@ _CONSUMER_VARIABLES = (
 
 
 def test_resolver_returns_one_cached_immutable_resource() -> None:
-    first = resolve_prompt("resources.roles.proposer")
-    second = resolve_prompt("resources.roles.proposer")
+    first = resolve_prompt("domains.math.vanilla.proposer")
+    second = resolve_prompt("domains.math.vanilla.proposer")
 
     assert first is second
-    assert first.prompt_ref == "resources.roles.proposer"
+    assert first.prompt_ref == "domains.math.vanilla.proposer"
     assert first.version == 1
     assert first.variables["user_template"] == {"problem", "candidate"}
 
@@ -251,7 +247,7 @@ def test_resource_loaders_reject_paths_and_malformed_references(loader, referenc
     [
         ("roles.model_default", "shared.model_default"),
         ("roles.problem_analyst", "shared.problem_analyst"),
-        ("roles.verifier", "resources.roles.verifier"),
+        ("roles.verifier", "domains.math.verifier"),
         ("roles.robotics_c2", "resources.roles.robotics_c2"),
         *[
             (f"roles.{role}", f"domains.math.vanilla.{role}")
@@ -314,12 +310,14 @@ def test_bundle_loader_reports_malformed_packaged_data(
 )
 def test_render_rejects_variable_drift(variables: dict[str, str], match: str) -> None:
     with pytest.raises(PromptConfigError, match=match):
-        resolve_prompt("resources.roles.proposer").render_user(**variables)
+        resolve_prompt("domains.math.vanilla.proposer").render_user(**variables)
 
 
 def test_prompt_mapping_is_strict() -> None:
     with pytest.raises(PromptConfigError, match="unknown keys"):
-        PromptSpec.from_mapping("roles.bad", {"version": 1, "extends": "resources.roles.proposer"})
+        PromptSpec.from_mapping(
+            "roles.bad", {"version": 1, "extends": "domains.math.vanilla.proposer"}
+        )
 
     with pytest.raises(PromptConfigError, match="invalid placeholder"):
         PromptSpec.from_mapping(

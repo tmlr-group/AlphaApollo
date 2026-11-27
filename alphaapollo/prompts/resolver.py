@@ -30,17 +30,17 @@ _ROLE_RESOURCES = {
     "roles.ensemble_finalizer": "resources.roles.ensemble_finalizer",
     "roles.ensemble_proposer": "resources.roles.ensemble_proposer",
     "roles.ensemble_reviser": "resources.roles.ensemble_reviser",
-    "roles.finalizer": "resources.roles.finalizer",
+    "roles.finalizer": "domains.math.vanilla.finalizer",
     "roles.model_default": "shared.model_default",
     "roles.problem_analyst": "shared.problem_analyst",
-    "roles.proposer": "resources.roles.proposer",
+    "roles.proposer": "domains.math.vanilla.proposer",
     "roles.python_code_finalizer": "resources.roles.python_code_finalizer",
     "roles.python_code_problem_analyst": "resources.roles.python_code_problem_analyst",
     "roles.python_code_proposer": "resources.roles.python_code_proposer",
     "roles.python_code_reviser": "resources.roles.python_code_reviser",
-    "roles.reviser": "resources.roles.reviser",
+    "roles.reviser": "domains.math.vanilla.reviser",
     "roles.robotics_c2": "resources.roles.robotics_c2",
-    "roles.verifier": "resources.roles.verifier",
+    "roles.verifier": "domains.math.verifier",
 }
 
 
