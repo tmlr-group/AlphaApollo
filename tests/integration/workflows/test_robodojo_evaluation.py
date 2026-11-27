@@ -786,7 +786,7 @@ def test_monocular_depth_grants_depth_tools_only_in_the_rgb_calibration_setting(
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
     raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_pi05_agentic.yaml"))
-    raw["runtimes"]["robot_agent"]["options"]["tools"].append("locate_objects")
+    raw["runtimes"]["robot_agent"]["options"]["tools"].append("back_project")
     backend = raw["environment"]["options"]["backend"]["options"]
     backend.pop("enable_depth", None)
     with pytest.raises(ConfigError, match="monocular_depth"):

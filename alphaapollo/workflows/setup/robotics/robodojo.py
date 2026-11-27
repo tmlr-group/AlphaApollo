@@ -299,7 +299,6 @@ def validate_config(config):
                 "granting vla_act on RoboDojo requires deployment.type=robodojo_native"
             )
         unsupported = set(spec.capabilities.tool_ids) - {
-            "act",
             "control_arm",
             "vla_act",
             "finish",
@@ -307,17 +306,13 @@ def validate_config(config):
             "view_camera_meta",
             "inspect_image",
             "back_project",
-            "locate_objects",
             "locate",
-            "grasp_plan",
-            "execute_grasp",
             "review_history",
             "read_robotics_skill",
             "set_gripper",
             "retreat",
             "move_to",
             "rotate_wrist",
-            "pick_place",
             "observe",
             "move",
             "grasp",

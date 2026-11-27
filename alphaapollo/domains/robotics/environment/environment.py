@@ -60,7 +60,6 @@ from alphaapollo.domains.robotics.environment.projection import (
     perception_overlay,
     project_model_action,
     project_model_response,
-    region_overview_blocks,
 )
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
@@ -101,8 +100,7 @@ logger = logging.getLogger(__name__)
 
 # A tool call must end before the Episode deadline: the controller ends the Episode
 # there, and a motion still stepping then fails the run as a resource error instead
-# of a scored budget failure (g1v31 T3 l1: a pick_place started 44 s before the
-# deadline). The margin covers one post-motion measurement and a VLA chunk.
+# of a scored budget failure. The margin covers one post-motion measurement and a VLA chunk.
 _DEADLINE_MARGIN_S = 15.0
 
 _TERMINATION_ENVIRONMENT = "environment_terminated"
@@ -204,11 +202,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         catalog: ToolCatalog | None = None,
         image_frame: str = "upright",
         episode_execution_id: str | None = None,
-        identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
         feedback_budget: FeedbackBudget | None = None,
         feedback_artifact_store: Any = None,
-        act_motion_intent: bool = False,
-        act_motion_policies: bool = False,
         prompt_layers=None,
         original_time_budget_s=None,
         vla_public_facts=None,
@@ -220,9 +215,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         toolset: Any | None = None,
         toolset_finish_spec: Any | None = None,
     ) -> None:
-        if type(act_motion_intent) is not bool:
-            raise TypeError("act_motion_intent must be boolean")
-        self._act_motion_intent = act_motion_intent
         # Checked before the workspace is claimed or wrapped below.
         if type(workspace_image_pointers) is not bool:
             raise TypeError("workspace_image_pointers must be boolean")
@@ -231,9 +223,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             or not workspace_compaction_guide.strip()
         ):
             raise TypeError("workspace_compaction_guide must be non-empty text")
-        if type(act_motion_policies) is not bool:
-            raise TypeError("act_motion_policies must be boolean")
-        self._act_motion_policies = act_motion_policies
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
         instruction = _require_non_empty_string(instruction, name="instruction")
@@ -284,8 +273,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             tuple(
                 spec
                 for spec in ROBOTICS_EXECUTABLE_SPECS
-                if spec.tool_id
-                not in {"control_arm", "control_body", "navigate_to", "grasp_plan", "execute_grasp"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         )
         supplied_specs = supplied.list_specs(include_internal=True)
@@ -332,11 +320,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # Absolute targets must use a fresh measured pose after *any* tool,
         # especially when the planner switches from a VLA chunk to direct control.
         self._direct_pose_feedback = bool(
-            {"act", "control_arm", "control_body", "navigate_to"} & supplied_ids
+            {"control_arm", "control_body", "navigate_to"} & supplied_ids
         )
         self._body_control = bool({"control_body", "navigate_to"} & supplied_ids)
-        self._grasp_tools = bool({"grasp_plan", "execute_grasp"} & supplied_ids)
-        self._direct_pose_feedback = self._direct_pose_feedback or self._grasp_tools
         shadowed = next(
             (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
             None,
@@ -459,7 +445,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             max_episode_steps,
             name="max_episode_steps",
         )
-        self._identify_regions = identify_regions
         if type(publish_remaining_time) is not bool:
             raise TypeError("publish_remaining_time must be a boolean")
         # The deadline always reaches internal initialization metadata; only
@@ -649,40 +634,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     CONTROL_BODY_ACTION_REQUIREMENTS,
                     read_robot_action_capabilities(self._episode),
                 )
-            if self._grasp_tools:
-                from alphaapollo.domains.robotics.runtime.grasp_geometry import read_grasp_geometry
-                from alphaapollo.domains.robotics.tools.grasp import grasp_spec
-
-                geometry = read_grasp_geometry(self._episode, observation=reset.observation)
-                self._catalog = ToolCatalog(
-                    tuple(
-                        grasp_spec(spec, geometry)
-                        if spec.tool_id in {"grasp_plan", "execute_grasp"}
-                        else spec
-                        for spec in self._catalog.list_specs(include_internal=True)
-                    )
-                )
             if self._action_feedback is not None:
                 self._action_feedback.reset()
                 self._feedback_observation = reset.observation
-            if "act" in {spec.tool_id for spec in self._catalog.list_specs(include_internal=True)}:
-                from alphaapollo.domains.robotics.tools.act import act_spec
-
-                if self._act_motion_intent:
-                    from alphaapollo.domains.robotics.tools.motion_act import motion_act_spec
-
-                    act_spec = motion_act_spec
-                if self._act_motion_policies:
-                    from alphaapollo.domains.robotics.tools.motion_policy import policy_act_spec
-
-                    act_spec = policy_act_spec
-
-                self._catalog = ToolCatalog(
-                    tuple(
-                        act_spec(spec, self._episode)
-                        for spec in self._catalog.list_specs(include_internal=True)
-                    )
-                )
             self._steps_used = reset.status.episode_steps_used
             public_observation = reset.observation
             image_blocks = (
@@ -1281,11 +1235,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             elif image_blocks is None and self._toolset is not None:
                 image_blocks = self._toolset.image_blocks(observation, outcome, self._load_artifact)
             elif image_blocks is None:
-                image_blocks = self._region_overview(observation, outcome)
-                if image_blocks is None:
-                    image_blocks = self._load_images(
-                        observation, overlay=perception_overlay(outcome), request=request
-                    )
+                image_blocks = self._load_images(
+                    observation, overlay=perception_overlay(outcome), request=request
+                )
         except Exception as exc:  # noqa: BLE001 - observation faults end only this Episode
             return self._fail_episode(exc, request=request, outcome=outcome)
 
@@ -1587,10 +1539,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         if (
             allowed_tool_ids is not None
-            and (
-                request.tool_id == "grasp_plan"
-                or (request.tool_id == "move_to" and "target_ref" in request.arguments)
-            )
+            and request.tool_id == "move_to"
+            and "target_ref" in request.arguments
             and "back_project" not in allowed_tool_ids
         ):
             return ToolError(
@@ -1722,20 +1672,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         return load_observation_image_blocks(
             observation, self._load_artifact, overlay=overlay, image_frame=self._image_frame
         )
-
-    def _region_overview(
-        self, observation: PublicRobotObservation, outcome: ToolResponse | ToolError | None
-    ) -> tuple[Mapping[str, Any], ...] | None:
-        """Annotated measurement view for locate_objects; never fails the Episode."""
-
-        if self._load_artifact is None or self._image_frame != "upright":
-            return None
-        try:
-            return region_overview_blocks(
-                observation, self._load_artifact, outcome, identify=self._identify_regions
-            )
-        except Exception:  # noqa: BLE001 - fall back to the ordinary feedback views
-            return None
 
     def _observe_episode(self) -> tuple[PublicRobotObservation, RobotEpisodeStatus]:
         """Snapshot status once and retain consumed steps even if observation fails."""

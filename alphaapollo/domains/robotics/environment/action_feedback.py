@@ -15,7 +15,6 @@ from alphaapollo.domains.robotics.tools._shared import object_schema, thaw_json
 
 ACTION_TOOL_IDS = frozenset(
     {
-        "act",
         "move_to",
         "retreat",
         "rotate_wrist",
@@ -23,7 +22,6 @@ ACTION_TOOL_IDS = frozenset(
         "control_arm",
         "control_body",
         "navigate_to",
-        "execute_grasp",
         "vla_act",
     }
 )
@@ -300,16 +298,11 @@ class ActionFeedbackLedger:
             known = False
             uncertain = True
             action_executed = None
-        grasp_status = (
-            result.get("execution_status") if request.tool_id == "execute_grasp" else None
-        )
         execution_state = (
             "uncertain"
             if uncertain
             else "rejected"
             if not dispatched
-            else grasp_status
-            if known and grasp_status in ("completed", "interrupted", "uncertain")
             else "checked"
             if check_only and known
             else "cancelled"
@@ -356,10 +349,8 @@ class ActionFeedbackLedger:
             and not check_only
             and not cancelled
             and request.tool_id not in {"vla_act", "set_gripper"}
-            and (
-                (reached is False and (progress is False or stop == "stalled"))
-                or (request.tool_id == "execute_grasp" and outcome["grasp"] == "empty")
-            )
+            and reached is False
+            and (progress is False or stop == "stalled")
         )
         args = thaw_json(request.arguments)
         # Freshness counters bind validation, not physical intent. They remain

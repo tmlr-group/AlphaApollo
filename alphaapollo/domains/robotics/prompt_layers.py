@@ -127,15 +127,15 @@ def identity(options):
 
 def skills(granted):
     granted = set(granted)
-    motion = granted & {"act", "control_arm", "move_to", "retreat", "rotate_wrist", "execute_grasp"}
+    motion = granted & {"control_arm", "move_to", "retreat", "rotate_wrist"}
     names = []
-    if "execute_grasp" in granted or (motion and "set_gripper" in granted):
+    if motion and "set_gripper" in granted:
         names += ["grasping.md", "placing.md"]
     if motion:
         names += ["recovery.md"]
     if "vla_act" in granted:
         names += ["using-vla.md"]
-    if granted & {"locate", "segment", "detect_objects", "back_project", "inspect_image"}:
+    if granted & {"segment", "detect_objects", "back_project", "inspect_image"}:
         names += ["locating.md"]
     return {name: {"summary": _SKILLS[name][0], "document": _SKILLS[name][1]} for name in names}
 

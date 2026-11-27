@@ -22,7 +22,6 @@ from alphaapollo.domains.robotics.planning.methods._agentic.idle_fallback import
     IdleFallbackEnvironment,
     IdleFallbackPolicy,
 )
-from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy, locate_spec
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
@@ -157,7 +156,6 @@ class AgentEpisodeSession:
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
         action_feedback: bool = False,
-        act_motion_policies: bool = False,
         vla_action_receipts: bool = False,
         public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
@@ -165,9 +163,7 @@ class AgentEpisodeSession:
         idle_fallback: IdleFallbackPolicy | None = None,
         vla_stall_policy: VLAStallPolicy | None = None,
         workspace: Mapping[str, Any] | None = None,
-        locate_policy: LocatePolicy | None = None,
         prompt_layers=None,
-        identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
         task_requirements: Mapping[str, Sequence[str]] | None = None,
         toolset: str | None = None,
         locate_service: str | None = None,
@@ -182,7 +178,6 @@ class AgentEpisodeSession:
             str(name): tuple(str(line) for line in lines)
             for name, lines in (task_requirements or {}).items()
         }
-        self._identify_regions = identify_regions
         # An opt-in toolset brings its own tools, descriptions and system prompt.
         self._toolset = toolset
         self._locate_service = locate_service
@@ -274,11 +269,6 @@ class AgentEpisodeSession:
         if type(action_feedback) is not bool:
             raise TypeError("action_feedback must be a boolean")
         self._action_feedback = action_feedback
-        if type(act_motion_policies) is not bool:
-            raise TypeError("act_motion_policies must be a boolean")
-        if act_motion_policies and "act" not in self._tool_ids:
-            raise ValueError("act_motion_policies requires an explicit act grant")
-        self._act_motion_policies = act_motion_policies
         if type(vla_action_receipts) is not bool:
             raise TypeError("vla_action_receipts must be a boolean")
         if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
@@ -308,12 +298,6 @@ class AgentEpisodeSession:
         self._public_time_budget = public_time_budget
         self._arm_names = arm_names
         self._image_frame = image_frame
-        if toolset is None and ("locate" in self._tool_ids) != (locate_policy is not None):
-            raise ValueError("locate requires an explicit grant and operator policy together")
-        if locate_policy is not None and not isinstance(locate_policy, LocatePolicy):
-            raise TypeError("locate_policy must be LocatePolicy")
-        self._locate_policy = locate_policy
-        locate_segment = locate_policy is not None and "segment" in locate_policy.methods
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
         if perception_provider is not None:
             from alphaapollo.domains.robotics.tools.perception import (
@@ -326,9 +310,9 @@ class AgentEpisodeSession:
         # grant without a provider would fail at the first call, mid-episode,
         # and a provider without a grant means an operator asked for perception
         # and the Agent will never see it.
-        if (granted_perception or locate_segment) and perception_provider is None:
+        if granted_perception and perception_provider is None:
             raise ValueError(f"granting {list(granted_perception)} requires a perception provider")
-        if perception_provider is not None and not (granted_perception or locate_segment):
+        if perception_provider is not None and not granted_perception:
             raise ValueError(
                 "a perception provider was supplied but no perception tool is granted; "
                 f"grant one of {list(_PERCEPTION_TOOL_IDS)} or remove the provider"
@@ -434,18 +418,8 @@ class AgentEpisodeSession:
             ROBOTICS_TOOL_SPECS,
             vla_act_spec,
         )
-        from alphaapollo.domains.robotics.tools.catalog import ROBOTICS_EXPERIMENTAL_SPECS
 
-        granted = tuple(
-            spec
-            for spec in (*ROBOTICS_TOOL_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
-            if spec.tool_id in self._tool_ids
-        )
-        if self._locate_policy is not None:
-            granted = tuple(
-                locate_spec(self._locate_policy) if spec.tool_id == "locate" else spec
-                for spec in granted
-            )
+        granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
         if "read_robotics_skill" in self._tool_ids:
             from alphaapollo.domains.robotics.prompt_layers import skill_spec
 
@@ -456,9 +430,7 @@ class AgentEpisodeSession:
         published = tuple(
             narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
         )
-        from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
-
-        grounded = bool(GROUNDED_TOOL_IDS.intersection(self._tool_ids))
+        grounded = "back_project" in self._tool_ids
         if grounded:
             from alphaapollo.domains.robotics.tools.primitives import grounded_primitive_spec
 
@@ -614,7 +586,6 @@ class AgentEpisode:
         if self._session._toolset is None and (
             self._session._require_original_vla_instruction
             or ("vla_act" in self._session._tool_ids and not self._session._vla_review)
-            or {"grasp_plan", "execute_grasp"}.intersection(self._session._tool_ids)
         ):
             task_metadata["agent_tool_schemas_from_environment"] = True
         # Rollouts of one benchmark task are separate prepared rows -- one per
@@ -874,10 +845,6 @@ class AgentEpisode:
                 ),
                 vla_stall_policy=self._session._vla_stall_policy,
                 overrides=overrides,
-                locate_policy=self._session._locate_policy,
-                episode_deadline_monotonic=interaction.deadline_monotonic,
-                act_motion_policies=self._session._act_motion_policies,
-                act_episode_deadline_monotonic=interaction.deadline_monotonic,
             )
         )
 
@@ -935,10 +902,8 @@ class AgentEpisode:
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             action_feedback=self._session._action_feedback,
-            identify_regions=self._session._identify_regions,
             episode_execution_id=interaction.episode_execution_id,
             **self._episode_workspace(),
-            act_motion_policies=self._session._act_motion_policies,
             **(
                 {
                     "toolset": toolset,

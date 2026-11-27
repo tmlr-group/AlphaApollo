@@ -740,7 +740,7 @@ class BackendRobotEpisode:
                 and planner_image_transform(view.orientation) is PlannerImageTransform.IDENTITY
             )
         except Exception:  # noqa: BLE001 - Backend details must stay private
-            failure = _public_camera_failure("locate_objects", camera=camera)
+            failure = _public_camera_failure("surface_objects", camera=camera)
         else:
             failure = None
         if failure is not None:
