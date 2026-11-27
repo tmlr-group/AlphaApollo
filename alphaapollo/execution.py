@@ -15,8 +15,8 @@ from pathlib import Path
 
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.records.persistence import workflow_result_record
 from alphaapollo.records.workflow import WorkflowInput, WorkflowResult
+from alphaapollo.records.workflow.storage import workflow_result_record
 from alphaapollo.tool_execution.control import RunControl
 from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config
 from alphaapollo.workflows.generation_binding import WorkflowGenerationBinding

@@ -459,7 +459,7 @@ def test_native_rollout_continues_only_after_ordered_plural_tool_messages(mode):
                 m["tool_call_id"] for m in model.requests[1].messages if m["role"] == "tool"
             ] == ["a", "b"]
             assert result.turns[0].environment_transition.metadata["attempted_calls"] == 2
-            from alphaapollo.records.persistence import agent_trajectory_record
+            from alphaapollo.records.workflow.storage import agent_trajectory_record
 
             durable = json.loads(json.dumps(agent_trajectory_record(result)))
             rows = durable["turns"][0]["environment_transition"]["metadata"]["tool_invocations"]

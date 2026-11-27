@@ -19,10 +19,17 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.reasoning.agents.evidence import (
+    agent_trajectory_record as _runtime_agent_trajectory_record,
+)
+from alphaapollo.reasoning.agents.evidence import json_mapping as _json_mapping
+from alphaapollo.reasoning.agents.evidence import json_value as _json_value
+from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -31,14 +38,15 @@ from alphaapollo.records.trajectory.metrics import (
     materialize_trajectory_metrics,
     refresh_trajectory_metrics,
 )
-
-if TYPE_CHECKING:
-    from alphaapollo.workflows.data import Cell
-
+from alphaapollo.records.workflow.models import StepResult, WorkflowResult
 from alphaapollo.records.workflow.summary import (
     RESULT_SCHEMA_VERSION,
     RunRecord,
 )
+from alphaapollo.workflows.config import RunConfig
+
+if TYPE_CHECKING:
+    from alphaapollo.workflows.data import Cell
 
 
 def _record_payload(
@@ -235,3 +243,160 @@ def load_run_record(
         return _run_record_from_data(data, resumed=True)
     except (OSError, ValueError, TypeError, KeyError):
         return None
+
+
+WORKFLOW_RESULT_SCHEMA_VERSION = 1
+
+
+def persist_results(
+    config: RunConfig,
+    results: Sequence[WorkflowResult],
+    *,
+    result_encoder: Any | None = None,
+    trajectory_encoder: Any | None = None,
+) -> None:
+    """Write the stable orchestration index and canonical trajectories."""
+
+    result_encoder = workflow_result_record if result_encoder is None else result_encoder
+    result_records = [result_encoder(result) for result in results]
+    encoder = agent_trajectory_record if trajectory_encoder is None else trajectory_encoder
+    trajectories = [encoder(result) for result in _trajectory_results(results)]
+    if config.output.format == "jsonl":
+        result_name = "workflow_results.jsonl"
+        result_payload = _encode_jsonl(result_records)
+    else:
+        result_name = "workflow_results.json"
+        result_payload = _encode_json(result_records)
+    trajectory_payload = _encode_jsonl(trajectories)
+
+    directory = config.output.directory
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / result_name).write_text(result_payload, encoding="utf-8")
+    (directory / "trajectories.jsonl").write_text(trajectory_payload, encoding="utf-8")
+
+
+def workflow_result_record(result: WorkflowResult) -> dict[str, Any]:
+    """Project one in-process result onto the stable orchestration file shape."""
+
+    return {
+        "workflow_result_schema_version": WORKFLOW_RESULT_SCHEMA_VERSION,
+        "input_id": result.input_id,
+        "workflow_name": result.workflow_name,
+        "status": result.status,
+        "selected_step_id": result.selected_step_id,
+        "selected_branch_index": result.selected_branch_index,
+        "trajectory_refs": list(result.trajectory_refs),
+        "output": None if result.output is None else _workflow_output_record(result.output, True),
+        "steps": [_step_result_record(step) for step in result.steps],
+    }
+
+
+def _step_result_record(step: StepResult) -> dict[str, Any]:
+    return {
+        "input_id": step.input_id,
+        "step_id": step.step_id,
+        "role": step.role,
+        "iteration": step.iteration,
+        "branch_index": step.branch_index,
+        "output": _workflow_output_record(step.output, False),
+    }
+
+
+def _workflow_output_record(
+    output: AgentResult | VerificationResult,
+    include_payload: bool,
+) -> dict[str, Any]:
+    if isinstance(output, AgentResult):
+        record: dict[str, Any] = {
+            "kind": "agent",
+            "task_id": output.task_id,
+            "trajectory_ref": output.task_id,
+            "termination_reason": output.termination_reason,
+        }
+        if include_payload:
+            record.update(
+                {
+                    "final_text": output.final_text,
+                    "metadata": _json_mapping(output.metadata, where="AgentResult.metadata"),
+                }
+            )
+        return record
+    agent_ref = output.agent_result.task_id if output.agent_result is not None else None
+    record = {
+        "kind": "verification",
+        "request_id": output.request_id,
+        "verdict": output.verdict,
+        "candidate_ref": output.candidate_ref,
+        "candidate_sha256": output.candidate_sha256,
+        "agent_trajectory_ref": agent_ref,
+        "trust_level": output.trust_level,
+        "false_positive_risk": output.false_positive_risk,
+        "witness": _witness_record(output.witness),
+        "certified": output.certified,
+    }
+    if include_payload:
+        record.update(
+            {
+                "candidate": output.candidate,
+                "feedback": output.feedback,
+                "details": _json_mapping(output.details, where="VerificationResult.details"),
+            }
+        )
+    return record
+
+
+def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
+    ordered: list[AgentResult] = []
+    seen: set[str] = set()
+    for workflow_result in results:
+        for step in workflow_result.steps:
+            agent_result = (
+                step.output if isinstance(step.output, AgentResult) else step.output.agent_result
+            )
+            if agent_result is not None and agent_result.task_id not in seen:
+                seen.add(agent_result.task_id)
+                ordered.append(agent_result)
+    return ordered
+
+
+def agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
+    """Return the canonical durable projection for one Agent trajectory."""
+
+    return _runtime_agent_trajectory_record(result)
+
+
+def _witness_record(witness: object | None) -> Any:
+    if witness is None or isinstance(witness, (str, int, float, bool, Mapping, list, tuple)):
+        return _json_value(witness)
+    reference = getattr(witness, "reference", witness)
+    reference_fields = {
+        name: _json_value(getattr(reference, name, None))
+        for name in (
+            "id",
+            "location",
+            "version",
+            "hash",
+            "type",
+            "created_by",
+            "contamination_flags",
+        )
+    }
+    if reference_fields["id"] is None:
+        raise TypeError(f"cannot persist witness of type {type(witness).__name__}")
+    return {
+        "request_sha256": _json_value(getattr(witness, "request_sha256", None)),
+        "checker_id": _json_value(getattr(witness, "checker_id", None)),
+        "checker_version": _json_value(getattr(witness, "checker_version", None)),
+        "reference": reference_fields,
+    }
+
+
+def _encode_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+
+
+def _encode_jsonl(values: Sequence[object]) -> str:
+    lines = [
+        json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False) for value in values
+    ]
+    return "\n".join(lines) + ("\n" if lines else "")

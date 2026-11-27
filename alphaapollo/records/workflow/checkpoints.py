@@ -21,14 +21,15 @@ import uuid
 from pathlib import Path
 
 from alphaapollo.reasoning.agents import AgentResult
-from alphaapollo.records.persistence import (
-    INCREMENTAL_STEP_SCHEMA_VERSION,
+from alphaapollo.records.workflow import StepResult
+from alphaapollo.records.workflow.storage import (
     _encode_json,
     _workflow_output_record,
     agent_trajectory_record,
 )
-from alphaapollo.records.workflow import StepResult
 from alphaapollo.workflows.config import ConfigError
+
+INCREMENTAL_STEP_SCHEMA_VERSION = 1
 
 
 class IncrementalWorkflowRecorder:
@@ -118,6 +119,3 @@ class IncrementalWorkflowRecorder:
             return None
         raw = name[len(cls._PREFIX) : -len(".json")]
         return int(raw) if raw.isdigit() else None
-
-
-IncrementalWorkflowRecorder.__module__ = "alphaapollo.records.persistence"

@@ -19,8 +19,9 @@ import alphaapollo.workflows.setup.runtime as runtime_resources
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.agents import evidence as agent_evidence
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.records import persistence as workflow_persistence
 from alphaapollo.records.workflow import WorkflowInput
+from alphaapollo.records.workflow import checkpoints as workflow_checkpoints
+from alphaapollo.records.workflow import storage as workflow_persistence
 from alphaapollo.tool_execution.control import RunControl
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import executor as workflow_executor
@@ -1033,7 +1034,7 @@ def test_public_persistence_entry_points_share_the_record_owner() -> None:
     assert workflow_run.persist_results is workflow_persistence.persist_results
     assert (
         workflow_data.IncrementalWorkflowRecorder
-        is workflow_persistence.IncrementalWorkflowRecorder
+        is workflow_checkpoints.IncrementalWorkflowRecorder
     )
 
 

@@ -14,7 +14,7 @@
 
 """Prepared inputs, private-gold alignment, and trajectory metrics projection.
 
-Durable writes are owned by :mod:`alphaapollo.records.persistence`; the writer
+Durable writes are owned by :mod:`alphaapollo.records.workflow.storage`; the writer
 and incremental recorder are re-exported here without an override path.
 ``_PUBLIC_TASK_METADATA_KEYS`` and ``ScoredTask.public_view`` stay next to the
 loader that produces the public row. Read it by section:
@@ -38,14 +38,6 @@ from typing import Any
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.agents.evidence import wire_generation_tool_call
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.records.persistence import (
-    INCREMENTAL_STEP_SCHEMA_VERSION as _INCREMENTAL_STEP_SCHEMA_VERSION,
-)
-from alphaapollo.records.persistence import (
-    IncrementalWorkflowRecorder,
-    agent_trajectory_record,
-    persist_results,
-)
 from alphaapollo.records.trajectory.metrics import TrajectoryEvidenceError
 from alphaapollo.records.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
@@ -56,6 +48,11 @@ from alphaapollo.records.workflow import (
     WorkflowInput,
     WorkflowResult,
 )
+from alphaapollo.records.workflow.checkpoints import (
+    INCREMENTAL_STEP_SCHEMA_VERSION as _INCREMENTAL_STEP_SCHEMA_VERSION,
+)
+from alphaapollo.records.workflow.checkpoints import IncrementalWorkflowRecorder
+from alphaapollo.records.workflow.storage import agent_trajectory_record, persist_results
 from alphaapollo.workflows.config import ConfigError, RunConfig
 
 __all__ = [

@@ -55,7 +55,7 @@ sys.meta_path.insert(0, RejectOptional())
 for name, symbol in [
     ('alphaapollo.records.trajectory.schemas', 'TrajectoryEvent'),
     ('alphaapollo.records.workflow', 'WorkflowInput'),
-    ('alphaapollo.records.persistence', 'IncrementalWorkflowRecorder'),
+    ('alphaapollo.records.workflow.checkpoints', 'IncrementalWorkflowRecorder'),
 ]:
     value = getattr(importlib.import_module(name), symbol)
     assert value.__module__ == name
