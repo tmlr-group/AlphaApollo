@@ -66,10 +66,43 @@ export ALPHAAPOLLO_ROBODOJO_DATASET=/path/to/prepared/robodojo_panel60/v1
 
 ### 2. Start optional sidecars
 
-Default `P1` runs need no external services. To run `P1 + MoGe-2 + VLA` (`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`), start both sidecars first:
+Default `P1` runs need no external services. For `P1 + MoGe-2 + VLA` (`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`), start both loopback sidecars first:
 
-- MoGe-2 single-view `locate` service (`http://127.0.0.1:18990`): see [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md#sidecar-services).
-- Shared π0.5 VLA server (`127.0.0.1:18830`): see [robodojo-shared-vla.md](../../docs/guides/robodojo-shared-vla.md).
+**MoGe-2 single-view `locate` (`ALPHAAPOLLO_LOCATE_SERVICE_URL`, default `http://127.0.0.1:18990`):**
+
+```bash
+python examples/robotics/services/single_view_locate.py \
+  --moge-code /path/to/MoGe \
+  --weights /path/to/moge-2-vitl/model.pt \
+  --port 18990
+```
+
+**Shared π0.5 VLA server (`APOLLO_ROBODOJO_POLICY_PORT`, default `18830`):**
+
+Run one operator-owned server in the OpenPI policy environment and attach serial runs (`execution.concurrency: 1`) with `lifecycle: external` (used by `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`, `robodojo_default_toolset_programs_vla_gpt.yaml`, and `robodojo_pi05_agentic_shared.yaml`):
+
+```bash
+python - <<'PY'
+import os
+from pathlib import Path
+from alphaapollo.domains.robotics.policy.serving.robodojo_server import serve
+
+directory = Path(os.environ["SERVICE_DIR"])
+serve(
+    checkpoint=os.environ["APOLLO_ROBODOJO_CHECKPOINT"],
+    identity_output=directory / "identity.json",
+    stats_output=directory / "stats.json",
+    shared=True,
+    port=18830,
+    harness_port=18831,
+    max_batch=2,
+    max_pending=8,
+    request_timeout_s=300,
+)
+PY
+```
+
+Both ports bind loopback (`GET /healthz` reports readiness and instance identity). Pass `fixed_max_batch=True` to pad every call to `max_batch` instead of using power-of-two sampler buckets (treat changing the sampler bucket policy as a separate experiment config). Use a fresh `identity.json` per server instance; `memory60` profiles require managed per-task deployment (`reuse_for_task: true`) rather than `lifecycle: external`.
 
 ### 3. Launch a run
 
@@ -102,7 +135,7 @@ All RoboDojo configs live under `examples/robotics/configs/runs/`:
 - Default-toolset agent configs (`robodojo_default_toolset*.yaml`, 9 files): documented in [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md#run-configs). Primary entry points are `robodojo_default_toolset_gpt.yaml` (GPT `P1`), `robodojo_default_toolset.yaml` (Qwen `P1`), and `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` (`P1 + MoGe-2 + VLA`).
 - Fast-10 / official-loop / general baselines: `robodojo_fast10_agentic.yaml`, `robodojo_fast10_direct.yaml`, `robodojo_fast5x50_direct_officialloop.yaml`, `robodojo_general_served.yaml`.
 - Direct & agentic π0.5 panels: `robodojo_pi05_direct.yaml`, `robodojo_pi05_harness.yaml`, `robodojo_pi05_agentic.yaml`, `robodojo_pi05_agentic_shared.yaml`, `robodojo_pi05_parallel.yaml`, `robodojo_memory_direct.yaml`, `robodojo_memory_harness.yaml`, `robodojo_official_harness.yaml`.
-- Offline replay diagnostic: `robodojo_replay.yaml` (see [replay-equivalence.md](../../docs/domains/robotics/evaluation/replay-equivalence.md)).
+- Offline replay diagnostic: `robodojo_replay.yaml` (deterministic joint-action replay via `alphaapollo.domains.robotics.runtime.backends.robodojo.replay_compare`).
 
 ## Action Contracts & Evidence
 

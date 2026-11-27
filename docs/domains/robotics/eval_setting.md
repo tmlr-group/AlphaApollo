@@ -90,7 +90,7 @@ RoboDojo pins Isaac Sim 5.1.0, IsaacLab 0.54.3 (`third_party/IsaacLab`), cuRobo,
 
 ### Protocol rules
 
-Follows [evaluation/robodojo-agent-track-compliance.md](evaluation/robodojo-agent-track-compliance.md):
+Follows the [official RoboDojo Agent Track protocol](https://robodojo-benchmark.com/leaderboard/protocol):
 
 | Rule | Setting |
 |---|---|

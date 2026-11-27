@@ -72,7 +72,7 @@ python examples/robotics/services/single_view_locate.py \
   --port 18990
 ```
 
-`GET /health` returns the model, weights, and code SHA-256 recorded in method identity; `POST /locate` projects pixels to world coordinates. For the shared π0.5 server (`APOLLO_ROBODOJO_POLICY_PORT`, default `18830`), see [docs/guides/robodojo-shared-vla.md](../../guides/robodojo-shared-vla.md).
+`GET /health` returns the model, weights, and code SHA-256 recorded in method identity; `POST /locate` projects pixels to world coordinates. For the shared π0.5 server (`APOLLO_ROBODOJO_POLICY_PORT`, default `18830`), see [examples/robotics/ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#2-start-optional-sidecars).
 
 ## Limitations
 
@@ -83,7 +83,7 @@ python examples/robotics/services/single_view_locate.py \
 
 ## See Also
 
-- [examples/robotics/ROBODOJO.md](../../../examples/robotics/ROBODOJO.md): setup, dataset preparation, and launch commands
+- [examples/robotics/ROBODOJO.md](../../../examples/robotics/ROBODOJO.md): setup, dataset preparation, sidecars, and launch commands
+- [eval_setting.md](eval_setting.md): evaluation tiers, metrics, and Agent Track protocol rules
 - [episode-workspace.md](episode-workspace.md): container workspace and `robot` relay details
-- [evaluation/robodojo-agent-track-compliance.md](evaluation/robodojo-agent-track-compliance.md): Agent Track protocol rules
 - [evaluation/tool-metrics/README.md](evaluation/tool-metrics/README.md): offline per-tool metrics

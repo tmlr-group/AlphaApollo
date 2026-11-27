@@ -6,9 +6,8 @@ Run configs and guides for robotics evaluation in AlphaApollo.
 
 RoboDojo is the main robotics benchmark and release target:
 
-- [ROBODOJO.md](ROBODOJO.md): setup, dataset preparation, worker/policy wiring, and launch commands.
-- [docs/domains/robotics/README.md](../../docs/domains/robotics/README.md): full RoboDojo documentation index (default toolset, evaluation settings, workspace container, compliance, metrics, and web inspector).
-- [docs/guides/robodojo-shared-vla.md](../../docs/guides/robodojo-shared-vla.md): running serial evaluations against a shared external π0.5 server.
+- [ROBODOJO.md](ROBODOJO.md): setup, dataset preparation, sidecar servers (MoGe-2 and shared π0.5), and launch commands.
+- [docs/domains/robotics/README.md](../../docs/domains/robotics/README.md): full RoboDojo documentation index (default toolset, evaluation settings, workspace container, metrics, and web inspector).
 - [docs/domains/robotics/eval_setting.md](../../docs/domains/robotics/eval_setting.md) and [docs/domains/shared_setting.md](../../docs/domains/shared_setting.md): tiers, budgets, models, and protocol rules.
 
 Primary run configs under `examples/robotics/configs/runs/`:

@@ -1,11 +1,13 @@
 # Episode workspace (harness-written, opt-in)
 
-This opt-in component provides an episode-local, harness-written workspace on top of
-the [bounded workspace](components/bounded-workspace-write.md) so the agent can inspect
-earlier observations, tool receipts, and compaction summaries as files. Each episode
-gets its own rootless Podman workspace. The harness records the episode's public history
-there as files, and the agent reads them with ordinary file tools. The workspace is
-destroyed when the episode ends; nothing carries over to another episode.
+This opt-in component provides an episode-local, harness-written rootless Podman
+workspace (UID/GID 65532, `--network=none`, read-only rootfs, `cap-drop=ALL`,
+`no-new-privileges`, `noexec` mounts, and immutable operator-selected local
+`sha256:` image IDs) so the agent can inspect earlier observations, tool
+receipts, and compaction summaries as files and optionally run bounded `bash`
+programs through `ScriptRequestBroker` / `robot_relay`. Each episode gets its
+own workspace; it is destroyed when the episode ends and nothing carries over to
+another episode.
 
 ## Layout and ownership
 
@@ -489,8 +491,8 @@ first result it did not expect.
 
 ## Compliance
 
-The layout follows the Agent Track constraints in the
-[compliance review](evaluation/robodojo-agent-track-compliance.md): one fresh workspace per
+The layout follows the RoboDojo Agent Track protocol rules in
+[eval_setting.md](eval_setting.md#protocol-rules): one fresh workspace per
 episode with no sharing between concurrent episodes, only model-visible content,
 and `robokit/README.md` identical for every task. `CONTEXT.md` contains exactly
 the task text and prompt layers the planner receives; for RoboDojo the task text
