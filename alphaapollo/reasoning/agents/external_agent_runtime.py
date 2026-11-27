@@ -1493,7 +1493,17 @@ class ExternalAgentRuntime(AgentRuntime):
                         metadata={**dict(result.metadata), "runtime_seconds": runtime_seconds},
                     )
                     if self._candidate_file is not None:
-                        result = self._snapshot_candidate(result, workspaces[index])
+                        result = self._snapshot_candidate(
+                            result,
+                            workspaces[index],
+                            allow_reasoning_only=(
+                                environment is None
+                                and self._agent == "pi"
+                                and task.metadata.get("actor") == "solver"
+                                and bool(task.metadata.get("workflow_input_id"))
+                                and bool(task.metadata.get("workflow_step_id"))
+                            ),
+                        )
                     if self._workspace_observe is not None:
                         self._workspace_observe(task, workspaces[index])
                     return result
@@ -1550,7 +1560,9 @@ class ExternalAgentRuntime(AgentRuntime):
             if errors and primary_error is None:
                 raise errors[0]
 
-    def _snapshot_candidate(self, result: AgentResult, workspace: Path) -> AgentResult:
+    def _snapshot_candidate(
+        self, result: AgentResult, workspace: Path, *, allow_reasoning_only: bool = False
+    ) -> AgentResult:
         """Freeze the submitted file before workspace cleanup or the next revision.
 
         Agent turns retain the actual reply. Only the candidate consumed by the
@@ -1573,11 +1585,41 @@ class ExternalAgentRuntime(AgentRuntime):
         source = content.decode("utf-8")
         if not source.strip():
             raise ValueError(f"candidate file {self._candidate_file!r} is empty")
+        metadata = dict(result.metadata)
+        termination_reason = result.termination_reason
+        external = metadata.get("external", {})
+        turn_budget = external.get("turn_budget", {}) if isinstance(external, Mapping) else {}
+        if (
+            allow_reasoning_only
+            and termination_reason == "external_error"
+            and isinstance(external, Mapping)
+            and external.get("agent") == "pi"
+            and external.get("settled_reasoning_only") is True
+            and not any(
+                external.get(flag)
+                for flag in (
+                    "returncode",
+                    "partial_stream",
+                    "cleanup_incomplete",
+                    "provider_error",
+                    "extension_error",
+                    "extension_errors",
+                    "compaction_error",
+                    "identity_error",
+                    "missing_agent_settled",
+                )
+            )
+            and isinstance(turn_budget, Mapping)
+            and not turn_budget.get("stopped")
+        ):
+            termination_reason = "workspace_submission"
+            metadata["workspace_submission_reason"] = "pi_settled_reasoning_only"
         return replace(
             result,
             final_text=source,
+            termination_reason=termination_reason,
             metadata={
-                **dict(result.metadata),
+                **metadata,
                 "candidate_artifact": {
                     "path": self._candidate_file,
                     "sha256": hashlib.sha256(content).hexdigest(),

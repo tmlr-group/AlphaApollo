@@ -18,6 +18,7 @@ was edited.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -152,6 +153,71 @@ def test_failed_pi_stops_do_not_offer_a_workspace_submission(failure: str) -> No
     outcome = parse_mode_json("\n".join(map(json.dumps, records)))
     assert outcome.termination_reason == "external_error"
     assert "settled_reasoning_only" not in outcome.provider_metadata
+
+
+@pytest.mark.parametrize(
+    ("workflow", "candidate_file", "process", "expected"),
+    [
+        (True, "solution.cpp", {}, "workspace_submission"),
+        (False, "solution.cpp", {}, "external_error"),
+        (True, None, {}, "external_error"),
+        (True, "solution.cpp", {"returncode": 1}, "external_error"),
+        (True, "solution.cpp", {"cleanup_incomplete": True}, "external_error"),
+        (True, "solution.cpp", {"dropped_partial_record": True}, "external_error"),
+        (True, "solution.cpp", {"timed_out": True}, "timeout"),
+        (True, "solution.cpp", {"cancelled": True}, "cancelled"),
+    ],
+)
+def test_pi_workflow_only_accepts_a_settled_reasoning_stop_after_snapshot(
+    tmp_path: Path,
+    workflow: bool,
+    candidate_file: str | None,
+    process: dict[str, Any],
+    expected: str,
+) -> None:
+    source = b"int main() { return 0; }\n"
+    stdout = "\n".join(map(json.dumps, _settled_reasoning_stream()))
+
+    def runner(_argv: list[str], *, workspace: Path, **_kwargs: Any) -> CliRun:
+        (workspace / "solution.cpp").write_bytes(source)
+        return CliRun(stdout, "", **({"returncode": 0, "timed_out": False} | process))
+
+    metadata = (
+        {
+            "actor": "solver",
+            "workflow_input_id": "math",
+            "workflow_step_id": "revise",
+        }
+        if workflow
+        else {}
+    )
+    task = AgentTask(task_id="t1", system="Compile.", prompt="Keep the source.", metadata=metadata)
+    runtime = ExternalAgentRuntime(
+        lambda: PiSession(runner=runner),
+        agent="pi",
+        model="test-model",
+        candidate_file=candidate_file,
+        workspace_root=tmp_path,
+    )
+    try:
+        result = runtime.run_batch([task])[0]
+    finally:
+        runtime.close()
+    assert result.termination_reason == expected
+    if expected not in {"timeout", "cancelled"}:
+        assert result.metadata["external"]["settled_reasoning_only"] is True
+    if expected == "workspace_submission":
+        assert result.metadata["workspace_submission_reason"] == "pi_settled_reasoning_only"
+    else:
+        assert "workspace_submission_reason" not in result.metadata
+    if candidate_file is None:
+        assert result.final_text == ""
+    else:
+        assert result.final_text == source.decode()
+        assert result.metadata["candidate_artifact"] == {
+            "path": candidate_file,
+            "sha256": hashlib.sha256(source).hexdigest(),
+        }
 
 
 def _tool_result_record(
