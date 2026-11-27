@@ -48,6 +48,9 @@ def test_v1_2_1_ids_grants_and_behaviour():
         "robodojo_default_v1_2_4_time_pace",
         "robodojo_default_v1_2_4_programs",
         "robodojo_default_v1_2_4_programs_forced",
+        "robodojo_default_v1_2_4_programs_vla",
+        "robodojo_default_v1_2_4_programs_single_view",
+        "robodojo_default_v1_2_4_programs_single_view_vla",
         "robodojo_general_v1_2_4",
     )
     assert V1_2_1 in dt.TOOLSET_IDS

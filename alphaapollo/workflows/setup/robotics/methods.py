@@ -130,6 +130,8 @@ class _AgentMethodSpec:
     toolset_skills: tuple[tuple[str, str], ...] | None = None
     locate_service: str | None = None
     model_image_format: str | None = None
+    workflow_control: Any | None = None
+    physical_form_routing: Any | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -897,6 +899,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "toolset",
             "locate_service",
             "model_image_format",
+            "workflow_control",
+            "physical_form_routing",
         },
         required=(
             {"runtime"}
@@ -1061,6 +1065,43 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         effective_system_prompt = system_prompt(effective_system_prompt, prompt_layers, granted)
     elif "read_robotics_skill" in granted:
         raise ConfigError("read_robotics_skill requires opt-in L4")
+    workflow_control = None
+    if "workflow_control" in driver_options:
+        from alphaapollo.domains.robotics.environment.workflow_control import (
+            parse_workflow_control_config,
+        )
+
+        try:
+            workflow_control = parse_workflow_control_config(driver_options["workflow_control"])
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+    physical_form_routing = None
+    if "physical_form_routing" in driver_options:
+        from alphaapollo.domains.robotics.environment.physical_form_routing import (
+            parse_physical_form_routing_config,
+        )
+
+        try:
+            physical_form_routing = parse_physical_form_routing_config(
+                driver_options["physical_form_routing"]
+            )
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        if physical_form_routing is not None and not physical_form_routing.allow_vla_fallback:
+            if physical_form_routing.mode == "vla_tool_hint" and "vla_act" not in granted:
+                raise ConfigError(
+                    "driver.options.physical_form_routing mode 'vla_tool_hint' with "
+                    "allow_vla_fallback=false requires vla_act"
+                )
+            if (
+                physical_form_routing.mode == "vla_direct"
+                and config.deployment is None
+                and config.policy is None
+            ):
+                raise ConfigError(
+                    "driver.options.physical_form_routing mode 'vla_direct' with "
+                    "allow_vla_fallback=false requires a configured VLA deployment or policy"
+                )
     spec = _AgentMethodSpec(
         runtime_spec=runtime_spec,
         system_prompt=effective_system_prompt,
@@ -1086,6 +1127,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         toolset_skills=toolset_skills,
         locate_service=driver_options.get("locate_service"),
         model_image_format=driver_options.get("model_image_format"),
+        workflow_control=workflow_control,
+        physical_form_routing=physical_form_routing,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -1727,12 +1770,26 @@ def _agent_method_identity(
     if spec.toolset is not None:
         from alphaapollo.domains.robotics.tools import default_toolset
 
+        vla_direct_routing = (
+            spec.physical_form_routing is not None
+            and spec.physical_form_routing.mode == "vla_direct"
+        )
         if spec.toolset in default_toolset.VLA_TOOLSET_IDS:
             # The toolset's own vla_act bound, and the policy that answers it.
             method_identity["max_vla_actions"] = default_toolset.VLA_MAX_ACTIONS
             method_identity["vla_service"] = _vla_service_identity(config, vla_service_identity)
+        elif vla_direct_routing and (
+            vla_service_identity is not None
+            or config.deployment is not None
+            or config.policy is not None
+        ):
+            method_identity["vla_service"] = _vla_service_identity(config, vla_service_identity)
         elif vla_service_identity is not None:
             raise ValueError("a VLA service identity is only recorded with a vla_act toolset")
+    if spec.workflow_control is not None:
+        method_identity["workflow_control"] = spec.workflow_control.identity()
+    if spec.physical_form_routing is not None:
+        method_identity["physical_form_routing"] = spec.physical_form_routing.identity()
     if spec.task_requirements:
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()
@@ -1918,11 +1975,16 @@ def _build_robotics_workflow_method(
         locate_service_identity = SingleViewClient(single_agent.locate_service).health()
     vla_service = vla_service_identity = None
     shared_vla = _shared_vla_deployment(config)
+    vla_direct_routing = (
+        single_agent is not None
+        and single_agent.physical_form_routing is not None
+        and single_agent.physical_form_routing.mode == "vla_direct"
+    )
     if (
         single_agent is not None
         and single_agent.toolset is not None
         and shared_vla is not None
-        and "vla_act" in tool_ids
+        and ("vla_act" in tool_ids or vla_direct_routing)
     ):
         from alphaapollo.domains.robotics.policy.serving.robodojo import shared_policy_identity
 
@@ -1930,11 +1992,12 @@ def _build_robotics_workflow_method(
         vla_service_identity = shared_policy_identity(
             port=shared_vla["port"], checkpoint_sha256=shared_vla["checkpoint_sha256"]
         )
-        vla_service = {
-            "port": shared_vla["port"],
-            "checkpoint_sha256": shared_vla["checkpoint_sha256"],
-            "identity": vla_service_identity,
-        }
+        if "vla_act" in tool_ids:
+            vla_service = {
+                "port": shared_vla["port"],
+                "checkpoint_sha256": shared_vla["checkpoint_sha256"],
+                "identity": vla_service_identity,
+            }
     session = session_type(
         adapter=adapter,
         load_artifact=load_artifact,
@@ -1995,6 +2058,31 @@ def _build_robotics_workflow_method(
         )
         if workspace_spec.tool_id in capabilities.workspace_tool_ids
     )
+    environment_factory = session.environment_factory
+    if single_agent is not None and (
+        single_agent.workflow_control is not None or single_agent.physical_form_routing is not None
+    ):
+        wf_control_cfg = single_agent.workflow_control
+        pf_routing_cfg = single_agent.physical_form_routing
+        vla_available = (
+            adapter is not None
+            if (pf_routing_cfg is not None and pf_routing_cfg.mode == "vla_direct")
+            else (adapter is not None or "vla_act" in tool_ids)
+        )
+
+        def _configured_environment_factory(task: Any) -> Any:
+            env = session.environment_factory(task)
+            robot = _unwrap_robot_environment(env)
+            if robot is not None:
+                if wf_control_cfg is not None:
+                    robot.configure_workflow_control(wf_control_cfg)
+                if pf_routing_cfg is not None:
+                    robot.configure_physical_form_routing(
+                        pf_routing_cfg, vla_available=vla_available
+                    )
+            return env
+
+        environment_factory = _configured_environment_factory
     runtimes: dict[str, Any] = {}
     formats = verifier_resources._fake_verifier_formats(verifier_specs)
     runtime_identities: dict[str, Any] = {}
@@ -2003,7 +2091,7 @@ def _build_robotics_workflow_method(
             _with_conversation_header(
                 spec.runtimes[name], single_agent.toolset if single_agent else None
             ),
-            environment_factory=session.environment_factory,
+            environment_factory=environment_factory,
             verifier_formats=formats.get(name, {}),
             tools=tuple(specs[tool].to_openai_tool() for tool in selected),
         )
@@ -2044,6 +2132,9 @@ def _build_robotics_workflow_method(
         runtimes,
         branch_index=workflow_replica_index,
         single_agent=single_agent is not None,
+        physical_form_routing=(
+            single_agent.physical_form_routing if single_agent is not None else None
+        ),
     )
     verifiers: dict[str, object] = {}
     for name, verifier_spec in verifier_specs.items():
@@ -2149,6 +2240,19 @@ def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
             json.dumps(_jsonable(memory.persistent_config), sort_keys=True).encode("utf-8")
         ).hexdigest()
     return identity
+
+
+def _unwrap_robot_environment(env: Any) -> Any:
+    """Locate the underlying ``RobotEnvironment`` inside finish/idle wrappers."""
+
+    current = env
+    for _ in range(6):
+        if current is None:
+            return None
+        if hasattr(current, "configure_workflow_control"):
+            return current
+        current = getattr(current, "_environment", None)
+    return None
 
 
 def _region_identifier(single_agent):

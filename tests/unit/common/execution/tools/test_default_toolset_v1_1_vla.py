@@ -29,7 +29,8 @@ PICK_END = "Choose the motion the task asks for."
 
 
 def test_vla_toolset_is_v1_1_plus_one_tool():
-    assert dt.VLA_TOOLSET_IDS == ("robodojo_default_v1_1_vla",)
+    assert VLA in dt.VLA_TOOLSET_IDS
+    assert VLA in dt.V1_1_PROMPT_TOOLSET_IDS
     assert VLA in dt.TOOLSET_IDS and VLA in dt.V1_FAMILY_TOOLSET_IDS
     # Not a v1.1 variant in the sense of the v1.1 tables: those stay as they were.
     assert VLA not in dt.V1_1_TOOLSET_IDS and VLA not in dt.SINGLE_VIEW_TOOLSET_IDS

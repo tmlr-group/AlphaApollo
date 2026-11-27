@@ -165,6 +165,7 @@ class RoboticsWorkflowMethod:
         *,
         branch_index: int | None = None,
         single_agent: bool = False,
+        physical_form_routing: Any | None = None,
     ) -> None:
         if single_agent and (
             len(workflow.config.steps) != 1
@@ -179,6 +180,7 @@ class RoboticsWorkflowMethod:
         self._branch_index = branch_index
         self._session = session
         self._single_agent = single_agent
+        self._physical_form_routing = physical_form_routing
         self._invocations: list[_StageInvocation] = []
         self._verifier_invocations: list[_VerifierInvocation] = []
         self.runtimes = {
@@ -202,6 +204,10 @@ class RoboticsWorkflowMethod:
             raise TypeError("interaction must be an EpisodeInteraction")
         interaction.raise_if_fatal()
         try:
+            direct_outcome = self._maybe_run_vla_direct(interaction)
+            if direct_outcome is not None:
+                interaction.raise_if_fatal()
+                return direct_outcome
             with self._session.episode(interaction) as episode:
                 result = self._run_workflow(episode.task, episode)
                 outcome = episode.complete(result)
@@ -213,6 +219,97 @@ class RoboticsWorkflowMethod:
                 return stop
             interaction.latch_fatal(exc)
             raise
+
+    def _opening_instruction_for_routing(self, interaction: EpisodeInteraction) -> str:
+        task = interaction.task
+        observation = interaction.observation
+        meta = getattr(observation, "backend_metadata", None)
+        detailed = meta.get("detailed_instruction") if isinstance(meta, Mapping) else None
+        if getattr(task, "benchmark", None) == "robodojo":
+            from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
+
+            native_task = (
+                task.backend_metadata.get("native_task")
+                if isinstance(task.backend_metadata, Mapping)
+                else None
+            )
+            if isinstance(native_task, str) and native_task:
+                return planner_instruction(native_task, detailed)
+        if isinstance(detailed, str) and detailed.strip():
+            return detailed
+        return str(task.instruction)
+
+    def _maybe_run_vla_direct(self, interaction: EpisodeInteraction) -> AgenticRunOutcome | None:
+        if (
+            not self._single_agent
+            or self._physical_form_routing is None
+            or self._physical_form_routing.mode != "vla_direct"
+        ):
+            return None
+        from alphaapollo.domains.robotics.environment.physical_form_routing import (
+            resolve_opening_route,
+        )
+
+        adapter = getattr(self._session, "_adapter", None)
+        instruction = self._opening_instruction_for_routing(interaction)
+        _, route_evidence = resolve_opening_route(
+            instruction,
+            self._physical_form_routing,
+            vla_available=adapter is not None,
+        )
+        if route_evidence["dispatch"] != "direct_vla_bypass" or adapter is None:
+            return None
+
+        from alphaapollo.domains.robotics.planning.controller import DriverRequest
+        from alphaapollo.domains.robotics.planning.methods.direct import DirectEvaluationMethod
+        from alphaapollo.domains.robotics.runtime import to_public_robot_observation
+
+        direct = DirectEvaluationMethod(adapter)
+        if interaction.supports_action_capabilities:
+            direct.validate_action_capabilities(interaction.action_capabilities())
+        prediction_horizon = int(getattr(self._session, "_prediction_horizon", 50))
+        replan_steps = int(getattr(self._session, "_replan_steps", 10))
+        task_meta = interaction.task.backend_metadata
+        suite = str(
+            (task_meta.get("suite") if isinstance(task_meta, Mapping) else None)
+            or interaction.task.benchmark
+            or "robotics"
+        )
+        inferences = 0
+        while not interaction.terminal and interaction.remaining_policy_steps > 0:
+            request = DriverRequest(
+                episode_id=interaction.reset_context.episode_id,
+                instruction=interaction.task.instruction,
+                suite=suite,
+                task_index=0,
+                rollout_index=0,
+                initial_state_index=interaction.reset_context.initial_state_index,
+                observation=to_public_robot_observation(interaction.observation),
+                prediction_horizon=prediction_horizon,
+                remaining_policy_steps=interaction.remaining_policy_steps,
+                call_index=inferences,
+                episode_execution_id=interaction.episode_execution_id,
+            )
+            decision = direct.decide(request)
+            inferences += 1
+            limit = min(replan_steps, interaction.remaining_policy_steps, len(decision.actions))
+            if limit <= 0:
+                break
+            for action in decision.actions[:limit]:
+                interaction.execute_policy(action)
+                if interaction.terminal:
+                    break
+        return AgenticRunOutcome(
+            termination_reason=interaction.termination_reason or "completed",
+            usage={"vla_inference_calls": inferences},
+            evidence={
+                "physical_form_routing": route_evidence,
+                "vla_direct": {
+                    "inferences": inferences,
+                    "policy_steps": interaction.policy_steps,
+                },
+            },
+        )
 
     def settle_episode_memory(self, *, episode_id: str, accepted: bool) -> None:
         self._session.settle_episode_memory(episode_id=episode_id, accepted=accepted)

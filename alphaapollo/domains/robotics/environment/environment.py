@@ -424,8 +424,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._compaction_guide = workspace_compaction_guide
         # Opt-in robot module: programs in the workspace container act through a
         # relay (robot_relay.py). The bash call that ran a program reports here how
-        # many actions it relayed and, if one ended the Episode, that transition.
-        self._program_calls: dict[str, tuple[int, EnvironmentTransition | None]] = {}
+        # many actions it relayed, any terminal transition, and any workflow pause/push.
+        self._program_calls: dict[
+            str,
+            tuple[int, EnvironmentTransition | None, dict[str, Any] | None, dict[str, Any] | None],
+        ] = {}
+        self._workflow_control: Any | None = None
+        self._physical_form_routing_config: Any | None = None
+        self._physical_form_routing_vla_available: bool = False
+        self._physical_form_routing_evidence: dict[str, Any] | None = None
         self._robot_relay = getattr(workspace, "robot_relay", None)
         if self._robot_relay is not None:
             # vla_act is granted to the model, never to programs: one call runs many
@@ -541,7 +548,35 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             workspace_evidence["harness_errors"] = self._harness.errors
             # False when any receipt, frame or summary could not be written.
             workspace_evidence["harness_complete"] = not workspace_evidence["harness_errors"]
+        if self._physical_form_routing_evidence is not None:
+            evidence["physical_form_routing"] = deepcopy(self._physical_form_routing_evidence)
+        if self._workflow_control is not None:
+            evidence["workflow_control"] = self._workflow_control.snapshot()
         return evidence
+
+    def configure_workflow_control(self, config: Any) -> None:
+        """Attach an opt-in deterministic workflow controller before ``init()``."""
+
+        if self._session is not None or self._closed:
+            raise EnvironmentLifecycleError("workflow_control must be configured before init()")
+        if config is None:
+            self._workflow_control = None
+            return
+        from alphaapollo.domains.robotics.environment.workflow_control import (
+            WorkflowTelemetryController,
+        )
+
+        self._workflow_control = WorkflowTelemetryController(config)
+
+    def configure_physical_form_routing(self, config: Any, *, vla_available: bool = False) -> None:
+        """Attach opt-in opening physical-form routing before ``init()``."""
+
+        if self._session is not None or self._closed:
+            raise EnvironmentLifecycleError(
+                "physical_form_routing must be configured before init()"
+            )
+        self._physical_form_routing_config = config
+        self._physical_form_routing_vla_available = bool(vla_available)
 
     def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
         """Replace one immutable published row at an observed boundary."""
@@ -712,11 +747,43 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 pointer = self._harness.take_image_pointer()
                 if pointer is not None and image_blocks:
                     image_blocks = (pointer, *image_blocks)
-            observation_text = format_observation(
+            initial_view = (
                 initial_observation
                 if self._toolset is None
                 else self._toolset.initial_text(public_observation, initial_observation)
             )
+            if self._physical_form_routing_config is not None:
+                from alphaapollo.domains.robotics.environment.physical_form_routing import (
+                    resolve_opening_route,
+                )
+
+                vla_ready = (
+                    self._physical_form_routing_vla_available
+                    if self._physical_form_routing_config.mode == "vla_direct"
+                    else (
+                        self._physical_form_routing_vla_available
+                        or "vla_act" in {spec.tool_id for spec in self.tool_specs()}
+                    )
+                )
+                route_decision, route_evidence = resolve_opening_route(
+                    self._instruction,
+                    self._physical_form_routing_config,
+                    vla_available=vla_ready,
+                )
+                self._physical_form_routing_evidence = route_evidence
+                if self._physical_form_routing_config.publish_in_observation:
+                    initial_view = dict(initial_view)
+                    initial_view["physical_form_route"] = route_decision.public_observation_hint(
+                        vla_available=vla_ready
+                    )
+            if self._workflow_control is not None:
+                self._workflow_control.reset(
+                    instruction=self._instruction,
+                    initial_arms=initial_view.get("arms")
+                    if isinstance(initial_view, Mapping)
+                    else None,
+                )
+            observation_text = format_observation(initial_view)
             model_content = initial_model_content(
                 instruction=self._instruction,
                 observation_text=observation_text,
@@ -772,6 +839,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     "remaining_calls",
                 )
             }
+        if self._physical_form_routing_evidence is not None:
+            metadata["physical_form_routing"] = deepcopy(self._physical_form_routing_evidence)
         return metadata
 
     def current_input(self) -> EnvironmentInitResult:
@@ -943,7 +1012,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         outcome: ToolResponse | ToolError | None = None
         call_id: str | None = None
         image_blocks: tuple[Mapping[str, Any], ...] | None = None
-        program: tuple[int, EnvironmentTransition | None] | None = None
+        program: (
+            tuple[int, EnvironmentTransition | None, dict[str, Any] | None, dict[str, Any] | None]
+            | None
+        ) = None
+        workflow_pause: dict[str, Any] | None = None
+        workflow_push: dict[str, Any] | None = None
+        scope = evidence.get("scope")
+        origin = scope.get("origin") if isinstance(scope, Mapping) else None
+        is_relayed = isinstance(origin, Mapping) and origin.get("via") == "bash"
         self._pending_action_feedback = None
         self._last_action_feedback = None
         try:
@@ -1018,6 +1095,23 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                             stage="policy",
                             code="external_tool_rejection",
                             message="the external agent SDK rejected this tool call",
+                            tool_id=request.tool_id,
+                            call_id=request.call_id,
+                        )
+                if (
+                    outcome is None
+                    and self._workflow_control is not None
+                    and request.tool_id not in {self._finish_tool_id, "vla_act"}
+                ):
+                    pre_pause = self._workflow_control.before_tool(
+                        request.tool_id, request.arguments, is_relayed=is_relayed
+                    )
+                    if pre_pause is not None:
+                        workflow_pause = pre_pause
+                        outcome = ToolError(
+                            stage="policy",
+                            code="workflow_pause",
+                            message=str(pre_pause.get("hint") or "workflow paused before dispatch"),
                             tool_id=request.tool_id,
                             call_id=request.call_id,
                         )
@@ -1215,6 +1309,45 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             payload["agent_claim"] = self._agent_claim
         self._add_observation_context(payload, observation, request)
         self._record_action_feedback(payload, observation)
+        if program is not None and (program[2] is not None or program[3] is not None):
+            workflow_pause = program[2]
+            if workflow_pause is None:
+                workflow_push = program[3]
+        elif (
+            self._workflow_control is not None
+            and request is not None
+            and program is None
+            and workflow_pause is None
+            and not isinstance(outcome, ToolError)
+            and request.tool_id != self._finish_tool_id
+        ):
+            receipt = getattr(outcome, "public_receipt", None)
+            if not isinstance(receipt, Mapping):
+                tool_section = payload.get("tool")
+                if isinstance(tool_section, Mapping) and isinstance(
+                    tool_section.get("result"), Mapping
+                ):
+                    receipt = tool_section["result"]
+            post_pause, post_push = self._workflow_control.after_tool(
+                request.tool_id,
+                request.arguments,
+                receipt if isinstance(receipt, Mapping) else None,
+                steps_used=self._steps_used,
+                remaining_steps=self._remaining_steps(),
+                is_relayed=is_relayed,
+            )
+            # Hard guard (PR #887): vla_act only resyncs arm telemetry; never attach pause/push.
+            if request.tool_id != "vla_act":
+                if post_pause is not None:
+                    workflow_pause = post_pause
+                if post_push is not None:
+                    workflow_push = post_push
+        if workflow_pause is not None:
+            payload["workflow_pause"] = deepcopy(workflow_pause)
+            evidence["workflow_pause"] = deepcopy(workflow_pause)
+        if workflow_push is not None:
+            payload["workflow_push"] = deepcopy(workflow_push)
+            evidence["workflow_push"] = deepcopy(workflow_push)
         self._toolset_outcome = outcome
 
         # An overrun invalidates even backend success; success exactly at the
@@ -1259,7 +1392,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         return transition
 
     def record_program_actions(
-        self, call_id: str, actions: int, terminal: EnvironmentTransition | None
+        self,
+        call_id: str,
+        actions: int,
+        terminal: EnvironmentTransition | None,
+        workflow_pause: dict[str, Any] | None = None,
+        workflow_push: dict[str, Any] | None = None,
     ) -> None:
         """The robot relay reports the actions a program relayed during one tool call.
 
@@ -1269,7 +1407,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         """
 
         if actions > 0:
-            self._program_calls[call_id] = (actions, terminal)
+            self._program_calls[call_id] = (actions, terminal, workflow_pause, workflow_push)
 
     def last_image_blocks(self) -> tuple[Mapping[str, Any], ...]:
         """Model-visible image blocks of the step that just returned."""
@@ -1542,7 +1680,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
         if self._toolset is None:
             return format_observation(payload)
-        return format_observation(self._toolset.project(payload, self._toolset_outcome))
+        projected = self._toolset.project(payload, self._toolset_outcome)
+        for key in ("workflow_pause", "workflow_push"):
+            if key in payload:
+                projected[key] = payload[key]
+        return format_observation(projected)
 
     def _require_session(self) -> EnvironmentSession:
         if self._closed:
