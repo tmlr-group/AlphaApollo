@@ -293,7 +293,7 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
     source.write_text(yaml.safe_dump(raw, sort_keys=False))
     started = time.monotonic()
     try:
-        result = run_cli(["--config", str(source), "--quiet"])
+        result = run_cli(["--config", str(source)])
     finally:
         server.shutdown()
         server.server_close()

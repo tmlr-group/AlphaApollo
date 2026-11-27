@@ -29,7 +29,9 @@ from alphaapollo.domains.robotics.policy.serving.openpi.openpi_policy_server imp
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 SERVICES_ROOT = REPOSITORY_ROOT / "examples" / "robotics" / "services"
 SETUP_LAUNCHER = SERVICES_ROOT / "setup_openpi_server.sh"
-SERVE_LAUNCHER = SERVICES_ROOT / "serve_openpi_server.sh"
+SERVE_LAUNCHER = (
+    REPOSITORY_ROOT / "alphaapollo/domains/robotics/policy/serving/openpi/serve_openpi_server.sh"
+)
 SERVER_ENTRYPOINT = (
     REPOSITORY_ROOT / "alphaapollo/domains/robotics/policy/serving/openpi/openpi_policy_server.py"
 )

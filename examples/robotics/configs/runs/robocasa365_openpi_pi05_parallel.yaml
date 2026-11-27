@@ -1,9 +1,0 @@
-defaults:
-  - robocasa365_openpi_pi05_direct
-  - _self_
-
-execution:
-  run_id: robocasa365-openpi-pi05-parallel
-  concurrency: 2
-  # Adjust this budget to task coverage and deployment latency.
-  task_timeout_s: 3600

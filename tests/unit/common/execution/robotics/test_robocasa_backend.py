@@ -62,7 +62,7 @@ def _stub_official_robocasa_runtime(
             return dirty
         raise AssertionError(args)
 
-    monkeypatch.setenv("ALPHAAPOLLO_ROBOTICS_SOURCES", str(tmp_path))
+    monkeypatch.setenv("ALPHACORE_ROBOTICS_SOURCES", str(tmp_path))
     if not broken_git:
         # With broken_git the real _git_output runs against the fake .git
         # directory and its conversion to RuntimeError is under test.

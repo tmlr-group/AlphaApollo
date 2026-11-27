@@ -24,7 +24,7 @@ def harness(monkeypatch):
 
     root = Path(vla_eval.__file__).resolve().parents[2]
     if root.name == "vla-evaluation-harness":
-        monkeypatch.setenv("ALPHAAPOLLO_ROBOTICS_SOURCES", str(root.parent))
+        monkeypatch.setenv("ALPHACORE_ROBOTICS_SOURCES", str(root.parent))
     return importlib.import_module("alphaapollo.domains.robotics.policy.serving.harness")
 
 

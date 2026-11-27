@@ -354,7 +354,7 @@ then forward `"$@"` to these modules:
 | Worker | `alphaapollo.domains.robotics.runtime.backends.robodojo.worker` | task, native-checkout, eval-seed, output, port, eval-manifest, case-file |
 | Policy | `alphaapollo.domains.robotics.policy.serving.robodojo_server` | checkpoint, host, port, identity-output |
 
-Use `ALPHAAPOLLO_ROBOTICS_SOURCES` for an external source root containing a
+Use `ALPHACORE_ROBOTICS_SOURCES` for an external source root containing a
 `vla-evaluation-harness` entry. The loader checks its origin, revision and
 cleanliness. Both services bind loopback; Apollo owns startup deadlines,
 inference deadlines and subprocess cleanup. Allocate model and simulator to
