@@ -78,7 +78,6 @@ def test_transition_rejects_non_numeric_or_non_finite_reward(reward: object) -> 
 
 def test_builtin_registry_is_task_agnostic_and_complete() -> None:
     assert available_environments() == (
-        "alfworld",
         "appworld",
         "circle_packing",
         "default",

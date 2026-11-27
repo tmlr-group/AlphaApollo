@@ -295,16 +295,3 @@ def test_sokoban_provider_rejects_invalid_room_shape(dimensions) -> None:
             env_num=1,
             group_n=1,
         )
-
-
-def test_alfworld_provider_rejects_invalid_backend() -> None:
-    config = _provider_config("alfworld")
-    config.env.alfworld.backend = ""
-
-    with pytest.raises(ValueError, match="backend"):
-        provider_module.make_environment_provider(
-            config.env,
-            is_train=True,
-            env_num=1,
-            group_n=1,
-        )

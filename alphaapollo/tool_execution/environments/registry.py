@@ -98,7 +98,6 @@ _BUILTINS = {
     "appworld": "alphaapollo.tool_execution.environments.appworld:AppWorldEnvironment",
     "circle_packing": ("alphaapollo.domains.math.circle_packing:CirclePackingEnvironment"),
     "default": "alphaapollo.tool_execution.environments.default:DefaultEnvironment",
-    "alfworld": "alphaapollo.tool_execution.environments.alfworld:AlfWorldEnvironment",
     "robotics": "alphaapollo.domains.robotics.environment:RobotEnvironment",
     "search": "alphaapollo.tool_execution.environments.search:SearchEnvironment",
     "sokoban": "alphaapollo.tool_execution.environments.sokoban:SokobanEnvironment",

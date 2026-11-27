@@ -14,10 +14,6 @@ from typing import Any
 from omegaconf import OmegaConf
 
 from alphaapollo.prompts import resolve_prompt
-from alphaapollo.tool_execution.environments.alfworld import (
-    AlfWorldEnvironment,
-    build_alfworld_envs,
-)
 from alphaapollo.tool_execution.environments.base import (
     BaseEnvironment,
     EnvironmentContext,
@@ -27,7 +23,6 @@ from alphaapollo.tool_execution.environments.base import (
 from alphaapollo.tool_execution.environments.registry import (
     _WEBSHOP_RETIRED,
     boolean,
-    finite_float,
     integer,
     string_choice,
     value_or_default,
@@ -39,9 +34,7 @@ from alphaapollo.tool_execution.environments.sokoban import (
     sokoban_action_text,
 )
 
-_PROMPTS = {
-    name: resolve_prompt(f"environments.{name}") for name in ("alfworld", "search", "sokoban")
-}
+_PROMPTS = {name: resolve_prompt(f"environments.{name}") for name in ("search", "sokoban")}
 
 
 class EnvironmentProvider:
@@ -137,20 +130,6 @@ class _NonOwningProxy:
 
     def close(self) -> None:
         """The provider owns and closes the underlying resource."""
-
-
-class _AlfWorldWorkerProxy(_RayWorkerProxy):
-    def __init__(self, actor: Any, ray_module: Any, *, reward_scale: float) -> None:
-        super().__init__(actor, ray_module)
-        self._reward_scale = reward_scale
-
-    def step(self, action: str):
-        observation, _raw_reward, done, info = super().__getattr__("step")(action)
-        metadata = dict(info or {})
-        won = bool(metadata.get("won", False))
-        metadata["won"] = won
-        metadata.setdefault("data_source", "alfworld")
-        return observation, self._reward_scale * float(won), done, metadata
 
 
 class _PresentedEnvironment(BaseEnvironment[str, str]):
@@ -351,51 +330,6 @@ def make_environment_provider(
             build,
             prepare_batch=lambda active_size: pool.next_group_seeds(active_size),
         )
-    if "alfworld" in name:
-        string_choice(
-            value_or_default(OmegaConf.select(env_config, "alfworld.backend"), "textworld"),
-            name="env.alfworld.backend",
-            choices={"textworld", "tw", "alfredtwenv"},
-        )
-        config_path = OmegaConf.select(env_config, "alfworld.config_path")
-        if not config_path:
-            raise ValueError("ALFWorld requires env.alfworld.config_path")
-        split = string_choice(
-            value_or_default(
-                OmegaConf.select(env_config, "alfworld.eval_dataset"),
-                "eval_in_distribution",
-            ),
-            name="env.alfworld.eval_dataset",
-            choices={"eval_in_distribution", "eval_out_of_distribution"},
-        )
-        reward_scale = finite_float(
-            value_or_default(OmegaConf.select(env_config, "alfworld.reward_scale"), 1.0),
-            name="env.alfworld.reward_scale",
-            minimum=0.0,
-        )
-        pool = build_alfworld_envs(
-            str(config_path),
-            seed,
-            env_num,
-            group_n,
-            resources,
-            is_train=is_train,
-            eval_dataset=split,
-            max_steps=int(env_config.max_steps),
-            reward_scale=reward_scale,
-        )
-
-        def build(slot: int, payload: Mapping[str, Any]):
-            del payload
-            worker = _AlfWorldWorkerProxy(pool.workers[slot], pool._ray, reward_scale=reward_scale)
-            inner = AlfWorldEnvironment(
-                worker,
-                max_steps=int(env_config.max_steps),
-                require_think=_require_think(env_config, "alfworld"),
-            )
-            return _PresentedEnvironment(inner, name="alfworld", env_config=env_config)
-
-        return EnvironmentProvider(pool, build)
     if "webshop" in name:
         raise ValueError(_WEBSHOP_RETIRED)
     raise ValueError(f"Environment {env_config.env_name} not supported")
@@ -404,8 +338,6 @@ def make_environment_provider(
 def _task_description(name: str, observation: str, metadata: Mapping[str, Any]) -> str:
     if metadata.get("task"):
         return str(metadata["task"])
-    if name == "alfworld" and "Your task is to:" in observation:
-        return observation.split("Your task is to:", 1)[1].strip()
     return observation.strip()
 
 
