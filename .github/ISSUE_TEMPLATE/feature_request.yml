@@ -9,13 +9,14 @@ body:
     attributes:
       label: Primary area
       options:
-        - common
-        - schema
-        - reasoning
-        - learning
-        - evolving
-        - workflows
-        - docs / examples / config
+        - task execution / task service
+        - reasoning / agents / verification
+        - workflows / configuration
+        - tool execution / permissions
+        - records / schemas
+        - domain systems (math, software, bio, robotics)
+        - cross-repository integration (Core, Diana, Hebe)
+        - docs / examples
         - installation / CI
         - cross-cutting
     validations:
