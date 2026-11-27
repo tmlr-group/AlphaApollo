@@ -702,7 +702,7 @@ def _external_session_options(
         if session.get("model") not in (None, options["model"]):
             raise ConfigError(
                 f"{where}.options.model and {where}.options.session.model must match "
-                "in final_response mode"
+                f"in final_response mode ({options['model']!r} != {session.get('model')!r})"
             )
         session["model"] = options["model"]
         if mode == "final_response":
@@ -713,7 +713,7 @@ def _external_session_options(
     if session_model is not None and session_model != runtime_model:
         raise ConfigError(
             f"{where}.options.model and {where}.options.session.model must match for "
-            f"agent {agent!r}"
+            f"agent {agent!r} ({runtime_model!r} != {session_model!r})"
         )
     if (
         agent != "fake"
@@ -1075,6 +1075,53 @@ def _needed_runtime_keys(
     needed = {roles[step.role].target for step in config.workflow.steps if step.kind == "agent"}
     needed.update(spec.runtime_key for spec in verifier_specs.values() if spec is not None)
     return needed
+
+
+def _validate_external_runtime_role_models(
+    config: Any,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+) -> None:
+    """Reject explicit role/verifier models that conflict with an external Runtime.
+
+    External runtimes fix their model at composition time (no per-task model
+    switching). Omitting ``role.model`` inherits ``runtimes.<name>.options.model``;
+    when both sides explicitly specify a model, they must match literally.
+    """
+
+    workflow = config.workflow
+    if workflow is None:
+        return
+    role_kinds = {step.role: step.kind for step in workflow.steps}
+    for role in workflow.roles:
+        if role.model is None:
+            continue
+        kind = role_kinds[role.id]
+        if kind == "agent":
+            runtime_name = role.target
+            verifier_name = None
+        else:
+            spec = verifier_specs.get(role.target)
+            if spec is None:
+                continue
+            runtime_name = spec.runtime_key
+            verifier_name = role.target
+        resource = config.runtimes[runtime_name]
+        if resource.type != "external":
+            continue
+        runtime_model = resource.options["model"]
+        if role.model != runtime_model:
+            if verifier_name is None:
+                raise ConfigError(
+                    f"workflow.roles.{role.id}.model ({role.model!r}) and "
+                    f"runtimes.{runtime_name}.options.model ({runtime_model!r}) "
+                    f"must match for external runtime {runtime_name!r}"
+                )
+            raise ConfigError(
+                f"workflow.roles.{role.id}.model ({role.model!r}) for agent verifier "
+                f"verifiers.{verifier_name} (options.runtime={runtime_name!r}) and "
+                f"runtimes.{runtime_name}.options.model ({runtime_model!r}) "
+                f"must match for external runtime {runtime_name!r}"
+            )
 
 
 def _runtime_tool_ids(

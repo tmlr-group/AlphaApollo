@@ -924,3 +924,361 @@ def test_invalid_candidate_file_is_rejected_before_execution(tmp_path: Path, nam
     raw["runtimes"]["solver"]["options"]["candidate_file"] = name
     with pytest.raises(ConfigError, match="candidate_file"):
         workflow_resources._validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
+
+
+def _cli_stream(agent: str, text: str, *, model: str) -> str:
+    if agent == "codex":
+        return "\n".join(
+            (
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {"id": "answer", "type": "agent_message", "text": text},
+                    }
+                ),
+                json.dumps({"type": "turn.completed", "usage": {}}),
+            )
+        )
+    if agent == "claude_code":
+        return "\n".join(
+            (
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {"content": [{"type": "text", "text": text}]},
+                    }
+                ),
+                json.dumps({"type": "result", "subtype": "success", "result": text}),
+            )
+        )
+    if agent == "pi":
+        return "\n".join(
+            (
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": text}],
+                            "provider": "test-provider",
+                            "model": model,
+                        },
+                    }
+                ),
+                json.dumps({"type": "agent_settled"}),
+            )
+        )
+    raise AssertionError(f"unexpected agent {agent!r}")
+
+
+def _cli_model_arg(agent: str, argv: list[str]) -> str:
+    flag = "-m" if agent == "codex" else "--model"
+    return argv[argv.index(flag) + 1]
+
+
+def _solver_and_agent_verifier_mapping(
+    tmp_path: Path,
+    *,
+    agent: str = "codex",
+    solver_runtime_model: str = "gpt-5.4",
+    solver_role_model: str | None = None,
+    verifier_runtime_model: str = "gpt-5.4-mini",
+    verifier_role_model: str | None = None,
+    solver_session: dict[str, Any] | None = None,
+    verifier_session: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    (tmp_path / "prepared.jsonl").write_text(
+        json.dumps({"task_id": "t-1", "question": "Compute 2 + 2."}) + "\n",
+        encoding="utf-8",
+    )
+    solver_role: dict[str, Any] = {
+        "id": "solver",
+        "target": "solver",
+        "system_prompt": "Solve the problem.",
+    }
+    if solver_role_model is not None:
+        solver_role["model"] = solver_role_model
+    verifier_role: dict[str, Any] = {
+        "id": "judge",
+        "target": "check",
+        "system_prompt": "Verify the candidate.",
+        "input_template": "Problem: {problem}\nCandidate: {candidate}",
+        "output_format": "json",
+    }
+    if verifier_role_model is not None:
+        verifier_role["model"] = verifier_role_model
+    return {
+        "version": 1,
+        "workflow": {
+            "version": 1,
+            "name": "external-model-authority",
+            "roles": [solver_role, verifier_role],
+            "steps": [
+                {"id": "solve", "kind": "agent", "role": "solver"},
+                {"id": "verify", "kind": "verifier", "role": "judge", "output": True},
+            ],
+            "entry_step": "solve",
+            "transitions": [{"source": "solve", "target": "verify"}],
+        },
+        "dataset": {
+            "path": "prepared.jsonl",
+            "format": "jsonl",
+            "input_key": "question",
+            "id_key": "task_id",
+        },
+        "runtimes": {
+            "solver": {
+                "type": "external",
+                "options": {
+                    "agent": agent,
+                    "model": solver_runtime_model,
+                    "session": {} if solver_session is None else dict(solver_session),
+                },
+            },
+            "verifier_runtime": {
+                "type": "external",
+                "options": {
+                    "agent": agent,
+                    "model": verifier_runtime_model,
+                    "session": {} if verifier_session is None else dict(verifier_session),
+                },
+            },
+        },
+        "verifiers": {
+            "check": {
+                "type": "agent",
+                "options": {"runtime": "verifier_runtime"},
+            }
+        },
+        "environment": {"type": "none", "options": {}},
+        "output": {"directory": str(tmp_path / "output"), "format": "jsonl"},
+    }
+
+
+class TestExternalRuntimeModelAuthority:
+    """Reject role/verifier vs external runtime model conflicts at composition time."""
+
+    @pytest.mark.parametrize("agent", ["codex", "claude_code", "pi"])
+    @pytest.mark.parametrize("solver_role_model", [None, "gpt-5.4"])
+    def test_solver_omitted_or_matching_model_agrees_across_cli_and_results(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        agent: str,
+        solver_role_model: str | None,
+    ) -> None:
+        from alphaapollo.reasoning.agents.external.cli import CliRun
+
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"] = {
+            "type": "external",
+            "options": {"agent": agent, "model": "gpt-5.4", "session": {}},
+        }
+        if solver_role_model is not None:
+            mapping["workflow"]["roles"][0]["model"] = solver_role_model
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        seen_argv: list[list[str]] = []
+
+        def spawn(argv: list[str], *, prompt: str, workspace: Path, **_: object) -> CliRun:
+            del prompt, workspace
+            seen_argv.append(list(argv))
+            return CliRun(_cli_stream(agent, "4", model="gpt-5.4"), "", 0, timed_out=False)
+
+        monkeypatch.setattr("alphaapollo.reasoning.agents.external.cli.host_cli_runner", spawn)
+        (result,) = workflow_main.run_workflow(config)
+
+        assert len(seen_argv) == 1
+        assert _cli_model_arg(agent, seen_argv[0]) == "gpt-5.4"
+        assert result.output is not None
+        assert result.output.metadata["external"]["model"] == "gpt-5.4"
+        assert result.output.turns[0].generation_request.model == "gpt-5.4"
+
+    @pytest.mark.parametrize("agent", ["fake", "codex", "claude_code", "pi"])
+    def test_solver_conflicting_role_model_is_rejected_before_resource_startup(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        agent: str,
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"] = {
+            "type": "external",
+            "options": {"agent": agent, "model": "gpt-5.4", "session": {}},
+        }
+        mapping["workflow"]["roles"][0]["model"] = "gpt-4o"
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        def must_not_run(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("conflicting model must be rejected before probing or building")
+
+        monkeypatch.setattr(runtime_resources, "_probe_external_session", must_not_run)
+        monkeypatch.setattr(runtime_resources, "_build_runtime", must_not_run)
+
+        with pytest.raises(ConfigError) as raised:
+            workflow_resources.compose_resources(config)
+
+        message = str(raised.value)
+        assert "workflow.roles.solver.model" in message
+        assert "runtimes.solver.options.model" in message
+        assert "'gpt-4o'" in message
+        assert "'gpt-5.4'" in message
+
+    @pytest.mark.parametrize(
+        ("role_model", "runtime_model", "session"),
+        [
+            ("gpt-5", "configured_default", {}),
+            ("configured_default", "gpt-5", {}),
+            ("gpt-5", "configured_default", {"configured_default": True}),
+            ("gpt-5", "pi-configured-default", {"configured_default": True}),
+        ],
+    )
+    def test_solver_configured_default_vs_explicit_model_is_rejected_both_ways(
+        self,
+        tmp_path: Path,
+        role_model: str,
+        runtime_model: str,
+        session: dict[str, Any],
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"] = {
+            "type": "external",
+            "options": {"agent": "pi", "model": runtime_model, "session": session},
+        }
+        mapping["workflow"]["roles"][0]["model"] = role_model
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        with pytest.raises(ConfigError) as raised:
+            workflow_resources.validate_composition_config(config)
+
+        message = str(raised.value)
+        assert "workflow.roles.solver.model" in message
+        assert "runtimes.solver.options.model" in message
+        assert repr(role_model) in message
+        assert repr(runtime_model) in message
+
+    @pytest.mark.parametrize("agent", ["codex", "claude_code", "pi"])
+    @pytest.mark.parametrize("verifier_role_model", [None, "gpt-5.4-mini"])
+    def test_agent_verifier_omitted_or_matching_model_agrees_across_cli_and_results(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        agent: str,
+        verifier_role_model: str | None,
+    ) -> None:
+        from alphaapollo.reasoning.agents.external.cli import CliRun
+        from alphaapollo.reasoning.verification import VerificationResult
+
+        config = parse_run_config(
+            _solver_and_agent_verifier_mapping(
+                tmp_path,
+                agent=agent,
+                solver_runtime_model="gpt-5.4",
+                solver_role_model="gpt-5.4",
+                verifier_runtime_model="gpt-5.4-mini",
+                verifier_role_model=verifier_role_model,
+            ),
+            base_dir=tmp_path,
+        )
+
+        seen_argv: list[list[str]] = []
+
+        def spawn(argv: list[str], *, prompt: str, workspace: Path, **_: object) -> CliRun:
+            del prompt, workspace
+            seen_argv.append(list(argv))
+            if len(seen_argv) == 1:
+                return CliRun(_cli_stream(agent, "4", model="gpt-5.4"), "", 0, timed_out=False)
+            payload = json.dumps({"verdict": "pass", "feedback": "verified", "details": {}})
+            return CliRun(_cli_stream(agent, payload, model="gpt-5.4-mini"), "", 0, timed_out=False)
+
+        monkeypatch.setattr("alphaapollo.reasoning.agents.external.cli.host_cli_runner", spawn)
+        (result,) = workflow_main.run_workflow(config)
+
+        assert len(seen_argv) == 2
+        assert _cli_model_arg(agent, seen_argv[0]) == "gpt-5.4"
+        assert _cli_model_arg(agent, seen_argv[1]) == "gpt-5.4-mini"
+
+        solver_output = result.steps[0].output
+        assert solver_output.metadata["external"]["model"] == "gpt-5.4"
+        assert solver_output.turns[0].generation_request.model == "gpt-5.4"
+
+        verification = result.steps[1].output
+        assert isinstance(verification, VerificationResult)
+        assert verification.verdict == "pass"
+        assert verification.details["model"] == "gpt-5.4-mini"
+        assert verification.agent_result is not None
+        assert verification.agent_result.metadata["external"]["model"] == "gpt-5.4-mini"
+        assert verification.agent_result.turns[0].generation_request.model == "gpt-5.4-mini"
+
+    @pytest.mark.parametrize(
+        ("verifier_role_model", "verifier_runtime_model"),
+        [
+            ("gpt-4o", "gpt-5.4-mini"),
+            ("gpt-5", "configured_default"),
+            ("configured_default", "gpt-5"),
+        ],
+    )
+    def test_agent_verifier_conflicting_model_is_rejected_before_resource_startup(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        verifier_role_model: str,
+        verifier_runtime_model: str,
+    ) -> None:
+        config = parse_run_config(
+            _solver_and_agent_verifier_mapping(
+                tmp_path,
+                agent="codex",
+                verifier_runtime_model=verifier_runtime_model,
+                verifier_role_model=verifier_role_model,
+            ),
+            base_dir=tmp_path,
+        )
+
+        def must_not_run(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("conflicting verifier model must fail before probing or building")
+
+        monkeypatch.setattr(runtime_resources, "_probe_external_session", must_not_run)
+        monkeypatch.setattr(runtime_resources, "_build_runtime", must_not_run)
+
+        with pytest.raises(ConfigError) as raised:
+            workflow_resources.compose_resources(config)
+
+        message = str(raised.value)
+        assert "workflow.roles.judge.model" in message
+        assert "verifiers.check" in message
+        assert "runtimes.verifier_runtime.options.model" in message
+        assert repr(verifier_role_model) in message
+        assert repr(verifier_runtime_model) in message
+
+    def test_final_response_mode_still_rejects_conflicting_role_model(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from alphaapollo.workflows.setup.math import resources as math_resources
+
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "circle_packing", "options": {}}
+        mapping["memory"] = {"mode": "working", "adapter": "math", "options": {}}
+        mapping["runtimes"]["solver"] = {
+            "type": "external",
+            "options": {
+                "agent": "codex",
+                "model": "configured-model",
+                "environment_mode": "final_response",
+                "session": {},
+            },
+        }
+        mapping["workflow"]["roles"][0]["model"] = "other-model"
+        config = parse_run_config(mapping, base_dir=tmp_path)
+        monkeypatch.setattr(math_resources, "validate_memory_composition", lambda _config: None)
+
+        with pytest.raises(ConfigError, match="model.*must match") as raised:
+            workflow_resources.validate_composition_config(config)
+
+        message = str(raised.value)
+        assert "workflow.roles.solver.model" in message
+        assert "runtimes.solver.options.model" in message
+        assert "'other-model'" in message
+        assert "'configured-model'" in message

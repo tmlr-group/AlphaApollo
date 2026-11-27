@@ -193,6 +193,7 @@ def _resolve_composition_config(
     # error before run_workflow creates a backend.
     verifier_resources._fake_verifier_formats(resolved)
     _validate_environment_requirement(config, resolved)
+    runtime_resources._validate_external_runtime_role_models(config, resolved)
     runtimes = _validate_tool_composition(
         config, resolved, runtimes, environment_binding=environment_binding
     )
@@ -231,16 +232,6 @@ def _validate_environment_requirement(
                 f"runtime {name!r} final_response mode requires MathMemory and "
                 "environment.type='circle_packing'"
             )
-        for role in config.workflow.roles:
-            if (
-                role.target == name
-                and role.model is not None
-                and role.model != resource.options["model"]
-            ):
-                raise ConfigError(
-                    f"role {role.id!r}.model and runtime {name!r}.options.model must match "
-                    "in final_response mode"
-                )
     alphaapollo_runtimes = sorted(
         name for name in needed if config.runtimes[name].type == "alphaapollo"
     )

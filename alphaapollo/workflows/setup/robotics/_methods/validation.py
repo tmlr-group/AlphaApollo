@@ -381,6 +381,7 @@ def _validate_robotics_workflow_options(
     )
     _positive_int(options["max_turns"], "driver.options.max_turns")
     maximum, tool_timeout = _agent_limits(options)
+    runtime_resources._validate_external_runtime_role_models(config, verifier_specs)
     if runtime_specs is None:
         runtime_specs = {
             name: runtime_resources._bind_runtime_tools(

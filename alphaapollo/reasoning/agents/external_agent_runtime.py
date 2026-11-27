@@ -1093,15 +1093,16 @@ class ExternalAgentRuntime(AgentRuntime):
                 "must not receive Environment-only input"
             )
         for task in materialized:
+            if task.model is not None and task.model != self._model:
+                raise ValueError(
+                    f"task.model ({task.model!r}) conflicts with the configured "
+                    f"external runtime model ({self._model!r})"
+                )
             if self._environment_mode in FINAL_RESPONSE_MODES:
                 if self._environment_mode == "final_response" and task.tools:
                     raise ValueError("final_response does not accept AlphaApollo task tools")
                 if self._environment_mode == "final_response_with_tools" and not task.tools:
                     raise ValueError("final_response_with_tools requires AlphaApollo task tools")
-                if task.model is not None and task.model != self._model:
-                    raise ValueError(
-                        "task.model conflicts with the configured external runtime model"
-                    )
             # The same gate DefaultEnvironment applies before a model sees an
             # observation. An external process is further from us, not closer,
             # so evaluator-only material must not reach it either.

@@ -166,8 +166,13 @@ def test_final_response_rejects_conflicting_role_model() -> None:
             roles=tuple(replace(role, model="other-model") for role in config.workflow.roles),
         ),
     )
-    with pytest.raises(ConfigError, match="model.*must match"):
+    with pytest.raises(ConfigError, match="model.*must match") as raised:
         validate_composition_config(config)
+    message = str(raised.value)
+    assert "workflow.roles.solver.model" in message
+    assert "runtimes.solver.options.model" in message
+    assert "'other-model'" in message
+    assert "'configured-model'" in message
 
 
 @pytest.mark.parametrize("agent", _AGENTS)
