@@ -581,7 +581,6 @@ def run_tx_infer(args: argparse.Namespace):
     adata = sc.read_h5ad(args.adata)
 
     use_manifest = False
-    target_to_ctrl_row = {}
     manifest_batches = []
     obs_name_to_row = {}
     if args.batch_manifest:
@@ -631,10 +630,6 @@ def run_tx_infer(args: argparse.Namespace):
             raise ValueError(
                 "batch manifest references missing control obs names: %r" % (missing_controls[:5],)
             )
-        target_to_ctrl_row = {
-            obs_name_to_row[target]: obs_name_to_row[control]
-            for target, control in _manifest["target_to_control"].items()
-        }
         manifest_batches = _manifest["batches"]
         use_manifest = True
 
