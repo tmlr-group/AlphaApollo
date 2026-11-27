@@ -19,11 +19,11 @@ episode on explicit budgets or internal failures. Planner prose and
 from __future__ import annotations
 
 from collections.abc import Mapping
-from threading import Lock
 from typing import Any
 from uuid import uuid4
 
 from alphaapollo.domains.robotics.environment._environment.evidence import (
+    ExecutionTurnLedger,
     build_execution_evidence,
     record_step,
 )
@@ -177,8 +177,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             executable_catalog=catalogs.executable_catalog,
         )
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
-        self._execution_turns: list[dict[str, Any]] = []
-        self._execution_lock = Lock()
+        self._execution_ledger = ExecutionTurnLedger()
         self._request_sequence = 0
         self._max_turns, self._max_episode_steps = validate_budget_options(
             max_turns=max_turns,

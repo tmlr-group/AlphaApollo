@@ -17,7 +17,6 @@ from alphaapollo.domains.robotics.environment._environment.dispatch import (
     execute_observation_tool,
     validate_tool_request,
 )
-from alphaapollo.domains.robotics.environment._environment.evidence import publish_execution_turn
 from alphaapollo.domains.robotics.environment._environment.feedback import (
     TurnFeedback,
     build_observation_payload,
@@ -74,7 +73,7 @@ def _record_normalization_evidence(env: Any, projected: Any, evidence: dict[str,
         evidence.update(normalization="malformed", tool_error=capture_tool_error(projected))
     else:
         evidence["normalization"] = "prose"
-    publish_execution_turn(env, evidence)
+    env._execution_ledger.publish(evidence)
 
 
 def _pre_dispatch_budget_stop(env: Any) -> str | None:
@@ -223,7 +222,7 @@ def execute_step(
     budget_stop = _pre_dispatch_budget_stop(env)
     if budget_stop is not None:
         evidence.update(disposition="budget_rejected", rejection_reason=budget_stop)
-        publish_execution_turn(env, evidence)
+        env._execution_ledger.publish(evidence)
         # Retain the received call so Runtime can bind this refusal without
         # implying dispatch or inventing a tool response.
         if isinstance(projected, ToolRequest):
@@ -256,7 +255,7 @@ def execute_step(
         if isinstance(outcome, ToolError):
             evidence["disposition"] = "rejected"
             evidence["tool_error"] = capture_tool_error(outcome)
-            publish_execution_turn(env, evidence)
+            env._execution_ledger.publish(evidence)
             call_id = outcome.call_id
             env._recorder.record_tool_rejection(session, outcome)
             if request is not None and request.tool_id in env._observation_tool_ids:
@@ -269,7 +268,7 @@ def execute_step(
             claim = request.arguments.get("status")
             env._agent_claim = claim if isinstance(claim, str) and claim.strip() else None
             evidence["disposition"] = "finish_claim"
-            publish_execution_turn(env, evidence)
+            env._execution_ledger.publish(evidence)
             env._recorder.record_finish_claim(session, request)
         elif (request.tool_id == "read_feedback" and env._feedback_artifacts is not None) or (
             request.tool_id == "read_robotics_skill" and env._prompt_layers is not None
@@ -282,7 +281,7 @@ def execute_step(
                 evidence["disposition"] = "dispatch_entered"
                 if env._pending_action_feedback is not None:
                     env._pending_action_feedback["dispatched"] = True
-                publish_execution_turn(env, evidence)
+                env._execution_ledger.publish(evidence)
                 with execution_scope(env._boundary_journal, evidence["request_id"]):
                     outcome = execute_bridge_tool(env, request, session)
                 if env._harness is not None:
@@ -294,7 +293,7 @@ def execute_step(
                     # The program's own steps used these; this call is not an action.
                     env._pending_action_feedback = None
                     env._last_action_feedback = None
-                publish_execution_turn(env, evidence)
+                env._execution_ledger.publish(evidence)
             except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode
                 return fail_episode(env, exc, request=request, outcome=outcome)
             if program is not None and program[1] is not None:

@@ -10,18 +10,40 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
+from threading import Lock
 from typing import Any
 
 from alphaapollo.domains.robotics.environment._environment.setup import TERMINATION_INTERNAL
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
 
-def publish_execution_turn(env: Any, evidence: dict[str, Any]) -> None:
-    """Replace one immutable published row at an observed boundary."""
+class ExecutionTurnLedger:
+    """Own the sequence and immutable published snapshots of environment turns."""
 
-    row = deepcopy(evidence)
-    with env._execution_lock:
-        env._execution_turns[evidence["environment_turn"] - 1] = row
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._turns: list[dict[str, Any]] = []
+
+    def start_turn(self, evidence: dict[str, Any]) -> None:
+        """Assign the next occurrence number and publish its initial state."""
+
+        with self._lock:
+            evidence["environment_turn"] = len(self._turns) + 1
+            self._turns.append(deepcopy(evidence))
+
+    def publish(self, evidence: dict[str, Any]) -> None:
+        """Replace one published row without exposing the caller's mutable state."""
+
+        row = deepcopy(evidence)
+        with self._lock:
+            self._turns[evidence["environment_turn"] - 1] = row
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        # Published rows never mutate. Copy references under the short lock,
+        # then copy payloads outside it so a worker can publish while we copy.
+        with self._lock:
+            turns = list(self._turns)
+        return deepcopy(turns)
 
 
 def build_execution_evidence(env: Any) -> dict[str, Any]:
@@ -31,11 +53,6 @@ def build_execution_evidence(env: Any) -> dict[str, Any]:
     dispatch return does not prove entry into any B-owned handler/model.
     """
 
-    # Published rows never mutate. Copy references under the short lock,
-    # then copy their payload outside it; a timed-out caller never waits
-    # for the Environment/tool worker to finish.
-    with env._execution_lock:
-        turns = list(env._execution_turns)
     evidence: dict[str, Any] = {
         "schema_version": 1,
         "episode_execution_id": env._episode_execution_id,
@@ -46,7 +63,7 @@ def build_execution_evidence(env: Any) -> dict[str, Any]:
             "unreported_remote_model_execution",
             "earlier_retries",
         ],
-        "turns": deepcopy(turns),
+        "turns": env._execution_ledger.snapshot(),
         "boundaries": env._boundary_journal.snapshot(),
     }
     if env._action_feedback is not None:
@@ -88,9 +105,7 @@ def record_step(
         "episode_steps_before": env._steps_used,
         "episode_step_limit": env._max_episode_steps,
     }
-    with env._execution_lock:
-        evidence["environment_turn"] = len(env._execution_turns) + 1
-        env._execution_turns.append(deepcopy(evidence))
+    env._execution_ledger.start_turn(evidence)
     try:
         transition = env._step(
             action,
@@ -101,7 +116,7 @@ def record_step(
     except BaseException as exc:
         evidence["completion"] = "raised"
         evidence["error"] = {"type": type(exc).__name__, "message": str(exc)}
-        publish_execution_turn(env, evidence)
+        env._execution_ledger.publish(evidence)
         raise
     evidence["structured_turns_after"] = env._turns_used
     evidence["episode_steps_after"] = env._steps_used
@@ -123,7 +138,7 @@ def record_step(
         if pointer is not None and feedback is not None and feedback.image_blocks:
             # Frames are written only by a step that also set this turn's feedback.
             env._feedback = replace(feedback, image_blocks=(pointer, *feedback.image_blocks))
-    publish_execution_turn(env, evidence)
+    env._execution_ledger.publish(evidence)
     return replace(
         transition,
         metadata={

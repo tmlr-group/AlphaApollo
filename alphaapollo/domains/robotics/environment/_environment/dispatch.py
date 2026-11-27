@@ -14,7 +14,6 @@ from typing import Any
 
 from alphacore.execution.tools.schemas import ToolCallRecord
 
-from alphaapollo.domains.robotics.environment._environment.evidence import publish_execution_turn
 from alphaapollo.domains.robotics.environment._environment.setup import DEADLINE_MARGIN_S
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.base import EnvironmentSession
@@ -134,7 +133,7 @@ def execute_local_feedback_or_skill(
         from alphaapollo.domains.robotics.tools._shared import runtime_failure
 
         evidence["disposition"] = "local_handler"
-        publish_execution_turn(env, evidence)
+        env._execution_ledger.publish(evidence)
         try:
             outcome = env._feedback_artifacts.read(request)
         except Exception as exc:
@@ -161,7 +160,7 @@ def execute_local_feedback_or_skill(
             "outcome": "success",
             "handler_id": "server_owned_skill",
         }
-        publish_execution_turn(env, evidence)
+        env._execution_ledger.publish(evidence)
     record_local_tool_result(env._recorder, session, request, outcome)
     return outcome
 
@@ -180,10 +179,10 @@ def execute_observation_tool(
         "entered": True,
         "outcome": "unknown",
     }
-    publish_execution_turn(env, evidence)
+    env._execution_ledger.publish(evidence)
     outcome, image_blocks = env._observation_tools.execute(request)
     evidence["local_handler"]["outcome"] = "success" if outcome.exit_code == 0 else "failure"
-    publish_execution_turn(env, evidence)
+    env._execution_ledger.publish(evidence)
     record_local_tool_result(env._recorder, session, request, outcome)
     return outcome, image_blocks
 

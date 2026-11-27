@@ -18,7 +18,7 @@ it has no backend access. Tool schemas live in
 | `_environment/dispatch.py` | Request authorization, schema/expectation checks, local tool handlers (`read_feedback`, `read_robotics_skill`, observation tools), and bridge dispatch. |
 | `_environment/feedback.py` | `TurnFeedback`, public observation payloads, budget/observation context fields, image loading/selection, action feedback recording, and turn formatting. |
 | `_environment/transitions.py` | Input/turn metadata and running, terminal, internal-failure, and post-program `EnvironmentTransition` builders. |
-| `_environment/evidence.py` | Thread-safe `execution_evidence` snapshots and per-turn ledger/harness recording. |
+| `_environment/evidence.py` | `ExecutionTurnLedger` owns published turn rows, numbering, and locking; environment evidence adds boundary and harness records. |
 | `_environment/observation_tools.py` | Bounded public observation history and read-only image requests. |
 | `_environment/workspace.py` | Optional rootless Podman workspace routing and lifecycle bridge. |
 | `projection.py` | Thin stable facade re-exporting public projection APIs from `_projection/`. |
