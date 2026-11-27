@@ -210,41 +210,14 @@ tensors (Hebe performs this at its export boundary).
 
 ## Robotics
 
-The Robotics evaluator uses a separate harness image because its simulator
-stack is not compatible with every AlphaApollo domain runtime. First install the
-approved host Core CLI and export the approved provider selection using
-[the shared image prerequisites](guides/environments/robotics-harness.md#sources-and-installation).
-Keep `ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST` set to that generated selection in
-the shell running these commands:
+RoboDojo is the primary robotics target. Keep three Python environments
+separate: the AlphaApollo client (`robodojo-client` extra plus `openpi_client`
+and `pyarrow`), the RoboDojo/Isaac Sim worker environment, and the OpenPI
+policy server environment. See [examples/robotics/ROBODOJO.md](../examples/robotics/ROBODOJO.md)
+and [docs/domains/robotics/README.md](domains/robotics/README.md) for pinned
+revisions, dataset preparation, sidecars, and launch commands.
 
-```bash
-git submodule update --init --depth 1 third_party/vla-evaluation-harness
-bash install/install.sh robotics \
-  --env libero \
-  --root /absolute/path/to/robotics-runtime
-```
-
-This puts LIBERO and the lightweight OpenPI client inside the image; it does not
-install either on the host. LIBERO-Pro uses its own image because the two
-simulators share a Python namespace. The OpenPI JAX/CUDA server remains
-process- and environment-separated. See
-[`docs/guides/environments/robotics.md`](guides/environments/robotics.md) for system
-prerequisites, verification, and environment ownership.
-
-For the managed LIBERO OpenPI server, the separate model interpreter must also
-contain the approved Core CLI parser. The installed evaluator's CLI extra does
-not provide packages to that interpreter. Follow the packaged
-[OpenPI installation and launch instructions](../alphaapollo/domains/robotics/policy/serving/openpi/README.md#installation-and-launch)
-to export only the approved Core/CLI selection and install it offline into the
-model environment after its frozen OpenPI setup. The command uses `uv pip`, so
-the model environment need not contain pip, and `--no-deps` leaves the pinned
-OpenPI/JAX/CUDA stack unchanged. Keep those approved wheel constraints when
-repeating the step after an upstream environment sync.
-
-RoboCasa365 uses a separate container-backed harness installation; follow
-[`docs/guides/environments/robotics-harness.md`](guides/environments/robotics-harness.md).
-VLABench Track 1 uses `install/install.sh robotics --env vlabench` and an
-external π0 server with its own pinned OpenPI environment. See
-[`docs/guides/robotics/vlabench.md`](guides/robotics/vlabench.md) for the harness contract,
-server commands, diagnostic scope and measured results.
-These Robotics installations are not part of the base or development extras.
+Non-RoboDojo development simulators on `main` (LIBERO, LIBERO-Pro, RoboCasa365,
+and VLABench) use separate container-backed harness recipes under `install/`
+(`bash install/install.sh robotics --env <libero|robocasa|vlabench> --root <dir>`)
+and are not part of the base, development, or RoboDojo release extras.

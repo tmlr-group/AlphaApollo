@@ -121,7 +121,7 @@ fi
 ```
 
 Run `test_rdsim_launcher.py` and `test_rdsync.py` on Linux (or a Linux guest
-container). See the [RoboDojo simulator guide](../../domains/robotics/robodojo-sim-env.md)
+container). See the [RoboDojo documentation](../../domains/robotics/README.md)
 for production launcher, simulator, and NVIDIA qualification.
 
 ## Local model profiles

@@ -200,7 +200,7 @@ flowchart TB
   verifies checkpoint reload and generation. Run a separate held-out
   evaluation to measure model quality.
   [AlphaApollo → AlphaDiana → AlphaHebe walkthrough](docs/guides/integrations/hebe/trajectory-to-sft.md) ·
-  [SFT validation record](docs/validation/2026-11-14-authorized-sft-export.md)
+  [Training export example](examples/training_export/README.md)
 
 <a name="inside-an-apollo-run"></a>
 
@@ -241,7 +241,7 @@ the agent may call. AlphaApollo checks the grant and handles operator decisions 
 the task service when a Workbench task requests approval. An allowed call
 reaches its registered executor, and AlphaApollo returns the output or error to
 the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
-[Workbench permissions](docs/guides/environments/mac-stop-permissions.md)
+[Workbench permissions](docs/guides/environments/alpha-workbench.md)
 
 | Tool | Who grants access | Who implements the executor | Where the work happens |
 | --- | --- | --- | --- |
@@ -272,7 +272,7 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
   Workbench can inspect saved runs. Use workflow resume for a resumable
   workflow and task-service recovery for persistent Workbench tasks.
   [Replay a recorded run](examples/basic/replay/README.md) ·
-  [Workbench recovery](docs/guides/environments/mac-recovery-resume.md)
+  [Workbench recovery](docs/guides/environments/alpha-workbench.md)
 
 ## Domain systems
 
@@ -322,7 +322,7 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 | Configuration | [`configs/`](alphaapollo/configs/) · [`prompts/`](alphaapollo/prompts/) | Installed Hydra groups and role templates. [`configs/shared/workflow.yaml`](alphaapollo/configs/shared/workflow.yaml) is the workflow composition root. |
 
 Use the [implementation ownership map](docs/architecture/layout.md) to trace a
-boundary into the source. Use the [4.0 migration guide](docs/migrations/canonical-only-4.0.md)
+boundary into the source. Use [cross-repository interfaces](docs/architecture/interfaces.md)
 when updating an older import or command path.
 
 ## Install
@@ -368,7 +368,7 @@ their prerequisites.
 ## Develop and validate
 
 Start with the [development policy](docs/DEVELOPMENT.md), [development skills](docs/SKILLS.md),
-and [test map](tests/README.md). Use the [validation matrix](docs/development/validation.md)
+and [test map](tests/README.md). Use the [installation and validation guide](docs/INSTALL.md#cpu-development-and-validation)
 for the affected interfaces and the [documentation index](docs/README.md) to
 find current guides, measured acceptance records, and historical material.
 

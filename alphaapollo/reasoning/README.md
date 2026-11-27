@@ -34,8 +34,8 @@ Robotics planning and control live in `alphaapollo.domains.robotics.planning`.
 Math checks and answer semantics live in `alphaapollo.domains.math`; reusable
 execution and generation mechanisms are owned by Core. Neither the old
 `reasoning.runtime` nor `reasoning.robotics` forwarding package is shipped.
-Use [canonical ownership](../../docs/architecture/layout.md) and the
-[breaking migration guide](../../docs/migrations/canonical-only-4.0.md).
+Use [canonical ownership](../../docs/architecture/layout.md) and
+[cross-repository interfaces](../../docs/architecture/interfaces.md).
 
 Native environments can opt into [parallel tool turns](../../docs/architecture/native-parallel-tools.md)
 through explicit trusted execution bindings. This composes with independent

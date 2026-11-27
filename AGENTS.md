@@ -32,9 +32,9 @@
   search feedback separate from independent promotion evidence.
 - Preserve reviewed dependency and `third_party/` pins unless the task requires
   changing them; loading development guidance does not authorize runtime upgrades.
-- For RoboDojo, follow the [simulator guide](docs/domains/robotics/robodojo-sim-env.md):
-  use `rd-sim` on hosts whose `rd-setup` verdict is `usable`; record launch mode and
-  never pool incompatible launches. Keep release roots read-only and put caches
+- For RoboDojo, follow the RoboDojo simulator guide (`docs/domains/robotics/README.md`;
+  on internal `rd-sim` hosts, use `rd-sim` only when `rd-setup` reports `usable`, record
+  launch mode, never pool incompatible launches, keep release roots read-only, and put caches
   and outputs in your own `RD_CACHE`/`RD_OUT`. Use idle GPUs and never stop another
   user's process.
 
@@ -53,8 +53,8 @@
 
 ## Validation and delivery
 
-- Use the [installation guide](docs/INSTALL.md) and the
-  [validation matrix](docs/development/validation.md) to select environments and
+- Use the [installation guide](docs/INSTALL.md) and
+  [test taxonomy](tests/README.md) to select environments and
   checks by impact. Pure prose needs formatting, link and accuracy checks.
   Governance changes also need workflow scenarios. Runtime changes need affected
   tests, static checks, consumer and installed package checks, and real provider

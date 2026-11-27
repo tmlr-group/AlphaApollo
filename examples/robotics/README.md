@@ -55,33 +55,33 @@ Kept on `main` for multi-benchmark development, outside the RoboDojo release sco
 
 ### LIBERO and LIBERO-Pro
 
-- Setup: [docs/guides/environments/robotics.md](../../docs/guides/environments/robotics.md) and [docs/guides/environments/robotics-harness.md](../../docs/guides/environments/robotics-harness.md).
-- Method guides: [GPT_ARM_CONTROL.md](GPT_ARM_CONTROL.md), [APOLLO_AGENT_VLA.md](APOLLO_AGENT_VLA.md), [AGENT_ALL_TOOLS.md](AGENT_ALL_TOOLS.md), [C2_VLA_FIRST.md](C2_VLA_FIRST.md).
+- Setup: `docs/guides/environments/robotics.md` and `docs/guides/environments/robotics-harness.md`.
+- Method guides: `examples/robotics/GPT_ARM_CONTROL.md`, `APOLLO_AGENT_VLA.md`, `AGENT_ALL_TOOLS.md`, `C2_VLA_FIRST.md`.
 - Helper script: `./examples/robotics/run_libero.sh` (wraps `examples/robotics/run_libero.py`).
 - Run configs (`configs/runs/`): `libero_openpi_pi05_direct.yaml`, `libero_openpi_pi05_agentic.yaml`, `libero_openpi_pi05_parallel.yaml`, `libero_openpi_pi05_episode_parallel.yaml`, `libero_openpi_pi05_workflow.yaml`, `libero_openpi_pi05_self_revise.yaml`, `libero_openpi_pi05_codex_agentic.yaml`, `libero_openpi_pi05_pi_agentic.yaml`, `libero_openpi_pi05_pi_reviewed.yaml`, `libero_openpi_pi05_pi_configured_default.yaml`, `libero_openpi_pi05_external_agentic.yaml`, `robotics_vla_review.yaml`, `liberopro_gpt_direct.yaml`.
 
 ### RoboCasa365
 
-- Setup: [docs/guides/environments/robotics-harness.md](../../docs/guides/environments/robotics-harness.md).
-- Method guides: [ROBOCASA_DIRECT.md](ROBOCASA_DIRECT.md), [AGENT_ALL_TOOLS.md](AGENT_ALL_TOOLS.md), [APOLLO_AGENT_VLA.md](APOLLO_AGENT_VLA.md).
+- Setup: `docs/guides/environments/robotics-harness.md`.
+- Method guides: `examples/robotics/ROBOCASA_DIRECT.md`, `AGENT_ALL_TOOLS.md`, `APOLLO_AGENT_VLA.md`.
 - Run configs (`configs/runs/`): `robocasa365_openpi_pi05_direct.yaml`, `robocasa365_openpi_pi05_agentic.yaml`, `robocasa365_openpi_pi05_harness.yaml`, `robocasa365_agent_direct.yaml`, `robocasa365_agent_ds.yaml`, `robocasa365_agent_all_tools.yaml`, `robocasa365_agent_reviewed.yaml`, `robocasa365_agent_skills_vla.yaml`, `robocasa365_agent_vla.yaml`.
 
 ### VLABench
 
-- Setup: [docs/guides/robotics/vlabench.md](../../docs/guides/robotics/vlabench.md).
+- Setup: `docs/guides/robotics/vlabench.md`.
 - Run config (`configs/runs/`): `vlabench_openpi_pi0_direct.yaml`.
 
 ### Native Direct VLA Harness (Diana Entry)
 
-- [docs/environments/direct-vla-native-harness.md](../../docs/environments/direct-vla-native-harness.md)
-- [docs/guides/robotics/resident-openpi.md](../../docs/guides/robotics/resident-openpi.md)
-- [docs/guides/robotics/native-entry-validation.md](../../docs/guides/robotics/native-entry-validation.md)
+- `docs/environments/direct-vla-native-harness.md`
+- `docs/guides/robotics/resident-openpi.md`
+- `docs/guides/robotics/native-entry-validation.md`
 
 ## Model Services & Diagnostics
 
 | Component | Entry Point | Docs |
 | --- | --- | --- |
-| OpenPI policy server (LIBERO) | `alphaapollo-openpi-libero`, `services/setup_openpi_server.sh`, `services/smoke_openpi_server.py` | [openpi/README.md](../../alphaapollo/domains/robotics/policy/serving/openpi/README.md) |
 | MoGe-2 single-view `locate` | `examples/robotics/services/single_view_locate.py` | [ROBODOJO.md](ROBODOJO.md) |
-| SAM3 MCP perception server | `alphaapollo-sam3` (`python -m alphaapollo.domains.robotics.tools.serving.sam3`) | [tools/serving/README.md](../../alphaapollo/domains/robotics/tools/serving/README.md) |
-| Diagnostics | `examples/robotics/diagnostics/gpt6_review_smoke.py`, `examples/robotics/diagnostics/primitive_smoke.py` | [GPT_ARM_CONTROL.md](GPT_ARM_CONTROL.md) |
+| OpenPI policy server (LIBERO, dev) | `alphaapollo-openpi-libero`, `services/setup_openpi_server.sh`, `services/smoke_openpi_server.py` | `alphaapollo/domains/robotics/policy/serving/openpi/README.md` |
+| SAM3 MCP perception server (dev) | `alphaapollo-sam3` (`python -m alphaapollo.domains.robotics.tools.serving.sam3`) | `alphaapollo/domains/robotics/tools/serving/README.md` |
+| Diagnostics (dev) | `examples/robotics/diagnostics/gpt6_review_smoke.py`, `examples/robotics/diagnostics/primitive_smoke.py` | `examples/robotics/GPT_ARM_CONTROL.md` |

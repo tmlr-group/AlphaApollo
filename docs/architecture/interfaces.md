@@ -96,7 +96,7 @@ service's explicit recovery paths.
 Follow the [workbench setup](../guides/environments/alpha-workbench.md) to run
 `alpha-workbench`. Its bootstrap resource, `GET /api/v1/bootstrap`, returns
 the registered projects and profiles, the asset digest, and advertised
-capabilities. The [recovery guide](../guides/environments/mac-recovery-resume.md)
+capabilities. The [Workbench guide](../guides/environments/alpha-workbench.md)
 explains when to resume, restart or retain an interrupted task's evidence.
 
 ## Native rollouts

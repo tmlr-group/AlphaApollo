@@ -40,11 +40,12 @@ bash install/install.sh learning ...
 ```
 
 Those commands are extension examples, not implemented targets. See
-[`docs/guides/environments/robotics.md`](../docs/guides/environments/robotics.md) for the
-Robotics prerequisites and clean-install procedure.
+[docs/INSTALL.md](../docs/INSTALL.md) and
+[docs/domains/robotics/README.md](../docs/domains/robotics/README.md) for
+installation prerequisites and RoboDojo setup.
 
-## RoboCasa
+## RoboCasa (Development)
 
 Use `bash install/robotics-robocasa/install.sh --root "$ROBOTICS_ROOT"`
-for the isolated RoboCasa harness image. See
-[the shared harness guide](../docs/guides/environments/robotics-harness.md).
+for the isolated RoboCasa harness image (`docs/guides/environments/robotics-harness.md`
+on `main`).

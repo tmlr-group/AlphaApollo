@@ -42,7 +42,7 @@ installation, configuration, runtime contracts, and domain guides.
 | Workflow configuration and solver/verifier presets | [Workflow configuration and execution](../alphaapollo/workflows/README.md), [packaged Hydra groups](../alphaapollo/configs/) |
 | AIME dataset prep, scored matrix runs, and math data flow | [AIME workflow guide](../alphaapollo/workflows/README.md#aime-2026-scored-runs), [Math information flow](guides/reasoning/math-information-flow.md) |
 | Native and external agent loops | [Runtime and workflows](guides/reasoning/runtime-and-workflows.md), [reasoning contract](../alphaapollo/reasoning/README.md) |
-| Approved tool surfaces and bridges | [Math tool setup](guides/reasoning/math-tools.md), [external-agent tool bridge](guides/reasoning/external-agent-tool-bridge.md), [Python tool error feedback](guides/reasoning/python_tool_error_feedback.md) |
+| Approved tool surfaces and bridges | [Math tool setup](guides/reasoning/math-tools.md), [external-agent tool bridge](guides/reasoning/external-agent-tool-bridge.md), [Python tool error feedback](guides/reasoning/runtime-and-workflows.md) |
 | Environment-owned tasks | [Search](guides/environments/search.md), [software recipes](../examples/software/README.md), [standalone domain recipes](../examples/basic/standalone_domains/README.md) |
 
 Before interpreting aggregate metrics from a failed or incomplete run, inspect
@@ -98,7 +98,7 @@ Workflow resume and task-service recovery have distinct entry points.
 | AlphaHebe prompt and workflow improvement | [Integration examples](../examples/integrations/README.md), [Hebe composition](guides/integrations/hebe/architecture.md) |
 | GEPA + ComBEE | [Integration guide](guides/integrations/hebe/gepa_combee.md), [Circle Packing protocol](guides/integrations/hebe/gepa_combee_circle_packing_protocol.md) |
 | Capture, scoring, and training handoff | [Trajectory to SFT](guides/integrations/hebe/trajectory-to-sft.md), [training export example](../examples/training_export/README.md) |
-| Optional pretraining | [Pretraining runbook](guides/runbooks/pretrain-usage.md) and [Learning environment](INSTALL.md#learning) |
+| Learning environment | [Learning environment](INSTALL.md#learning) |
 
 ## Develop and test
 
@@ -114,7 +114,5 @@ Workflow resume and task-service recovery have distinct entry points.
 The older grouped training guides for [Sokoban](guides/environments/sokoban.md)
 and [ALFWorld](guides/environments/alfworld.md) document the retired
 `make_envs` interface, and the [WebShop guide](guides/environments/webshop.md)
-documents WebShop retirement. The
-[sequential rollout contract](guides/integrations/hebe/rollout-sequential-contract.md)
-records the retired Apollo-native training path. Use the current software and
-integration guides above for new work.
+documents WebShop retirement. Use the current software and integration guides
+above for new work.

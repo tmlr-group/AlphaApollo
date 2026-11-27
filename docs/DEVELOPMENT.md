@@ -4,7 +4,7 @@ Version: 1.0. Established: October 28, 2026. Applies to code, configuration, tes
 
 **Use trunk-based development by default: ordinary changes enter main after applicable verification; changes affecting public contracts or research conclusions enter main after one time-bounded human review.** Record integration readiness, successful real execution, and demonstrated research effectiveness separately.
 
-This file is the shared policy source for the three repositories. Apollo adopts it when an adoption PR containing this policy, AGENTS, validation guidance, and development skills receives independent human review and merges into main. Diana and Hebe must complete their own adoption; Apollo's adoption does not synchronize them automatically. Current server requirements for PRs, approvals, and checks remain in force. Merging documentation does not change GitHub permissions. See [adoption and rollout](development/rollout.md) for setup and remaining operational work.
+This file is the shared policy source for the three repositories. Apollo adopts it when an adoption PR containing this policy, AGENTS, validation guidance, and development skills receives independent human review and merges into main. Diana and Hebe must complete their own adoption; Apollo's adoption does not synchronize them automatically. Current server requirements for PRs, approvals, and checks remain in force. Merging documentation does not change GitHub permissions.
 
 ## 1 Working agreements and responsibilities
 
@@ -66,7 +66,7 @@ Typical class B changes by repository:
 | Installation and real-execution validation | Changes to dependencies, packaging, submodule pins, native tools, or GPU/simulator interfaces | Relevant clean installation and identity checks, plus representative real execution covering new behavior. Mocks alone do not establish a claimed real integration |
 | Full research experiments | Effectiveness comparisons, repeated experiments, full benchmarks | Run with fixed revisions and experimental conditions. Usually does not block correctly isolated foundation code, but does block effectiveness claims and formal experiment acceptance |
 
-Optimize quick validation toward 5–10 minutes; **this is not a deadline for cutting required checks**. The three repositories do not currently have a confirmed shared `check-fast` script. Use the [verified commands and test paths](development/validation.md) and record the actual selection. Do not claim to have executed a nonexistent command.
+Optimize quick validation toward 5–10 minutes; **this is not a deadline for cutting required checks**. The three repositories do not currently have a confirmed shared `check-fast` script. Use verified local commands and test paths from [INSTALL.md](INSTALL.md#cpu-development-and-validation) and record the actual selection. Do not claim to have executed a nonexistent command.
 
 ### 4.2 Assess code, experiments, and releases separately
 
@@ -181,7 +181,7 @@ An archive record includes at least the original branch, original head, author/o
 
 ### 9.1 Fixed identities and one shared record
 
-Consumers retain their actual dependency SHAs/pins. Maintain one shared compatibility record for the four repositories at AlphaCore's `docs/development/compatibility.md`, reached through the pinned [Apollo redirect](development/compatibility.md). Apollo, Diana and Hebe link that canonical record from their dependency-change records. Historical Apollo entries remain readable; do not create competing definitions of the latest compatible combination.
+Consumers retain their actual dependency SHAs/pins. Maintain one shared compatibility record for the four repositories at AlphaCore's `docs/development/compatibility.md`. Apollo, Diana and Hebe link that canonical record from their dependency-change records. Historical Apollo entries remain readable; do not create competing definitions of the latest compatible combination.
 
 Each entry records full Core/Apollo/Diana/Hebe SHAs, actual submodule and dependency identities, image/build-artifact digests, validation date, commands and results, known limits, maintainer, and status (candidate/validated/invalidated). If a consumer uses nested submodules, identify the actual checkout loaded during execution; top-level SHAs do not replace the nested pins.
 
