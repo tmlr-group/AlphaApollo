@@ -44,7 +44,8 @@ and `visualize` forwarding modules are removed; see the
 [breaking migration guide](../../docs/migrations/canonical-only-4.0.md).
 
 Reusable topology presets live in `alphaapollo/configs/shared/preset/` beside the
-other Hydra config groups, rather than inside the execution package.
+other shared Hydra groups. [Packaged configuration](../configs/README.md) explains
+the shared root, domain groups, local inheritance, and downstream migration.
 
 `config.py` owns configuration models and parser/binding compatibility. `graph.py`
 owns route semantics consumed by both config validation and the executor.

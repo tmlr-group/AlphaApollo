@@ -2,8 +2,8 @@
 
 This directory owns the packaged Robotics recipes. Concrete experiments remain
 under [`examples/robotics/configs/runs/`](../../../examples/robotics/configs/runs/).
-Shared Agent runtimes, datasets, and non-Robotics presets remain in the parent
-configuration directory.
+Shared Agent runtimes, datasets, and cross-domain presets live under
+[`../shared/`](../shared/).
 
 | Resource | Responsibility |
 | --- | --- |
