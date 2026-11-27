@@ -14,6 +14,8 @@ from uuid import uuid4
 
 import numpy as np
 
+from alphaapollo.prompts import prompt_resource
+
 from .config import FrozenRankingConfig, sha256
 
 if TYPE_CHECKING:
@@ -23,11 +25,8 @@ if TYPE_CHECKING:
 
 METHOD = "pi_apollo"
 LEGACY_METHOD = "pi_qwen_apollo"
-PROMPT = (
-    "Complete the PerturbHD ranking for this task. Use the apollo_action tool. "
-    "Call each listed query action once to obtain its evidence receipt. "
-    "Then call finalize. After acceptance, reply Complete. "
-    "Apollo applies the frozen TRAIN mapper and submits the numeric ranking."
+PROMPT = prompt_resource("domains.bio.frozen_ranking.system", suffix=".txt").read_text(
+    encoding="utf-8"
 )
 
 
