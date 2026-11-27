@@ -14,12 +14,22 @@ class ConfigError(ValueError):
 class _FrozenJsonDict(dict[str, Any]):
     """A recursively frozen mapping that remains JSON/deepcopy compatible."""
 
+    __slots__ = ("_initialized",)
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        if getattr(self, "_initialized", False):
+            raise TypeError("frozen JSON mappings do not support reinitialization")
+        dict.__init__(self, *args, **kwargs)  # type: ignore[arg-type]
+        object.__setattr__(self, "_initialized", True)
+
     @staticmethod
     def _immutable(*_args: object, **_kwargs: object) -> None:
         raise TypeError("frozen JSON mappings do not support mutation")
 
+    __delattr__ = _immutable
     __delitem__ = _immutable
     __ior__ = _immutable
+    __setattr__ = _immutable
     __setitem__ = _immutable
     clear = _immutable
     pop = _immutable
