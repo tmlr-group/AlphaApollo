@@ -65,7 +65,7 @@ def _write_binding(path: Path, binding: PerturbHDEvaluatorBinding) -> None:
 
 def test_packaged_dataset_config_requires_a_resolved_freeze_root(tmp_path: Path) -> None:
     raw = yaml.safe_load(
-        (Path(__file__).parents[5] / "alphaapollo/configs/dataset/perturbhd.yaml").read_text()
+        (Path(__file__).parents[5] / "alphaapollo/configs/bio/dataset/perturbhd.yaml").read_text()
     )
     with pytest.raises(ValueError, match="must be resolved"):
         PerturbHDDatasetConfig.from_mapping(raw, base_dir=tmp_path)

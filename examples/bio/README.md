@@ -478,7 +478,7 @@ matches. The host `state` executable is retained as a CLI compatibility identity
 it is not run.
 
 The Gene and Drug experiment profiles live in `alphaapollo/configs/bio/`; both
-reference the protected grading recipe in `alphaapollo/configs/grader/`. The
+reference the protected grading recipe in `alphaapollo/configs/bio/grader/`. The
 Gene launcher composes its complete run config from
 `examples/bio/configs/gene_discovery.yaml`. Use the exported model directory,
 binding and GPU from [public K562 preparation](#prepare-public-k562-inputs).
