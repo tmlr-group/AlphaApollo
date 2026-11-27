@@ -42,7 +42,7 @@ installation, configuration, runtime contracts, and domain guides.
 | Workflow configuration and solver/verifier presets | [Workflow configuration and execution](../alphaapollo/workflows/README.md), [packaged Hydra groups](../alphaapollo/configs/) |
 | AIME dataset prep, scored matrix runs, and math data flow | [AIME workflow guide](../alphaapollo/workflows/README.md#aime-2026-scored-runs), [Math tools and information flow](guides/reasoning/math-tools.md#math-benchmark-information-flow) |
 | Native and external agent loops | [Runtime and workflows](guides/reasoning/runtime-and-workflows.md), [reasoning contract](../alphaapollo/reasoning/README.md) |
-| Approved tool surfaces and bridges | [Math tool setup](guides/reasoning/math-tools.md), [external-agent tool bridge](guides/reasoning/external-agent-tool-bridge.md), [Python tool error feedback](guides/reasoning/runtime-and-workflows.md) |
+| Approved tool surfaces and bridges | [Math tool setup](guides/reasoning/math-tools.md), [external-agent tool bridge](guides/reasoning/external-agent-tool-bridge.md), [Python tool error feedback](guides/reasoning/runtime-and-workflows.md#python-tool-error-feedback) |
 | Environment-owned tasks | [Software recipes](../examples/software/README.md), [standalone domain recipes](../examples/basic/standalone_domains/README.md) |
 
 Before interpreting aggregate metrics from a failed or incomplete run, inspect

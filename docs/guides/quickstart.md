@@ -55,7 +55,7 @@ fresh macOS arm64 Python 3.13 environments with the reviewed Core and CLI wheels
 ### Run one real request on a local model
 
 Select the **Local model inference** profile and start the pinned
-[llama.cpp server and Qwen 0.5B model](environments/mac-local-development.md#pinned-small-model-and-server).
+[llama.cpp server and Qwen 0.5B model](environments/mac-local-development.md#install-llamacpp-and-qwen25-05b-instruct-smoke-profile).
 Wait for its health check and verify the served model ID. With the environment
 active, run the same one-task workflow using its configured HTTP backend.
 The port defaults to 8080. Set `APOLLO_LOCAL_PORT` if you chose a different port.

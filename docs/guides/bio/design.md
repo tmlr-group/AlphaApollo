@@ -1,9 +1,8 @@
 # Apollo-Bio Self-Evolving Discovery Design
 
-> Historical reference: This design records an earlier Bio layout. Its scientific contracts remain reference material; its directory diagrams are superseded. Commands, paths, environment claims, and test
-> counts below describe that earlier state, not acceptance of the current release.
-> Use [current installation](../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
-> for the supported package boundaries.
+> Reference architecture for Apollo-Bio. See [installation](../../INSTALL.md),
+> [canonical ownership](../../architecture/layout.md), and the
+> [Bio tool catalog](tool-catalog.md) for current environment profiles and detailed tool schemas.
 
 ## 1. Objective
 
@@ -227,8 +226,8 @@ flowchart TD
   PKG -->|"isolated test labels"| T
 ```
 
-The target entry executes each proposal with the shared `WorkflowExecutor`, which targets the
-latest-main `ExternalAgentRuntime` with a Bio `environment_factory`. Claude Code, pi, or
+The target entry executes each proposal with the shared `WorkflowExecutor`, which targets
+`ExternalAgentRuntime` with a Bio `environment_factory`. Claude Code, Pi, or
 `codex_via_pi` sessions with disabled built-ins call runtime-local scientific tools through
 `RuntimeEnvironmentSocket`; each call becomes one Bio `Environment.step` transition before the
 canonical bridge and executor run it. A Bio MCP stdio adapter may carry the external protocol, but
@@ -237,140 +236,143 @@ it is transport-only and cannot become a second dispatch or policy authority. Th
 
 ### 4.1 Current and planned package tree
 
-The tree distinguishes current code from planned sprint files:
+The tree distinguishes shared infrastructure, implemented Bio modules, and planned extensions:
 
 - `[shared]`: generic AlphaApollo infrastructure; do not fork it for Bio.
-- `[current]`: implementation currently present on `apollo-bio`.
-- `[BIO-PR-*]`: canonical planned path; it does not exist until that PR merges.
+- `[implemented]`: canonical implementation present on `main`.
+- `[planned]`: canonical planned path not yet implemented.
 
 ```text
-alphaapollo/
+alphadiana/
 ├── data_preprocess/
+│   └── bio/                                            [implemented] # PerturbHD / drug task preparation and snapshots
+└── scorer/
+    └── bio/                                            [implemented] # protected aggregate-only grader, Podman runner, test-once ledger
+
+alphaapollo/
+├── configs/
+│   └── domains/bio/                                    [implemented] # experiment profiles, STATE bindings, prompts, grader recipe
+├── domains/
 │   └── bio/
-│       ├── __init__.py                                 [current]
-│       ├── task_package.py                             [current]  # frozen public task contract
-│       ├── prepare_gene_discovery.py                    [current]  # Replogle/PerturbHD normalization
-│       └── prepare_drug_discovery.py                    [BIO-PR-10] # D1 task and benchmark preparation
-├── common/
-│   ├── environment/
-│   │   └── bio/
-│   │       ├── __init__.py                             [current]
-│   │       └── environment.py                          [current]  # grants and environment binding
-│   └── execution/
-│       ├── bio/
-│       │   ├── __init__.py                             [current]
-│       │   ├── evolution.py                            [current]  # revision/head/rollback/replay
-│       │   ├── schemas.py                              [current]  # shared public row identity
-│       │   ├── state.py                                [current]  # frozen STATE process execution
-│       │   ├── strategy_evaluation.py                  [current]  # strategy → scientific tools
-│       │   ├── vc_baseline.py                          [current]  # deterministic VC-only ranking
-│       │   └── evaluation/                             [current]  # protected evaluation owner
-│       │       ├── __init__.py                         # supported evaluator imports
-│       │       ├── models.py                           # exact-index submission
-│       │       ├── metrics.py                          # PerturbHD metrics
-│       │       ├── sandbox.py                          # one-way Podman runner
-│       │       ├── validator.py                        # ranking validation adapter
-│       │       ├── ledger.py                           # budgets and test-once claim
-│       │       └── bundle.py                           # initial/final/control bundle
+│       ├── __init__.py                                 [implemented]
+│       ├── chemistry.py                                [implemented] # label-free RDKit descriptors and similarity
+│       ├── execution.py                                [implemented] # Bio execution composition helpers
+│       ├── environment/
+│       │   ├── __init__.py                             [implemented]
+│       │   └── environment.py                          [implemented] # tool grants and Bio environment binding
+│       ├── runtime/
+│       │   ├── __init__.py                             [implemented]
+│       │   ├── evolution.py                            [implemented] # revision/head/rollback/replay state
+│       │   ├── state.py                                [implemented] # frozen STATE inference helpers
+│       │   ├── state_eligibility.py                    [implemented] # checkpoint eligibility and coverage checks
+│       │   ├── state_parity.py                         [implemented] # STATE parity verification
+│       │   ├── strategy_evaluation.py                  [implemented] # strategy → scientific tools
+│       │   └── vc_baseline.py                          [implemented] # deterministic VC-only ranking baseline
 │       └── tools/
-│           ├── mcp.py                                  [shared]   # generic MCP server builder
-│           └── bio/
-│               ├── __init__.py                         [current]
-│               ├── mcp.py                              [current]  # optional stdio transport adapter
-│               ├── scientific.py                       [current]  # one catalog/dispatch authority
-│               ├── sandbox.py                          [BIO-PR-11] # isolated tool execution contract
-│               ├── vc.py                               [BIO-PR-11] # sandboxed STATE/VC predictor adapter
-│               ├── evidence.py                         [BIO-PR-11] # shared evidence rows/envelope
-│               ├── response_matrix.py                  [BIO-PR-11] # minimum matrix metadata tool
-│               ├── container_entrypoint.py             [BIO-PR-11] # fixed in-container operations
-│               ├── analysis.py                         [BIO-PR-21] # AnnData QC, DE, enrichment
-│               ├── retrieval.py                        [BIO-PR-22] # public Bio evidence retrieval
-│               ├── specialist.py                       [BIO-PR-23] # task-granted model adapter
-│               └── tahoe.py                            [BIO-PR-30] # compound-dose STATE adapter
+│           ├── __init__.py                             [implemented]
+│           ├── scientific.py                           [implemented] # single catalog/dispatch authority
+│           ├── mcp.py                                  [implemented] # optional stdio transport adapter
+│           ├── sandbox.py                              [implemented] # isolated BioToolSandbox execution contract
+│           ├── vc.py                                   [implemented] # sandboxed STATE/VC predictor adapter
+│           ├── evidence.py                             [implemented] # shared evidence envelope and sandbox receipt
+│           ├── response_matrix.py                      [implemented] # response_matrix_inspect metadata tool
+│           ├── container_entrypoint.py                 [implemented] # fixed in-container operation dispatch
+│           ├── analysis.py                             [implemented] # feature lookup, AnnData QC, DE, pathway enrichment
+│           ├── analysis_operation.py                   [implemented] # fixed in-container analysis operations
+│           ├── analysis_sandbox.py                     [implemented] # sandbox suite for analysis tools
+│           ├── chemistry_operation.py                  [implemented] # fixed in-container RDKit operations
+│           ├── chemistry_sandbox.py                    [implemented] # sandbox suite for compound_profile/similarity
+│           ├── retrieval.py                            [implemented] # offline snapshot bio_retrieve implementation
+│           ├── retrieval_http.py                       [implemented] # public retrieval HTTP client and error mapping
+│           ├── retrieval_operation.py                  [implemented] # fixed in-container retrieval operation
+│           ├── retrieval_sandbox.py                    [implemented] # sandbox runner for bio_retrieve
+│           ├── database_retrieval.py                   [implemented] # multi-source bio_database_retrieve
+│           ├── database_sources.py                     [implemented] # public database source bindings
+│           ├── functional_sources.py                   [implemented] # functional annotation sources
+│           ├── knowledge_graph.py                      [implemented] # bounded bio_kg_query traversal
+│           ├── graphrag.py                             [implemented] # GraphRAG query adapter
+│           ├── rrs_graphrag.py                         [implemented] # ranked GraphRAG evidence helpers
+│           ├── hpa_context.py                          [implemented] # HPA cell/tissue context adapter
+│           ├── research_protocol.py                    [implemented] # record_experiment_plan / interpretation journal
+│           ├── state_image_identity.py                 [implemented] # STATE container digest identity checks
+│           ├── state_operation.py                      [implemented] # fixed in-container STATE operation
+│           ├── state_parity_operation.py               [implemented] # in-container STATE parity operation
+│           ├── state_runtime.py                        [implemented] # resident/sandboxed STATE runtime
+│           ├── state_worker.py                         [implemented] # STATE worker protocol
+│           ├── specialist.py                           [planned]     # task-granted specialist model adapter
+│           └── tahoe.py                                [planned]     # compound-dose STATE adapter
+├── tool_execution/
+│   ├── sandbox/                                        [shared]      # canonical SandboxProfile/SandboxManager/Podman backend
+│   └── tools/
+│       └── mcp.py                                      [shared]      # generic MCP server builder
 ├── reasoning/
-│   └── runtime/
-│       └── external/                                   [shared]   # generic AgentRuntime implementations
-│           └── bridge/mcp_server.py                               # protocol entry; delegates builder
-└── workflows/                                          [shared]   # generic WorkflowExecutor/results/reporting
+│   └── agents/
+│       └── external/                                   [shared]      # generic ExternalAgentRuntime implementations
+│           └── bridge/mcp_server.py                                  # protocol entry; delegates builder
+└── workflows/                                          [shared]      # generic WorkflowExecutor/results/reporting
+
 examples/bio/
-├── __init__.py                                         [current]
-├── README.md                                           [current]
-├── agent.py                                            [current]  # WorkflowExecutor proposal composition
-├── gene_discovery.py                                   [current]  # configurable G1 composition
-├── vc_baseline.py                                      [current]  # VC-Ridge + protected evaluation
-├── run_gene_discovery.py                               [current]
-├── run_vc_baseline.py                                  [current]
-├── run_ui.py                                           [current]  # compatibility launcher → examples.basic.replay.ui.app
-├── run_drug_discovery.py                               [BIO-PR-50]
-└── README.md                                           [current]
+├── README.md                                           [implemented]
+├── agent.py                                            [implemented] # WorkflowExecutor proposal composition
+├── gene_discovery.py                                   [implemented] # configurable G1 composition
+├── vc_baseline.py                                      [implemented] # VC-Ridge + protected evaluation
+├── drug_evolution.py                                   [implemented] # drug discovery composition
+├── run_gene_discovery.py                               [implemented]
+├── run_vc_baseline.py                                  [implemented]
+├── run_ui.py                                           [implemented] # compatibility launcher → examples.basic.replay.ui.app
+├── configs/                                            [implemented] # runnable experiment and Pi profiles
+├── frozen_ranking/                                     [implemented] # checkout-first and frozen K562 workflows
+└── agent_state_comparison/                             [implemented] # multi-cell STATE comparison workflow
+
 examples/basic/replay/
-├── serve.py                                            [main]     # canonical bundled launcher
+├── serve.py                                            [implemented] # canonical bundled launcher
 ├── adapters/
-│   ├── bio.py                                         [main]     # run discovery and projection dispatch
-│   └── bio_discovery.py                               [main]     # demo_run.json → stable BIO view
+│   ├── bio.py                                          [implemented] # run discovery and projection dispatch
+│   ├── bio_discovery.py                                [implemented] # gene-discovery run → stable BIO view
+│   └── bio_drug.py                                     [implemented] # drug-discovery run → stable BIO view
 └── ui/
-    ├── app.py                                          [main]     # shared HTTP server
-    ├── components.py                                   [main]     # BIO/VLA/MATH rendering
-    ├── state.py                                        [main]     # safe run selection
-    └── static/                                         [main]     # replay CSS/JavaScript
+    ├── app.py                                          [implemented] # shared HTTP server
+    ├── components.py                                   [implemented] # BIO/VLA/MATH rendering
+    └── state.py                                        [implemented] # safe run selection
+
 tests/
-├── data_preprocess/bio/
-│   ├── test_task_package.py                            [current]
-│   └── test_prepare_drug_discovery.py                  [BIO-PR-10]
-├── common/execution/bio/
-│   ├── evaluation/                                     [current]
-│   ├── test_evolution.py                               [current]
-│   ├── test_state.py                                   [current]
-│   ├── test_strategy_evaluation.py                     [current]
-│   └── test_vc_baseline.py                             [current]
-├── common/execution/tools/bio/
-│   ├── test_scientific.py                              [current]
-│   ├── test_sandbox.py                                 [BIO-PR-11]
-│   ├── test_vc.py                                      [BIO-PR-11]
-│   ├── test_response_matrix.py                         [BIO-PR-11]
-│   ├── test_analysis.py                                [BIO-PR-21]
-│   ├── test_retrieval.py                               [BIO-PR-22]
-│   ├── test_specialist.py                              [BIO-PR-23]
-│   └── test_tahoe.py                                   [BIO-PR-30]
-└── examples/bio/
-    ├── test_agent.py                                   [current]
-    ├── test_gene_discovery.py                          [current]
-    ├── test_vc_baseline.py                             [current]
-    ├── test_layout.py                                  [current]
-    ├── test_evolution_view.py                          [BIO-PR-20]
-    └── test_drug_discovery.py                          [BIO-PR-50]
+├── contracts/diana_compatibility/bio/                  [implemented] # task package, PerturbHD, snapshot contracts
+├── unit/common/execution/bio/                          [implemented] # evolution, STATE, strategy, VC baseline tests
+├── unit/common/execution/tools/bio/                    [implemented] # sandbox, VC, matrix, analysis, chemistry, retrieval, KG tests
+├── unit/common/grader/bio/                             [implemented] # protected evaluator and sandbox bundle tests
+└── integration/examples/bio/                           [implemented] # end-to-end launcher, frozen ranking, tool bundle tests
+
 docs/guides/bio/
-├── README.md                                            [current]
-├── design.md                                            [current]
-├── benchmarks/d1.md                                    [BIO-PR-10]
-└── assets/current-ui.png                               [current]
+├── README.md                                           [implemented]
+├── design.md                                           [implemented]
+├── perturbhd-and-state.md                              [implemented]
+├── tool-catalog.md                                     [implemented]
+└── assets/current-ui.png                               [implemented]
 ```
 
 Boundaries:
 
-1. `data_preprocess/bio/` owns task construction and real input preparation. It never imports Agent,
-   workflow, or UI code.
-2. `common/grader/bio/` is the sole owner of protected labels, official metric adapters, Podman
-   grading, and test-once behavior. The former `common/execution/bio/evaluation/` import path is no
-   longer supported. Agent, STATE tools, UI, and composition never read protected labels.
-3. `common/execution/tools/bio/` owns scientific ToolSpecs and adapters; its `sandbox.py` owns only
-   public scientific-tool isolation and cannot import or reuse protected evaluator state.
-   `common/environment/bio/` owns tool grants and environment binding. Neither package imports
-   workflows.
+1. `alphadiana/data_preprocess/bio/` owns task construction and real input preparation. It never
+   imports Agent, workflow, or UI code.
+2. `alphadiana/scorer/bio/` is the sole owner of protected labels, official metric adapters, Podman
+   grading, and test-once behavior. Agent, STATE tools, UI, and composition never read protected
+   labels.
+3. `alphaapollo/domains/bio/tools/` owns scientific `ToolSpec`s and adapters; its `sandbox.py` owns
+   only public scientific-tool isolation and cannot import or reuse protected evaluator state.
+   `alphaapollo/domains/bio/environment/` owns tool grants and environment binding. Neither package
+   imports workflows.
 4. There is no domain-specific `workflows/bio/` engine. Each Agent proposal runs through the shared
-   `WorkflowExecutor`; generic `ExternalAgentRuntime` remains in `reasoning/runtime/`, while the
-   optional Bio MCP transport adapter is owned beside its tools.
+   `WorkflowExecutor`; generic `ExternalAgentRuntime` remains in `alphaapollo/reasoning/agents/external/`,
+   while the optional Bio MCP transport adapter is owned beside its tools.
 5. D1 task preparation, Tahoe adapter, and D1 composition remain separate because they respectively
    define what is evaluated, how evidence is generated, and how existing components are wired.
-6. `examples/bio/` owns runnable Agent/task composition and recorded-run production. `examples/basic/replay/` is the
-   sole UI owner: adapters project domain manifests, while `examples/basic/replay/ui/` renders and serves them.
-   Reusable preparation, execution, evolution, tool, evaluation, or frontend contracts cannot be
-   implemented in the example package.
+6. `examples/bio/` owns runnable Agent/task composition and recorded-run production.
+   `examples/basic/replay/` is the sole UI owner: adapters project domain manifests, while
+   `examples/basic/replay/ui/` renders and serves them. Reusable preparation, execution, evolution,
+   tool, evaluation, or frontend contracts cannot be implemented in the example package.
 
-This is structurally aligned with the shared AlphaApollo workflow architecture: it reuses
-`WorkflowExecutor` and `AgentRuntime`, keeps domain execution/tools below the composition root, and
-keeps the runnable workflow in `examples`. Generic trajectory storage is not yet integrated;
-`demo_run.json` remains the explicit compatibility output.
+This layout reuses `WorkflowExecutor` and `AgentRuntime`, keeps domain execution and tools below the
+composition root, and keeps runnable workflows under `examples/bio/`.
 
 ### 4.2 Authority and trust boundaries
 
@@ -479,28 +481,31 @@ An optional MCP adapter transports the model call into that path; it does not by
 it. Every call records arguments, artifact refs, backend/model revision, duration, failure, and its
 environment transition. Results must be typed artifacts, not prose-only conclusions.
 
-| Tool | Role | Current boundary |
+| Tool | Role | Status and boundary |
 | --- | --- | --- |
-| `state_predict` | post-perturbation cellular-response evidence | real Replogle inference exists; the demo runs it once on the host, registers the complete predicted-cell H5AD, and returns response-manifest/matrix artifact IDs with cached effects; sandboxed per-call VC is not implemented |
-| `response_analyze` | convert response artifact into effect evidence | implementation exists with no hidden labels; it was not granted in the real Agent demo and is not yet on Ruiqiu's sandbox contract |
+| `state_predict` | post-perturbation cellular-response evidence | implemented via sandboxed VC / resident STATE runtime (`vc.py`, `state_runtime.py`); registers predicted-cell H5AD and returns bounded manifest/matrix artifact IDs and receipt |
+| `response_analyze` | convert response artifact into effect evidence | implemented with no hidden labels; reads a granted STATE manifest and emits bounded effect summaries |
 | `effect_to_hit_rank` | generate complete candidate ranking | implemented default conversion; retains STATE lineage |
-| `benchmark_validate` | aggregate validation feedback | implemented; production path requires Podman validator |
-| `artifact_get` | read a granted structured artifact | implemented; current-run grants only |
-| `response_matrix_inspect` | read a VC response matrix in the tool sandbox and return dimensions only | `BIO-PR-11`; not implemented |
-| `anndata_qc` | validate response-cell coverage and numerical integrity | `BIO-PR-21`; not implemented |
-| `differential_expression` | derive per-candidate gene effects against a granted public reference | `BIO-PR-21`; not implemented |
-| `pathway_enrich` | derive Hallmark/pathway evidence from a DE artifact | experimental deterministic ORA implementation and real-model MCP smoke exist; the production `BIO-PR-21` sandbox receipt and captured-VC integration still depend on `BIO-PR-11` |
-| `compound_profile` | derive label-free RDKit descriptors for frozen drug candidates | implemented through the canonical Bio sandbox; task-bound chemical catalog |
-| `compound_similarity` | compare frozen drug candidates with Morgan/Tanimoto similarity | implemented through the canonical Bio sandbox; fixed radius and bit count |
-| `feature_lookup` | resolve task-visible genes/features against the VC response gene space | expanded foundation catalog; planned `BIO-PR-21` |
-| `cell_state_embed` / `cell_state_cluster` | expose response geometry and subpopulations | expanded state-structure catalog; planned `BIO-PR-24` |
-| `marker_genes` / `gene_set_score` / `response_similarity` | explain clusters, score pathway activity, and compare perturbations | expanded state-structure catalog; planned `BIO-PR-24` |
-| `cell_type_annotate` / `cell_composition_compare` | attach task-bound cell labels and quantify state shifts | expanded interpretation catalog; planned `BIO-PR-25` |
-| `trajectory_infer` / `gene_program_discover` | detect response progressions and coordinated programs | expanded interpretation catalog; planned `BIO-PR-25` |
-| `cell_cell_communication` / `regulatory_network_infer` | identify intercellular signals and candidate regulators | expanded interpretation catalog; planned `BIO-PR-25` |
-| `latent_state_encode` | obtain task-bound scvi-tools latent and normalized-expression artifacts | concrete probabilistic adapter under `BIO-PR-23`; planned |
-| `bio_retrieve` | retrieve public literature/gene/drug/pathway evidence with citations | implemented through the canonical Bio sandbox; composition-bound offline snapshot |
-| `specialist_model_run` | run one task-granted sequence/chemistry/other evidence model | `BIO-PR-23`; not implemented |
+| `benchmark_validate` | aggregate validation feedback | implemented; production path runs through the isolated Podman validator |
+| `artifact_get` | read a granted structured JSON artifact | implemented; current-run grants only (H5AD matrices require matrix/analysis tools) |
+| `response_matrix_inspect` | read a VC response matrix in the tool sandbox and return dimensions only | implemented through `BioToolSandbox` (`response_matrix.py`) |
+| `feature_lookup` | resolve task-visible genes/features against the VC response gene space | implemented through `BioToolSandbox` (`analysis.py`, `analysis_sandbox.py`) |
+| `anndata_qc` | validate response-cell coverage and numerical integrity | implemented through `BioToolSandbox` (`analysis.py`, `analysis_sandbox.py`) |
+| `differential_expression` | derive per-candidate gene effects against a granted public reference | implemented through `BioToolSandbox` (`analysis.py`, `analysis_sandbox.py`) |
+| `pathway_enrich` | derive Hallmark/pathway evidence from a DE artifact | implemented through `BioToolSandbox` (`analysis.py`, `analysis_sandbox.py`) |
+| `compound_profile` | derive label-free RDKit descriptors for frozen drug candidates | implemented through `BioToolSandbox` (`chemistry.py`, `chemistry_sandbox.py`); task-bound chemical catalog |
+| `compound_similarity` | compare frozen drug candidates with Morgan/Tanimoto similarity | implemented through `BioToolSandbox` (`chemistry.py`, `chemistry_sandbox.py`); fixed radius and bit count |
+| `bio_retrieve` | retrieve public literature/gene/drug/pathway evidence with citations | implemented through `BioToolSandbox` (`retrieval.py`, `retrieval_sandbox.py`); composition-bound offline snapshot |
+| `bio_database_retrieve` | query configured public biological databases for candidate gene function and pathways | implemented (`database_retrieval.py`); per-candidate, per-source cited records and explicit status |
+| `bio_kg_query` | explore cited knowledge-graph neighborhoods for task candidates | implemented (`knowledge_graph.py`, `graphrag.py`); undirected up to two hops, excluding experimental effect/test edges |
+| `record_experiment_plan` / `record_experiment_interpretation` | lock per-round hypotheses, allocations, and evidence-backed interpretations | implemented (`research_protocol.py`); requires a bound research journal and `state_predict` |
+| `cell_state_embed` / `cell_state_cluster` | expose response geometry and subpopulations | planned (state-structure bundle) |
+| `marker_genes` / `gene_set_score` / `response_similarity` | explain clusters, score pathway activity, and compare perturbations | planned (state-structure bundle) |
+| `cell_type_annotate` / `cell_composition_compare` | attach task-bound cell labels and quantify state shifts | planned (biological interpretation bundle) |
+| `trajectory_infer` / `gene_program_discover` | detect response progressions and coordinated programs | planned (biological interpretation bundle) |
+| `cell_cell_communication` / `regulatory_network_infer` | identify intercellular signals and candidate regulators | planned (biological interpretation bundle) |
+| `latent_state_encode` | obtain task-bound scvi-tools latent and normalized-expression artifacts | planned (probabilistic specialist adapter) |
+| `specialist_model_run` | run one task-granted sequence/chemistry/other evidence model | planned (task-granted specialist adapter) |
 
 `benchmark_test` intentionally does not exist. Specialist models may provide evidence but cannot
 change the benchmark task or candidate vocabulary.
@@ -510,55 +515,45 @@ artifact dependency graph, and staged delivery plan are maintained in
 [`tool-catalog.md`](tool-catalog.md). Low-level loading/preprocessing/plotting APIs are deliberately
 not exposed as separate model tools.
 
-### 4.6 Planned Bio evidence-tool contracts
+### 4.6 Bio evidence-tool contracts
 
-`BIO-PR-11` is owned by Ruiqiu and freezes the sandbox execution contract plus one minimum matrix
-inspection tool. `BIO-PR-21/22/23` are owned by Yiming and build on that contract. Together they
-extend the existing catalog and executor; they do not introduce another MCP server, artifact store,
-dispatch path, candidate resolver, or ranking loop.
-`scientific.py` remains the single catalog/dispatch composition authority, while each planned module
-owns its domain validation and backend adapter. No production dependency may be added without
-explicit approval; an optional dependency must stay behind the `bio` extra and must not be imported
-when its tool is not granted.
+The sandboxed VC, matrix inspection, analysis, chemistry, and retrieval tools share one canonical
+`BioToolSandbox` execution contract and extend the single catalog and executor in
+`alphaapollo/domains/bio/tools/scientific.py`. They do not introduce another MCP server, artifact
+store, dispatch path, candidate resolver, or ranking loop. Each domain tool module owns its strict
+validation and fixed container operation. Optional scientific dependencies stay behind the `bio`
+extra and are not imported when their tool is not granted.
 
-#### 4.6.1 Reconciliation gate against current `main`
+#### 4.6.1 Shared infrastructure boundaries
 
-This contract was rechecked against `origin/main@285686cd` on 2026-08-18. `apollo-bio` may carry the
-contract before that main code is synchronized into the integration branch, but no Bio implementation
-PR may claim compatibility until these differences are closed and tested:
+Bio tools compose directly on shared AlphaApollo infrastructure rather than maintaining private
+container lifecycles or dispatch layers:
 
-| Current `main` authority | What exists now | Required Bio alignment |
+| Shared authority | Provided contract | Bio boundary |
 | --- | --- | --- |
-| `common.execution.sandbox` | `SandboxProfile`, `SandboxManager`, `SandboxLifecycleManager`, and `PodmanBackend`; Podman enforces no network, no host volume, finite timeout/CPU/memory/PID/open-file limits, and kills/poisons a timed-out container | use `SandboxLifecycle.PER_CALL` and the canonical manager/backend; do not create a Bio subprocess/container lifecycle |
-| Podman input/security boundary | `PodmanBackend` can execute and copy output, but has no trusted copy-in/staging API or operator-declared GPU/device grant; current run argv does not yet enforce read-only root, non-root UID, capability drop, `no-new-privileges`, or a size-bounded writable tmpfs | `BIO-PR-11` must add or reuse reviewed canonical primitives for digest-checked copy-in, an explicit GPU allowlist, and these hardening flags before sandboxed VC can pass; device selection is composition-time configuration and never a model argument; never work around the gap with a host mount, shell/base64 pipe, or Bio-private `podman` subprocess |
-| `common.execution.tools.ToolCatalog` | validates a deliberately small JSON-Schema subset and rejects unsupported/no-op keywords | model-visible Bio `ToolSpec.parameters` use only the supported object/array/string-enum/numeric-bound keywords; Pydantic remains the strict runtime/artifact validator, but raw `model_json_schema()` output is not registered without normalization and a catalog test |
-| `ExternalAgentRuntime` | accepts `environment_factory`; `RuntimeEnvironmentSocket` records real `Environment.step` transitions and rejects unbridged/post-termination calls | final Bio composition uses `WorkflowExecutor → ExternalAgentRuntime(environment_factory=...) → RuntimeEnvironmentSocket → Bio Environment`; the branch-local factory-launched MCP child is compatibility-only until it routes through this Environment authority |
-| provider-neutral tool pattern | current robotics tools keep request/result contracts in Common and isolate optional MCP transport behind a narrow client protocol | Bio request/result/sandbox contracts stay provider-neutral under `common/execution/tools/bio`; `mcp.py` adapts transport only and cannot own grants, scientific semantics, sandbox policy, or result validation |
+| `alphaapollo.tool_execution.sandbox` | `SandboxProfile`, `SandboxManager`, `SandboxLifecycle.PER_CALL`, and rootless Podman execution with no network, no host mounts, finite CPU/memory/PID/open-file/timeout caps, and kill/poison on timeout | Bio tools use `SandboxLifecycle.PER_CALL` and reviewed copy-in staging, hardening flags (read-only root, non-root UID, dropped capabilities, `no-new-privileges`, size-bounded writable tmpfs), and composition-time GPU allowlists; never bypass with host mounts or private `podman` subprocesses |
+| `alphaapollo.tool_execution.tools.ToolCatalog` | enforces a strict JSON-Schema subset and rejects unenforced/no-op keywords | model-visible Bio `ToolSpec.parameters` project Pydantic models onto the enforced subset; Pydantic remains the strict runtime and artifact validator |
+| `alphaapollo.reasoning.agents.external` | `ExternalAgentRuntime` with `environment_factory` and `RuntimeEnvironmentSocket` recording `Environment.step` transitions | Bio composition runs through `WorkflowExecutor → ExternalAgentRuntime(environment_factory=...) → RuntimeEnvironmentSocket → Bio Environment` |
+| `alphaapollo.domains.bio.tools` | provider-neutral request, result, and sandbox contracts | `mcp.py` adapts stdio transport only and never owns grants, scientific semantics, sandbox policy, or result validation |
 
-The reconciliation gate adds no second architecture. It identifies missing support in the authorities
-that already own sandboxing, tools, and external-Agent transitions. `BIO-PR-11` must update its branch
-from current `main` before implementation; passing only against the older `apollo-bio` merge base is
-not acceptance evidence.
+#### 4.6.2 Sandboxed VC and minimum tool interface
 
-#### 4.6.2 Sandboxed VC and minimum tool interface (`BIO-PR-11`)
-
-Ruiqiu owns the boundary that moves the current bare-metal `run_state_inference` execution behind
-the canonical sandbox. Xuan continues to own the outer LLM/evolution pipeline. Ruiqiu does not
-rewrite proposal policy, candidate selection, acceptance, or evaluation, and the protected evaluator
-remains a different sandbox.
+Sandboxed VC execution runs STATE inference behind the canonical `BioToolSandbox` rather than
+bare-metal host execution, keeping the outer LLM/evolution pipeline and the protected evaluator
+sandbox separate.
 
 Canonical files:
 
 | File | Responsibility |
 | --- | --- |
-| `alphaapollo/tool_execution/sandbox/` | add only generally reusable, reviewed copy-in/staging and Podman hardening primitives missing from current main |
+| `alphaapollo/tool_execution/sandbox/` | shared copy-in/staging and Podman hardening primitives |
 | `alphaapollo/domains/bio/tools/sandbox.py` | `BioSandboxToolBinding`, `BioSandboxRequest`, `BioSandboxReceipt`, and the fixed-binding `BioToolSandbox.execute` adapter |
-| `alphaapollo/domains/bio/tools/vc.py` | `SandboxedVCPredictor`: adapt the existing `state_predict` contract to sandboxed STATE/VC execution and validate the response manifest |
+| `alphaapollo/domains/bio/tools/vc.py` | `SandboxedVCPredictor`: adapt the `state_predict` contract to sandboxed STATE/VC execution and validate the response manifest |
 | `alphaapollo/domains/bio/tools/response_matrix.py` | strict `response_matrix_inspect` request/result models and the matrix-dimension operation |
 | `alphaapollo/domains/bio/tools/container_entrypoint.py` | fixed internal operation dispatch used by the digest-pinned image; never accepts arbitrary Python or shell |
 | `tests/unit/common/execution/tools/bio/test_{sandbox,vc,response_matrix}.py` | contracts, refusal paths, captured fixture, Podman smoke, and model round trip |
 
-The model-visible VC request reuses the existing `state_predict` ID:
+The model-visible VC request reuses the `state_predict` ID:
 
 ```json
 {
@@ -590,7 +585,7 @@ The model-visible successful `state_predict` response is bounded metadata, not t
 
 The “tool query” entering the sandbox is always a schema-validated `ToolRequest`; it is not a raw
 natural-language prompt, source string, Python expression, command, or path. One request selects one
-fixed, granted operation. For the initial Python demo, the LLM issues this second model-visible call:
+fixed, granted operation. To inspect matrix dimensions, the model issues:
 
 ```json
 {
@@ -631,7 +626,7 @@ input names, image, entrypoint, and output schema:
 ```json
 {
   "schema_version": 1,
-  "tool_id": "<state_predict|response_matrix_inspect|accepted-Yiming-tool-id>",
+  "tool_id": "<state_predict|response_matrix_inspect|analysis-or-retrieval-tool-id>",
   "call_id": "<call-id>",
   "inputs": [
     {
@@ -678,7 +673,7 @@ schema before copying anything into the artifact store. It then adds the measure
 boundary as verified output artifacts, while “tool response” crosses as bounded typed `data` plus
 artifact references and the receipt.
 
-The Python handoff consumed by Yiming is one fixed-binding runner:
+Downstream Bio tool modules consume one fixed-binding runner:
 
 ```python
 BioToolSandbox.execute(
@@ -695,9 +690,9 @@ output Pydantic model, `SandboxProfile`, and optional operator-resolved accelera
 `state_predict` binding requires the frozen VC accelerator grant; lightweight tools normally require
 none. `execute` refuses a mismatched `request.tool_id` before
 staging. Per-call code cannot override the image, entrypoint, network policy, resource profile, input
-contract, accelerator/device IDs, or output model. Yiming's tool modules provide their request/result
-models and binding at composition time, resolve only granted `ArtifactRef`s, then call this method;
-they do not spawn processes or containers themselves.
+contract, accelerator/device IDs, or output model. Each tool module provides its request/result
+models and binding at composition time, resolves only granted `ArtifactRef`s, then calls this method;
+tool modules do not spawn processes or containers themselves.
 
 Relative staging paths are fixed by the host implementation and must reject absolute paths, `..`,
 symlinks, duplicate logical names, digest mismatches, unexpected media types, and extra inputs. The
@@ -707,14 +702,12 @@ JSON result. The host validates that result, stores it as
 model.
 
 The Bio/VC tool sandbox reuses the canonical rootless-Podman execution primitives under
-`common.execution.sandbox`; Ruiqiu must not copy process, timeout, device, or container lifecycle
-code. Lightweight tools derive a profile from `PODMAN_DEFAULT` and initially retain the current-main
-defaults: 30-second wall clock, 30 CPU seconds, 2 GiB memory, 64 processes, 64 open files, no network,
-and no host mounts. VC uses a separate `VC_SANDBOX_PROFILE` because the current host implementation
-requires CUDA and permits up to 1800 seconds. Ruiqiu records a captured run's wall time, peak memory,
-GPU model/memory, CUDA/runtime revision, and output bytes, then sets finite caps with stated headroom;
-he must not silently copy the host timeout or disable it. Both profiles use digest-pinned images and
-`SandboxLifecycle.PER_CALL`. After the reconciliation gate above lands, every call also has a read-only root,
+`alphaapollo.tool_execution.sandbox` without duplicating process, timeout, device, or container
+lifecycle code. Lightweight tools derive a profile from `PODMAN_DEFAULT` with finite defaults:
+30-second wall clock, 30 CPU seconds, 2 GiB memory, 64 processes, 64 open files, no network, and no
+host mounts. VC uses a separate `VC_SANDBOX_PROFILE` for CUDA inference with finite caps grounded in
+measured wall time, peak memory, GPU model/memory, CUDA/runtime revision, and output bytes. Both
+profiles use digest-pinned images and `SandboxLifecycle.PER_CALL`, enforcing a read-only root,
 read-only digest-checked staged inputs, a size-bounded writable temporary/output area, a non-root UID,
 all capabilities dropped, and `no-new-privileges`. Tool-level input/output byte limits remain part of
 the fixed binding. A timeout kills and poisons the container before cleanup; the per-call lifecycle
@@ -725,17 +718,15 @@ workspace, policy, and receipt, and can never mount validation/test labels, eval
 container sockets, credentials, arbitrary host directories, or the test-once ledger. Tool success
 attests execution isolation only; it does not certify biological correctness.
 
-Ruiqiu's acceptance evidence includes: one captured basal-cell input and perturbation manifest that
-run through sandboxed VC on an explicitly granted GPU to produce a verified response manifest/matrix;
-the receipt records the image, STATE/CUDA revisions and logical accelerator grant without exposing a
-host device path; strict request/result schema tests; dense and sparse H5AD
-fixtures; ungranted/wrong-kind/corrupt/digest-mismatch/empty/non-2D refusal tests; path/symlink,
-binding/tool-ID mismatch, per-call override refusal, network, resource-limit, timeout, output-size,
-cleanup, and concurrent-call tests; proof that no matrix values or paths reach stdout; one
-rootless-Podman smoke; and one real external-model trace in which the model calls
-`response_matrix_inspect`, receives the independently verified dimensions of a
-captured VC response, and cites them. The trace must prove that no host `run_state_inference` fallback
-was used. A constructed fixture alone is insufficient.
+Verification requirements for sandboxed VC and matrix inspection include: one captured basal-cell
+input and perturbation manifest run through sandboxed VC on an explicitly granted GPU producing a
+verified response manifest/matrix whose receipt records the image, STATE/CUDA revisions, and logical
+accelerator grant without exposing a host device path; strict request/result schema tests; dense and
+sparse H5AD fixtures; ungranted/wrong-kind/corrupt/digest-mismatch/empty/non-2D refusal tests;
+path/symlink, binding/tool-ID mismatch, per-call override refusal, network, resource-limit, timeout,
+output-size, cleanup, and concurrent-call tests; proof that no matrix values or paths reach stdout;
+a rootless-Podman smoke test; and a real external-model trace calling `response_matrix_inspect` on a
+captured VC response without host fallback.
 
 #### 4.6.3 Common request and artifact rules
 
@@ -836,41 +827,33 @@ incompatible artifact/grant/candidate → `invalid_tool_input`; timed-out backen
 backend result → `invalid_tool_output`. All are nonzero `ToolResponse`s and expose no backend
 message. `tool_not_allowed` remains the bridge/catalog refusal for an ungranted tool ID.
 
-`BIO-PR-11` owns the sandbox request/receipt, shared evidence-envelope models, and their JSON Schema
-snapshots. `BIO-PR-21/22/23` consume those models and execute through the same sandbox runner without
-copying or weakening validation. A new tool supplies only its strict request/result models and fixed
-container entrypoint operation; it cannot supply an alternate launcher or sandbox policy.
+The sandbox contract modules (`sandbox.py`, `evidence.py`) own the sandbox request/receipt, shared
+evidence-envelope models, and their JSON Schema snapshots. Analysis, chemistry, retrieval, and
+planned specialist tools consume those models and execute through the same `BioToolSandbox` runner
+without copying or weakening validation. A tool supplies only its strict request/result models and
+fixed container entrypoint operation; it cannot supply an alternate launcher or sandbox policy.
 
-#### 4.6.4 Analysis tools (`BIO-PR-21`)
+#### 4.6.4 Analysis tools
 
-Yiming's complete implementation map is fixed below. These modules define domain request/result
-models and their fixed sandbox operations; `scientific.py` imports and registers them in the one
-catalog/dispatch authority.
+The analysis, retrieval, and planned specialist modules define domain request/result models and their
+fixed sandbox operations; `scientific.py` imports and registers them in the single catalog/dispatch
+authority. `anndata_qc`, `differential_expression`, `pathway_enrich`, and `feature_lookup` run
+through `BioAnalysisSandboxSuite` (`analysis.py`, `analysis_operation.py`, `analysis_sandbox.py`),
+attaching a canonical `BioSandboxReceipt` to every result.
 
-An experimental `pathway_enrich` compatibility slice now implements hypergeometric
-over-representation analysis with Benjamini–Hochberg adjustment in `analysis.py`. Its gene sets,
-revision, measured-gene universe, and genes-per-direction policy are composition-bound; the
-model-visible request
-contains only a preceding `differential_expression_artifact_id` and optional `top_n`. A real
-`codex-via-pi / gpt-5.6-sol` smoke called it with exactly those two fields and correctly summarized
-the returned up/down pathway rows. This proves catalog/MCP/model-view callability against a
-constructed DE artifact. It does **not** complete `BIO-PR-21`: the implementation must move behind
-Ruiqiu's accepted sandbox binding, attach its sandbox receipt, and be rerun on a DE artifact derived
-from a captured VC response before production acceptance.
-
-| PR / file | Tool and use case | Exact model-visible input | Typed `data` output |
+| Module and status | Tool and use case | Exact model-visible input | Typed `data` output |
 | --- | --- | --- | --- |
-| `BIO-PR-21` · `alphaapollo/domains/bio/tools/analysis.py` | `anndata_qc`: call immediately after VC to decide whether a response is numerically usable before interpreting it | `response_manifest_artifact_id: str` returned by `state_predict` | ordered per-candidate cell counts/dispositions, `gene_count`, finite `missing_fraction`, finite `nonfinite_fraction`, `failed_checks[]`, `warnings[]` |
-| same file | `differential_expression`: compare sandboxed VC responses with the task-bound basal/reference population and identify response genes per perturbation | `response_manifest_artifact_id: str` returned by `state_predict`; `top_n: int` in 1–500 | rows of `candidate_id`, `gene_id`, finite `effect_size`, finite `statistic`, nullable finite `adjusted_p_value`, `direction`; bound reference/method revision |
-| same file | `pathway_enrich`: compress DE rows into pathway-level evidence the LLM can use to choose its next perturbation | `differential_expression_artifact_id: str` returned by the DE tool; `top_n: int` in 1–100 | rows of `candidate_id`, `pathway_id`, finite `score`, `direction`, nullable finite `adjusted_p_value`, ordered `leading_edge_gene_ids`; bound gene-set/method revision |
-| `BIO-PR-22` · `alphaapollo/domains/bio/tools/retrieval.py` | `bio_retrieve`: obtain bounded, cited public literature/gene/drug/pathway context before choosing or revising perturbations | unique task-visible `candidate_ids: list[str]`; unique `evidence_kinds`; `max_records_per_candidate: int` in 1–20 | deterministically ordered cited records plus `matched|no_match` for every candidate/kind pair, retrieval scores, bound snapshot/query digests |
-| `BIO-PR-23` · `alphaapollo/domains/bio/tools/specialist.py` | `specialist_model_run`: request the one task-bound sequence/chemistry/other model when VC and public evidence are insufficient | unique task-visible `candidate_ids: list[str]`; optional `evidence_artifact_ids: list[str]` returned by earlier tools | one `scored|unsupported` disposition per candidate, nullable finite score/uncertainty, reason code, bound operation/checkpoint/model/mapping revisions and digests |
+| `alphaapollo/domains/bio/tools/analysis.py` (implemented) | `anndata_qc`: call immediately after VC to decide whether a response is numerically usable before interpreting it | `response_manifest_artifact_id: str` returned by `state_predict` | ordered per-candidate cell counts/dispositions, `gene_count`, finite `missing_fraction`, finite `nonfinite_fraction`, `failed_checks[]`, `warnings[]` |
+| same file (implemented) | `differential_expression`: compare sandboxed VC responses with the task-bound basal/reference population and identify response genes per perturbation | `response_manifest_artifact_id: str` returned by `state_predict`; `top_n: int` in 1–500 | rows of `candidate_id`, `gene_id`, finite `effect_size`, finite `statistic`, nullable finite `adjusted_p_value`, `direction`; bound reference/method revision |
+| same file (implemented) | `pathway_enrich`: compress DE rows into pathway-level evidence the LLM can use to choose its next perturbation | `differential_expression_artifact_id: str` returned by the DE tool; `top_n: int` in 1–100 | rows of `candidate_id`, `pathway_id`, finite `score`, `direction`, nullable finite `adjusted_p_value`, ordered `leading_edge_gene_ids`; bound gene-set/method revision |
+| `alphaapollo/domains/bio/tools/retrieval.py` (implemented) | `bio_retrieve`: obtain bounded, cited public literature/gene/drug/pathway context before choosing or revising perturbations | unique task-visible `candidate_ids: list[str]`; unique `evidence_kinds`; `max_records_per_candidate: int` in 1–20 | deterministically ordered cited records plus `matched|no_match` for every candidate/kind pair, retrieval scores, bound snapshot/query digests |
+| `alphaapollo/domains/bio/tools/specialist.py` (planned) | `specialist_model_run`: request the one task-bound sequence/chemistry/other model when VC and public evidence are insufficient | unique task-visible `candidate_ids: list[str]`; optional `evidence_artifact_ids: list[str]` returned by earlier tools | one `scored|unsupported` disposition per candidate, nullable finite score/uncertainty, reason code, bound operation/checkpoint/model/mapping revisions and digests |
 
 Each module also defines strict frozen Pydantic request/result types (`extra="forbid"`) and exports
 only the handler/binding symbols that `scientific.py` consumes. All successful payloads are wrapped
-in the common evidence envelope and carry Ruiqiu's `sandbox_receipt`; matrices, raw papers, model
-stdout, paths, and secrets never enter model-visible `data`. Yiming does **not** implement or modify
-`state_predict`, `response_matrix_inspect`, `BioToolSandbox`, Podman policy, artifact grants,
+in the common evidence envelope and carry the canonical `sandbox_receipt`; matrices, raw papers,
+model stdout, paths, and secrets never enter model-visible `data`. Downstream tool modules never
+modify `state_predict`, `response_matrix_inspect`, `BioToolSandbox`, Podman policy, artifact grants,
 candidate resolution, ranking acceptance, or evaluator code.
 
 The upstream `state_predict` result consumed here must grant a response-manifest artifact containing
@@ -885,13 +868,13 @@ input, not permission to infer them from filenames or array order.
 | `differential_expression` | `response_manifest_artifact_id`, `top_n` (1–500) | rows of `candidate_id`, `gene_id`, finite `effect_size`, finite `statistic`, nullable finite `adjusted_p_value`, and `direction`; bound reference/method/config revisions | bound response/reference gene spaces or contexts differ, the bound method/reference is unavailable, a requested candidate has no disposition, or backend output contains duplicate/non-finite rows |
 | `pathway_enrich` | `differential_expression_artifact_id`, `top_n` (1–100) | rows of `candidate_id`, `pathway_id`, finite `score`, `direction`, nullable finite `adjusted_p_value`, and ordered `leading_edge_gene_ids`; bound gene-set/method revision/digest | the bound gene set/method is unavailable, DE input is incompatible, pathway IDs are unknown, or candidate coverage is incomplete |
 
-The existing `response_analyze` ID remains supported as the bounded response-summary tool. PR-21 may
-make its output consume the same evidence envelope, but must not silently change its input ID or keep
-a second summary implementation. Analysis methods, references, gene sets, and thresholds come from
-the single task-bound profile for each tool; the Agent selects only semantic bounds such as `top_n`
-and may not submit profile IDs or executable analysis code.
+The `response_analyze` ID remains supported as the bounded response-summary tool; analysis tools do
+not silently change its input ID or introduce a second summary implementation. Analysis methods,
+references, gene sets, and thresholds come from the single task-bound profile for each tool; the
+Agent selects only semantic bounds such as `top_n` and may not submit profile IDs or executable
+analysis code.
 
-#### 4.6.5 Retrieval tool (`BIO-PR-22`)
+#### 4.6.5 Retrieval tool
 
 `bio_retrieve` has this strict request:
 
@@ -906,19 +889,20 @@ and may not submit profile IDs or executable analysis code.
 `candidate_ids` must be non-empty and unique, `evidence_kinds` must be a non-empty unique subset of
 the four values above, and `max_records_per_candidate` is bounded to 1–20. The task grant, not the
 Agent request, supplies the public task query and selects the provider, content-addressed offline
-index snapshot, ranking algorithm, and revision. Agent-time retrieval runs through Ruiqiu's no-network sandbox; a separate preparation step
-may fetch public sources and build the snapshot, but that ingestion path is not model-callable.
+index snapshot, ranking algorithm, and revision. Agent-time retrieval runs through the no-network
+Bio tool sandbox; a separate preparation step may fetch public sources and build the snapshot, but
+that ingestion path is not model-callable.
 
 Each returned record contains `record_id`, `candidate_id`, `evidence_kind`, `title`, a bounded
 `summary`, stable `source_id`, optional public `source_url`, optional `published_at`, and a finite
 `retrieval_score`. Records are deterministically ordered by candidate request order, evidence kind,
 descending retrieval score, then record ID. Every candidate/kind pair reports `matched` or
 `no_match`. Citations and snapshot/query digests are mandatory; retrieved content is public evidence
-and must not contain benchmark labels. Acceptance requires one live public ingestion that produces a
+and must not contain benchmark labels. Verification requires a public ingestion producing a
 content-addressed captured index fixture, followed by an Agent-time offline sandbox query of that
 fixture. Ingestion/provider failure must not be serialized as `no_match`.
 
-#### 4.6.6 Specialist model tool (`BIO-PR-23`)
+#### 4.6.6 Specialist model tool (planned)
 
 `specialist_model_run` has this strict request:
 
@@ -943,30 +927,26 @@ The result contains one disposition per requested candidate: `candidate_id`, `st
 input digests, and coverage. A specialist score is evidence, not a benchmark prediction. Unsupported
 candidates remain in the frozen task and must later receive an explicit ranking-policy treatment.
 
-PR-23 is not accepted as a gateway-only abstraction: it must include at least one task-declared
-adapter exercised by a real model call or an explicitly captured replay whose source revision and
-limitations are recorded. If no concrete adapter is accepted, the PR remains unmerged rather than
-shipping a dead registry.
+A specialist-model integration is not accepted as a gateway-only abstraction: it must include at
+least one task-declared adapter exercised by a real model call or an explicitly captured replay whose
+source revision and limitations are recorded.
 
-#### 4.6.7 Tests and handoff acceptance
+#### 4.6.7 Tests and verification requirements
 
-Each PR provides one constructed unit fixture, one captured real fixture where required, strict-schema
-tests, grant/candidate/artifact refusal tests, timeout/backend-failure tests, coverage and deterministic
-ordering tests, provenance/cost/redaction tests, an MCP round trip, and proof that execution uses the
-`BIO-PR-11` sandbox receipt rather than an in-process or alternate launcher. PR-23 additionally tests
-binding resolution before side effects and stages its pinned model inputs without network. Every PR
-also includes a model-view closure test that constructs only the initial Agent context plus preceding
-visible tool results, then proves every required request field can be populated from those values;
-injecting a host-only ID into the test is forbidden. At least one real external-model trace must call
-each accepted tool without an out-of-band ID, path, or operator hint. Yiming
-hands Xuan one two-round teaching trace: in round 1 the Agent selects granted perturbation set A,
-calls sandboxed `state_predict`, and analyzes the new response with at least one Yiming tool; in round
-2 it cites that observation, selects a different granted perturbation set B, triggers a second
-sandboxed VC response, and changes the complete ranking policy. Replaying cached effects as if they
-were a new response, or changing only the ranking without a new perturbation/VC call, does not pass.
-One round must reject and roll back, and the other must satisfy
-the preregistered acceptance comparator. The trace may use captured public evidence but must be
-label-free and visibly marked captured.
+Each Bio tool suite requires one constructed unit fixture, one captured real fixture where
+applicable, strict-schema tests, grant/candidate/artifact refusal tests, timeout/backend-failure
+tests, coverage and deterministic ordering tests, provenance/cost/redaction tests, an MCP round trip,
+and proof that execution produces a canonical `BioToolSandbox` receipt rather than an in-process or
+alternate launcher. Specialist adapters additionally verify binding resolution before side effects and
+stage pinned model inputs without network. Every tool also requires a model-view closure test that
+constructs only the initial Agent context plus preceding visible tool results, proving every required
+request field can be populated without host-only IDs. End-to-end adaptive verification requires a
+two-round trace: in round 1 the Agent selects granted perturbation set A, calls sandboxed
+`state_predict`, and analyzes the new response with a downstream Bio tool; in round 2 it cites that
+observation, selects a different granted perturbation set B, triggers a second sandboxed VC response,
+and updates the complete ranking policy. One round must reject and roll back while the other
+satisfies the preregistered acceptance comparator. Captured public evidence may be used when
+label-free and explicitly marked captured.
 
 ## 5. External scientific tasks
 
@@ -1055,7 +1035,7 @@ Gate A evaluates the benchmark independently of Apollo-Bio. Gate B determines wh
 task can use public Tahoe STATE evidence. Never delete hard-to-map candidates, alter splits, or invent
 a new task to pass Gate B.
 
-#### Gate A — external benchmark acceptance for Ruiqiu
+#### Gate A — external benchmark acceptance
 
 All ten conditions must pass:
 
@@ -1076,7 +1056,7 @@ candidate intersections; generated-SMILES-only evaluation; or test API that leak
 
 #### Gate B — Apollo-Bio STATE compatibility
 
-Apollo-Bio, not Ruiqiu, must:
+Apollo-Bio integration must:
 
 1. map every official compound/dose/context key to the public ST-Tahoe mapping and publish coverage and ambiguity;
 2. select an upstream-defined complete task unit, never an intersection-derived subset;
@@ -1085,7 +1065,7 @@ Apollo-Bio, not Ruiqiu, must:
 
 If Gate B fails, the benchmark may remain an external comparison but cannot be called STATE-based D1.
 
-#### Ruiqiu's compact deliverable
+#### Gate A compact deliverable
 
 | Field | Required content |
 | --- | --- |
@@ -1101,7 +1081,7 @@ If Gate B fails, the benchmark may remain an external comparison but cannot be c
 
 Minimum proof: run the evaluator on an official example/baseline and match the published metric; then
 show that preflight rejects a missing-row and duplicate-row submission. Agent prompts and STATE
-adapters are outside Ruiqiu's scope.
+adapters are outside Gate A scope.
 
 #### Current candidates
 
@@ -1216,18 +1196,16 @@ or new-drug claims require prospective experimental validation outside the bench
 
 ## 10. Current UI rendering
 
-The image is rendered by the historical BIO-only UI from the captured `apollo-bio` branch run
-`gene-state-a32a1f4fe5` (`runs/apollo-bio-gene-demo-real-5/demo_run.json` on that branch), not from a
-design mock. The run artifact is gitignored and therefore is not a local `main` link.
+The image is rendered from a captured five-round gene-discovery run
+(`gene-state-a32a1f4fe5`; the gitignored run artifact is not checked in), not from a design mock.
 It shows the frozen target/query, candidate count, split and metric; the gene perturbation → STATE
 Virtual Cell → single-cell response flow; seed + five revisions; accepted head and rollback; aggregate
 metrics; evidence; sandbox decision; isolation; and provenance.
 
 ![Apollo-Bio current UI showing a real five-round gene-discovery run](assets/current-ui.png)
 
-The screenshot was captured on 2026-08-17 at 1440 px with DejaVu Sans fallback. Rounds 2–5 reuse the
-same STATE evidence and are rejected, making the current optimization-signal limitation visible.
-The maintained renderer is now `examples/basic/replay/ui/` from main. Its BIO adapter reads the same manifest and its
-live replay adds round selection, STATE evidence, aggregate metrics, accepted/rejected state, and
-LLM trajectory without creating a second frontend. Future BIO UI work extends that adapter and
-shared renderer.
+In this trace, rounds 2–5 reuse the same STATE evidence and are rejected, making the optimization-signal
+limitation visible. The maintained renderer is `examples/basic/replay/ui/`. Its BIO adapter reads the
+same manifest and its live replay adds round selection, STATE evidence, aggregate metrics,
+accepted/rejected state, and LLM trajectory without creating a second frontend. Future BIO UI work
+extends that adapter and shared renderer.

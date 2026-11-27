@@ -18,16 +18,17 @@ a dedicated dependency change with licensing and regression evidence.
   first use and are not vendored here. The server-only path does not initialize
   OpenPI's nested ALOHA or LIBERO evaluator submodules.
 
-## VLA evaluation harness for RoboCasa, LIBERO and LIBERO-Pro
+## VLA evaluation harness
 
 `vla-evaluation-harness` is pinned at
 `5cf77e86884d3efa2a398c55343338dd6701c748` from
 https://github.com/allenai/vla-evaluation-harness. Initialize it with
 `git submodule update --init third_party/vla-evaluation-harness`.
-All three benchmarks reuse its benchmark adapters and Dockerfiles, with pinned
-simulator sources installed inside separate images. Standard and Pro LIBERO use
-different images because both own the same Python import namespace. Host-side
-dataset preparation reads packaged task catalogs rather than simulator
-submodules. Keep the harness submodule clean; AlphaApollo protocol adaptation
-lives outside it.
+RoboDojo is the primary robotics benchmark target; non-RoboDojo development
+simulators on `main` also reuse its benchmark adapters and Dockerfiles, with
+pinned simulator sources installed inside isolated images (for example,
+conflicting simulator packages that share a Python import namespace run in
+separate images). Host-side dataset preparation reads packaged task catalogs
+rather than simulator submodules. Keep the harness submodule clean; AlphaApollo
+protocol adaptation lives outside it.
 See [docs/domains/robotics/README.md](../docs/domains/robotics/README.md) and [examples/robotics/ROBODOJO.md](../examples/robotics/ROBODOJO.md).

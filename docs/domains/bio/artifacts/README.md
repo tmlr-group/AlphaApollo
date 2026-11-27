@@ -22,7 +22,7 @@ has its own provenance because provider records change over time.
 ## Historical frozen K562 replay
 
 If you have access to the retained `k562-frozen-ranking.tar.gz`, use the
-[source installation instructions](../../../../examples/bio/README.md#install-from-source)
+[environment setup instructions](../../../../examples/bio/README.md#environment-setup)
 to run it. The replay archive contains the original November 21, 2026 STATE/database bank,
 three fitted mappers, split membership, candidate indexes, TRAIN manifest and
 launcher YAML. Its `historical-provenance.json` records the comparison of

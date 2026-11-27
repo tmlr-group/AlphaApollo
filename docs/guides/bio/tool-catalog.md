@@ -409,12 +409,12 @@ A publishable tool call lets replay reconstruct the visible request, bound profi
 
 | Bundle | Purpose | Tools | Delivery |
 | --- | --- | --- | --- |
-| Foundation | prove a VC response is readable and obtain first biological evidence | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich` | current `BIO-PR-11/21` scope |
-| Drug chemistry | inspect task-visible structures without response labels | `compound_profile`, `compound_similarity` | current canonical sandbox implementation |
-| Public retrieval | obtain cited published evidence for task-visible candidates | `bio_retrieve` | current canonical sandbox implementation |
-| State structure | reveal response substructure and perturbation similarity | `cell_state_embed`, `cell_state_cluster`, `marker_genes`, `gene_set_score`, `response_similarity` | `BIO-PR-24`, after foundation acceptance |
-| Biological interpretation | turn state structure into cell-level mechanisms | `cell_type_annotate`, `cell_composition_compare`, `trajectory_infer`, `gene_program_discover`, `cell_cell_communication`, `regulatory_network_infer` | `BIO-PR-25`; the task grants tools by need |
-| Probabilistic model | use one pinned scvi-tools model where deterministic analysis is insufficient | `latent_state_encode`, plus a task-bound `scvi_bayes` backend for `differential_expression` | `BIO-PR-23` concrete specialist adapter |
+| Foundation | prove a VC response is readable and obtain first biological evidence | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich` | Implemented (canonical sandbox) |
+| Drug chemistry | inspect task-visible structures without response labels | `compound_profile`, `compound_similarity` | Implemented (canonical sandbox) |
+| Public retrieval | obtain cited published evidence for task-visible candidates | `bio_retrieve` | Implemented (canonical sandbox) |
+| State structure | reveal response substructure and perturbation similarity | `cell_state_embed`, `cell_state_cluster`, `marker_genes`, `gene_set_score`, `response_similarity` | Planned (post-foundation) |
+| Biological interpretation | turn state structure into cell-level mechanisms | `cell_type_annotate`, `cell_composition_compare`, `trajectory_infer`, `gene_program_discover`, `cell_cell_communication`, `regulatory_network_infer` | Planned (task-granted) |
+| Probabilistic model | use one pinned scvi-tools model where deterministic analysis is insufficient | `latent_state_encode`, plus a task-bound `scvi_bayes` backend for `differential_expression` | Planned (specialist adapter) |
 
 ### 6.1 VCC 2025 frozen-analog task binding
 

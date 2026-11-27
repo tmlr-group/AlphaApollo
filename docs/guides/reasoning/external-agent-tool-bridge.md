@@ -664,7 +664,8 @@ Other behavioral differences from sibling runtimes:
 
 ### Configuration and validation
 
-Reference recipe: `examples/robotics/configs/runs/robodojo_default_toolset_v0_agy.yaml`.
+Reference recipe: `examples/robotics/configs/runs/robodojo_default_toolset.yaml`
+(select the `agy` runtime profile when running through Antigravity CLI).
 When an Environment owns the tools, keep `extra_args`, `mcp_servers`, and
 `mcp_tools` empty and grant tools through `options.tools`.
 
@@ -680,19 +681,8 @@ When an Environment owns the tools, keep `extra_args`, `mcp_servers`, and
 | `agent_name` | `alphaapollo` | name of the per-run custom agent |
 | `sandbox_read_only` | `[]` | extra absolute paths mounted read-only |
 
-Validation on RoboDojo `robodojo_fast10/v1` (one rollout per task, recipe above,
-`gemini-4-neon` at effort `low`, agy 1.5.14 on an RTX 3090 host, 2026-11-23):
-
-| Task | Result | Native score | Env steps | Agent turns | Image reads | Total tokens | Wall time |
-|---|---|---|---|---|---|---|---|
-| T3 `arrange_largest_number` | success | 1.0 | 566 | 64 | 15 | 459k | 17.4 min |
-| T5 `classify_objects` | failure (agent finished) | 0.4 | 521 | 66 | 26 | 347k | 16.8 min |
-| T6 `build_tower` | failure (agent finished) | 0.1 | 854 | 103 | 37 | 1,466k | 29.2 min |
-| T8 `fold_clothes` | success | 1.0 | 264 | 38 | 14 | 135k | 9.7 min |
-| T10 `cover_blocks` | success | 1.0 | 442 | 54 | 16 | 256k | 12.7 min |
-
-All five episodes were `VALID` with empty `non_mcp_tool_steps`, zero
-`media_read_failures`, and zero hook denials; the model called only `observe`,
-`locate`, `move`, `grasp`, `release`, `finish`, and image reads. For reference
-only (different agent loop, not a model comparison): Codex with GPT Terra low
-solved 3/5 of the same tasks (T3, T5, T10).
+End-to-end validation on RoboDojo confirmed the confinement and bridge
+invariants across multi-turn episodes: every episode completed with empty
+`non_mcp_tool_steps`, zero `media_read_failures`, and zero hook denials,
+limiting model execution strictly to the granted MCP robotics tools and
+hook-verified reads of offloaded conversation-local media files.

@@ -41,7 +41,7 @@ live with their domain. It is not a second generic execution framework.
 
 ## Canonical-only boundary
 
-Apollo 4.0 removes the legacy `common`, `evolving`, `learning`, `data_preprocess`,
+AlphaApollo removes the legacy `common`, `evolving`, `learning`, `data_preprocess`,
 `workbench`, `applications`, `reasoning.runtime`, and `reasoning.robotics` trees.
 Historical migration reports describe their original versions and are not
 current API documentation.

@@ -27,7 +27,7 @@ Only perturbations supported by public Arc Institute [STATE checkpoints](https:/
 | [perturbhd-and-state.md](perturbhd-and-state.md) | Canonical PerturbHD freeze, STATE checkpoint eligibility, resident GPU runtime, and research rounds |
 | [tool-catalog.md](tool-catalog.md) | Model-visible Bio tools, upstream survey, readiness, `bio_kg_query` / GraphRAG, and Tahoe drug-perturbation tools |
 | [eval_setting.md](../../domains/bio/eval_setting.md) | Runnable Bio profiles, Dev10 and full-test evaluation sets, and shared protocol settings |
-| [examples/bio/README.md](../../../examples/bio/README.md) | Quickstart, source installation, primary run configs, container builds, and sub-experiments |
+| [examples/bio/README.md](../../../examples/bio/README.md) | Quickstart, environment setup, primary run configs, container builds, and sub-experiments |
 
 Related repository references:
 
