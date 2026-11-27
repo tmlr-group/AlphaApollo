@@ -187,7 +187,6 @@ robodojo-client = [
     "msgpack>=1,<2",
     "websockets>=15,<16",
 ]
-sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
 [project.urls]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
