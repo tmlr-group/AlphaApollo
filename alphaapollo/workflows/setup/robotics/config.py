@@ -429,6 +429,13 @@ class RoboticsRunConfig:
     memory: MemoryConfig | None = None
 
     def __post_init__(self) -> None:
+        runtimes, verifiers = self._validate_core_fields()
+        driver_type = self._validate_driver_and_workflow(runtimes, verifiers)
+        self._validate_memory_constraints(driver_type)
+
+    def _validate_core_fields(
+        self,
+    ) -> tuple[Mapping[str, ResourceConfig], Mapping[str, ResourceConfig]]:
         if self.version != ROBOTICS_CONFIG_VERSION:
             raise ConfigError(
                 f"unsupported run config version {self.version!r}; "
@@ -466,7 +473,13 @@ class RoboticsRunConfig:
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
         object.__setattr__(self, "verifiers", verifiers)
+        return runtimes, verifiers
 
+    def _validate_driver_and_workflow(
+        self,
+        runtimes: Mapping[str, ResourceConfig],
+        verifiers: Mapping[str, ResourceConfig],
+    ) -> str:
         if self.workflow is None and verifiers:
             raise ConfigError("robotics_evaluation execution requires verifiers: {}")
         if self.evaluation_profile is None:
@@ -517,7 +530,6 @@ class RoboticsRunConfig:
                     "robotics_evaluation agent driver requires runtimes to contain exactly "
                     f"driver.options.runtime {runtime!r}"
                 )
-
         if self.workflow is not None:
             roles = {role.id: role for role in self.workflow.roles}
             for step in self.workflow.steps:
@@ -529,33 +541,37 @@ class RoboticsRunConfig:
                         f"step {step.id!r} role {role.id!r} targets unknown {resource_kind} "
                         f"{role.target!r}"
                     )
-        if self.memory is not None:
-            # Memory reaches the episode loop through the agent driver's
-            # runner. Under any other driver there is no agent prompt to
-            # recall into, and accepting the block would read as honored
-            # while doing nothing.
-            if driver_type != "agent":
-                raise ConfigError(
-                    f"robotics_evaluation memory requires driver.type='agent'; got {driver_type!r}"
-                )
-            # Recall shares one task's outcomes across its rollouts, which
-            # a formal score samples as independent repetitions.
-            if self.execution.scope == "formal":
-                raise ConfigError(
-                    "robotics_evaluation memory requires execution.scope='diagnostic'; "
-                    "recall shares evidence across the rollouts a formal score samples"
-                )
-            # `adapter` defaults to 'verification', which projects verifier
-            # verdicts and returns nothing for this route's terminal
-            # AgentResult. Left to the default, `memory: {mode: working}`
-            # would compose, run, and store nothing -- the silent no-op the
-            # other checks here exist to prevent.
-            if self.memory.adapter not in {"robotics", "unified"}:
-                raise ConfigError(
-                    "robotics_evaluation memory requires memory.adapter='robotics' or "
-                    f"'unified'; got {self.memory.adapter!r}, which projects no robotics "
-                    "episode outcome"
-                )
+        return driver_type
+
+    def _validate_memory_constraints(self, driver_type: str) -> None:
+        if self.memory is None:
+            return
+        # Memory reaches the episode loop through the agent driver's
+        # runner. Under any other driver there is no agent prompt to
+        # recall into, and accepting the block would read as honored
+        # while doing nothing.
+        if driver_type != "agent":
+            raise ConfigError(
+                f"robotics_evaluation memory requires driver.type='agent'; got {driver_type!r}"
+            )
+        # Recall shares one task's outcomes across its rollouts, which
+        # a formal score samples as independent repetitions.
+        if self.execution.scope == "formal":
+            raise ConfigError(
+                "robotics_evaluation memory requires execution.scope='diagnostic'; "
+                "recall shares evidence across the rollouts a formal score samples"
+            )
+        # `adapter` defaults to 'verification', which projects verifier
+        # verdicts and returns nothing for this route's terminal
+        # AgentResult. Left to the default, `memory: {mode: working}`
+        # would compose, run, and store nothing -- the silent no-op the
+        # other checks here exist to prevent.
+        if self.memory.adapter not in {"robotics", "unified"}:
+            raise ConfigError(
+                "robotics_evaluation memory requires memory.adapter='robotics' or "
+                f"'unified'; got {self.memory.adapter!r}, which projects no robotics "
+                "episode outcome"
+            )
 
 
 def parse_robotics_run_config(

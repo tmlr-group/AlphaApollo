@@ -276,47 +276,27 @@ def _build_workflow_runtimes(
     return runtimes, runtime_identities
 
 
-def _build_robotics_workflow_method(
-    config: RoboticsRunConfig,
+def _build_episode_session(
     *,
+    profile: Any,
     spec: _WorkflowMethodSpec,
-    root: Path | None = None,
-    workflow_replica_index: int | None = None,
-    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
     adapter: Any,
     load_artifact: Callable[..., bytes],
-    owned: list[object],
-    pi_configured_default: bool = False,
-    pi_runner_version: str | None = None,
-) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
-    """Compose configured roles around one shared, controller-owned episode."""
-
+    memory: Any,
+    perception_provider: Any,
+    locate_service_identity: Mapping[str, str] | None,
+    vla_service: dict[str, Any] | None,
+) -> Any:
     from alphaapollo.domains.robotics.planning.methods.agentic import (
         AgentEpisodeSession,
         WorkflowEpisodeSession,
     )
-    from alphaapollo.workflows.setup.robotics.memory import build_robotics_episode_memory
-    from alphaapollo.workflows.setup.robotics.workflow import RoboticsWorkflowMethod
 
-    assert config.driver is not None
-    profile = config.evaluation_profile
-    assert profile is not None
-    workflow = spec.workflow
     capabilities = spec.capabilities
-    tool_ids = capabilities.tool_ids
     perception = capabilities.perception
-    perception_provider = perception.build() if perception is not None else None
-    if perception_provider is not None:
-        owned.append(perception_provider)
     single_agent = spec.single_agent
     session_type = AgentEpisodeSession if single_agent is not None else WorkflowEpisodeSession
-    memory = build_robotics_episode_memory(config, root=root)
-    if memory is not None:
-        owned.append(memory)
-    locate_service_identity, vla_service, vla_service_identity = _probe_external_services(
-        config, single_agent, tool_ids
-    )
-    session = session_type(
+    return session_type(
         adapter=adapter,
         load_artifact=load_artifact,
         # Stage prompts are authored only by Workflow roles. This root prompt
@@ -348,7 +328,7 @@ def _build_robotics_workflow_method(
         runtime_max_turns=spec.max_turns,
         quarantine=None if adapter is None else adapter.quarantine,
         memory=memory,
-        tool_ids=tool_ids,
+        tool_ids=capabilities.tool_ids,
         perception_provider=perception_provider,
         perception_capabilities=(None if perception is None else perception.capabilities),
         perception_provider_identity=(None if perception is None else perception.identity()),
@@ -360,6 +340,13 @@ def _build_robotics_workflow_method(
         ),
         **({"prompt_layers": spec.prompt_layers} if spec.prompt_layers is not None else {}),
     )
+
+
+def _collect_workflow_tool_specs(
+    session: Any,
+    single_agent: _AgentMethodSpec | None,
+    workspace_tool_ids: tuple[str, ...],
+) -> dict[str, Any]:
     specs = {tool_spec.tool_id: tool_spec for tool_spec in session.tool_specs()}
     workspace_cfg = single_agent.workspace if single_agent is not None else None
     pi_tools = workspace_pi_tools(workspace_cfg)
@@ -370,8 +357,86 @@ def _build_robotics_workflow_method(
             *(EPISODE_SPECS if pi_tools is None else pi_tools.specs),
             *(() if shell_tools is None else shell_tools.specs),
         )
-        if workspace_spec.tool_id in capabilities.workspace_tool_ids
+        if workspace_spec.tool_id in workspace_tool_ids
     )
+    return specs
+
+
+def _build_workflow_verifiers(
+    config: RoboticsRunConfig,
+    *,
+    workflow: Any,
+    session: Any,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    runtimes: Mapping[str, Any],
+    owned: list[object],
+) -> dict[str, object]:
+    verifiers: dict[str, object] = {}
+    for name, verifier_spec in verifier_specs.items():
+        if verifier_spec is not None:
+            effective_role = workflow.get_role(verifier_spec.role.id)
+            verifier_spec = replace(
+                verifier_spec, config=replace(verifier_spec.config, tools=effective_role.tools)
+            )
+        resource = config.verifiers[name]
+        verifier, dependencies = verifier_resources._build_verifier(
+            robotics_verification.agent_resource(resource), verifier_spec, runtimes
+        )
+        owned.extend((*dependencies, verifier))
+        if resource.options.get("stop_review", False):
+            from alphaapollo.domains.robotics.planning.verification import RoboticsStopVerifier
+
+            verifier = RoboticsStopVerifier(verifier, read_state=session.stop_review_state)
+        verifiers[name] = verifier
+    return verifiers
+
+
+def _build_robotics_workflow_method(
+    config: RoboticsRunConfig,
+    *,
+    spec: _WorkflowMethodSpec,
+    root: Path | None = None,
+    workflow_replica_index: int | None = None,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    adapter: Any,
+    load_artifact: Callable[..., bytes],
+    owned: list[object],
+    pi_configured_default: bool = False,
+    pi_runner_version: str | None = None,
+) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
+    """Compose configured roles around one shared, controller-owned episode."""
+
+    from alphaapollo.workflows.setup.robotics.memory import build_robotics_episode_memory
+    from alphaapollo.workflows.setup.robotics.workflow import RoboticsWorkflowMethod
+
+    assert config.driver is not None
+    profile = config.evaluation_profile
+    assert profile is not None
+    workflow = spec.workflow
+    capabilities = spec.capabilities
+    tool_ids = capabilities.tool_ids
+    perception = capabilities.perception
+    perception_provider = perception.build() if perception is not None else None
+    if perception_provider is not None:
+        owned.append(perception_provider)
+    single_agent = spec.single_agent
+    memory = build_robotics_episode_memory(config, root=root)
+    if memory is not None:
+        owned.append(memory)
+    locate_service_identity, vla_service, vla_service_identity = _probe_external_services(
+        config, single_agent, tool_ids
+    )
+    session = _build_episode_session(
+        profile=profile,
+        spec=spec,
+        adapter=adapter,
+        load_artifact=load_artifact,
+        memory=memory,
+        perception_provider=perception_provider,
+        locate_service_identity=locate_service_identity,
+        vla_service=vla_service,
+    )
+    specs = _collect_workflow_tool_specs(session, single_agent, capabilities.workspace_tool_ids)
     environment_factory = _wrap_environment_factory(
         session, single_agent, adapter=adapter, tool_ids=tool_ids
     )
@@ -393,24 +458,16 @@ def _build_robotics_workflow_method(
             single_agent.physical_form_routing if single_agent is not None else None
         ),
     )
-    verifiers: dict[str, object] = {}
-    for name, verifier_spec in verifier_specs.items():
-        if verifier_spec is not None:
-            effective_role = workflow.get_role(verifier_spec.role.id)
-            verifier_spec = replace(
-                verifier_spec, config=replace(verifier_spec.config, tools=effective_role.tools)
-            )
-        resource = config.verifiers[name]
-        verifier, dependencies = verifier_resources._build_verifier(
-            robotics_verification.agent_resource(resource), verifier_spec, workflow_method.runtimes
+    workflow_method.bind_verifiers(
+        _build_workflow_verifiers(
+            config,
+            workflow=workflow,
+            session=session,
+            verifier_specs=verifier_specs,
+            runtimes=workflow_method.runtimes,
+            owned=owned,
         )
-        owned.extend((*dependencies, verifier))
-        if resource.options.get("stop_review", False):
-            from alphaapollo.domains.robotics.planning.verification import RoboticsStopVerifier
-
-            verifier = RoboticsStopVerifier(verifier, read_state=session.stop_review_state)
-        verifiers[name] = verifier
-    workflow_method.bind_verifiers(verifiers)
+    )
     method_identity = _workflow_method_identity(
         config,
         spec=spec,

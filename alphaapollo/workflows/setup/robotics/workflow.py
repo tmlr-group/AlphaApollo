@@ -44,6 +44,16 @@ class _StageInvocation:
 
 
 @dataclass
+class _CollectedStages:
+    turns: list[AgentTurn]
+    stages: list[dict[str, Any]]
+    final_text: str
+    initial_observation: Any
+    initialization_metadata: dict[str, Any]
+    last_reason: str
+
+
+@dataclass
 class _VerifierInvocation:
     verifier: str
     request: VerificationRequest
@@ -370,14 +380,7 @@ class RoboticsWorkflowMethod:
                 },
             ) from exc
 
-    def _aggregate(
-        self,
-        task: AgentTask,
-        result: WorkflowResult | None,
-        *,
-        episode: AgentEpisode,
-        failed: bool = False,
-    ) -> AgentResult:
+    def _collect_stage_trajectories(self) -> _CollectedStages:
         turns: list[AgentTurn] = []
         stages: list[dict[str, Any]] = []
         final_text = ""
@@ -431,11 +434,70 @@ class RoboticsWorkflowMethod:
                         )
                     turns.append(replace(turn, index=len(turns), environment_transition=transition))
             stages.append(stage)
+        return _CollectedStages(
+            turns=turns,
+            stages=stages,
+            final_text=final_text,
+            initial_observation=initial_observation,
+            initialization_metadata=initialization_metadata,
+            last_reason=last_reason,
+        )
+
+    def _workflow_metadata(
+        self,
+        result: WorkflowResult | None,
+        stages: list[dict[str, Any]],
+        *,
+        episode: AgentEpisode,
+        failed: bool,
+    ) -> dict[str, Any]:
+        return {
+            "name": self._workflow.name,
+            "status": "failed" if failed else result.status if result else "incomplete",
+            "selected_step_id": None if result is None else result.selected_step_id,
+            "episode_stopped": episode.episode_done() if not failed else False,
+            "stages": stages,
+            "output": (
+                None
+                if result is None or result.output is None
+                else _workflow_output_record(result.output, include_payload=True)
+            ),
+            "steps": (
+                None if result is None else [_step_result_record(step) for step in result.steps]
+            ),
+            "verifications": [
+                {
+                    "verifier": invocation.verifier,
+                    "request_id": invocation.request.request_id,
+                    "step_id": invocation.request.metadata.get("workflow_step_id"),
+                    "iteration": invocation.request.metadata.get("iteration"),
+                    "candidate_ref": invocation.request.candidate_ref,
+                    "candidate_sha256": invocation.request.candidate_sha256,
+                    "error_type": invocation.error_type,
+                    "output": (
+                        None
+                        if invocation.result is None
+                        else _workflow_output_record(invocation.result, include_payload=True)
+                    ),
+                }
+                for invocation in self._verifier_invocations
+            ],
+        }
+
+    def _aggregate(
+        self,
+        task: AgentTask,
+        result: WorkflowResult | None,
+        *,
+        episode: AgentEpisode,
+        failed: bool = False,
+    ) -> AgentResult:
+        collected = self._collect_stage_trajectories()
         reason = "completed"
-        if last_reason not in {"final", "completed", "finish", "max_turns"}:
+        if collected.last_reason not in {"final", "completed", "finish", "max_turns"}:
             # An infrastructure exit must reach the controller unchanged; a
             # graph stop does not turn it into an ordinary benchmark failure.
-            reason = last_reason
+            reason = collected.last_reason
         if failed:
             reason = "workflow_error"
         elif (
@@ -444,51 +506,16 @@ class RoboticsWorkflowMethod:
             and episode.remaining_environment_turns() == 0
         ):
             reason = "max_turns"
+        workflow_meta = self._workflow_metadata(
+            result, collected.stages, episode=episode, failed=failed
+        )
         aggregate = AgentResult(
             task_id=task.task_id,
-            final_text=final_text,
-            turns=tuple(turns),
+            final_text=collected.final_text,
+            turns=tuple(collected.turns),
             termination_reason=reason,
-            initial_observation=initial_observation,
-            metadata={
-                **initialization_metadata,
-                "workflow": {
-                    "name": self._workflow.name,
-                    "status": "failed" if failed else result.status if result else "incomplete",
-                    "selected_step_id": None if result is None else result.selected_step_id,
-                    "episode_stopped": episode.episode_done() if not failed else False,
-                    "stages": stages,
-                    "output": (
-                        None
-                        if result is None or result.output is None
-                        else _workflow_output_record(result.output, include_payload=True)
-                    ),
-                    "steps": (
-                        None
-                        if result is None
-                        else [_step_result_record(step) for step in result.steps]
-                    ),
-                    "verifications": [
-                        {
-                            "verifier": invocation.verifier,
-                            "request_id": invocation.request.request_id,
-                            "step_id": invocation.request.metadata.get("workflow_step_id"),
-                            "iteration": invocation.request.metadata.get("iteration"),
-                            "candidate_ref": invocation.request.candidate_ref,
-                            "candidate_sha256": invocation.request.candidate_sha256,
-                            "error_type": invocation.error_type,
-                            "output": (
-                                None
-                                if invocation.result is None
-                                else _workflow_output_record(
-                                    invocation.result, include_payload=True
-                                )
-                            ),
-                        }
-                        for invocation in self._verifier_invocations
-                    ],
-                },
-            },
+            initial_observation=collected.initial_observation,
+            metadata={**collected.initialization_metadata, "workflow": workflow_meta},
         )
         if self._single_agent and not failed:
             if len(self._invocations) != 1 or self._invocations[0].result is None:
@@ -500,6 +527,6 @@ class RoboticsWorkflowMethod:
             return replace(
                 child,
                 task_id=task.task_id,
-                metadata={**child.metadata, "workflow": aggregate.metadata["workflow"]},
+                metadata={**child.metadata, "workflow": workflow_meta},
             )
         return aggregate

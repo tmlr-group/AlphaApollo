@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.records._json import _thaw_json
@@ -221,6 +221,103 @@ def _validate_routing_and_control(
     return workflow_control, physical_form_routing
 
 
+@dataclass(frozen=True, slots=True)
+class _AgentVlaOptions:
+    driver_options: Mapping[str, Any]
+    runtime: Any
+    max_vla_actions: int
+    vla_review: bool
+    action_feedback: bool
+    require_original: bool
+    action_receipts: bool
+    public_time_budget: bool
+    min_vla_actions: int | None
+    idle_fallback: Any
+    vla_stall_policy: Any
+
+
+def _validate_agent_vla_options(
+    config: RoboticsRunConfig,
+    driver_options: Mapping[str, Any],
+    runtime: Any,
+    granted: Sequence[str],
+    max_vla_actions: int,
+) -> _AgentVlaOptions:
+    action_feedback = _require_bool(
+        driver_options.get("action_feedback", False), "driver.options.action_feedback"
+    )
+    require_original = _require_bool(
+        driver_options.get("require_original_vla_instruction", False),
+        "driver.options.require_original_vla_instruction",
+    )
+    if require_original and "vla_act" not in granted:
+        raise ConfigError("driver.options.require_original_vla_instruction requires vla_act")
+    driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
+    action_receipts = _require_bool(
+        driver_options.get("vla_action_receipts", False), "driver.options.vla_action_receipts"
+    )
+    if action_receipts and ("vla_act" not in granted or vla_review):
+        raise ConfigError("driver.options.vla_action_receipts requires vla_act without vla_review")
+    vla_stall_policy = _vla_stall_policy(driver_options, granted, vla_review)
+    public_time_budget = _require_bool(
+        driver_options.get("public_time_budget", False), "driver.options.public_time_budget"
+    )
+    if vla_review:
+        max_vla_actions = driver_options["max_vla_actions"]
+    min_vla_actions = _min_vla_actions(driver_options, granted, vla_review, max_vla_actions)
+    idle_fallback = _idle_fallback(driver_options, granted, vla_review)
+    if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
+        raise ConfigError("VLA review requires evaluation_profile.prediction_horizon in 1..50")
+    if vla_review and config.memory is not None:
+        raise ConfigError(
+            "VLA review uses only current-episode history; remove cross-episode memory"
+        )
+    return _AgentVlaOptions(
+        driver_options=driver_options,
+        runtime=runtime,
+        max_vla_actions=max_vla_actions,
+        vla_review=vla_review,
+        action_feedback=action_feedback,
+        require_original=require_original,
+        action_receipts=action_receipts,
+        public_time_budget=public_time_budget,
+        min_vla_actions=min_vla_actions,
+        idle_fallback=idle_fallback,
+        vla_stall_policy=vla_stall_policy,
+    )
+
+
+def _validate_agent_workspace(
+    driver_options: Mapping[str, Any],
+    runtime: Any,
+    workspace_tool_ids: Sequence[str],
+    tool_timeout: float | None,
+) -> Mapping[str, Any] | None:
+    # workspace: null is no workspace, so a recipe can drop the one it inherits.
+    workspace = (
+        _workspace_options(driver_options["workspace"], runtime, workspace_tool_ids)
+        if driver_options.get("workspace") is not None
+        else None
+    )
+    if workspace is not None and "robot_cli" in workspace and tool_timeout is None:
+        # Every action a program relays is bounded by the Environment's tool timeout.
+        raise ConfigError(
+            "driver.options.workspace.robot_cli requires driver.options.tool_timeout_s"
+        )
+    if (
+        workspace is not None
+        and "robot_cli" in workspace
+        and tool_timeout >= workspace["robot_cli"]["bash_timeout_s"]
+    ):
+        # The relay admits an action only while a whole tool timeout is left in
+        # the bash call; programs act during bash_timeout_s - tool_timeout_s.
+        raise ConfigError(
+            "driver.options.tool_timeout_s must be smaller than "
+            "driver.options.workspace.robot_cli.bash_timeout_s"
+        )
+    return workspace
+
+
 def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpec:
     """Validate a single-Agent method before any evaluation resource is acquired."""
 
@@ -251,64 +348,18 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         config, tools, where=f"runtime {runtime_name!r}.options.tools"
     )
     granted = capabilities.tool_ids
-    action_feedback = _require_bool(
-        driver_options.get("action_feedback", False), "driver.options.action_feedback"
-    )
-    require_original = _require_bool(
-        driver_options.get("require_original_vla_instruction", False),
-        "driver.options.require_original_vla_instruction",
-    )
-    if require_original and "vla_act" not in granted:
-        raise ConfigError("driver.options.require_original_vla_instruction requires vla_act")
-    driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
-    action_receipts = _require_bool(
-        driver_options.get("vla_action_receipts", False), "driver.options.vla_action_receipts"
-    )
-    if action_receipts and ("vla_act" not in granted or vla_review):
-        raise ConfigError("driver.options.vla_action_receipts requires vla_act without vla_review")
-    vla_stall_policy = _vla_stall_policy(driver_options, granted, vla_review)
-    public_time_budget = _require_bool(
-        driver_options.get("public_time_budget", False), "driver.options.public_time_budget"
-    )
-    if vla_review:
-        max_vla_actions = driver_options["max_vla_actions"]
-    min_vla_actions = _min_vla_actions(driver_options, granted, vla_review, max_vla_actions)
-    idle_fallback = _idle_fallback(driver_options, granted, vla_review)
-    if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
-        raise ConfigError("VLA review requires evaluation_profile.prediction_horizon in 1..50")
+    vla = _validate_agent_vla_options(config, driver_options, runtime, granted, max_vla_actions)
+    driver_options, runtime = vla.driver_options, vla.runtime
     runtime_options = _thaw_json(runtime.options)
-    if vla_review and config.memory is not None:
-        raise ConfigError(
-            "VLA review uses only current-episode history; remove cross-episode memory"
-        )
     _validate_image_frame(driver_options, granted, config.evaluation_profile.benchmark)
     task_requirements = _validate_task_requirements(driver_options.get("task_requirements"))
     configured_default = (
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
-    # workspace: null is no workspace, so a recipe can drop the one it inherits.
-    workspace = (
-        _workspace_options(driver_options["workspace"], runtime, capabilities.workspace_tool_ids)
-        if driver_options.get("workspace") is not None
-        else None
+    workspace = _validate_agent_workspace(
+        driver_options, runtime, capabilities.workspace_tool_ids, tool_timeout
     )
-    if workspace is not None and "robot_cli" in workspace and tool_timeout is None:
-        # Every action a program relays is bounded by the Environment's tool timeout.
-        raise ConfigError(
-            "driver.options.workspace.robot_cli requires driver.options.tool_timeout_s"
-        )
-    if (
-        workspace is not None
-        and "robot_cli" in workspace
-        and tool_timeout >= workspace["robot_cli"]["bash_timeout_s"]
-    ):
-        # The relay admits an action only while a whole tool timeout is left in
-        # the bash call; programs act during bash_timeout_s - tool_timeout_s.
-        raise ConfigError(
-            "driver.options.tool_timeout_s must be smaller than "
-            "driver.options.workspace.robot_cli.bash_timeout_s"
-        )
     runtime_spec = runtime_resources._bind_runtime_tools(
         runtime_name, runtime_spec, capabilities.runtime_tool_ids, environment_backed=True
     )
@@ -322,20 +373,20 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         runtime_spec=runtime_spec,
         system_prompt=effective_system_prompt,
         prompt_layers=prompt_layers,
-        max_vla_actions=max_vla_actions,
+        max_vla_actions=vla.max_vla_actions,
         tool_timeout_s=tool_timeout,
         capabilities=capabilities,
         pi_configured_default=configured_default,
-        vla_review=vla_review,
-        require_original_vla_instruction=require_original,
-        vla_action_receipts=action_receipts,
-        public_time_budget=public_time_budget,
+        vla_review=vla.vla_review,
+        require_original_vla_instruction=vla.require_original,
+        vla_action_receipts=vla.action_receipts,
+        public_time_budget=vla.public_time_budget,
         image_frame=driver_options.get("image_frame"),
-        min_vla_actions=min_vla_actions,
-        idle_fallback=idle_fallback,
-        vla_stall_policy=vla_stall_policy,
+        min_vla_actions=vla.min_vla_actions,
+        idle_fallback=vla.idle_fallback,
+        vla_stall_policy=vla.vla_stall_policy,
         workspace=workspace,
-        action_feedback=action_feedback,
+        action_feedback=vla.action_feedback,
         task_requirements=task_requirements,
         toolset=toolset,
         toolset_skills=toolset_skills,
