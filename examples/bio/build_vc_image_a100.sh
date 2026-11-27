@@ -7,7 +7,6 @@ podman_bin="${PODMAN5_BIN:-podman}"
 base_image="${STATE_BASE_IMAGE:-localhost/alphaapollo-state-apollo:v3}"
 model_dir="${STATE_MODEL_DIR:?set STATE_MODEL_DIR to the selected Replogle model directory}"
 state_binding="${STATE_BINDING:?set STATE_BINDING to one reviewed state-*.yaml binding}"
-mapping_root="${STATE_PUBLIC_MAPPING_ROOT:-${repo_root}/alphaapollo/configs/bio/state/public_mappings}"
 state_python="${STATE_PYTHON:?set STATE_PYTHON to the interpreter with STATE dependencies}"
 image_tag="${BIO_VC_IMAGE_TAG:?set BIO_VC_IMAGE_TAG e.g. localhost/alphaapollo-bio-vc-fewshot-k562:v2}"
 build_tmp_root="${BUILD_TMP_ROOT:-${TMPDIR:?set BUILD_TMP_ROOT or TMPDIR outside the root filesystem}}"
@@ -23,12 +22,16 @@ context="$(mktemp -d "${build_tmp_root%/}/alphaapollo-bio-vc-a100.XXXXXX")"
 trap 'rm -rf "${context}"' EXIT
 mkdir -p "${context}/bio_tool" "${context}/identity" "${context}/arc_state_patch"
 
+prepare_args=(
+  --binding "${state_binding}"
+  --model-dir "${model_dir}"
+  --output-dir "${context}/identity"
+)
+if [[ -n "${STATE_PUBLIC_MAPPING_ROOT:-}" ]]; then
+  prepare_args+=(--mapping-root "${STATE_PUBLIC_MAPPING_ROOT}")
+fi
 PYTHONPATH="${repo_root}" "${state_python}" \
-  "${repo_root}/scripts/prepare_state_model_image.py" \
-  --binding "${state_binding}" \
-  --mapping-root "${mapping_root}" \
-  --model-dir "${model_dir}" \
-  --output-dir "${context}/identity" >/dev/null
+  "${repo_root}/scripts/prepare_state_model_image.py" "${prepare_args[@]}" >/dev/null
 identity="${context}/identity/state-model-identity.json"
 state_release="$("${state_python}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["release"])' "${identity}")"
 checkpoint_sha="$("${state_python}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["model_spec"]["checkpoint_sha256"])' "${identity}")"

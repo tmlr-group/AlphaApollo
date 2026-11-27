@@ -6,7 +6,6 @@ containerfile="${repo_root}/examples/bio/Containerfile.vc"
 runtime_dir="${STATE_RUNTIME_DIR:?set STATE_RUNTIME_DIR to the arc-state uv tool directory}"
 model_dir="${STATE_MODEL_DIR:?set STATE_MODEL_DIR to the Replogle model directory}"
 state_binding="${STATE_BINDING:?set STATE_BINDING to one reviewed state-*.yaml binding}"
-mapping_root="${STATE_PUBLIC_MAPPING_ROOT:-${repo_root}/alphaapollo/configs/bio/state/public_mappings}"
 state_python="${STATE_PYTHON:-python}"
 podman_bin="${PODMAN_BIN:-podman}"
 image_tag="${BIO_VC_IMAGE_TAG:-localhost/alphaapollo-bio-vc:v1}"
@@ -54,13 +53,17 @@ mkdir -p \
   "${context}/identity" \
   "${context}/arc_state_patch"
 
+prepare_args=(
+  --binding "${state_binding}"
+  --model-dir "${model_dir}"
+  --model-python "${runtime_dir}/bin/python"
+  --output-dir "${context}/identity"
+)
+if [[ -n "${STATE_PUBLIC_MAPPING_ROOT:-}" ]]; then
+  prepare_args+=(--mapping-root "${STATE_PUBLIC_MAPPING_ROOT}")
+fi
 PYTHONPATH="${repo_root}" "${state_python}" \
-  "${repo_root}/scripts/prepare_state_model_image.py" \
-  --binding "${state_binding}" \
-  --mapping-root "${mapping_root}" \
-  --model-dir "${model_dir}" \
-  --model-python "${runtime_dir}/bin/python" \
-  --output-dir "${context}/identity" >/dev/null
+  "${repo_root}/scripts/prepare_state_model_image.py" "${prepare_args[@]}" >/dev/null
 identity="${context}/identity/state-model-identity.json"
 state_release="$("${state_python}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["release"])' "${identity}")"
 checkpoint_sha="$("${state_python}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["model_spec"]["checkpoint_sha256"])' "${identity}")"

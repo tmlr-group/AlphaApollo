@@ -133,3 +133,81 @@ def test_copied_image_verification_with_actual_torch_serialization(tmp_path):
     _staged_image(tmp_path, real_torch=True)
     result = _run_staged_invocation(tmp_path, INVOCATIONS[0], real_torch=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("builder", ["build_vc_image.sh", "build_vc_image_a100.sh"])
+@pytest.mark.parametrize("override_root", [False, True], ids=["diana", "explicit-root"])
+def test_builder_mapping_selection_reaches_preparation(
+    tmp_path, monkeypatch, builder, override_root
+):
+    runtime = tmp_path / "runtime"
+    model = tmp_path / "model assets"
+    required = (
+        runtime / "bin/state",
+        model / "checkpoints/best.ckpt",
+        *(
+            model / name
+            for name in (
+                "config.yaml",
+                "var_dims.pkl",
+                "pert_onehot_map.pt",
+                "batch_onehot_map.pkl",
+                "cell_type_onehot_map.pkl",
+                "data_module.torch",
+            )
+        ),
+    )
+    for path in required:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    runtime_python = runtime / "bin/python"
+    runtime_python.write_text("#!/bin/sh\nprintf '3.12\\n'\n")
+    runtime_python.chmod(0o755)
+    podman = tmp_path / "podman"
+    podman.write_text("#!/bin/sh\nexit 0\n")
+    podman.chmod(0o755)
+    state_python = tmp_path / "state-python"
+    state_python.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\nfrom pathlib import Path\n"
+        "Path(os.environ['STATE_PREPARATION_ARGS']).write_text(json.dumps(sys.argv[1:]))\n"
+        "raise SystemExit(23)\n"
+    )
+    state_python.chmod(0o755)
+    arguments = tmp_path / "preparation-args.json"
+    binding = ROOT / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+    for name, value in {
+        "STATE_RUNTIME_DIR": runtime,
+        "STATE_MODEL_DIR": model,
+        "STATE_BINDING": binding,
+        "STATE_PYTHON": state_python,
+        "STATE_PREPARATION_ARGS": arguments,
+        "PODMAN_BIN": podman,
+        "PODMAN5_BIN": podman,
+        "BIO_VC_IMAGE_TAG": "localhost/state-test:v1",
+        "BUILD_TMP_ROOT": tmp_path / "build",
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    mapping_root = tmp_path / "mapping override"
+    if override_root:
+        monkeypatch.setenv("STATE_PUBLIC_MAPPING_ROOT", str(mapping_root))
+    else:
+        monkeypatch.delenv("STATE_PUBLIC_MAPPING_ROOT", raising=False)
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "examples/bio" / builder)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 23, result.stdout + result.stderr
+    argv = json.loads(arguments.read_text())
+    assert argv[0] == str(ROOT / "scripts/prepare_state_model_image.py")
+    assert argv[argv.index("--binding") + 1] == str(binding)
+    assert argv[argv.index("--model-dir") + 1] == str(model)
+    if override_root:
+        assert argv[argv.index("--mapping-root") + 1] == str(mapping_root)
+    else:
+        assert "--mapping-root" not in argv
