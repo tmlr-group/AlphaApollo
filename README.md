@@ -302,7 +302,7 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 ├── artifacts/            Wheel manifests and registry settings
 ├── third_party/          Pinned upstream sources, adaptations, and notices
 ├── docs/                 Guides, validation records, migrations, and archive
-├── .agents/              Shared development workflow bindings
+├── .agents/              Local development workflow skills and shared references
 ├── .github/              CI and artifact publication
 └── pyproject.toml        Build settings, dependencies, and extras
 ```

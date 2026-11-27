@@ -209,12 +209,12 @@ Adopting repositories use the same development workflows while retaining their o
 
 ```text
 AGENTS.md                              Brief, automatically loaded rules and routing
-docs/SKILLS.md                         Usage scenarios and selection of the seven workflows
+docs/SKILLS.md                         Usage scenarios and selection of the development workflows
 docs/DEVELOPMENT.md                    The same version of this policy
 docs/development/validation.md        Local commands and validation scope
 docs/development/rollout.md           Adoption and old-branch handling
 docs/development/compatibility.md     Canonical record in Core; historical Apollo redirect
-.agents/skills/{0..6}-*/SKILL.md        Seven workflows selected by task
+.agents/skills/{0..7}-*/SKILL.md        Development workflows selected by task
 .agents/skills/_shared/*.md             Shared references loaded as needed
 ```
 
@@ -224,7 +224,7 @@ This policy is the authority for classification, validation, and authorization r
 
 Development skills live in the repository-root `.agents/skills/`. **Do not install them into Diana's `alphadiana/harness/skills/` or Hebe's `alphahebe/skills/`; those are product runtime capabilities.** Installing development workflows does not require scientific submodule initialization or authorize runtime dependency-pin upgrades.
 
-AlphaCore maintains the seven shared development workflows and their references. Apollo loads the exact Core revision recorded in [the bundle manifest](../.agents/core-skills.json) through [its local entries](SKILLS.md). Diana/Hebe each use a class B adoption change to synchronize pinned versions of the entries, shared references, and guide, recording the source commit. Load entry points together with their references and use the target repository's own policy, validation commands, and adopted versions.
+Apollo stores its complete development workflows and shared references directly in `.agents/skills/`, indexed by [SKILLS.md](SKILLS.md) (no external Core redirect manifest). Diana/Hebe each use a class B adoption change to synchronize their own adopted entries, shared references, and guide. Load entry points together with their references and use the target repository's own policy, validation commands, and adopted versions.
 
 ## 11 Adoption and the two-week check
 

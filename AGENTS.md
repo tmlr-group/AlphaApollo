@@ -43,8 +43,8 @@
 - Read and follow the adopted [development policy](docs/DEVELOPMENT.md). Classify
   the entire pending diff from target main to candidate: class A needs applicable
   verification; class B needs one independent human reviewer before integration.
-- Select one workflow through [SKILLS.md](docs/SKILLS.md), loading the exact Core
-  bundle in [core-skills.json](.agents/core-skills.json). Keep product runtime
+- Select and read one workflow through [SKILLS.md](docs/SKILLS.md) from the
+  local `.agents/skills/` bundle in this repository. Keep product runtime
   skills and runtime dependency pins unchanged when loading development guidance.
 - Stay within existing task authorization, preserve unrelated changes, and isolate
   concurrent agents in separate working directories. Local work does not authorize
