@@ -15,6 +15,7 @@ Update downstream defaults lists and any direct file references when upgrading.
 | Previous selection | Current selection |
 | --- | --- |
 | `preset/math@workflow: beam_search` | `math/preset@workflow: beam_search` |
+| `grader@grading: bio_perturb_hd` | `bio/grader@grading: bio_perturb_hd` |
 
 The same group change applies to `topk`, `best_of_n`, `openevolve_native`, and
 `adaevolve`.

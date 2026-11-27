@@ -33,7 +33,7 @@ _CURRENT_LAYOUT = {
     "alphadiana/scorer/bio/metrics.py",
     "alphadiana/scorer/bio/sandbox.py",
     "alphadiana/scorer/bio/validator.py",
-    "alphaapollo/configs/grader/bio_perturb_hd.yaml",
+    "alphaapollo/configs/bio/grader/bio_perturb_hd.yaml",
     "alphaapollo/configs/bio/gene_discovery.yaml",
     "alphaapollo/configs/bio/drug_discovery.yaml",
     "alphaapollo/domains/bio/tools/__init__.py",
