@@ -173,6 +173,11 @@ installed-package acceptance result.
 Use a separate Python 3.12 Linux environment for the CPU Learning contract
 checks. These cover the remaining Hebe contracts for offline DPO, the generic HF
 rollout worker, and the Megatron registry.
+
+The `learning`, `dev`, and `test` extras require Core CLI 0.2.2 or later to
+load Hebe through `alphahebe.api`. Older clients target Hebe's removed
+`alphahebe.improvement_service.api` namespace and cannot load its training recipes.
+
 The current pinned verl no longer contains `recipe.spin`; DPO parity uses
 the retained official SPIN float64 loss/gradient vectors and their source
 revision/hash, rather than importing an absent nested recipe. FastAPI/cachetools support the real trainer
