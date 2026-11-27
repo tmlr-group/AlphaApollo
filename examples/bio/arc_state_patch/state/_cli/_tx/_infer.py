@@ -8,14 +8,22 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
         "--checkpoint",
         type=str,
         required=False,
-        help="Path to model checkpoint (.ckpt). If not provided, defaults to model_dir/checkpoints/final.ckpt",
+        help=(
+            "Path to model checkpoint (.ckpt). If not provided, "
+            "defaults to model_dir/checkpoints/final.ckpt"
+        ),
     )
-    parser.add_argument("--adata", type=str, required=True, help="Path to input AnnData file (.h5ad)")
+    parser.add_argument(
+        "--adata", type=str, required=True, help="Path to input AnnData file (.h5ad)"
+    )
     parser.add_argument(
         "--embed-key",
         type=str,
         default=None,
-        help="Key in adata.obsm for input features (if None, uses adata.X). If provided, .X will be left untouched in the output file.",
+        help=(
+            "Key in adata.obsm for input features (if None, uses adata.X). "
+            "If provided, .X will be left untouched in the output file."
+        ),
     )
     parser.add_argument(
         "--pert-col",
@@ -34,9 +42,11 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
         type=str,
         required=True,
         help=(
-            "Path to the training run directory. Must contain config.yaml, var_dims.pkl, pert_onehot_map.pt, and "
+            "Path to the training run directory. Must contain config.yaml, var_dims.pkl, "
+            "pert_onehot_map.pt, and "
             "batch_onehot_map.torch (legacy batch_onehot_map.pkl is also supported). "
-            "cell_type_onehot_map.torch is optional (legacy cell_type_onehot_map.pkl is also supported)."
+            "cell_type_onehot_map.torch is optional "
+            "(legacy cell_type_onehot_map.pkl is also supported)."
         ),
     )
     parser.add_argument(
@@ -55,13 +65,19 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
         "--batch-col",
         type=str,
         default=None,
-        help="Batch column name in adata.obs. If omitted, tries config['data']['kwargs']['batch_col'] then common fallbacks.",
+        help=(
+            "Batch column name in adata.obs. If omitted, "
+            "tries config['data']['kwargs']['batch_col'] then common fallbacks."
+        ),
     )
     parser.add_argument(
         "--control-pert",
         type=str,
         default=None,
-        help="Override the control perturbation label. If omitted, read from config; for 'drugname_drugconc', defaults to \"[('DMSO_TF', 0.0, 'uM')]\".",
+        help=(
+            "Override the control perturbation label. If omitted, read from config; "
+            "for 'drugname_drugconc', defaults to \"[('DMSO_TF', 0.0, 'uM')]\"."
+        ),
     )
     parser.add_argument(
         "--seed",
@@ -73,7 +89,10 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
         "--max-set-len",
         type=int,
         default=None,
-        help="Maximum set length per forward pass. If omitted, uses the model's trained cell_set_len.",
+        help=(
+            "Maximum set length per forward pass. "
+            "If omitted, uses the model's trained cell_set_len."
+        ),
     )
     parser.add_argument(
         "--quiet",
@@ -84,30 +103,45 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
         "--tsv",
         type=str,
         default=None,
-        help="Path to TSV file with columns 'perturbation' and 'num_cells' to pad the adata with additional perturbation cells copied from random controls.",
+        help=(
+            "Path to TSV file with columns 'perturbation' and 'num_cells' to pad the adata "
+            "with additional perturbation cells copied from random controls."
+        ),
     )
     parser.add_argument(
         "--all-perts",
         action="store_true",
-        help="If set, add virtual copies of control cells for every perturbation in the saved one-hot map so all perturbations are simulated.",
+        help=(
+            "If set, add virtual copies of control cells for every perturbation "
+            "in the saved one-hot map so all perturbations are simulated."
+        ),
     )
     parser.add_argument(
         "--virtual-cells-per-pert",
         type=int,
         default=None,
-        help="When using --all-perts, limit the number of control cells cloned for each virtual perturbation to this many (default: use all available controls).",
+        help=(
+            "When using --all-perts, limit the number of control cells cloned for each "
+            "virtual perturbation to this many (default: use all available controls)."
+        ),
     )
     parser.add_argument(
         "--min-cells",
         type=int,
         default=None,
-        help="Ensure each perturbation has at least this many cells by padding with virtual controls (if needed).",
+        help=(
+            "Ensure each perturbation has at least this many cells "
+            "by padding with virtual controls (if needed)."
+        ),
     )
     parser.add_argument(
         "--max-cells",
         type=int,
         default=None,
-        help="Upper bound on cells per perturbation after padding; subsamples excess cells if necessary.",
+        help=(
+            "Upper bound on cells per perturbation after padding; "
+            "subsamples excess cells if necessary."
+        ),
     )
 
     parser.add_argument(
@@ -119,8 +153,6 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
             "ordered target/control pairing and does not sample controls."
         ),
     )
-
-
 
 
 def _load_batch_manifest(path):
@@ -174,7 +206,10 @@ def _load_batch_manifest(path):
             raise ValueError(
                 "batch manifest target/control arrays must be non-empty and equal length"
             )
-        if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in batch_indices):
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+            for value in batch_indices
+        ):
             raise ValueError("batch manifest batch_indices must be non-negative integers")
         if batch["batch_index"] != expected_index:
             raise ValueError("batch manifest indices must be contiguous and ordered")
@@ -206,9 +241,7 @@ def _load_batch_manifest(path):
             }
         )
 
-    encoded_axis = json.dumps(
-        pert_axis, separators=(",", ":"), ensure_ascii=False
-    ).encode("utf-8")
+    encoded_axis = json.dumps(pert_axis, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     if hashlib.sha256(encoded_axis).hexdigest() != manifest["perturbation_axis_digest"]:
         raise ValueError("batch manifest perturbation_axis_digest is inconsistent with batches")
 
@@ -376,7 +409,8 @@ def run_tx_infer(args: argparse.Namespace):
         missing_cols = [col for col in required_cols if col not in tsv_df.columns]
         if missing_cols:
             raise ValueError(
-                f"TSV file missing required columns: {missing_cols}. Found columns: {list(tsv_df.columns)}"
+                f"TSV file missing required columns: {missing_cols}. "
+                f"Found columns: {list(tsv_df.columns)}"
             )
 
         # Find control cells
@@ -384,7 +418,9 @@ def run_tx_infer(args: argparse.Namespace):
         control_indices = np.where(ctl_mask)[0]
 
         if len(control_indices) == 0:
-            raise ValueError(f"No control cells found with perturbation '{control_pert}' in column '{pert_col}'")
+            raise ValueError(
+                f"No control cells found with perturbation '{control_pert}' in column '{pert_col}'"
+            )
 
         if not quiet:
             print(f"Found {len(control_indices)} control cells for padding")
@@ -422,10 +458,17 @@ def run_tx_infer(args: argparse.Namespace):
         # Copy X data
         if hasattr(adata.X, "toarray"):  # sparse matrix
             new_X = np.vstack(
-                [adata.X.toarray(), adata.X[np.array([cell["original_index"] for cell in new_cells_data])].toarray()]
+                [
+                    adata.X.toarray(),
+                    adata.X[
+                        np.array([cell["original_index"] for cell in new_cells_data])
+                    ].toarray(),
+                ]
             )
         else:  # dense matrix
-            new_X = np.vstack([adata.X, adata.X[np.array([cell["original_index"] for cell in new_cells_data])]])
+            new_X = np.vstack(
+                [adata.X, adata.X[np.array([cell["original_index"] for cell in new_cells_data])]]
+            )
 
         # Copy obs data
         # Preserve TSV order and RNG draws while expanding metadata once. Repeated
@@ -439,7 +482,9 @@ def run_tx_infer(args: argparse.Namespace):
         # Copy obsm data
         new_obsm = {}
         for key, matrix in adata.obsm.items():
-            padded_matrix = np.vstack([matrix, matrix[np.array([cell["original_index"] for cell in new_cells_data])]])
+            padded_matrix = np.vstack(
+                [matrix, matrix[np.array([cell["original_index"] for cell in new_cells_data])]]
+            )
             new_obsm[key] = padded_matrix
 
         # Copy varm, uns, var (unchanged)
@@ -450,7 +495,9 @@ def run_tx_infer(args: argparse.Namespace):
         # Create new AnnData object
         import scanpy as sc
 
-        new_adata = sc.AnnData(X=new_X, obs=new_obs, var=new_var, obsm=new_obsm, varm=new_varm, uns=new_uns)
+        new_adata = sc.AnnData(
+            X=new_X, obs=new_obs, var=new_var, obsm=new_obsm, varm=new_varm, uns=new_uns
+        )
 
         if not quiet:
             print(f"Padded AnnData: {original_n_obs} -> {new_n_obs} cells")
@@ -501,7 +548,10 @@ def run_tx_infer(args: argparse.Namespace):
         )
         args.celltype_col = guess
     if not args.quiet:
-        print(f"Grouping by cell type column: {args.celltype_col if args.celltype_col else '(not found; no grouping)'}")
+        print(
+            "Grouping by cell type column: "
+            f"{args.celltype_col if args.celltype_col else '(not found; no grouping)'}"
+        )
 
     # choose batch column
     if args.batch_col is None:
@@ -533,7 +583,9 @@ def run_tx_infer(args: argparse.Namespace):
     )
     if loaded_batch_onehot_map_path is not None and not args.quiet:
         print(f"Loaded batch one-hot map from: {loaded_batch_onehot_map_path}")
-    cell_type_onehot_map, loaded_cell_type_onehot_map_path, _ = load_onehot_map(args.model_dir, "cell_type_onehot_map")
+    cell_type_onehot_map, loaded_cell_type_onehot_map_path, _ = load_onehot_map(
+        args.model_dir, "cell_type_onehot_map"
+    )
     if loaded_cell_type_onehot_map_path is not None and not args.quiet:
         print(f"Loaded cell type one-hot map from: {loaded_cell_type_onehot_map_path}")
 
@@ -565,9 +617,15 @@ def run_tx_infer(args: argparse.Namespace):
     )
     model.eval()
     device = next(model.parameters()).device
-    cell_set_len = args.max_set_len if args.max_set_len is not None else getattr(model, "cell_sentence_len", 256)
+    cell_set_len = (
+        args.max_set_len
+        if args.max_set_len is not None
+        else getattr(model, "cell_sentence_len", 256)
+    )
     uses_batch_encoder = getattr(model, "batch_encoder", None) is not None
-    output_space = getattr(model, "output_space", cfg.get("data", {}).get("kwargs", {}).get("output_space", "gene"))
+    output_space = getattr(
+        model, "output_space", cfg.get("data", {}).get("kwargs", {}).get("output_space", "gene")
+    )
 
     if not args.quiet:
         print(f"Model device: {device}")
@@ -597,9 +655,7 @@ def run_tx_infer(args: argparse.Namespace):
                 _source_sha.update(_chunk)
         _manifest = _load_batch_manifest(args.batch_manifest)
         if _manifest["source_h5ad_sha256"] != _source_sha.hexdigest():
-            raise ValueError(
-                "batch manifest source_h5ad_sha256 does not match the input --adata"
-            )
+            raise ValueError("batch manifest source_h5ad_sha256 does not match the input --adata")
         manifest_embed_key = None if _manifest["input_type"] == "X" else "X_hvg"
         if args.embed_key is not None and args.embed_key != manifest_embed_key:
             raise ValueError("--embed-key does not match the frozen batch manifest input_type")
@@ -661,7 +717,8 @@ def run_tx_infer(args: argparse.Namespace):
                 if len(missing_in_map) > 5:
                     preview += ", ..."
                 print(
-                    f"Warning: {len(missing_in_map)} requested cell types not found in saved mapping "
+                    f"Warning: {len(missing_in_map)} requested cell types "
+                    "not found in saved mapping "
                     f"(examples: {preview})."
                 )
         if args.celltype_col not in adata.obs:
@@ -671,7 +728,9 @@ def run_tx_infer(args: argparse.Namespace):
         if not args.quiet:
             print(f"Filtered to {adata.n_obs} cells (from {n0}) for cell types: {keep_cts}")
 
-    needs_virtual_padding = args.all_perts or (args.min_cells is not None) or (args.max_cells is not None)
+    needs_virtual_padding = (
+        args.all_perts or (args.min_cells is not None) or (args.max_cells is not None)
+    )
     if needs_virtual_padding:
         if args.pert_col not in adata.obs:
             raise KeyError(f"Perturbation column '{args.pert_col}' not found in adata.obs")
@@ -688,7 +747,8 @@ def run_tx_infer(args: argparse.Namespace):
             ctrl_mask_all_perts = adata.obs[args.pert_col] == control_pert_str
             if not bool(np.any(ctrl_mask_all_perts)):
                 raise ValueError(
-                    "--all-perts requested, but no control cells are available to template new perturbations."
+                    "--all-perts requested, but no control cells are available "
+                    "to template new perturbations."
                 )
 
             ctrl_template = adata[ctrl_mask_all_perts].copy()
@@ -697,7 +757,9 @@ def run_tx_infer(args: argparse.Namespace):
 
             if args.virtual_cells_per_pert is not None:
                 if args.virtual_cells_per_pert <= 0:
-                    raise ValueError("--virtual-cells-per-pert must be a positive integer if provided.")
+                    raise ValueError(
+                        "--virtual-cells-per-pert must be a positive integer if provided."
+                    )
                 if ctrl_template.n_obs > args.virtual_cells_per_pert:
                     virtual_rng = np.random.RandomState(args.seed)
                     sampled_idx = virtual_rng.choice(
@@ -709,7 +771,8 @@ def run_tx_infer(args: argparse.Namespace):
                     if not args.quiet:
                         print(
                             "--all-perts: limiting virtual control template to "
-                            f"{ctrl_template.n_obs} cells per perturbation (requested {args.virtual_cells_per_pert})."
+                            f"{ctrl_template.n_obs} cells per perturbation "
+                            f"(requested {args.virtual_cells_per_pert})."
                         )
 
             virtual_blocks: list[sc.AnnData] = []
@@ -740,7 +803,9 @@ def run_tx_infer(args: argparse.Namespace):
 
         ctrl_mask_min_cells = adata.obs[args.pert_col] == control_pert_str
         if not bool(np.any(ctrl_mask_min_cells)):
-            raise ValueError("--min-cells requested, but no control cells are available for cloning.")
+            raise ValueError(
+                "--min-cells requested, but no control cells are available for cloning."
+            )
 
         pad_rng = np.random.RandomState(args.seed)
         ctrl_pool = adata[ctrl_mask_min_cells].copy()
@@ -758,16 +823,21 @@ def run_tx_infer(args: argparse.Namespace):
             clone.obs = clone.obs.copy()
             clone.obs[args.pert_col] = pert_name
             base_names = list(clone.obs_names)
-            clone.obs_names = [f"{obs_name}__virt_{pert_name}__pad{idx + 1}" for idx, obs_name in enumerate(base_names)]
+            clone.obs_names = [
+                f"{obs_name}__virt_{pert_name}__pad{idx + 1}"
+                for idx, obs_name in enumerate(base_names)
+            ]
             virtual_blocks.append(clone)
 
         if virtual_blocks:
             adata = sc.concat([adata, *virtual_blocks], axis=0, join="inner")
             if not args.quiet:
                 preview = ", ".join(
-                    [f"{pert}:{args.min_cells}" for pert, cnt in pert_counts.items() if int(cnt) < int(args.min_cells)][
-                        :5
-                    ]
+                    [
+                        f"{pert}:{args.min_cells}"
+                        for pert, cnt in pert_counts.items()
+                        if int(cnt) < int(args.min_cells)
+                    ][:5]
                 )
                 if len(virtual_blocks) > 5:
                     preview += ", ..."
@@ -807,7 +877,8 @@ def run_tx_infer(args: argparse.Namespace):
             if not args.quiet:
                 total_dropped = original_n - adata.n_obs
                 print(
-                    f"Subsampled perturbations exceeding --max-cells; dropped {total_dropped} cells. Total cells: {adata.n_obs}."
+                    "Subsampled perturbations exceeding --max-cells; "
+                    f"dropped {total_dropped} cells. Total cells: {adata.n_obs}."
                 )
 
     # select features: embeddings or genes
@@ -822,7 +893,8 @@ def run_tx_infer(args: argparse.Namespace):
 
     if not args.quiet:
         print(
-            f"Using {'adata.X' if args.embed_key is None else f'adata.obsm[{args.embed_key!r}]'} as input features: shape {X_in.shape}"
+            f"Using {'adata.X' if args.embed_key is None else f'adata.obsm[{args.embed_key!r}]'} "
+            f"as input features: shape {X_in.shape}"
         )
 
     # pick pert names; ensure they are strings
@@ -836,7 +908,16 @@ def run_tx_infer(args: argparse.Namespace):
         # locate batch column
         batch_col = args.batch_col
         if batch_col is None:
-            candidates = ["gem_group", "gemgroup", "batch", "donor", "plate", "experiment", "lane", "batch_id"]
+            candidates = [
+                "gem_group",
+                "gemgroup",
+                "batch",
+                "donor",
+                "plate",
+                "experiment",
+                "lane",
+                "batch_id",
+            ]
             batch_col = next((c for c in candidates if c in adata.obs), None)
         if batch_col is not None and batch_col in adata.obs:
             raw_labels = adata.obs[batch_col].astype(str).values
@@ -866,12 +947,16 @@ def run_tx_infer(args: argparse.Namespace):
                         idxs[i] = 0  # fallback to zero
                 if misses and not args.quiet:
                     print(
-                        f"Warning: {misses} / {len(raw_labels)} batch labels not found in saved mapping; using index 0 as fallback."
+                        f"Warning: {misses} / {len(raw_labels)} batch labels "
+                        "not found in saved mapping; using index 0 as fallback."
                     )
                 batch_indices_all = idxs
         else:
             if not args.quiet:
-                print("Batch encoder present, but no batch column found; proceeding without batch indices.")
+                print(
+                    "Batch encoder present, but no batch column found; "
+                    "proceeding without batch indices."
+                )
             uses_batch_encoder = False
 
     # -----------------------
@@ -887,7 +972,7 @@ def run_tx_infer(args: argparse.Namespace):
     if not args.quiet:
         print(f"Cells: total={n_total}, control={n_controls}, non-control={n_nonctl}")
 
-    # Where we will write predictions (initialize with originals; we overwrite all rows, including controls)
+    # Initialize prediction storage with originals; overwrite all rows, including controls.
     if writes_to[0] == ".X":
         sim_X = X_in.astype(np.float32, copy=True)
         out_target = "X"
@@ -895,9 +980,9 @@ def run_tx_infer(args: argparse.Namespace):
         sim_obsm = X_in.astype(np.float32, copy=True)
         out_target = f"obsm['{writes_to[1]}']"
 
-    store_raw_expression = (args.embed_key is not None and args.embed_key != "X_hvg" and output_space == "gene") or (
-        args.embed_key is not None and output_space == "all"
-    )
+    store_raw_expression = (
+        args.embed_key is not None and args.embed_key != "X_hvg" and output_space == "gene"
+    ) or (args.embed_key is not None and output_space == "all")
     counts_expected = store_raw_expression
     counts_out_target: str | None = None
     counts_obsm_key: str | None = None
@@ -941,7 +1026,10 @@ def run_tx_infer(args: argparse.Namespace):
             default_pert_vec[0] = 1.0
 
     if not args.quiet:
-        print("Running virtual experiment (homogeneous per-perturbation forward passes; controls included)...")
+        print(
+            "Running virtual experiment "
+            "(homogeneous per-perturbation forward passes; controls included)..."
+        )
 
     model_device = next(model.parameters()).device
     with torch.no_grad():
@@ -985,7 +1073,13 @@ def run_tx_infer(args: argparse.Namespace):
                     and ("pert_cell_counts_preds" in batch_out)
                     and (batch_out["pert_cell_counts_preds"] is not None)
                 ):
-                    preds = batch_out["pert_cell_counts_preds"].detach().cpu().numpy().astype(np.float32)
+                    preds = (
+                        batch_out["pert_cell_counts_preds"]
+                        .detach()
+                        .cpu()
+                        .numpy()
+                        .astype(np.float32)
+                    )
                 else:
                     preds = batch_out["preds"].detach().cpu().numpy().astype(np.float32)
                 counts_preds = None
@@ -1021,7 +1115,9 @@ def run_tx_infer(args: argparse.Namespace):
                         sim_X[idx_window, :] = preds
                     else:
                         if "X_state_pred" not in adata.obsm:
-                            adata.obsm["X_state_pred"] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
+                            adata.obsm["X_state_pred"] = np.zeros(
+                                (n_total, preds.shape[1]), dtype=np.float32
+                            )
                         adata.obsm["X_state_pred"][idx_window, :] = preds
                         out_target = "obsm['X_state_pred']"
                 elif preds.shape[1] == sim_obsm.shape[1]:
@@ -1042,7 +1138,10 @@ def run_tx_infer(args: argparse.Namespace):
                 grp_ctrl_pool = group_control_indices(g)
                 if len(grp_ctrl_pool) == 0:
                     if not args.quiet:
-                        print(f"Group '{g}': no control cells available anywhere; leaving rows unchanged.")
+                        print(
+                            f"Group '{g}': no control cells available anywhere; "
+                            "leaving rows unchanged."
+                        )
                     continue
 
                 # --- iterate by perturbation so each forward pass is homogeneous ---
@@ -1051,7 +1150,8 @@ def run_tx_infer(args: argparse.Namespace):
                 pbar = tqdm(
                     grp_perts,
                     desc=f"Group {g}",
-                    bar_format="{l_bar}{bar}{r_bar}",  # r_bar already has n/total, time, rate, and postfix
+                    # r_bar already has n/total, time, rate, and postfix.
+                    bar_format="{l_bar}{bar}{r_bar}",
                     dynamic_ncols=True,
                     disable=args.quiet,
                 )
@@ -1069,7 +1169,10 @@ def run_tx_infer(args: argparse.Namespace):
                     if vec is None:
                         vec = default_pert_vec
                         if not args.quiet:
-                            print(f"  (group {g}) pert '{p}' not in mapping; using control fallback one-hot.")
+                            print(
+                                f"  (group {g}) pert '{p}' not in mapping; "
+                                "using control fallback one-hot."
+                            )
 
                     start = 0
                     while start < len(idxs):
@@ -1086,7 +1189,9 @@ def run_tx_infer(args: argparse.Namespace):
 
                         # 3) Batch indices (optional)
                         if uses_batch_encoder and batch_indices_all is not None:
-                            bi = torch.tensor(batch_indices_all[idx_window], dtype=torch.long)  # [win]
+                            bi = torch.tensor(
+                                batch_indices_all[idx_window], dtype=torch.long
+                            )  # [win]
                         else:
                             bi = None
 
@@ -1108,16 +1213,24 @@ def run_tx_infer(args: argparse.Namespace):
                             and (batch_out["pert_cell_counts_preds"] is not None)
                         ):
                             preds = (
-                                batch_out["pert_cell_counts_preds"].detach().cpu().numpy().astype(np.float32)
+                                batch_out["pert_cell_counts_preds"]
+                                .detach()
+                                .cpu()
+                                .numpy()
+                                .astype(np.float32)
                             )  # [win, G]
                         else:
-                            preds = batch_out["preds"].detach().cpu().numpy().astype(np.float32)  # [win, D]
+                            preds = (
+                                batch_out["preds"].detach().cpu().numpy().astype(np.float32)
+                            )  # [win, D]
 
                         counts_preds = None
                         if counts_expected and ("pert_cell_counts_preds" in batch_out):
                             counts_tensor = batch_out.get("pert_cell_counts_preds")
                             if counts_tensor is not None:
-                                counts_preds = counts_tensor.detach().cpu().numpy().astype(np.float32)
+                                counts_preds = (
+                                    counts_tensor.detach().cpu().numpy().astype(np.float32)
+                                )
 
                         if counts_preds is not None:
                             if sim_counts is None:
@@ -1130,22 +1243,31 @@ def run_tx_infer(args: argparse.Namespace):
                                         else:
                                             if not args.quiet:
                                                 print(
-                                                    f"Dimension mismatch for existing obsm['{counts_obsm_key}'] "
-                                                    f"(got {existing.shape[1]} vs predictions {target_dim}). "
+                                                    "Dimension mismatch for existing "
+                                                    f"obsm['{counts_obsm_key}'] "
+                                                    f"(got {existing.shape[1]} vs "
+                                                    f"predictions {target_dim}). "
                                                     "Reinitializing storage with zeros."
                                                 )
-                                            sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
+                                            sim_counts = np.zeros(
+                                                (n_total, target_dim), dtype=np.float32
+                                            )
                                     else:
-                                        sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
+                                        sim_counts = np.zeros(
+                                            (n_total, target_dim), dtype=np.float32
+                                        )
                                 else:  # output_space == "all"
                                     if writes_to[0] == ".X":
                                         sim_counts = sim_X
                                     else:
-                                        sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
+                                        sim_counts = np.zeros(
+                                            (n_total, target_dim), dtype=np.float32
+                                        )
                             if sim_counts.shape[1] != counts_preds.shape[1]:
                                 raise ValueError(
                                     "Predicted counts dimension mismatch: "
-                                    f"expected {sim_counts.shape[1]} but got {counts_preds.shape[1]}"
+                                    f"expected {sim_counts.shape[1]} "
+                                    f"but got {counts_preds.shape[1]}"
                                 )
                             sim_counts[idx_window, :] = counts_preds
                             counts_written = True
@@ -1157,11 +1279,14 @@ def run_tx_infer(args: argparse.Namespace):
                             else:
                                 if not args.quiet:
                                     print(
-                                        f"Dimension mismatch for X (got {preds.shape[1]} vs {sim_X.shape[1]}). "
+                                        f"Dimension mismatch for X "
+                                        f"(got {preds.shape[1]} vs {sim_X.shape[1]}). "
                                         f"Falling back to adata.obsm['X_state_pred']."
                                     )
                                 if "X_state_pred" not in adata.obsm:
-                                    adata.obsm["X_state_pred"] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
+                                    adata.obsm["X_state_pred"] = np.zeros(
+                                        (n_total, preds.shape[1]), dtype=np.float32
+                                    )
                                 adata.obsm["X_state_pred"][idx_window, :] = preds
                                 out_target = "obsm['X_state_pred']"
                         else:
@@ -1176,7 +1301,9 @@ def run_tx_infer(args: argparse.Namespace):
                                         f"Writing to adata.obsm['{side_key}'] instead."
                                     )
                                 if side_key not in adata.obsm:
-                                    adata.obsm[side_key] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
+                                    adata.obsm[side_key] = np.zeros(
+                                        (n_total, preds.shape[1]), dtype=np.float32
+                                    )
                                 adata.obsm[side_key][idx_window, :] = preds
                                 out_target = f"obsm['{side_key}']"
 
@@ -1209,7 +1336,8 @@ def run_tx_infer(args: argparse.Namespace):
 
     if counts_expected and not counts_written and not args.quiet:
         print(
-            "Warning: Model configured to produce gene counts, but no predicted counts were returned; "
+            "Warning: Model configured to produce gene counts, "
+            "but no predicted counts were returned; "
             "counts will not be saved."
         )
 
@@ -1263,7 +1391,11 @@ def run_tx_infer(args: argparse.Namespace):
     print(f"Controls simulated:  {n_controls}")
     print(f"Treated simulated:   {n_nonctl}")
     if output_is_npy:
-        shape_str = " x ".join(str(dim) for dim in pred_matrix.shape) if pred_matrix is not None else "unknown"
+        shape_str = (
+            " x ".join(str(dim) for dim in pred_matrix.shape)
+            if pred_matrix is not None
+            else "unknown"
+        )
         print(f"Wrote predictions array (shape: {shape_str})")
         print(f"Saved NumPy file:    {output_path}")
     else:
