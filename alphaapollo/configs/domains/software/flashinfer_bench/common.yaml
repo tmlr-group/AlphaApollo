@@ -1,6 +1,6 @@
 # Shared experiment controls.
 defaults:
-- /domains/software/flashinfer_bench@prompts: prompts
+- /domains/software/flashinfer_bench@prompts: instructions
 - _self_
 settings:
   model: qwen3.8-27b-fp8
