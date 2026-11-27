@@ -12,18 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Prepared inputs, scoring-data alignment, and compatibility projections.
+"""Prepared inputs, private-gold alignment, and trajectory metrics projection.
 
-The public input boundary stays next to the private-gold alignment rules, while
-durable writes are owned by :mod:`alphaapollo.records.persistence`. The old
-persistence names remain here as facades so existing callers keep their import
-paths. ``_PUBLIC_TASK_METADATA_KEYS`` and ``ScoredTask.public_view`` are only
-legible next to the loader that produced the row they narrow. Read it by
-section:
+Durable writes are owned by :mod:`alphaapollo.records.persistence`; the writer
+and incremental recorder are re-exported here without an override path.
+``_PUBLIC_TASK_METADATA_KEYS`` and ``ScoredTask.public_view`` stay next to the
+loader that produces the public row. Read it by section:
 
-1. public input loading   -- prepared dataset -> ``WorkflowInput``, field allowlist
-2. cells and private gold -- binding gold after execution is planned, cell expansion
-3. trajectory evidence    -- ``WorkflowResult`` -> the ``traj.jsonl`` metrics envelope
+1. public input loading -- prepared dataset -> ``WorkflowInput``, field allowlist
+2. cells and private gold -- gold binding after execution planning, cell expansion
+3. trajectory evidence -- ``WorkflowResult`` -> the ``traj.jsonl`` metrics envelope
 """
 
 from __future__ import annotations
@@ -38,12 +36,6 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.reasoning.agents import AgentResult
-from alphaapollo.reasoning.agents.evidence import (
-    environment_transition_record as _runtime_environment_transition_record,
-)
-from alphaapollo.reasoning.agents.evidence import (
-    generation_response_record as _runtime_generation_response_record,
-)
 from alphaapollo.reasoning.agents.evidence import wire_generation_tool_call
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.records.persistence import (
@@ -52,17 +44,8 @@ from alphaapollo.records.persistence import (
 from alphaapollo.records.persistence import (
     IncrementalWorkflowRecorder,
     agent_trajectory_record,
+    persist_results,
 )
-from alphaapollo.records.persistence import (
-    _agent_trajectory_record as _persistence_agent_trajectory_record,
-)
-from alphaapollo.records.persistence import (
-    _step_result_record as _persistence_step_result_record,
-)
-from alphaapollo.records.persistence import (
-    _workflow_output_record as _persistence_workflow_output_record,
-)
-from alphaapollo.records.persistence import persist_results as _persist_results
 from alphaapollo.records.trajectory.metrics import TrajectoryEvidenceError
 from alphaapollo.records.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
@@ -89,9 +72,6 @@ __all__ = [
     "write_checkpoint_trajectory_projection",
 ]
 
-_agent_trajectory_record = _persistence_agent_trajectory_record
-_step_result_record = _persistence_step_result_record
-_workflow_output_record = _persistence_workflow_output_record
 _TOKEN_COUNT_KEYS = {
     "prompt_tokens": ("prompt_tokens", "input_tokens", "input"),
     "completion_tokens": ("completion_tokens", "output_tokens", "output"),
@@ -366,39 +346,7 @@ def validate_inputs(inputs: Sequence[WorkflowInput]) -> tuple[WorkflowInput, ...
     return materialized
 
 
-# ---- 2. Durable WorkflowResult persistence --------------------------------
-
-
-def persist_results(config: RunConfig, results: Sequence[WorkflowResult]) -> None:
-    """Compatibility facade for the Workflow-owned persistence boundary."""
-
-    _persist_results(
-        config,
-        results,
-        result_encoder=_workflow_result_record,
-        trajectory_encoder=_agent_trajectory_record,
-    )
-
-
-def _workflow_result_record(result: WorkflowResult) -> dict[str, Any]:
-    from alphaapollo.records.persistence import workflow_result_record
-
-    return workflow_result_record(result)
-
-
-def _generation_response_record(response: object) -> dict[str, Any]:
-    """Compatibility hook for the Reasoning-owned response projection."""
-
-    return _runtime_generation_response_record(response)
-
-
-def _environment_transition_record(transition: object) -> dict[str, Any]:
-    """Compatibility hook for the Reasoning-owned transition projection."""
-
-    return _runtime_environment_transition_record(transition)
-
-
-# ---- 3. Cells and private-gold binding ------------------------------------
+# ---- 2. Cells and private-gold binding ------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -594,7 +542,7 @@ def expand_cells(
     return cells
 
 
-# ---- 4. Trajectory evidence projection ------------------------------------
+# ---- 3. Trajectory evidence projection ------------------------------------
 
 
 def write_trajectory_projection(

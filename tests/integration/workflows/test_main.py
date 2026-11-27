@@ -17,7 +17,9 @@ import alphaapollo.workflows.setup.environment as environment_resources
 import alphaapollo.workflows.setup.lifecycle as lifecycle_resources
 import alphaapollo.workflows.setup.runtime as runtime_resources
 from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.reasoning.agents import evidence as agent_evidence
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.records import persistence as workflow_persistence
 from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.tool_execution.control import RunControl
 from alphaapollo.workflows import data as workflow_data
@@ -977,7 +979,7 @@ def test_generation_persistence_projection_does_not_reflect_unknown_attributes()
         private_backend_handle="must-not-be-persisted",
     )
 
-    record = workflow_data._generation_response_record(response)
+    record = agent_evidence.generation_response_record(response)
 
     assert record["content"] == "public output"
     assert "private_backend_handle" not in record
@@ -999,7 +1001,7 @@ def test_environment_observation_uses_explicit_to_dict_projection() -> None:
         metadata={},
     )
 
-    record = workflow_data._environment_transition_record(transition)
+    record = agent_evidence.environment_transition_record(transition)
 
     assert record["observation"] == {"kind": "model_output", "content": "public output"}
 
@@ -1018,12 +1020,45 @@ def test_persistence_validates_all_records_before_writing(
     def invalid_trajectory(_result: object) -> dict[str, object]:
         raise TypeError("invalid trajectory")
 
-    monkeypatch.setattr(workflow_data, "_agent_trajectory_record", invalid_trajectory)
+    monkeypatch.setattr(workflow_persistence, "agent_trajectory_record", invalid_trajectory)
 
     with pytest.raises(TypeError, match="invalid trajectory"):
         workflow_data.persist_results(_config(tmp_path), results)
 
     assert list(output.iterdir()) == []
+
+
+def test_public_persistence_entry_points_share_the_record_owner() -> None:
+    assert workflow_data.persist_results is workflow_persistence.persist_results
+    assert workflow_run.persist_results is workflow_persistence.persist_results
+    assert (
+        workflow_data.IncrementalWorkflowRecorder
+        is workflow_persistence.IncrementalWorkflowRecorder
+    )
+
+
+@pytest.mark.parametrize("output_format", ["json", "jsonl"])
+def test_explicit_persistence_encoders_remain_supported(tmp_path, output_format) -> None:
+    from dataclasses import replace
+
+    config = _config(tmp_path)
+    results = workflow_main.run_workflow(config, inputs=(WorkflowInput("one", "problem"),))
+    directory = tmp_path / "custom"
+    custom = replace(
+        config, output=replace(config.output, directory=directory, format=output_format)
+    )
+    workflow_persistence.persist_results(
+        custom,
+        results,
+        result_encoder=lambda result: {"custom_input": result.input_id},
+        trajectory_encoder=lambda agent: {"custom_task": agent.task_id},
+    )
+    encoded = (directory / f"workflow_results.{output_format}").read_text()
+    rows = json.loads(encoded) if output_format == "json" else [json.loads(encoded)]
+    assert rows == [{"custom_input": "one"}]
+    assert json.loads((directory / "trajectories.jsonl").read_text()) == {
+        "custom_task": results[0].trajectory_refs[0]
+    }
 
 
 @pytest.mark.parametrize("with_control", [False, True])
@@ -1204,7 +1239,7 @@ def test_dataset_mapping_exposes_only_public_input_fields(tmp_path: Path) -> Non
         assert output.metadata["domain"] == "math"
         assert output.metadata["prompt"] == ""
         assert "gold_answer" not in output.metadata
-        serialized = json.dumps(workflow_data._workflow_result_record(result))
+        serialized = json.dumps(workflow_persistence.workflow_result_record(result))
         assert "secret" not in serialized
         assert "example.invalid" not in serialized
         assert "private derivation" not in serialized

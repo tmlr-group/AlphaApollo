@@ -17,9 +17,9 @@
 The persistence owner is deliberately small: it turns validated in-memory
 records into the existing ``workflow_results`` and ``trajectories`` wire
 shapes, and atomically records completed steps for recovery.  Input loading,
-cell expansion, and trajectory projection remain in :mod:`data`; the public
-``data.persist_results`` and ``data.IncrementalWorkflowRecorder`` names are
-compatibility facades to this module.
+cell expansion, and trajectory projection remain in
+:mod:`alphaapollo.workflows.data`, which re-exports this module's writer and
+incremental recorder.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def persist_results(
 
     result_encoder = workflow_result_record if result_encoder is None else result_encoder
     result_records = [result_encoder(result) for result in results]
-    encoder = _agent_trajectory_record if trajectory_encoder is None else trajectory_encoder
+    encoder = agent_trajectory_record if trajectory_encoder is None else trajectory_encoder
     trajectories = [encoder(result) for result in _trajectory_results(results)]
     if config.output.format == "jsonl":
         result_name = "workflow_results.jsonl"
@@ -169,10 +169,6 @@ def agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
     return _runtime_agent_trajectory_record(result)
 
 
-def _agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
-    return agent_trajectory_record(result)
-
-
 def _witness_record(witness: object | None) -> Any:
     if witness is None or isinstance(witness, (str, int, float, bool, Mapping, list, tuple)):
         return _json_value(witness)
@@ -274,7 +270,7 @@ class IncrementalWorkflowRecorder:
                 "branch_index": step.branch_index,
                 "output": _workflow_output_record(step.output, True),
             },
-            "agent_trajectory": None if agent is None else _agent_trajectory_record(agent),
+            "agent_trajectory": None if agent is None else agent_trajectory_record(agent),
         }
         encoded = _encode_json(payload)
         sequence = self._sequence + 1

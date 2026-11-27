@@ -38,7 +38,10 @@ alphaapollo/workflows/
 └── report.py         # Ordinary workflow report aggregation
 ```
 
-Execution records and durable writes live in `alphaapollo.records`. Generic
+Execution records and durable writes live in `alphaapollo.records`.
+`records/persistence.py` owns result and checkpoint encoding; the orchestration
+runner and Robotics Workflow consume it directly. `data.py` re-exports the
+public writer and recorder without injecting alternate encoders. Generic
 memory storage lives in Core. The former `resources`, `records`, `persistence`
 and `visualize` forwarding modules are removed; see the
 [breaking migration guide](../../docs/migrations/canonical-only-4.0.md).

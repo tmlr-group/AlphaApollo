@@ -572,8 +572,8 @@ def test_math_codex_continuation_reaches_session_options(mode: str) -> None:
 
 
 def test_evaluated_program_survives_workflow_serialization() -> None:
+    from alphaapollo.reasoning.agents.evidence import environment_transition_record
     from alphaapollo.tool_execution.environments.base import EnvironmentTransition
-    from alphaapollo.workflows.data import _environment_transition_record
 
     program = "<program>def run_packing(): pass</program>"
     transition = EnvironmentTransition(
@@ -583,7 +583,7 @@ def test_evaluated_program_survives_workflow_serialization() -> None:
         executed_action=program,
         termination_reason="success",
     )
-    assert _environment_transition_record(transition)["executed_action"] == program
+    assert environment_transition_record(transition)["executed_action"] == program
 
 
 def _install_search_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
