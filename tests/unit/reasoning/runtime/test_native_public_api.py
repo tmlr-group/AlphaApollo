@@ -15,6 +15,13 @@ from tests.unit.reasoning.runtime.test_alphaapollo_agent_runtime import (
 )
 
 
+@pytest.mark.parametrize("name", ["EnvironmentProvider", "make_environment_provider"])
+def test_native_port_does_not_export_retired_benchmark_providers(name):
+    assert name not in native_runtime.__all__
+    with pytest.raises(AttributeError):
+        getattr(native_runtime, name)
+
+
 def test_native_public_exports_keep_actual_provider_identity():
     import alphacore.generation as core
 
