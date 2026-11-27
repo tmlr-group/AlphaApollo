@@ -5,7 +5,7 @@ defaults:
   - /shared/dataset@dataset: default
   - /shared/runtime@runtimes.solver: alphaapollo
   - /shared/runtime@runtimes.verifier_runtime: alphaapollo_verifier
-  - verifier@verifiers.verifier: agent
+  - /shared/verifier@verifiers.verifier: agent
   - /shared/environment@environment: default
   - _self_
 
