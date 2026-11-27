@@ -816,9 +816,9 @@ def compose_config_mapping(path: str | Path) -> dict[str, Any]:
     search_paths = list(configured_paths)
     if any(not isinstance(item, str) or not item.strip() for item in search_paths):
         raise ConfigError("hydra.searchpath must contain non-empty strings")
-    packaged_path = "pkg://alphaapollo.configs"
-    if packaged_path not in search_paths:
-        search_paths.append(packaged_path)
+    for packaged_path in ("pkg://alphaapollo.configs", "pkg://alphaapollo.prompts"):
+        if packaged_path not in search_paths:
+            search_paths.append(packaged_path)
 
     try:
         with initialize_config_dir(

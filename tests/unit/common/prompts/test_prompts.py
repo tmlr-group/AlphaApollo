@@ -3,49 +3,108 @@ from __future__ import annotations
 from importlib import resources
 
 import pytest
+import yaml
 
 from alphaapollo.prompts import (
     PromptConfigError,
     PromptSpec,
+    load_prompt_bundle,
     prompt_digest,
+    prompt_resource,
     resolve_prompt,
 )
 
+_CURRENT_RESOURCES = {
+    "domains.math.bash.proposer": "resources.roles.bash_proposer",
+    "domains.robotics.vla_first": "resources.roles.robotics_c2",
+    "domains.math.bash.reviser": "resources.roles.bash_reviser",
+    "domains.math.bash.finalizer": "resources.roles.bash_finalizer",
+    "domains.math.python_code.finalizer": "resources.roles.python_code_finalizer",
+    "domains.math.python_code.reviser": "resources.roles.python_code_reviser",
+    "shared.model_default": "resources.roles.model_default",
+    "domains.math.ensemble.finalizer": "resources.roles.ensemble_finalizer",
+    "domains.math.vanilla.finalizer": "resources.roles.finalizer",
+    "domains.math.ensemble.proposer": "resources.roles.ensemble_proposer",
+    "domains.math.vanilla.proposer": "resources.roles.proposer",
+    "domains.math.vanilla.reviser": "resources.roles.reviser",
+    "shared.problem_analyst": "resources.roles.problem_analyst",
+    "domains.math.ensemble.reviser": "resources.roles.ensemble_reviser",
+    "domains.math.bash.problem_analyst": "resources.roles.bash_problem_analyst",
+    "domains.math.verifier": "resources.roles.verifier",
+    "domains.math.python_code.problem_analyst": "resources.roles.python_code_problem_analyst",
+    "domains.math.python_code.proposer": "resources.roles.python_code_proposer",
+}
+
+
+def _resource_ref(value):
+    return _CURRENT_RESOURCES.get(value, value) if isinstance(value, str) else value
+
+
 _CONSUMER_VARIABLES = (
-    ("roles.robotics_c2", "user_template", "render_user", {"problem"}),
-    ("roles.model_default", "user_template", "render_user", {"problem"}),
-    ("roles.problem_analyst", "user_template", "render_user", {"problem"}),
-    ("roles.bash_problem_analyst", "user_template", "render_user", {"problem"}),
-    ("roles.python_code_problem_analyst", "user_template", "render_user", {"problem"}),
-    ("roles.proposer", "user_template", "render_user", {"problem", "candidate"}),
-    ("roles.ensemble_proposer", "user_template", "render_user", {"problem", "candidate"}),
-    ("roles.bash_proposer", "user_template", "render_user", {"problem", "candidate"}),
-    ("roles.python_code_proposer", "user_template", "render_user", {"problem", "candidate"}),
-    ("roles.verifier", "user_template", "render_user", {"request_id", "problem", "candidate"}),
-    ("roles.reviser", "user_template", "render_user", {"problem", "candidate", "feedback"}),
+    ("resources.roles.robotics_c2", "user_template", "render_user", {"problem"}),
+    ("resources.roles.model_default", "user_template", "render_user", {"problem"}),
+    ("resources.roles.problem_analyst", "user_template", "render_user", {"problem"}),
+    ("resources.roles.bash_problem_analyst", "user_template", "render_user", {"problem"}),
+    ("resources.roles.python_code_problem_analyst", "user_template", "render_user", {"problem"}),
+    ("resources.roles.proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("resources.roles.ensemble_proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("resources.roles.bash_proposer", "user_template", "render_user", {"problem", "candidate"}),
     (
-        "roles.ensemble_reviser",
+        "resources.roles.python_code_proposer",
+        "user_template",
+        "render_user",
+        {"problem", "candidate"},
+    ),
+    (
+        "resources.roles.verifier",
+        "user_template",
+        "render_user",
+        {"request_id", "problem", "candidate"},
+    ),
+    (
+        "resources.roles.reviser",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
     ),
-    ("roles.bash_reviser", "user_template", "render_user", {"problem", "candidate", "feedback"}),
     (
-        "roles.python_code_reviser",
+        "resources.roles.ensemble_reviser",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
     ),
-    ("roles.finalizer", "user_template", "render_user", {"problem", "candidate", "feedback"}),
     (
-        "roles.ensemble_finalizer",
+        "resources.roles.bash_reviser",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
     ),
-    ("roles.bash_finalizer", "user_template", "render_user", {"problem", "candidate", "feedback"}),
     (
-        "roles.python_code_finalizer",
+        "resources.roles.python_code_reviser",
+        "user_template",
+        "render_user",
+        {"problem", "candidate", "feedback"},
+    ),
+    (
+        "resources.roles.finalizer",
+        "user_template",
+        "render_user",
+        {"problem", "candidate", "feedback"},
+    ),
+    (
+        "resources.roles.ensemble_finalizer",
+        "user_template",
+        "render_user",
+        {"problem", "candidate", "feedback"},
+    ),
+    (
+        "resources.roles.bash_finalizer",
+        "user_template",
+        "render_user",
+        {"problem", "candidate", "feedback"},
+    ),
+    (
+        "resources.roles.python_code_finalizer",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
@@ -54,11 +113,11 @@ _CONSUMER_VARIABLES = (
 
 
 def test_resolver_returns_one_cached_immutable_resource() -> None:
-    first = resolve_prompt("roles.proposer")
-    second = resolve_prompt("roles.proposer")
+    first = resolve_prompt("resources.roles.proposer")
+    second = resolve_prompt("resources.roles.proposer")
 
     assert first is second
-    assert first.prompt_ref == "roles.proposer"
+    assert first.prompt_ref == "resources.roles.proposer"
     assert first.version == 1
     assert first.variables["user_template"] == {"problem", "candidate"}
 
@@ -67,7 +126,7 @@ def test_resolver_returns_one_cached_immutable_resource() -> None:
 
 
 def test_model_default_omits_the_system_message() -> None:
-    prompt = resolve_prompt("roles.model_default")
+    prompt = resolve_prompt("resources.roles.model_default")
 
     assert prompt.render_messages(problem="2 + 2") == ({"role": "user", "content": "2 + 2"},)
     assert prompt.digest(problem="2 + 2") == prompt_digest("", "2 + 2")
@@ -96,7 +155,7 @@ def test_builtin_prompt_variants_match_their_consumer_variables(
     renderer: str,
     variables: set[str],
 ) -> None:
-    prompt = resolve_prompt(prompt_ref)
+    prompt = resolve_prompt(_resource_ref(prompt_ref))
 
     assert prompt.variables[template] == variables
     assert isinstance(getattr(prompt, renderer)(**dict.fromkeys(variables, "value")), str)
@@ -132,8 +191,13 @@ def test_tool_role_variants_add_tool_text_without_touching_the_contract(
     what keeps the two arms comparable.
     """
 
-    vanilla = resolve_prompt(f"roles.{role}")
-    variant = resolve_prompt(f"roles.{prefix}_{role}")
+    vanilla_ref = (
+        "resources.roles.problem_analyst"
+        if role == "problem_analyst"
+        else f"domains.math.vanilla.{role}"
+    )
+    vanilla = resolve_prompt(_resource_ref(vanilla_ref))
+    variant = resolve_prompt(_resource_ref(f"domains.math.{prefix}.{role}"))
 
     assert variant.user_template == vanilla.user_template
     assert (_ANSWER_CONTRACT in vanilla.system) is answers
@@ -147,16 +211,102 @@ def test_tool_role_variants_add_tool_text_without_touching_the_contract(
 
 
 def test_every_packaged_prompt_has_a_consumer_variable_contract() -> None:
-    root = resources.files("alphaapollo.prompts.resources")
-    packaged = {
-        f"{category.name}.{resource.name.removesuffix('.yaml')}"
-        for category in root.iterdir()
-        if category.is_dir() and not category.name.startswith("__")
-        for resource in category.iterdir()
-        if resource.name.endswith(".yaml")
-    }
+    def roles(directory, prefix=""):
+        for resource in directory.iterdir():
+            if resource.name.startswith("__"):
+                continue
+            name = prefix + resource.name
+            if resource.is_dir():
+                yield from roles(resource, name + ".")
+            elif resource.name.endswith(".yaml"):
+                raw = yaml.safe_load(resource.read_text(encoding="utf-8"))
+                if "version" in raw:
+                    yield name.removesuffix(".yaml")
+
+    packaged = set(roles(resources.files("alphaapollo.prompts")))
 
     assert packaged == {case[0] for case in _CONSUMER_VARIABLES}
+
+
+def test_domain_bundles_observe_updated_packaged_instructions(tmp_path, monkeypatch) -> None:
+    from alphaapollo.prompts import resolver
+
+    resource = tmp_path / "domains" / "test" / "refresh.yaml"
+    resource.parent.mkdir(parents=True)
+    resource.write_text("instruction: first revision\n")
+    monkeypatch.setattr(resolver.resources, "files", lambda package: tmp_path)
+    assert load_prompt_bundle("domains.test.refresh") == {"instruction": "first revision"}
+
+    resource.write_text("instruction: second revision\n")
+    assert load_prompt_bundle("domains.test.refresh") == {"instruction": "second revision"}
+
+
+@pytest.mark.parametrize("loader", [resolve_prompt, load_prompt_bundle, prompt_resource])
+@pytest.mark.parametrize(
+    "reference", ["../config", "domains..bio", "domains/bio/ranking", "shared.__init__", [], None]
+)
+def test_resource_loaders_reject_paths_and_malformed_references(loader, reference) -> None:
+    with pytest.raises(PromptConfigError, match="dotted path"):
+        loader(reference)
+
+
+@pytest.mark.parametrize(
+    ("stable", "canonical"),
+    [
+        ("roles.model_default", "resources.roles.model_default"),
+        ("roles.problem_analyst", "resources.roles.problem_analyst"),
+        ("roles.verifier", "resources.roles.verifier"),
+        ("roles.robotics_c2", "resources.roles.robotics_c2"),
+        *[
+            (f"roles.{role}", f"domains.math.vanilla.{role}")
+            for role in ("proposer", "reviser", "finalizer")
+        ],
+        *[
+            (f"roles.{mode}_{role}", f"domains.math.{mode}.{role}")
+            for mode in ("bash", "python_code")
+            for role in ("problem_analyst", "proposer", "reviser", "finalizer")
+        ],
+        *[
+            (f"roles.ensemble_{role}", f"domains.math.ensemble.{role}")
+            for role in ("proposer", "reviser", "finalizer")
+        ],
+    ],
+)
+def test_published_role_ids_keep_their_recorded_identity(stable, canonical) -> None:
+    original = resolve_prompt(_resource_ref(stable))
+    moved = resolve_prompt(_resource_ref(canonical))
+    variables = dict.fromkeys(original.variables["user_template"], "fixture")
+
+    assert original.prompt_ref == stable
+    assert original.version == moved.version
+    assert original.render_messages(**variables) == moved.render_messages(**variables)
+    assert original.digest(**variables) == moved.digest(**variables)
+    assert str(prompt_resource(_resource_ref(stable))) == str(
+        prompt_resource(_resource_ref(canonical))
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("syntax", "system: [", "could not parse"),
+        ("scalar", "instruction", "root must be a mapping"),
+        ("sequence", "- instruction", "root must be a mapping"),
+        ("keys", "42: instruction", "keys must be non-empty strings"),
+    ],
+)
+def test_bundle_loader_reports_malformed_packaged_data(
+    tmp_path, monkeypatch, name, content, message
+):
+    from alphaapollo.prompts import resolver
+
+    resource = tmp_path / "domains" / "test" / f"{name}.yaml"
+    resource.parent.mkdir(parents=True)
+    resource.write_text(content)
+    monkeypatch.setattr(resolver.resources, "files", lambda package: tmp_path)
+
+    with pytest.raises(PromptConfigError, match=message):
+        load_prompt_bundle(f"domains.test.{name}")
 
 
 @pytest.mark.parametrize(
@@ -168,12 +318,12 @@ def test_every_packaged_prompt_has_a_consumer_variable_contract() -> None:
 )
 def test_render_rejects_variable_drift(variables: dict[str, str], match: str) -> None:
     with pytest.raises(PromptConfigError, match=match):
-        resolve_prompt("roles.proposer").render_user(**variables)
+        resolve_prompt("resources.roles.proposer").render_user(**variables)
 
 
 def test_prompt_mapping_is_strict() -> None:
     with pytest.raises(PromptConfigError, match="unknown keys"):
-        PromptSpec.from_mapping("roles.bad", {"version": 1, "extends": "roles.proposer"})
+        PromptSpec.from_mapping("roles.bad", {"version": 1, "extends": "resources.roles.proposer"})
 
     with pytest.raises(PromptConfigError, match="invalid placeholder"):
         PromptSpec.from_mapping(
@@ -196,4 +346,4 @@ def test_prompt_mapping_is_strict() -> None:
 )
 def test_resolver_rejects_unknown_or_malformed_references(prompt_ref: object) -> None:
     with pytest.raises(PromptConfigError):
-        resolve_prompt(prompt_ref)  # type: ignore[arg-type]
+        resolve_prompt(_resource_ref(prompt_ref))  # type: ignore[arg-type]

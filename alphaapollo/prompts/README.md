@@ -20,9 +20,9 @@ prompt policy.
 
 ## Reading prompts
 
-Resource paths define their stable references: for example,
-`resources/roles/model_default.yaml` is `roles.model_default`. IDs are not
-repeated inside YAML files.
+Published `roles.*` IDs stay stable while their resources move into shared and
+domain folders. `prompt_resource()` also accepts dotted resource paths below
+this package; `load_prompt_bundle()` reads current domain-owned instructions.
 
 ```python
 from alphaapollo.prompts import resolve_prompt
@@ -46,7 +46,7 @@ An empty `system` means no system message. `roles.model_default` therefore sends
 only its rendered user message. This makes no promise that a provider or model
 will add a semantic default system instruction.
 
-Only resources packaged below `alphaapollo.prompts.resources` can be
+Only resources packaged below `alphaapollo.prompts` can be
 resolved by `prompt_ref`. Project-defined prompt text remains supported through
 the inline fields offered by each consumer; arbitrary filesystem paths and
 plugin search paths are intentionally outside the current resolver contract.
