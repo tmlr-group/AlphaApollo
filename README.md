@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="docs/assets/alphaapollo-logo.png" alt="AlphaApollo logo" width="160"><br>
-  AlphaApollo v3
+  AlphaApollo 4.0 development
 </h1>
 
 <p align="center"><strong>Deep agentic reasoning for math, software, biology, and robotics.</strong></p>
