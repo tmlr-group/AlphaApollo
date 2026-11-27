@@ -14,6 +14,7 @@ Installing the base package does not install Torch or a simulator.
 | Local model inference | Same as offline Quickstart | `alphaapollo[api,cli]` | The chosen endpoint and a matching model/profile. |
 | Scored AIME workflow | `alphacore,alphacore-cli,alphaapollo,alphadiana` | `alphaapollo[api,cli,data]` | AIME dataset access, a provider with the required request options, and a fresh run directory. |
 | Browser workbench | `alphacore,alphacore-gui,alphaapollo` | `alphaapollo[web]` | A registered project/profile, state directory and appropriate model binding. |
+| RoboDojo host client | `alphacore,alphaapollo,alphadiana` | `alphaapollo[robodojo-client]` | Diana Robotics contracts and an externally provisioned simulator/policy service. |
 | CPU development, Learning or Robotics | The provider set for the selected environment below. | Follow the corresponding section. | Source tests, training frameworks or simulator prerequisites specific to that environment. |
 
 Current source command, test, development and Learning extras require Core CLI
