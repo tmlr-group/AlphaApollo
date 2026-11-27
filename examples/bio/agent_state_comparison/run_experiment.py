@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from agent_prompt import agent_interface, episode_tools, system_prompt
+from agent_prompt import agent_interface, episode_tools, prompt_source_digests, system_prompt
 from experiment_assets import load_assets
 from experiment_config import (
     chat_completions_url,
@@ -704,9 +704,9 @@ def main():
             "experiment_config.py",
             "experiment_assets.py",
             "agent_prompt.py",
-            "SYSTEM_PROMPT.md",
         )
     }
+    receipt["implementation_sha256"].update(prompt_source_digests())
     receipt["status"] = "admitted"
     save(args.out / "preflight.json", receipt)
     save(args.out / "admission.json", {"status": "admitted"})

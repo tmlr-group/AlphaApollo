@@ -289,6 +289,43 @@ def test_bundle_loader_reports_malformed_packaged_data(
         load_prompt_bundle(f"domains.test.{name}")
 
 
+@pytest.mark.parametrize("changed", ["system", "with_state", "without_state"])
+def test_bio_source_attestation_covers_each_rendered_template(tmp_path, monkeypatch, changed):
+    from types import SimpleNamespace as NS
+
+    from examples.bio.agent_state_comparison import agent_prompt
+
+    names = ("system", "with_state", "without_state")
+    for name in names:
+        (tmp_path / f"{name}.txt").write_bytes(
+            prompt_resource(f"domains.bio.agent_state.{name}", suffix=".txt").read_bytes()
+        )
+    monkeypatch.setattr(
+        agent_prompt,
+        "prompt_resource",
+        lambda reference, **kwargs: tmp_path / (reference.rsplit(".", 1)[1] + ".txt"),
+    )
+    recipe = NS(
+        tools=NS(max_attempts=8, analysis_top_n=10),
+        agent=NS(max_episode_tokens=4000),
+        database=NS(max_candidates=3, max_records=5, sources=["pubmed"]),
+        state=NS(append_rounds=2, append_candidates=3, append_cells_per_candidate=8),
+    )
+    hashes = agent_prompt.prompt_source_digests()
+    expected = {f"alphaapollo/prompts/domains/bio/agent_state/{name}.txt" for name in names}
+    assert set(hashes) == expected
+    state_enabled = changed != "without_state"
+    before = agent_prompt.system_prompt(recipe, state_enabled=state_enabled)
+    resource = tmp_path / f"{changed}.txt"
+    resource.write_text(resource.read_text() + "PUBLIC-TEMPLATE-REVISION")
+    updated = agent_prompt.prompt_source_digests()
+
+    assert {name for name in hashes if hashes[name] != updated[name]} == {
+        f"alphaapollo/prompts/domains/bio/agent_state/{changed}.txt"
+    }
+    assert agent_prompt.system_prompt(recipe, state_enabled=state_enabled) != before
+
+
 @pytest.mark.parametrize(
     "variables, match",
     [

@@ -1,6 +1,19 @@
 """Model instructions and task-specific declarations for the bounded experiment."""
 
-from pathlib import Path
+import hashlib
+
+from alphaapollo.prompts import prompt_resource
+
+
+def prompt_source_digests():
+    """Attest every packaged static instruction used by either experiment arm."""
+
+    return {
+        f"alphaapollo/prompts/domains/bio/agent_state/{name}.txt": hashlib.sha256(
+            prompt_resource(f"domains.bio.agent_state.{name}", suffix=".txt").read_bytes()
+        ).hexdigest()
+        for name in ("system", "with_state", "without_state")
+    }
 
 
 def agent_interface(recipe, method):
@@ -18,39 +31,17 @@ def agent_interface(recipe, method):
 
 
 def system_prompt(recipe, *, state_enabled):
-    text = Path(__file__).with_name("SYSTEM_PROMPT.md").read_text()
+    text = prompt_resource("domains.bio.agent_state.system", suffix=".txt").read_text(
+        encoding="utf-8"
+    )
     if state_enabled:
-        text += """
-## Additional predicted-cell evidence
-
-The task includes an initial STATE scout over its STATE-supported candidates.
-The state_coverage field names supported and unsupported candidates and any warning.
-Use public TRAIN and database evidence for candidates without STATE support; missing
-STATE predictions carry no numerical effect value. Return scores for every task candidate.
-Use the scout's effect_semantics and score_direction
-to interpret the supplied scores. Target-specific effects use the task's frozen readout;
-global expression effects supply nonspecific impact evidence rather than target scores.
-state_predict can collect additional evidence for candidates you choose when repeated
-sampling or detailed expression analysis could resolve uncertainty or conflicting evidence.
-Its remaining_budget reports available purchases; cumulative_evidence_for_this_call
-summarizes repeated predictions for returned candidates. Repeated predictions measure
-model sampling variation, not independent experimental validation.
-Select follow-up candidates based on the decision they could change. There is no required
-number of append calls. Detailed analysis can use append manifests;
-the full scout is a summary input.
-response_analyze can summarize an existing STATE manifest without buying new predictions.
-effect_to_hit_rank can rank that analysis on its declared metric and scope; it requires
-the returned analysis artifact ID and complete coverage of the STATE-supported scope.
-These are optional computations. Decide whether their metric answers your research question.
-"""
+        text += prompt_resource("domains.bio.agent_state.with_state", suffix=".txt").read_text(
+            encoding="utf-8"
+        )
     else:
-        text += """
-## Available evidence
-
-Use public TRAIN effects, shared public TRAIN response artifacts and cited database evidence
-to infer TEST candidate rankings. STATE prediction is not available in this method.
-Interpret TRAIN response analysis as evidence about TRAIN perturbations in this cell context.
-"""
+        text += prompt_resource("domains.bio.agent_state.without_state", suffix=".txt").read_text(
+            encoding="utf-8"
+        )
     text += (
         "\n## Execution contract\n\n"
         f"Tool attempts: at most {recipe.tools.max_attempts}, including failures and cache hits.\n"
