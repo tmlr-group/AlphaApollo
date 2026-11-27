@@ -1,0 +1,2 @@
+system: ${prompts.base} ${prompts.file_submission}
+submission_instruction: Leave the complete candidate in main.py.

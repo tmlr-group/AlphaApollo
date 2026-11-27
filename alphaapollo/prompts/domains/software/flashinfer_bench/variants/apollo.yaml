@@ -1,0 +1,3 @@
+system: ${prompts.base} ${prompts.file_submission} Use the supplied skills and NCU tools when useful.
+submission_instruction: Leave the complete candidate in main.py. Use the supplied skills and NCU tools
+  when useful.

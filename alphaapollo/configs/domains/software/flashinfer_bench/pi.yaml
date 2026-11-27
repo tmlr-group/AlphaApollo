@@ -1,6 +1,7 @@
 # One Pi chain. Task selection, seed sweeps and concurrency belong to the run manifest.
 defaults:
 - common
+- /domains/software/flashinfer_bench/variants@settings: pi
 - _self_
 backend: pi
 settings:
@@ -33,5 +34,3 @@ settings:
     reasoning_effort: ${settings.thinking}
   prompt_profile: official-baseline-pi-3x100x5-v1
   evidence_encoding: ieee754_nonfinite_strings_v1
-  system: ${prompts.base} ${prompts.file_submission}
-  submission_instruction: Leave the complete candidate in main.py.

@@ -1,6 +1,7 @@
 # Use run.py; deployment-specific paths can be supplied with --deployment.
 defaults:
 - common
+- /domains/software/flashinfer_bench/variants@settings: apollo
 - /domains/software/flashinfer_bench@workflow: workflow
 - _self_
 backend: apollo
@@ -14,9 +15,5 @@ settings:
   workspace_root: /agent/workspaces
   pi_cli: /agent-settings/pi
   ncu_config: /agent-settings/ncu.json
-  system: ${prompts.base} ${prompts.file_submission} Use the supplied skills and NCU
-    tools when useful.
   environment: {}
   tokenize_timeout_s: 120
-  submission_instruction: Leave the complete candidate in main.py. Use the supplied
-    skills and NCU tools when useful.

@@ -1,6 +1,7 @@
 # Use run.py; deployment-specific paths can be supplied with --deployment.
 defaults:
 - common
+- /domains/software/flashinfer_bench/variants@settings: direct
 - _self_
 backend: direct
 settings:
@@ -15,4 +16,3 @@ settings:
   - /path/to/operator-generation-sandbox
   - __ROUND__
   queue_directory: /path/to/owned-scoring-queue
-  system: ${prompts.base} Return only one complete Python source file.
