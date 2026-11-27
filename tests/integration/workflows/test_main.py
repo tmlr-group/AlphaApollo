@@ -354,7 +354,7 @@ def test_generic_execution_rejects_bio_grading_before_inputs_or_resources(
     raw["execution"] = {"samples": samples}
     raw["grading"] = yaml.safe_load(
         importlib.resources.files("alphaapollo.configs")
-        .joinpath("bio/grader/bio_perturb_hd.yaml")
+        .joinpath("domains/bio/grader/bio_perturb_hd.yaml")
         .read_text()
     )
     config = parse_run_config(raw, base_dir=tmp_path)

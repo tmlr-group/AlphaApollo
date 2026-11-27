@@ -158,7 +158,7 @@ class BioExperimentConfig:
 def load_bio_experiment_config(name: str) -> BioExperimentConfig:
     if name not in {"gene_discovery", "drug_discovery"}:
         raise ValueError("unknown packaged Bio experiment config")
-    resource = importlib.resources.files("alphaapollo.configs").joinpath("bio", f"{name}.yaml")
+    resource = importlib.resources.files("alphaapollo.configs").joinpath("domains", "bio", f"{name}.yaml")
     config = BioExperimentConfig.from_mapping(yaml.safe_load(resource.read_text(encoding="utf-8")))
     if config.task_type != name:
         raise ValueError("packaged Bio config name does not match task.type")

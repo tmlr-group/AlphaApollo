@@ -31,7 +31,7 @@ memory: null
 scoring: null
 
 # Structured, aggregate-only benchmark grading is distinct from per-row answer
-# scoring. Bio recipes opt in through `bio/grader@grading: bio_perturb_hd`.
+# scoring. Bio recipes opt in through `domains/bio/grader@grading: bio_perturb_hd`.
 grading: null
 
 # Every runnable leaf must select its own output directory.
