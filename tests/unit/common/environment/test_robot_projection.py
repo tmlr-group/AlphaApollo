@@ -646,8 +646,10 @@ class TestModelVisibleImageOrientation:
         stored_chars = len(base64.b64encode(stored))
         corrected_chars = len(base64.b64encode(corrected))
         assert stored_chars < corrected_chars
+        from alphaapollo.domains.robotics.environment._projection import images
+
         monkeypatch.setattr(
-            projection,
+            images,
             "MAX_MODEL_INLINE_IMAGE_DATA_CHARS",
             corrected_chars - 1,
         )
@@ -685,8 +687,10 @@ class TestModelVisibleImageOrientation:
         encoded_chars = len(base64.b64encode(corrected))
         names = ("fixed_camera", "wrist_camera")
         total_chars = 2 * encoded_chars + sum(len(name.upper()) for name in names)
+        from alphaapollo.domains.robotics.environment._projection import images
+
         monkeypatch.setattr(
-            projection,
+            images,
             "MAX_MODEL_PROJECTED_CONTENT_CHARS",
             total_chars - 1,
         )

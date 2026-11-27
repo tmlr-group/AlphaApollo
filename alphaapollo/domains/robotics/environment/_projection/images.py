@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import math
-import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -26,24 +25,6 @@ from alphaapollo.domains.robotics.runtime import (
     RobotImageOrientation,
     planner_image_transform,
 )
-
-_DEFAULT_MEDIA_LIMITS: dict[str, int] = {
-    "MAX_MODEL_CONTENT_BLOCKS": MAX_MODEL_CONTENT_BLOCKS,
-    "MAX_MODEL_INLINE_IMAGE_DATA_CHARS": MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
-    "MAX_MODEL_PROJECTED_CONTENT_CHARS": MAX_MODEL_PROJECTED_CONTENT_CHARS,
-}
-
-
-def _media_limit(name: str) -> int:
-    """Resolve a media limit, honoring monkeypatches on either this module or the facade."""
-
-    local = globals()[name]
-    if local != _DEFAULT_MEDIA_LIMITS[name]:
-        return local
-    facade = sys.modules.get("alphaapollo.domains.robotics.environment.projection")
-    if facade is not None:
-        return getattr(facade, name, local)
-    return local
 
 
 def load_observation_image_blocks(
@@ -76,14 +57,11 @@ def load_observation_image_blocks(
         for v in observation.rgb_views
     ):
         raise ValueError("perception overlay does not match the current camera frame")
-    max_content_blocks = _media_limit("MAX_MODEL_CONTENT_BLOCKS")
-    max_inline_image_chars = _media_limit("MAX_MODEL_INLINE_IMAGE_DATA_CHARS")
-    max_projected_chars = _media_limit("MAX_MODEL_PROJECTED_CONTENT_CHARS")
     block_count = 2 * len(observation.rgb_views)
-    if block_count > max_content_blocks:
+    if block_count > MAX_MODEL_CONTENT_BLOCKS:
         raise ValueError(
             f"model-visible image content requires {block_count} blocks, over the "
-            f"{max_content_blocks} block limit"
+            f"{MAX_MODEL_CONTENT_BLOCKS} block limit"
         )
     blocks: list[dict[str, Any]] = []
     projected_chars = 0
@@ -116,13 +94,13 @@ def load_observation_image_blocks(
             data, media_type = _crop_png(data, bbox), "image/png"
         role_label = role.upper()
         encoded = base64.b64encode(data).decode("ascii")
-        if len(encoded) > max_inline_image_chars:
+        if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
             raise ValueError(
                 f"model-visible frame {role!r} is {len(encoded)} base64 characters after "
                 "orientation correction, over the inline size limit"
             )
         projected_chars += len(role_label) + len(encoded)
-        if projected_chars > max_projected_chars:
+        if projected_chars > MAX_MODEL_PROJECTED_CONTENT_CHARS:
             raise ValueError(
                 "model-visible image blocks exceed the aggregate size limit after encoding"
             )
