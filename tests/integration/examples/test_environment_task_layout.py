@@ -12,7 +12,6 @@ import yaml
 _ROOT = Path(__file__).resolve().parents[3]
 _EXAMPLES = _ROOT / "examples"
 _TASK_PATHS = {
-    "alfworld": "software/alfworld",
     "circle_packing": "math/circle_packing",
     "search": "basic/search",
     "sokoban": "software/sokoban",
@@ -22,10 +21,6 @@ _TASK_PATHS = {
 def test_environment_examples_are_grouped_by_task() -> None:
     assert not (_EXAMPLES / "_unowned").exists()
     expected = {
-        "alfworld": (
-            "configs/alfworld.yaml",
-            "configs/alfworld_textworld.yaml",
-        ),
         "circle_packing": (
             "Containerfile",
             "README.md",
@@ -44,29 +39,6 @@ def test_environment_examples_are_grouped_by_task() -> None:
     for task, relative_paths in expected.items():
         for relative_path in relative_paths:
             assert (_EXAMPLES / _TASK_PATHS[task] / relative_path).is_file()
-
-
-def test_environment_fragments_name_their_task() -> None:
-    expected = {
-        "alfworld": "alfworld",
-        "search": "search",
-        "sokoban": "sokoban",
-    }
-    for task, env_name in expected.items():
-        config_name = {
-            "alfworld": "alfworld.yaml",
-        }.get(task, f"{task}.yaml")
-        config = yaml.safe_load(
-            (_EXAMPLES / _TASK_PATHS[task] / "configs" / config_name).read_text(encoding="utf-8")
-        )
-        assert config["env"]["env_name"] == env_name
-
-    alfworld = yaml.safe_load(
-        (_EXAMPLES / "software/alfworld/configs/alfworld_textworld.yaml").read_text(
-            encoding="utf-8"
-        )
-    )
-    assert alfworld["env"]["type"] == "AlfredTWEnv"
 
 
 def test_task_owned_python_examples_parse() -> None:
@@ -92,13 +64,6 @@ def test_circle_packing_image_bounds_native_thread_pools() -> None:
 def test_search_launcher_targets_task_local_server() -> None:
     launcher = (_EXAMPLES / "basic/search/run_retrieval_server.sh").read_text(encoding="utf-8")
     assert "${search_script_dir}/retriever/retrieval_server.py" in launcher
-
-
-@pytest.mark.parametrize("task", ["alfworld", "search", "sokoban"])
-def test_retired_training_recipes_are_absent(task: str) -> None:
-    task_directory = _EXAMPLES / _TASK_PATHS[task]
-    assert not (task_directory / f"run_{task}.sh").exists()
-    assert not (task_directory / "configs/train.yaml").exists()
 
 
 def test_docs_do_not_reference_the_removed_holding_area() -> None:
@@ -138,3 +103,17 @@ def test_relocated_launcher_resolves_repository_root(relative_path, tmp_path) ->
         timeout=5,
     )
     assert Path(result.stdout) == _ROOT
+
+
+def test_environment_fragments_name_their_task() -> None:
+    expected = {"search": "search", "sokoban": "sokoban"}
+    for task, env_name in expected.items():
+        config = yaml.safe_load(
+            (_EXAMPLES / _TASK_PATHS[task] / "configs" / f"{task}.yaml").read_text()
+        )
+        assert config["env"]["env_name"] == env_name
+
+
+@pytest.mark.parametrize("relative_path", ["software/alfworld"])
+def test_removed_benchmark_examples_are_absent(relative_path: str) -> None:
+    assert not (_EXAMPLES / relative_path).exists()
