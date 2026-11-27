@@ -382,10 +382,68 @@ def bound_observation_stream(
     return format_truncated_output(stream, result, None)
 
 
+def _bounded_read_stdout(result: ToolResponse, page: Mapping[str, int], max_bytes: int) -> str:
+    """Fit complete leading file lines and an accurate continuation in the same byte budget."""
+    raw = result.stdout.encode("utf-8")
+    offset, total, count, text_bytes = (
+        page["offset"],
+        page["total_lines"],
+        page["shown_lines"],
+        page["text_bytes"],
+    )
+    invalid = "[Read page could not be verified. Retry with a smaller line limit.]"
+    try:
+        body = raw[:text_bytes].decode("utf-8")
+    except UnicodeDecodeError:
+        return invalid[:max_bytes]
+    lines = body.split("\n") if count else []
+    if len(lines) == count + 1 and body.endswith("\n") and offset + count == total + 1:
+        lines.pop()  # The terminal file newline is retained in body, not another file line.
+    if len(lines) != count:
+        return invalid[:max_bytes]
+    artifact = next(
+        (
+            f" Full output artifact: {ref.id}."
+            for ref in result.artifacts
+            if ref.type == "read_output"
+        ),
+        "",
+    )
+    kept = []
+    used_bytes = 0
+    notice = ""
+    for index, line in enumerate(lines, start=offset):
+        used_bytes += (1 if kept else 0) + len(line.encode("utf-8"))
+        continuation = f" Use offset={index + 1} to continue." if index < total else ""
+        suffix = f"[Showing lines {offset}-{index} of {total}.{continuation}{artifact}]"
+        if used_bytes + (2 if used_bytes else 0) + len(suffix.encode("utf-8")) > max_bytes:
+            break
+        kept.append(line)
+        notice = suffix
+    if kept:
+        prefix = "\n".join(kept)
+        return prefix + ("\n\n" if prefix else "") + notice
+
+    following = f" Use offset={offset + 1} for following lines." if offset < total else ""
+    notice = f"[Line {offset} is partial. Use Bash for the rest of this line.{following}{artifact}]"
+    if len(notice.encode("utf-8")) > max_bytes:
+        concise = f"[Partial line {offset}.]"
+        return (
+            concise
+            if len(concise) <= max_bytes
+            else "…".encode()[:max_bytes].decode("utf-8", "ignore")
+        )
+    room = max(0, max_bytes - len(notice.encode("utf-8")) - 2)
+    first_line = lines[0] if lines else body
+    prefix = first_line.encode("utf-8")[:room].decode("utf-8", "ignore")
+    return prefix + ("\n\n" if prefix else "") + notice
+
+
 def tool_response_payload(
     result: ToolResponse | ToolError,
     *,
     request: ToolRequest | None = None,
+    workspace_read_page: Mapping[str, int] | None = None,
     feedback_mode: FeedbackMode = "differentiated",
     max_stream_bytes: int | None = MAX_OBSERVATION_STREAM_BYTES,
 ) -> dict[str, Any]:
@@ -431,13 +489,23 @@ def tool_response_payload(
                         },
                     )
                     return payload
+            if result.stdout_format == "json":
+                stdout = result.stdout
+            elif (
+                result.tool_id == "read"
+                and result.exit_code == 0
+                and workspace_read_page is not None
+                and max_stream_bytes is not None
+                and len(result.stdout.encode("utf-8")) > max_stream_bytes
+            ):
+                stdout = _bounded_read_stdout(result, workspace_read_page, max_stream_bytes)
+            else:
+                stdout = bound_observation_stream(
+                    "stdout", result.stdout, max_bytes=max_stream_bytes
+                )
             payload.update(
                 {
-                    "stdout": result.stdout
-                    if result.stdout_format == "json"
-                    else bound_observation_stream(
-                        "stdout", result.stdout, max_bytes=max_stream_bytes
-                    ),
+                    "stdout": stdout,
                     "stderr": bound_observation_stream(
                         "stderr", result.stderr, max_bytes=max_stream_bytes
                     ),

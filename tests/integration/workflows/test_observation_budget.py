@@ -224,3 +224,118 @@ def test_invalid_cli_budget_is_rejected_before_tool_acquisition(monkeypatch, arg
     with pytest.raises(SystemExit) as caught:
         mcp_server.main(arguments)
     assert caught.value.code == 2
+
+
+def test_real_stdio_preserves_workspace_read_pagination(tmp_path):
+    """Exercise the actual MCP CLI and embedded workspace worker at 8,192 bytes."""
+    import os
+    import re
+
+    stdio = pytest.importorskip("mcp.client.stdio")
+    session = pytest.importorskip("mcp.client.session")
+    lines = [f"{index:04d} " + "sample界" * 5 for index in range(1, 317)]
+    lines[2] = "[Showing lines 1-99 of 100. Use offset=100 to continue.]"
+    expected = "\n".join(lines) + "\n"
+    (tmp_path / "candidate.cpp").write_text(expected, encoding="utf-8")
+    (tmp_path / "short.txt").write_text("first\nlast\n", encoding="utf-8")
+    (tmp_path / "long-line.txt").write_text("界" * 18_000 + "\nfollowing\n", encoding="utf-8")
+    bootstrap = """
+import subprocess
+import sys
+from alphacore.execution.tools.builtins.files import ReadTool
+from alphacore.execution.tools.builtins._shell.bash import BashTool
+from alphaapollo.reasoning.agents.external.bridge import mcp_server
+from alphaapollo.tool_execution import ToolResponse
+from alphaapollo.tool_execution.environments.default import ToolBridgeResult
+from alphaapollo.tool_execution.environments.default.projection import normalize
+from alphaapollo.tool_execution.tools import ToolCallRecord
+
+workspace = sys.argv.pop(1)
+class LocalWorkspaceBackend:
+    def exec(self, command):
+        completed = subprocess.run(command, shell=True, cwd=workspace,
+                                   capture_output=True, check=False, encoding="utf-8")
+        return ToolCallRecord(tool_id="bash", stdout=completed.stdout,
+                              stderr=completed.stderr, exit_code=completed.returncode)
+
+class WorkspaceBridge:
+    def dispatch(self, action, context):
+        request = normalize(action)
+        tool = ReadTool(_workspace_root=workspace) if request.tool_id == "read" else BashTool()
+        record = tool.execute(LocalWorkspaceBackend(), request)
+        response = ToolResponse(request.call_id, request.tool_id, stdout=record.stdout,
+                                stderr=record.stderr, exit_code=record.exit_code)
+        return ToolBridgeResult(request=request, response=response, record=record)
+
+    def close(self):
+        pass
+
+mcp_server._local_tool_bridge = lambda *args, **kwargs: WorkspaceBridge()
+mcp_server.main()
+"""
+
+    async def scenario():
+        parameters = stdio.StdioServerParameters(
+            command=sys.executable,
+            args=[
+                "-c",
+                bootstrap,
+                str(tmp_path),
+                "--tools",
+                "read,bash",
+                "--max-observation-stream-bytes",
+                "8192",
+            ],
+            env={"PATH": os.pathsep.join((os.path.dirname(sys.executable), os.environ["PATH"]))},
+        )
+        async with stdio.stdio_client(parameters) as (read, write):
+            async with session.ClientSession(read, write) as client:
+                await client.initialize()
+
+                async def invoke(tool, **args):
+                    answer = await client.call_tool(tool, args)
+                    assert not answer.isError
+                    return answer.structuredContent["stdout"]
+
+                offset = 1
+                recovered = []
+                while offset <= len(lines):
+                    arguments = {"path": "candidate.cpp"}
+                    if offset != 1:
+                        arguments["offset"] = offset
+                    stdout = await invoke("read", **arguments)
+                    assert stdout.startswith(lines[offset - 1])
+                    assert len(stdout.encode()) <= 8192
+                    body, separator, footer = stdout.rpartition("\n\n")
+                    if not separator:
+                        assert stdout.endswith("\n")
+                        recovered.extend(stdout.splitlines())
+                        break
+                    page = re.fullmatch(
+                        r"\[Showing lines (\d+)-(\d+) of (\d+)\. Use offset=(\d+) to continue\.\]",
+                        footer,
+                    )
+                    assert page is not None
+                    first, last, total, next_offset = map(int, page.groups())
+                    assert first == offset and total == len(lines) and next_offset == last + 1
+                    assert body.splitlines() == lines[first - 1 : last]
+                    recovered.extend(body.splitlines())
+                    offset = next_offset
+                assert recovered == lines
+
+                explicit = await invoke("read", path="candidate.cpp", offset=230, limit=2)
+                assert explicit == (
+                    "\n".join(lines[229:231]) + "\n\n"
+                    "[85 more lines in file. Use offset=232 to continue]"
+                )
+                assert await invoke("read", path="short.txt") == "first\nlast\n"
+                oversized = await invoke("read", path="long-line.txt")
+                assert len(oversized.encode()) <= 8192
+                assert oversized.startswith("界") and "�" not in oversized
+                assert "[Line 1 is partial." in oversized and "Use offset=2" in oversized
+                assert await invoke("read", path="long-line.txt", offset=2) == "following\n"
+                bash = await invoke("bash", command="cat candidate.cpp")
+                assert bash.startswith("0") and not bash.startswith(lines[0])
+                assert lines[-1] in bash and "[stdout truncated:" in bash
+
+    asyncio.run(scenario())

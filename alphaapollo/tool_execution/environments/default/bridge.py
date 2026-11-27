@@ -148,6 +148,11 @@ class ToolBridgeResult:
         return tool_response_payload(
             outcome,
             request=self.request,
+            workspace_read_page=(
+                (self.record.sandbox or {}).get("workspace_read_page")
+                if self.record is not None and self.record.tool_id == "read"
+                else None
+            ),
             feedback_mode=feedback_mode,
             max_stream_bytes=max_stream_bytes,
         )
