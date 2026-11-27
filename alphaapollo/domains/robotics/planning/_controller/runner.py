@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Generator
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 from alphacore.environments.robotics.protocol import (
@@ -127,6 +128,27 @@ def _run_robot_episode(
         episode.close()
 
 
+@dataclass(slots=True)
+class _EpisodeState:
+    """Mutable per-episode evidence and lifecycle state owned by ``iterate_robot_episode``."""
+
+    episode_execution_id: str
+    journal: ExecutionJournal
+    started: float
+    settling_actions: list[ActionEvidence] = field(default_factory=list)
+    settling_attempts: list[ActionAttemptEvidence] = field(default_factory=list)
+    driver_attempts: list[DriverAttemptEvidence] = field(default_factory=list)
+    reset: RobotResetResult | None = None
+    interaction: EpisodeInteraction | None = None
+    stage: EpisodeFailureStage = EpisodeFailureStage.RESET
+    validity: EpisodeValidity = EpisodeValidity.VALID
+    outcome: EpisodeOutcome = EpisodeOutcome.FAILURE
+    failure_stage: EpisodeFailureStage | None = None
+    terminal_reason: str | None = None
+    error: str | None = None
+    deadline_evidence: dict[str, object] | None = None
+
+
 def iterate_robot_episode(
     spec: EpisodeSpec,
     method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
@@ -143,6 +165,33 @@ def iterate_robot_episode(
     Interactive methods execute inside the existing interaction scope.
     """
 
+    state = _init_episode_state(
+        spec,
+        method,
+        retry_ordinal=retry_ordinal,
+        deadline_started=deadline_started,
+    )
+    try:
+        interaction = _prepare_episode_interaction(spec, method, backend, state)
+        yield from _run_method_phase(spec, method, backend, interaction, state)
+    except (_EpisodeDeadline, Exception) as exc:
+        _record_episode_exception(state, exc, spec=spec, model_calls=model_calls)
+    return _finalize_episode_result(
+        spec,
+        state,
+        retry_ordinal=retry_ordinal,
+        deadline_started=deadline_started,
+        model_calls=model_calls,
+    )
+
+
+def _init_episode_state(
+    spec: EpisodeSpec,
+    method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
+    *,
+    retry_ordinal: int,
+    deadline_started: float | None,
+) -> _EpisodeState:
     if not isinstance(spec, EpisodeSpec):
         raise TypeError("spec must be an EpisodeSpec")
     if spec.episode_timeout_s is not None and deadline_started is None:
@@ -163,170 +212,206 @@ def iterate_robot_episode(
             "profile_digest": spec.profile_digest,
         },
     )
-    settling_actions: list[ActionEvidence] = []
-    settling_attempts: list[ActionAttemptEvidence] = []
-    driver_attempts: list[DriverAttemptEvidence] = []
-    reset: RobotResetResult | None = None
-    interaction: EpisodeInteraction | None = None
-    stage = EpisodeFailureStage.RESET
-    validity = EpisodeValidity.VALID
-    outcome = EpisodeOutcome.FAILURE
-    failure_stage: EpisodeFailureStage | None = None
-    terminal_reason: str | None = None
-    error: str | None = None
     started = time.monotonic() if deadline_started is None else deadline_started
-    deadline_evidence = None
+    return _EpisodeState(
+        episode_execution_id=episode_execution_id,
+        journal=journal,
+        started=started,
+    )
+
+
+def _prepare_episode_interaction(
+    spec: EpisodeSpec,
+    method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
+    backend: RobotBackend,
+    state: _EpisodeState,
+) -> EpisodeInteraction:
+    reset_context = EpisodeResetContext(
+        episode_id=spec.episode_id,
+        initial_state_index=spec.initial_state_index,
+        simulator_seed=spec.reset_seed,
+    )
+    with execution_scope(state.journal, state.episode_execution_id):
+        candidate_reset = backend.reset(spec.task, reset_context)
+    if not isinstance(candidate_reset, RobotResetResult):
+        raise _EpisodeProtocolError(
+            "backend.reset() must return RobotResetResult", stage=EpisodeFailureStage.RESET
+        )
+    state.reset = candidate_reset
+    _validate_reset_state(spec, backend, state.reset, reset_context)
+    observation = state.reset.observation
+
+    state.stage = EpisodeFailureStage.SETTLING
+    for index in range(spec.settling_steps):
+        action_evidence = _execute_settling_action(
+            backend,
+            spec.settling_action,
+            phase_index=index,
+            attempts=state.settling_attempts,
+            journal=state.journal,
+        )
+        state.settling_actions.append(action_evidence)
+        transition = action_evidence.transition
+        observation = transition.observation
+        if transition.done or transition.success is not None:
+            raise _EpisodeProtocolError(
+                "settling must not terminate or decide benchmark success", stage=state.stage
+            )
+
+    validate_capabilities = getattr(method, "validate_action_capabilities", None)
+    if isinstance(backend, RobotActionCapabilityProvider) and callable(validate_capabilities):
+        state.stage = EpisodeFailureStage.DRIVER
+        _preflight_action_capabilities(
+            backend,
+            validate_capabilities,
+            journal=state.journal,
+            episode_execution_id=state.episode_execution_id,
+        )
+
+    interaction = EpisodeInteraction(
+        backend=backend,
+        task=spec.task.copy(instruction=_instruction(spec.task, state.reset.observation)),
+        reset_context=reset_context,
+        reset=state.reset,
+        observation=observation,
+        policy_horizon=spec.policy_horizon,
+        public_time_budget_s=spec.episode_timeout_s,
+        episode_execution_id=state.episode_execution_id,
+        execution_journal=state.journal,
+        deadline_monotonic=(
+            state.started + spec.episode_timeout_s if spec.episode_timeout_s is not None else None
+        ),
+    )
+    state.interaction = interaction
+    return interaction
+
+
+def _run_method_phase(
+    spec: EpisodeSpec,
+    method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
+    backend: RobotBackend,
+    interaction: EpisodeInteraction,
+    state: _EpisodeState,
+) -> Generator[DriverRequest, DriverDecision, None]:
+    phase = _MethodPhaseState()
+    from alphaapollo.domains.robotics.policy.sampling import episode_sampling
 
     try:
-        reset_context = EpisodeResetContext(
-            episode_id=spec.episode_id,
-            initial_state_index=spec.initial_state_index,
-            simulator_seed=spec.reset_seed,
-        )
-        with execution_scope(journal, episode_execution_id):
-            candidate_reset = backend.reset(spec.task, reset_context)
-        if not isinstance(candidate_reset, RobotResetResult):
-            raise _EpisodeProtocolError(
-                "backend.reset() must return RobotResetResult", stage=EpisodeFailureStage.RESET
-            )
-        reset = candidate_reset
-        _validate_reset_state(spec, backend, reset, reset_context)
-        observation = reset.observation
-
-        stage = EpisodeFailureStage.SETTLING
-        for index in range(spec.settling_steps):
-            action_evidence = _execute_settling_action(
-                backend,
-                spec.settling_action,
-                phase_index=index,
-                attempts=settling_attempts,
-                journal=journal,
-            )
-            settling_actions.append(action_evidence)
-            transition = action_evidence.transition
-            observation = transition.observation
-            if transition.done or transition.success is not None:
-                raise _EpisodeProtocolError(
-                    "settling must not terminate or decide benchmark success", stage=stage
+        with episode_sampling(
+            suite=spec.suite,
+            task_uid=spec.task_uid,
+            rollout_index=spec.rollout_index,
+            seed=spec.reset_seed,
+        ):
+            if isinstance(method, InteractiveRoboticsEvaluationMethod):
+                _run_interactive_phase(
+                    spec,
+                    method,
+                    backend,
+                    interaction,
+                    phase=phase,
+                    driver_attempts=state.driver_attempts,
+                    settling_attempt_count=len(state.settling_attempts),
+                    episode_execution_id=state.episode_execution_id,
                 )
+            else:
+                yield from _run_decision_phase(
+                    spec,
+                    backend,
+                    interaction,
+                    phase=phase,
+                    driver_attempts=state.driver_attempts,
+                    journal=state.journal,
+                    episode_execution_id=state.episode_execution_id,
+                )
+    finally:
+        # The helper's active stage survives both ordinary errors and interrupts.
+        state.stage = phase.stage
+    state.validity = phase.validity
+    state.outcome = phase.outcome
+    state.failure_stage = phase.failure_stage
+    state.terminal_reason = phase.terminal_reason
+    state.error = phase.error
 
-        validate_capabilities = getattr(method, "validate_action_capabilities", None)
-        if isinstance(backend, RobotActionCapabilityProvider) and callable(validate_capabilities):
-            stage = EpisodeFailureStage.DRIVER
-            _preflight_action_capabilities(
-                backend,
-                validate_capabilities,
-                journal=journal,
-                episode_execution_id=episode_execution_id,
-            )
+    if state.terminal_reason is None:
+        assert interaction.horizon_exhausted
+        state.failure_stage = EpisodeFailureStage.HORIZON
+        state.terminal_reason = "policy_horizon_exhausted"
 
-        interaction = EpisodeInteraction(
-            backend=backend,
-            task=spec.task.copy(instruction=_instruction(spec.task, reset.observation)),
-            reset_context=reset_context,
-            reset=reset,
-            observation=observation,
-            policy_horizon=spec.policy_horizon,
-            public_time_budget_s=spec.episode_timeout_s,
-            episode_execution_id=episode_execution_id,
-            execution_journal=journal,
-            deadline_monotonic=(
-                started + spec.episode_timeout_s if spec.episode_timeout_s is not None else None
-            ),
+
+def _record_episode_exception(
+    state: _EpisodeState,
+    exc: BaseException,
+    *,
+    spec: EpisodeSpec,
+    model_calls: ModelCallClock | None,
+) -> None:
+    if isinstance(exc, _EpisodeDeadline):
+        state.outcome = EpisodeOutcome.FAILURE
+        state.failure_stage = state.stage
+        state.terminal_reason = "episode_wall_time_exhausted"
+        state.deadline_evidence = _wall_time_evidence(
+            spec, state.started, model_calls, exhausted=True
         )
-        phase = _MethodPhaseState()
-        from alphaapollo.domains.robotics.policy.sampling import episode_sampling
+    elif isinstance(exc, (_EpisodeEvidenceError, RobotEvidenceError)):
+        state.validity = EpisodeValidity.EVIDENCE_INVALID
+        state.failure_stage = exc.stage if isinstance(exc, _EpisodeEvidenceError) else state.stage
+        state.terminal_reason = "evidence_invalid"
+        state.error = str(exc)
+    elif isinstance(exc, (_EpisodeProtocolError, RobotProtocolError)):
+        state.validity = EpisodeValidity.PROTOCOL_INVALID
+        state.failure_stage = exc.stage if isinstance(exc, _EpisodeProtocolError) else state.stage
+        state.terminal_reason = "protocol_invalid"
+        state.error = str(exc)
+    else:
+        state.validity = EpisodeValidity.SYSTEM_INVALID
+        state.failure_stage = state.stage
+        state.terminal_reason = "system_invalid"
+        state.error = _exception_text(exc)
 
-        try:
-            with episode_sampling(
-                suite=spec.suite,
-                task_uid=spec.task_uid,
-                rollout_index=spec.rollout_index,
-                seed=spec.reset_seed,
-            ):
-                if isinstance(method, InteractiveRoboticsEvaluationMethod):
-                    _run_interactive_phase(
-                        spec,
-                        method,
-                        backend,
-                        interaction,
-                        phase=phase,
-                        driver_attempts=driver_attempts,
-                        settling_attempt_count=len(settling_attempts),
-                        episode_execution_id=episode_execution_id,
-                    )
-                else:
-                    yield from _run_decision_phase(
-                        spec,
-                        backend,
-                        interaction,
-                        phase=phase,
-                        driver_attempts=driver_attempts,
-                        journal=journal,
-                        episode_execution_id=episode_execution_id,
-                    )
-        finally:
-            # The helper's active stage survives both ordinary errors and interrupts.
-            stage = phase.stage
-        validity = phase.validity
-        outcome = phase.outcome
-        failure_stage = phase.failure_stage
-        terminal_reason = phase.terminal_reason
-        error = phase.error
 
-        if terminal_reason is None:
-            assert interaction.horizon_exhausted
-            failure_stage = EpisodeFailureStage.HORIZON
-            terminal_reason = "policy_horizon_exhausted"
-    except _EpisodeDeadline:
-        outcome = EpisodeOutcome.FAILURE
-        failure_stage = stage
-        terminal_reason = "episode_wall_time_exhausted"
-        deadline_evidence = _wall_time_evidence(spec, started, model_calls, exhausted=True)
-    except (_EpisodeEvidenceError, RobotEvidenceError) as exc:
-        validity = EpisodeValidity.EVIDENCE_INVALID
-        failure_stage = exc.stage if isinstance(exc, _EpisodeEvidenceError) else stage
-        terminal_reason = "evidence_invalid"
-        error = str(exc)
-    except (_EpisodeProtocolError, RobotProtocolError) as exc:
-        validity = EpisodeValidity.PROTOCOL_INVALID
-        failure_stage = exc.stage if isinstance(exc, _EpisodeProtocolError) else stage
-        terminal_reason = "protocol_invalid"
-        error = str(exc)
-    except Exception as exc:
-        validity = EpisodeValidity.SYSTEM_INVALID
-        failure_stage = stage
-        terminal_reason = "system_invalid"
-        error = _exception_text(exc)
-
+def _finalize_episode_result(
+    spec: EpisodeSpec,
+    state: _EpisodeState,
+    *,
+    retry_ordinal: int,
+    deadline_started: float | None,
+    model_calls: ModelCallClock | None,
+) -> EpisodeResult:
     # An agent's bridge thread may still be stepping (e.g. after the deadline);
     # wait for its in-flight step and refuse later ones before freezing.
-    if interaction is not None and not interaction.close_action_window():
-        validity = EpisodeValidity.EVIDENCE_INVALID
-        failure_stage = stage
-        terminal_reason = "evidence_invalid"
-        error = "an in-flight native action did not return before the Episode closed"
-    if deadline_evidence is None and deadline_started is not None:
-        deadline_evidence = _wall_time_evidence(spec, started, model_calls, exhausted=False)
+    if state.interaction is not None and not state.interaction.close_action_window():
+        state.validity = EpisodeValidity.EVIDENCE_INVALID
+        state.failure_stage = state.stage
+        state.terminal_reason = "evidence_invalid"
+        state.error = "an in-flight native action did not return before the Episode closed"
+    if state.deadline_evidence is None and deadline_started is not None:
+        state.deadline_evidence = _wall_time_evidence(
+            spec, state.started, model_calls, exhausted=False
+        )
     # Freeze only after Driver finally blocks have completed their attempt records.
-    policy_actions, policy_attempts = _project_policy_evidence(interaction)
+    policy_actions, policy_attempts = _project_policy_evidence(state.interaction)
     return EpisodeResult(
         spec=spec,
-        validity=validity,
-        outcome=outcome if validity is EpisodeValidity.VALID else None,
-        failure_stage=failure_stage,
-        terminal_reason=terminal_reason,
-        actions=tuple(settling_actions) + policy_actions,
-        action_attempts=tuple(settling_attempts) + policy_attempts,
-        driver_attempts=tuple(driver_attempts),
-        episode_execution_id=episode_execution_id,
+        validity=state.validity,
+        outcome=state.outcome if state.validity is EpisodeValidity.VALID else None,
+        failure_stage=state.failure_stage,
+        terminal_reason=state.terminal_reason,
+        actions=tuple(state.settling_actions) + policy_actions,
+        action_attempts=tuple(state.settling_attempts) + policy_attempts,
+        driver_attempts=tuple(state.driver_attempts),
+        episode_execution_id=state.episode_execution_id,
         retry_ordinal=retry_ordinal,
         execution_evidence={
-            **journal.snapshot(),
-            **({"wall_time_budget": deadline_evidence} if deadline_evidence is not None else {}),
+            **state.journal.snapshot(),
+            **(
+                {"wall_time_budget": state.deadline_evidence}
+                if state.deadline_evidence is not None
+                else {}
+            ),
         },
-        reset=reset,
-        error=error,
+        reset=state.reset,
+        error=state.error,
     )
 
 
