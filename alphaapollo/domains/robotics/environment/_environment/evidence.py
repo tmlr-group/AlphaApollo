@@ -7,30 +7,19 @@
 
 from __future__ import annotations
 
-import copy
-import sys
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
 from alphaapollo.domains.robotics.environment._environment.setup import TERMINATION_INTERNAL
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
-_FACADE_MODULE_NAME = "alphaapollo.domains.robotics.environment.environment"
-
-
-def _deepcopy(value: Any) -> Any:
-    """Resolve ``deepcopy`` via the facade module when loaded so test overrides apply."""
-
-    facade = sys.modules.get(_FACADE_MODULE_NAME)
-    copy_fn = getattr(facade, "deepcopy", copy.deepcopy) if facade is not None else copy.deepcopy
-    return copy_fn(value)
-
 
 def publish_execution_turn(env: Any, evidence: dict[str, Any]) -> None:
     """Replace one immutable published row at an observed boundary."""
 
-    row = _deepcopy(evidence)
+    row = deepcopy(evidence)
     with env._execution_lock:
         env._execution_turns[evidence["environment_turn"] - 1] = row
 
@@ -57,7 +46,7 @@ def build_execution_evidence(env: Any) -> dict[str, Any]:
             "unreported_remote_model_execution",
             "earlier_retries",
         ],
-        "turns": _deepcopy(turns),
+        "turns": deepcopy(turns),
         "boundaries": env._boundary_journal.snapshot(),
     }
     if env._action_feedback is not None:
@@ -72,7 +61,7 @@ def build_execution_evidence(env: Any) -> dict[str, Any]:
         # False when any receipt, frame or summary could not be written.
         workspace_evidence["harness_complete"] = not workspace_evidence["harness_errors"]
     if env._physical_form_routing_evidence is not None:
-        evidence["physical_form_routing"] = _deepcopy(env._physical_form_routing_evidence)
+        evidence["physical_form_routing"] = deepcopy(env._physical_form_routing_evidence)
     if env._workflow_control is not None:
         evidence["workflow_control"] = env._workflow_control.snapshot()
     return evidence
@@ -91,7 +80,7 @@ def record_step(
     session = env._require_session()
     evidence: dict[str, Any] = {
         "session_step_before": session.step_index,
-        "scope": _deepcopy(dict(workflow_scope)) if workflow_scope is not None else None,
+        "scope": deepcopy(dict(workflow_scope)) if workflow_scope is not None else None,
         "normalization": "unavailable",
         "completion": "pending",
         "structured_turns_before": env._turns_used,
@@ -101,7 +90,7 @@ def record_step(
     }
     with env._execution_lock:
         evidence["environment_turn"] = len(env._execution_turns) + 1
-        env._execution_turns.append(_deepcopy(evidence))
+        env._execution_turns.append(deepcopy(evidence))
     try:
         transition = env._step(
             action,
@@ -123,9 +112,9 @@ def record_step(
     # this ledger adds only occurrence/scope and observed entry boundaries.
     for field in ("tool_error", "tool_response"):
         if field in transition.metadata:
-            evidence[field] = _deepcopy(transition.metadata[field])
+            evidence[field] = deepcopy(transition.metadata[field])
     if transition.termination_reason == TERMINATION_INTERNAL:
-        evidence["error"] = _deepcopy(transition.metadata["internal_error"])
+        evidence["error"] = deepcopy(transition.metadata["internal_error"])
     if env._harness is not None:
         env._harness.turn(evidence, transition, env._harness_observation)
         env._harness_observation = None
@@ -143,7 +132,7 @@ def record_step(
                 "schema_version": 1,
                 "episode_execution_id": env._episode_execution_id,
                 "environment_execution_id": env._environment_execution_id,
-                "turn": _deepcopy(evidence),
+                "turn": deepcopy(evidence),
                 "boundaries": env._boundary_journal.snapshot(),
             },
         },
