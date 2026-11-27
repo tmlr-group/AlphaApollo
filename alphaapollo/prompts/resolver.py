@@ -39,7 +39,7 @@ _ROLE_RESOURCES = {
     "roles.python_code_proposer": "domains.math.python_code.proposer",
     "roles.python_code_reviser": "domains.math.python_code.reviser",
     "roles.reviser": "domains.math.vanilla.reviser",
-    "roles.robotics_c2": "resources.roles.robotics_c2",
+    "roles.robotics_c2": "domains.robotics.vla_first",
     "roles.verifier": "domains.math.verifier",
 }
 

@@ -14,15 +14,8 @@ from alphaapollo.prompts import (
     resolve_prompt,
 )
 
-_CURRENT_RESOURCES = {"domains.robotics.vla_first": "resources.roles.robotics_c2"}
-
-
-def _resource_ref(value):
-    return _CURRENT_RESOURCES.get(value, value) if isinstance(value, str) else value
-
-
 _CONSUMER_VARIABLES = (
-    ("resources.roles.robotics_c2", "user_template", "render_user", {"problem"}),
+    ("domains.robotics.vla_first", "user_template", "render_user", {"problem"}),
     ("shared.model_default", "user_template", "render_user", {"problem"}),
     ("shared.problem_analyst", "user_template", "render_user", {"problem"}),
     ("domains.math.bash.problem_analyst", "user_template", "render_user", {"problem"}),
@@ -131,7 +124,7 @@ def test_builtin_prompt_variants_match_their_consumer_variables(
     renderer: str,
     variables: set[str],
 ) -> None:
-    prompt = resolve_prompt(_resource_ref(prompt_ref))
+    prompt = resolve_prompt(prompt_ref)
 
     assert prompt.variables[template] == variables
     assert isinstance(getattr(prompt, renderer)(**dict.fromkeys(variables, "value")), str)
@@ -170,8 +163,8 @@ def test_tool_role_variants_add_tool_text_without_touching_the_contract(
     vanilla_ref = (
         "shared.problem_analyst" if role == "problem_analyst" else f"domains.math.vanilla.{role}"
     )
-    vanilla = resolve_prompt(_resource_ref(vanilla_ref))
-    variant = resolve_prompt(_resource_ref(f"domains.math.{prefix}.{role}"))
+    vanilla = resolve_prompt(vanilla_ref)
+    variant = resolve_prompt(f"domains.math.{prefix}.{role}")
 
     assert variant.user_template == vanilla.user_template
     assert (_ANSWER_CONTRACT in vanilla.system) is answers
@@ -230,7 +223,7 @@ def test_resource_loaders_reject_paths_and_malformed_references(loader, referenc
         ("roles.model_default", "shared.model_default"),
         ("roles.problem_analyst", "shared.problem_analyst"),
         ("roles.verifier", "domains.math.verifier"),
-        ("roles.robotics_c2", "resources.roles.robotics_c2"),
+        ("roles.robotics_c2", "domains.robotics.vla_first"),
         *[
             (f"roles.{role}", f"domains.math.vanilla.{role}")
             for role in ("proposer", "reviser", "finalizer")
@@ -247,17 +240,15 @@ def test_resource_loaders_reject_paths_and_malformed_references(loader, referenc
     ],
 )
 def test_published_role_ids_keep_their_recorded_identity(stable, canonical) -> None:
-    original = resolve_prompt(_resource_ref(stable))
-    moved = resolve_prompt(_resource_ref(canonical))
+    original = resolve_prompt(stable)
+    moved = resolve_prompt(canonical)
     variables = dict.fromkeys(original.variables["user_template"], "fixture")
 
     assert original.prompt_ref == stable
     assert original.version == moved.version
     assert original.render_messages(**variables) == moved.render_messages(**variables)
     assert original.digest(**variables) == moved.digest(**variables)
-    assert str(prompt_resource(_resource_ref(stable))) == str(
-        prompt_resource(_resource_ref(canonical))
-    )
+    assert str(prompt_resource(stable)) == str(prompt_resource(canonical))
 
 
 @pytest.mark.parametrize(
@@ -322,4 +313,4 @@ def test_prompt_mapping_is_strict() -> None:
 )
 def test_resolver_rejects_unknown_or_malformed_references(prompt_ref: object) -> None:
     with pytest.raises(PromptConfigError):
-        resolve_prompt(_resource_ref(prompt_ref))  # type: ignore[arg-type]
+        resolve_prompt(prompt_ref)  # type: ignore[arg-type]

@@ -7,7 +7,7 @@ shared by Learning, Reasoning, Workflow composition, and dataset export.
 
 | Content | Canonical location | Reader |
 | --- | --- | --- |
-| Role system and user prompts | `shared/`, `domains/`, `resources/roles/` | Workflow and dataset export |
+| Role system and user prompts | `shared/`, `domains/` | Workflow and dataset export |
 | Native tool schemas | `../execution/tools/base.py` | `ToolCatalog` and Workflow composition |
 | Dynamic observations and legal actions | `../environment/` | Environment adapters |
 | Provider message conversion | `../generation/` | Generation backends |
