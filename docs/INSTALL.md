@@ -170,7 +170,8 @@ installed-package acceptance result.
 
 Use a separate Python 3.12 Linux environment for the
 [CPU Learning contracts](development/validation.md#cpu-learning-contracts).
-These cover Hebe compatibility and the Generation bridge.
+These cover the remaining Hebe contracts for offline DPO, the generic HF
+rollout worker, and the Megatron registry.
 The current pinned verl no longer contains `recipe.spin`; DPO parity uses
 the retained official SPIN float64 loss/gradient vectors and their source
 revision/hash, rather than importing an absent nested recipe. FastAPI/cachetools support the real trainer
@@ -198,9 +199,7 @@ runtime path.
 This is an explicit upgrade from the previous official `74cebc50` pin. The
 release preserves full-precision FSDP weight synchronization, serializes explicit
 false vLLM flags, and permits NumPy 2 required by current vLLM dependencies.
-Apollo's on-policy adapters use the release's `main_ppo_v0.BaseTaskRunner`;
-training remains on the existing V0 trainer, not the new V1 pipeline. SFT
-continues through `verl.trainer.sft_trainer.run_sft`.
+Hebe's SFT path continues through `verl.trainer.sft_trainer.run_sft`.
 
 Respect verl's Transformers bound (`>=5.5.3,!=5.6.0,<5.11`) when resolving the
 environment. A compatible CUDA profile is Torch 2.10.0, vLLM 0.19.1,

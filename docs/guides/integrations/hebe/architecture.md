@@ -39,9 +39,9 @@ alphaapollo/
       main.py       composition root
 ```
 
-AlphaHebe's optional `alphahebe.integrations.apollo` adapter loads the versioned
-`alphaapollo.native_runtime` for native training. A separate agent system can
-implement AlphaHebe's artifact-adapter and evidence-collector protocols.
+Apollo applies optimized prompt and workflow artifacts through these adapters.
+A separate agent system can implement AlphaHebe's artifact-adapter and
+evidence-collector protocols.
 
 ## Vocabulary
 

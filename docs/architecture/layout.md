@@ -61,8 +61,8 @@ hidden import aliases, or automatically resume historical execution in a new
 runtime. Stable wire schemas and scientific inputs retain their existing versions.
 
 Base schema export loads only Core/Apollo resources from their canonical owners.
-Optional schema owners require explicit `--integration diana` or
-`--integration hebe`. Install the coordinated SHA-verified offline wheel bundle;
+Diana's optional schema owners require explicit `--integration diana`.
+Install the coordinated SHA-verified offline wheel bundle;
 never combine this Apollo wheel with old 0.1 provider applications.
 
 ## Verification scope

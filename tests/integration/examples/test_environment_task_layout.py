@@ -25,8 +25,6 @@ def test_environment_examples_are_grouped_by_task() -> None:
         "alfworld": (
             "configs/alfworld.yaml",
             "configs/alfworld_textworld.yaml",
-            "configs/train.yaml",
-            "run_alfworld.sh",
         ),
         "circle_packing": (
             "Containerfile",
@@ -36,14 +34,12 @@ def test_environment_examples_are_grouped_by_task() -> None:
         ),
         "search": (
             "configs/search.yaml",
-            "configs/train.yaml",
             "prepare_search_r1_dataset.py",
             "retriever/download_search_r1.py",
             "retriever/retrieval_server.py",
             "run_retrieval_server.sh",
-            "run_search.sh",
         ),
-        "sokoban": ("configs/sokoban.yaml", "configs/train.yaml", "run_sokoban.sh"),
+        "sokoban": ("configs/sokoban.yaml",),
     }
     for task, relative_paths in expected.items():
         for relative_path in relative_paths:
@@ -98,36 +94,11 @@ def test_search_launcher_targets_task_local_server() -> None:
     assert "${search_script_dir}/retriever/retrieval_server.py" in launcher
 
 
-def test_training_launchers_are_valid_shell_and_select_task_config() -> None:
-    exposed_config_keys = (
-        "data.max_prompt_length",
-        "actor_rollout_ref.actor.optim.lr",
-        "actor_rollout_ref.rollout.tensor_model_parallel_size",
-        "alphaapollo.use_invalid_action_penalty",
-        "env.env_name",
-        "env.history_length",
-        "env.rollout.n",
-        "trainer.total_training_steps",
-    )
-    for task in ("alfworld", "search", "sokoban"):
-        launcher_path = _EXAMPLES / _TASK_PATHS[task] / f"run_{task}.sh"
-        result = subprocess.run(
-            ["bash", "-n", launcher_path],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr
-
-        launcher = launcher_path.read_text(encoding="utf-8")
-        assert f'examples/{_TASK_PATHS[task]}/configs"' in launcher
-        assert 'model_path="${AA_MODEL_PATH:-' in launcher
-        assert 'group_size="${AA_GROUP_SIZE:-' in launcher
-        assert 'total_training_steps="${AA_TOTAL_TRAINING_STEPS:-' in launcher
-        assert '"$python_bin" -m alphacore_cli.native_training' in launcher
-        for config_key in exposed_config_keys:
-            assert config_key in launcher
-        assert '"$@"' in launcher
+@pytest.mark.parametrize("task", ["alfworld", "search", "sokoban"])
+def test_retired_training_recipes_are_absent(task: str) -> None:
+    task_directory = _EXAMPLES / _TASK_PATHS[task]
+    assert not (task_directory / f"run_{task}.sh").exists()
+    assert not (task_directory / "configs/train.yaml").exists()
 
 
 def test_docs_do_not_reference_the_removed_holding_area() -> None:
@@ -144,9 +115,6 @@ def test_docs_do_not_reference_the_removed_holding_area() -> None:
     (
         "math/aime/_aime26_common.sh",
         "basic/deep_research/run_research.sh",
-        "basic/search/run_search.sh",
-        "software/alfworld/run_alfworld.sh",
-        "software/sokoban/run_sokoban.sh",
     ),
 )
 def test_relocated_launcher_resolves_repository_root(relative_path, tmp_path) -> None:

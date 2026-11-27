@@ -11,7 +11,7 @@ formal evaluation, and Hebe owns improvement and training.
 | Apollo task service | Core GUI | [`alphaapollo.task_service.api` v1](#workbench-service) |
 | Core generation and execution | Apollo workflows and native runtime | [`WorkflowGenerationBinding`](#configured-workflows-and-core-resources) |
 | Diana prepared data and formal scorers | Apollo preparation examples and scored workflows | [Diana providers](#optional-diana-and-hebe-providers) |
-| Apollo native runtime | Hebe rollout and training adapters | [`alphaapollo.native_runtime` v1](#native-rollouts) |
+| Apollo native runtime | Callers embedding the Apollo agent runtime | [`alphaapollo.native_runtime` v1](#native-rollouts) |
 | Hebe optimization | Apollo optional optimization binding | [Hebe providers](#optional-diana-and-hebe-providers) |
 
 Use the [installation profiles](../INSTALL.md) and [package combination
@@ -103,21 +103,16 @@ explains when to resume, restart or retain an interrupted task's evidence.
 
 ## Native rollouts
 
-Hebe checks `NATIVE_RUNTIME_API_VERSION == 1` before importing the public Native
-runtime through its Apollo integration. Create `AgentTask` records with stable
-IDs, prompt, tool grants, and any rollout identity supplied by the training
-caller. `AlphaApolloAgentRuntime.run_batch(tasks)` returns one ordered
-`AgentResult` per task. When using the async interface, await
-`runtime.arun_batch(tasks)`. Result turns carry environment transitions,
-generation requests and responses, including measured model provenance.
-Failures retain stage attribution. An observed response is evidence of its
-turn, and Hebe separately decides which completed trajectories are trainable.
+Callers can check `NATIVE_RUNTIME_API_VERSION == 1` before using the public
+runtime. Create `AgentTask` records with stable IDs, a prompt, and tool grants.
+`AlphaApolloAgentRuntime.run_batch(tasks)` returns one ordered `AgentResult`
+per task. When using the async interface, await `runtime.arun_batch(tasks)`.
+Result turns carry environment transitions, generation requests and responses,
+and measured model provenance. Failures retain stage attribution.
 
-Apollo owns runtime and episode cleanup, while the caller owns injected
-generation and training state. Consult the [sequential rollout
-contract](../guides/integrations/hebe/rollout-sequential-contract.md) and
-[independent scheduling guide](native-independent-scheduling.md) for a concrete
-runtime example, batch semantics, cancellation and unresolved cleanup.
+Apollo owns runtime and episode cleanup, and callers supply the generation
+backend and environment provider. The [independent scheduling guide](native-independent-scheduling.md)
+covers batch semantics, cancellation and unresolved cleanup.
 
 Isolated managed RoboDojo workers and policy services require an installed
 AlphaCore build with `alphacore.execution.owned_process.PROCESS_GROUP_API_VERSION >= 3`.

@@ -1,4 +1,4 @@
-"""Base schemas remain usable without optional evaluation/training providers."""
+"""Base and optional evaluation schema snapshots."""
 
 import importlib
 import json
@@ -34,11 +34,10 @@ def test_all_base_snapshots_are_owned_or_named_legacy_resources() -> None:
     _assert_owned_resources(export.SCHEMA_OWNERS)
 
 
-@pytest.mark.parametrize("integration", ["diana", "hebe"])
-def test_selected_optional_schema_profile(integration):
-    pytest.importorskip(f"alpha{integration}")
-    assert export.check_snapshots(integrations=(integration,)) == []
-    _assert_owned_resources(export.schema_owners(integrations=(integration,)))
+def test_selected_optional_schema_profile():
+    pytest.importorskip("alphadiana")
+    assert export.check_snapshots(integrations=("diana",)) == []
+    _assert_owned_resources(export.schema_owners(integrations=("diana",)))
 
 
 @pytest.mark.parametrize("command", ["import", "help", "check"])
@@ -62,14 +61,13 @@ else:
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(("integration", "extra"), [("diana", "evaluation"), ("hebe", "learning")])
-def test_explicit_missing_provider_has_actionable_error(monkeypatch, integration, extra):
+def test_explicit_missing_provider_has_actionable_error(monkeypatch):
     def missing(name):
-        raise ModuleNotFoundError("provider absent", name=f"alpha{integration}")
+        raise ModuleNotFoundError("provider absent", name="alphadiana")
 
     monkeypatch.setattr(importlib, "import_module", missing)
-    with pytest.raises(ImportError, match=rf"alphaapollo\[{extra}\]"):
-        export.schema_owners(integrations=(integration,))
+    with pytest.raises(ImportError, match=r"alphaapollo\[evaluation\]"):
+        export.schema_owners(integrations=("diana",))
 
 
 def test_optional_profile_does_not_disguise_missing_transitive_dependency(monkeypatch):
@@ -80,13 +78,14 @@ def test_optional_profile_does_not_disguise_missing_transitive_dependency(monkey
 
     monkeypatch.setattr(importlib, "import_module", broken)
     with pytest.raises(ModuleNotFoundError) as caught:
-        export.schema_owners(integrations=("hebe",))
+        export.schema_owners(integrations=("diana",))
     assert caught.value is failure
 
 
-def test_unknown_profile_is_refused_before_loading_provider():
+@pytest.mark.parametrize("integration", ["unknown", "hebe"])
+def test_unsupported_profile_is_refused(integration):
     with pytest.raises(ValueError, match="unknown schema integration"):
-        export.schema_owners(integrations=("unknown",))
+        export.schema_owners(integrations=(integration,))
 
 
 def test_missing_or_invalid_canonical_schema_is_reported(monkeypatch, tmp_path):

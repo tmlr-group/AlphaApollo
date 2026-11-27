@@ -27,7 +27,7 @@ SCHEMA_OWNERS = (
     SchemaOwner("alphacore.execution.tools", TOOL_MODELS),
     SchemaOwner("alphaapollo.records.trajectory", TRAJECTORY_MODELS),
 )
-_OPTIONAL_EXTRAS = {"diana": "evaluation", "hebe": "learning"}
+_OPTIONAL_EXTRAS = {"diana": "evaluation"}
 
 
 def schema_owners(*, integrations: Sequence[str] = ()) -> tuple[SchemaOwner, ...]:
