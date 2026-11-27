@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import alphaapollo.workflows.setup.runtime as runtime_resources
+from alphaapollo.records.trajectory.events import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -21,7 +22,6 @@ from alphaapollo.records.trajectory.metrics import (
     METRICS_REDUCER_VERSION,
     trajectory_digest,
 )
-from alphaapollo.records.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.records.workflow import RunRecord, ScoredTask
 from alphaapollo.workflows import report as report_module
 from alphaapollo.workflows import scoring as scoring_module

@@ -17,6 +17,7 @@ import pytest
         "metrics",
         "recorder",
         "schemas",
+        "events",
         "store",
         "recorder.contracts",
         "recorder.episode",
@@ -68,7 +69,7 @@ for name, symbol in [
 
 
 def test_packaged_schema_matches_record_model():
-    from alphaapollo.records.trajectory.schemas import TrajectoryEvent
+    from alphaapollo.records.trajectory.events import TrajectoryEvent
 
     schema = (
         importlib.resources.files("alphaapollo.records.trajectory")

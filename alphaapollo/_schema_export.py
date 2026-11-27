@@ -13,7 +13,7 @@ from alphacore.artifacts.schemas import SCHEMA_MODELS as ARTIFACT_MODELS
 from alphacore.execution.tools.schemas import SCHEMA_MODELS as TOOL_MODELS
 from pydantic import BaseModel
 
-from alphaapollo.records.trajectory.schemas import SCHEMA_MODELS as TRAJECTORY_MODELS
+from alphaapollo.records.trajectory.events import SCHEMA_MODELS as TRAJECTORY_MODELS
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,6 +11,7 @@ import pytest
 
 from alphaapollo.records.trajectory import TrajectoryStore
 from alphaapollo.records.trajectory import metrics as metrics_module
+from alphaapollo.records.trajectory.events import TrajectoryEvent, TrajectoryEventType
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -22,7 +23,6 @@ from alphaapollo.records.trajectory.metrics import (
     refresh_trajectory_metrics,
     trajectory_digest,
 )
-from alphaapollo.records.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 from alphaapollo.tool_execution import (
     ArtifactStore,
     ExecutionContext,

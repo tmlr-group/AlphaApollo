@@ -20,13 +20,13 @@ from alphaapollo.reasoning.agents import AgentResult, AgentTurn
 from alphaapollo.reasoning.agents.model import ToolCall
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.reasoning.verification.answers import get_grader
+from alphaapollo.records.trajectory.events import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_REDUCER_VERSION,
     materialize_trajectory_metrics,
     reduce_trajectory_evidence,
 )
-from alphaapollo.records.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.records.workflow import (
     RunRecord,
     ScoredTask,

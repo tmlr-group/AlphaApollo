@@ -6,7 +6,7 @@ import pytest
 from alphacore.artifacts.schemas import ProvenanceRef
 from pydantic import ValidationError
 
-from alphaapollo.records.trajectory.schemas import (
+from alphaapollo.records.trajectory.events import (
     TRAJECTORY_EVENT_SCHEMA_VERSION,
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEvent,

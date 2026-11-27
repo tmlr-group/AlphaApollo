@@ -684,7 +684,7 @@ def test_unsettled_timeout_failure_keeps_runtime_usable_for_later_batches():
 
 
 def test_workflow_projection_reports_each_v2_invocation_by_call_id():
-    from alphaapollo.records.trajectory.schemas import TrajectoryEventType
+    from alphaapollo.records.trajectory.events import TrajectoryEventType
     from alphaapollo.workflows.data import _tool_event_payloads
 
     calls = {
@@ -728,7 +728,7 @@ def test_workflow_projection_reports_each_v2_invocation_by_call_id():
 
 
 def test_workflow_projection_keeps_singular_v1_events_unchanged():
-    from alphaapollo.records.trajectory.schemas import TrajectoryEventType
+    from alphaapollo.records.trajectory.events import TrajectoryEventType
     from alphaapollo.workflows.data import _tool_event_payloads
 
     calls = {"tool_calls": [{"id": "a", "function": {"name": "echo", "arguments": "{}"}}]}

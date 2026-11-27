@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef
 
+from alphaapollo.records.trajectory.events import TrajectoryEvent, TrajectoryEventType
 from alphaapollo.records.trajectory.recorder.contracts import (
     EnvironmentCapture,
     EnvironmentEventKind,
@@ -26,7 +27,6 @@ from alphaapollo.records.trajectory.recorder.sanitize import (
     build_capture_envelope,
     sanitize_capture_value,
 )
-from alphaapollo.records.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 
 if TYPE_CHECKING:
     from alphaapollo.tool_execution.environments.base import EnvironmentSession

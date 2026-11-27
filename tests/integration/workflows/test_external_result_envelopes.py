@@ -12,7 +12,7 @@ from alphaapollo.reasoning.agents.external.agents.codex import parse_exec_json
 from alphaapollo.reasoning.agents.external.agents.pi import parse_mode_json
 from alphaapollo.reasoning.agents.external_agent_runtime import project_outcome
 from alphaapollo.reasoning.agents.model import SamplingOptions, ToolCall
-from alphaapollo.records.trajectory.schemas import TrajectoryEventType
+from alphaapollo.records.trajectory.events import TrajectoryEventType
 from alphaapollo.workflows.data import TrajectoryEvidenceError, _external_tool_event_payloads
 
 

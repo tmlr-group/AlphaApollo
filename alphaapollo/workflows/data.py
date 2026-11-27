@@ -38,11 +38,11 @@ from typing import Any
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.agents.evidence import wire_generation_tool_call
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.records.trajectory.metrics import TrajectoryEvidenceError
-from alphaapollo.records.trajectory.schemas import (
+from alphaapollo.records.trajectory.events import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
 )
+from alphaapollo.records.trajectory.metrics import TrajectoryEvidenceError
 from alphaapollo.records.workflow.checkpoints import (
     INCREMENTAL_STEP_SCHEMA_VERSION as _INCREMENTAL_STEP_SCHEMA_VERSION,
 )
