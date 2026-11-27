@@ -10,6 +10,7 @@ it has no backend access. Tool schemas live in
 
 | Module | Owns |
 | --- | --- |
+| `__init__.py` | Package overview and public exports (`RobotEnvironment` and projection entry points). |
 | `environment.py` | Thin stable facade re-exporting `RobotEnvironment` from `_environment/`. |
 | `_environment/core.py` | `RobotEnvironment` class surface, configuration hooks, runtime projection, and session/budget helpers. |
 | `_environment/setup.py` | Construction-time validation and catalog/extension wiring (workspace, harness, relay, prompt layers). |
@@ -26,7 +27,14 @@ it has no backend access. Tool schemas live in
 | `_projection/observation.py` | Public observation allowlist, direct-pose proprioception, action-feedback attachment, and JSON formatting. |
 | `_projection/tool_results.py` | Fail-closed tool-result allowlists, failure redaction, payload byte budgeting, review proposal and overlay checks. |
 | `_projection/images.py` | Image artifact loading, decode-bomb limits, orientation correction, cropping, and inline/aggregate size budgets. |
+| `_harness_journal.py` | Writes an episode's public record into its workspace as the episode runs. |
 | `_recording.py` | Event payloads and isolation of recording failures. |
+| `action_feedback.py` | Opt-in public action feedback (no task verdict, scene truth, or admission policy). |
+| `feedback_budget.py` | Opt-in public feedback budgets (no backend or host-file access). |
+| `physical_form_routing.py` | Opening physical-form routing from task instruction text alone. |
+| `robot_relay.py` | Lets a program in the episode container call the robot through `RobotEnvironment`. |
+| `script_requests.py` | Bounded script-request routing through `RobotEnvironment`. |
+| `workflow_control.py` | Deterministic telemetry workflow control plane for robotics episodes. |
 
 `step()` follows one pipeline: normalize the action, check existing budgets,
 validate and dispatch a structured request, snapshot the Episode, select feedback,

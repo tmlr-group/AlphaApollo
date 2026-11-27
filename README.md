@@ -54,7 +54,7 @@ assistant. The AlphaCore CLI's `alpha run` invokes AlphaApollo's
 `execute_problem()` once. The Workbench uses AlphaApollo's task service for
 conversations, progress, and approvals. AlphaApollo checks tool grants and
 routes allowed calls to the configured executor.
-[Single-task CLI](https://github.com/tmlr-group/AlphaCore/tree/main/apps/cli) ·
+Single-task CLI (`AlphaCore/apps/cli`) ·
 [Python API](alphaapollo/execution.py) · [Workbench](docs/guides/environments/alpha-workbench.md) ·
 [Tool execution boundary](#tool-execution-boundary)
 
@@ -245,9 +245,9 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 
 | Tool | Who grants access | Who implements the executor | Where the work happens |
 | --- | --- | --- | --- |
-| `bash` | AlphaApollo's configured workspace tool grant. | AlphaCore's `BashTool` dispatches the command to the sandbox backend bound to the task. | The shell command runs in that sandbox. [AlphaCore Bash executor](https://github.com/tmlr-group/AlphaCore/blob/main/alphacore/execution/tools/builtins/_shell/bash.py) |
+| `bash` | AlphaApollo's configured workspace tool grant. | AlphaCore's `BashTool` dispatches the command to the sandbox backend bound to the task. | The shell command runs in that sandbox (`AlphaCore`'s `alphacore/execution/tools/builtins/_shell/bash.py`). |
 | CGAL (`cgal_surface_remesh`) | AlphaApollo's configured math tool grant. | AlphaApollo's `CgalSurfaceRemeshTool` launches the configured Podman container and checks the output. | CGAL remeshes the surface inside the container. [CGAL executor](alphaapollo/domains/math/tools/cgal.py) |
-| `control_arm` | AlphaApollo's configured robotics tool grant for the active episode. | AlphaApollo's `DirectPoseTool` validates the target pose and calls `episode.execute(RobotAction(...))`. | The selected simulator or robot service applies the action. With AlphaCore's remote backend, AlphaCore sends the `robot.execute` RPC. [Arm executor](alphaapollo/domains/robotics/tools/control_arm.py) · [AlphaCore remote backend](https://github.com/tmlr-group/AlphaCore/blob/main/alphacore/environments/robotics/remote.py) |
+| `control_arm` | AlphaApollo's configured robotics tool grant for the active episode. | AlphaApollo's `DirectPoseTool` validates the target pose and calls `episode.execute(RobotAction(...))`. | The selected simulator or robot service applies the action. With AlphaCore's remote backend, AlphaCore sends the `robot.execute` RPC. [Arm executor](alphaapollo/domains/robotics/tools/control_arm.py) · `AlphaCore`'s `alphacore/environments/robotics/remote.py` |
 
 ### 3. Verify, revise, and select
 
@@ -281,7 +281,7 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 | **Math** | Problem text, scientific computation tools, and evaluators for iterative construction and search. | Candidate constructions and their geometric scores, or answers and deterministic grades in scored AIME. [Math recipes](examples/math/README.md) |
 | **Software** | A task workspace, approved file and command operations, and executable repair checks. | The repair artifact and the checks run against it. [Native repair example](examples/basic/standalone_domains/README.md) · [Software recipes](examples/software/README.md) |
 | **Biology** | Public biological evidence, semantic gene and pathway tools, and optional STATE perturbation inference with a bound checkpoint. | Candidate rankings, response-analysis artifacts, and the STATE call ledger for configured PerturbHD runs. [Bio recipes](examples/bio/README.md) · [Tool catalog](docs/guides/bio/tool-catalog.md) |
-| **Robotics** | Typed observations and actions in a bounded episode. Recipes can compose a reasoning agent with controller, planning, perception, and OpenPI policy components. | Episode outcomes, actions, and environment evidence. The LIBERO examples include direct-policy and agent-driven evaluation. [Robotics recipes](examples/robotics/README.md) |
+| **Robotics** | Typed observations and actions in a bounded episode. Recipes can compose a reasoning agent with controller, planning, perception, and OpenPI policy components. | Episode outcomes, actions, and environment evidence across RoboDojo (primary) and other benchmarks. [Robotics docs](docs/domains/robotics/README.md) · [RoboDojo guide](examples/robotics/ROBODOJO.md) · [Robotics recipes](examples/robotics/README.md) |
 
 ## Repository layout
 

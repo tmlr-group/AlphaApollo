@@ -53,7 +53,11 @@ review, but excluded when cutting a RoboDojo-only release:
 | `control_body.py` | Mobile base and torso control (`control_body`, RoboCasa365). |
 | `navigation.py` | Waypoint mobile base navigation (`navigate_to`, RoboCasa365). |
 | `perception.py` | External segmentation and detection tools (`segment`, `detect_objects`). |
-| `primitives.py`, `_primitives/` | Decomposed motion primitives (`move_to`, `retreat`, `rotate_wrist`, `set_gripper`). |
+| `primitives.py` | Stable re-export facade for deterministic manipulation primitives (`move_to`, `retreat`, `rotate_wrist`, `set_gripper`) backed by `_primitives/`. |
+| `_primitives/specs.py` | Action layouts, capability requirements, and tool schemas for manipulation primitives. |
+| `_primitives/state.py` | Proprioception guards, gripper-intent preconditions, `PrimitiveFault`, and action assembly. |
+| `_primitives/kinematics.py` | Pose kinematics, target resolution, and bounded servo step synthesis. |
+| `_primitives/executor.py` | `PrimitiveTools` execution through `RobotEpisode`. |
 | `review.py` | Episode-scoped propose/review/execute VLA proposal wrapper (`vla_review`). |
 | `mcp.py` | Streamable HTTP MCP client adapters for external perception/VLA servers. |
 | `serving/` (`sam3.py`) | Packaged SAM3 perception server (`alphaapollo-sam3` / `robotics-services` extra). |
