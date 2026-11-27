@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs
 
+from alphaapollo.task_service.conversations import api as conversation_api
 from alphaapollo.task_service.conversations.views import context_projection
 from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.migrate import application_directory
@@ -86,12 +87,9 @@ def read_resource(
     elif path == "/api/v1/tasks":
         result = {"tasks": service.inventory()}
     elif path == "/api/v1/conversations":
-        result = service.conversations.inventory()
+        result = conversation_api.read_collection(service)
     elif len(parts) == 4 and parts[:3] == ["api", "v1", "conversations"]:
-        with service.lock:
-            result = {
-                "conversation": service.conversations.view(service.conversations.read(parts[3]))
-            }
+        result = conversation_api.read_conversation(service, parts[3])
     elif len(parts) >= 4 and parts[:3] == ["api", "v1", "tasks"]:
         task = service.view(parts[3])
         task["elapsed_s"] = elapsed(task)
@@ -130,11 +128,7 @@ def mutate_resource(service: TaskService, path: str, body: object) -> ResourceRe
         model = service.model_action(parts[3], parts[4], body)
         return ResourceResponse(200, {"api_version": 1, "model": model})
     if conversation_route:
-        conversation = (
-            service.conversations.create(body)
-            if len(parts) == 3
-            else service.conversations.mutate(parts[3], parts[4], body)
-        )
+        conversation = conversation_api.mutate(service, parts, body)
         return ResourceResponse(200, {"api_version": 1, "conversation": conversation})
     if action == "verification":
         from alphaapollo.task_service.verification import submit
