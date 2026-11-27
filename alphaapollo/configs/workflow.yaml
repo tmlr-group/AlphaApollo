@@ -3,8 +3,8 @@
 defaults:
   - preset@workflow: vanilla_reasoning
   - /shared/dataset@dataset: default
-  - runtime@runtimes.solver: alphaapollo
-  - runtime@runtimes.verifier_runtime: alphaapollo_verifier
+  - /shared/runtime@runtimes.solver: alphaapollo
+  - /shared/runtime@runtimes.verifier_runtime: alphaapollo_verifier
   - verifier@verifiers.verifier: agent
   - /shared/environment@environment: default
   - _self_

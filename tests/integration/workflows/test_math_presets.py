@@ -91,7 +91,7 @@ def test_math_preset_composes_from_a_recipe_outside_the_checkout(
 defaults:
   - math/preset@workflow: {method}
   - /shared/dataset@dataset: default
-  - runtime@runtimes.solver: alphaapollo
+  - /shared/runtime@runtimes.solver: alphaapollo
   - /shared/environment@environment: none
   - _self_
 version: 1

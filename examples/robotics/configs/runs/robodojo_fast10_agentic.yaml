@@ -1,6 +1,6 @@
 defaults:
   - robodojo_pi05_direct
-  - /runtime@runtimes.robot_agent: external
+  - /shared/runtime@runtimes.robot_agent: external
   - override /robotics/profiles@evaluation_profile: robodojo/fast10_v1
   - _self_
 

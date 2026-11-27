@@ -1,6 +1,6 @@
 defaults:
   - robodojo_pi05_direct
-  - /runtime@runtimes.robot_agent: alphaapollo
+  - /shared/runtime@runtimes.robot_agent: alphaapollo
   - _self_
 
 # Native-runtime agent. Its model, context and sampling follow
