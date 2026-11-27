@@ -1,6 +1,7 @@
 # Use run.py; deployment-specific paths can be supplied with --deployment.
 defaults:
 - common
+- /software/flashinfer_bench@workflow: workflow
 - _self_
 backend: apollo
 settings:
@@ -19,41 +20,3 @@ settings:
   tokenize_timeout_s: 120
   submission_instruction: Leave the complete candidate in main.py. Use the supplied
     skills and NCU tools when useful.
-workflow:
-  version: 1
-  name: flashinfer_apollo_feedback
-  roles:
-  - id: kernel_engineer
-    target: solver
-    system_prompt: ${settings.system}
-  - id: scorer
-    target: benchmark
-  steps:
-  - id: propose
-    kind: agent
-    role: kernel_engineer
-    input_template: '{problem}'
-  - id: evaluate
-    kind: verifier
-    role: scorer
-  - id: revise
-    kind: agent
-    role: kernel_engineer
-    input_template: '{feedback}'
-  - id: finish
-    kind: verifier
-    role: scorer
-    output: true
-  entry_step: propose
-  transitions:
-  - source: propose
-    target: evaluate
-  - source: evaluate
-    target: revise
-    condition: always
-    max_iterations: 9
-  - source: evaluate
-    target: finish
-    condition: always
-  - source: revise
-    target: evaluate

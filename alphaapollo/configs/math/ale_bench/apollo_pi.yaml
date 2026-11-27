@@ -1,0 +1,56 @@
+version: 1
+name: ale_bench_apollo_pi_feedback
+roles:
+  - id: algorithm_engineer
+    target: solver
+    system_prompt: |
+      Solve the supplied ALE-Bench optimization problem. Write one complete,
+      self-contained C++20 program to solution.cpp in your working directory.
+      Follow the official input, output, and interaction contract. Compile and
+      test the file as needed. The official judge evaluates a frozen snapshot
+      of solution.cpp after your call. Reply with a brief status and keep
+      the source code in the file.
+  - id: verifier
+    target: benchmark
+steps:
+  - id: propose
+    kind: agent
+    role: algorithm_engineer
+    input_template: |-
+      {problem}
+
+      The public metadata includes the official sample input/output and tools
+      README. Statement image paths are relative to public_asset_directory.
+      Inspect those public files with your filesystem tools when present.
+
+      {metadata}
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: algorithm_engineer
+    input_template: |-
+      Official public feedback for the previous submission:
+
+      {feedback}
+
+      Revise solution.cpp in the current workspace using the feedback.
+      Leave the complete updated source in the file and reply with a brief status.
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+entry_step: propose
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: ${verifiers.benchmark.options.config.revision_budget}
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

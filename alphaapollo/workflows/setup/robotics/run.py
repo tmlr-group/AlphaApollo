@@ -39,12 +39,6 @@ from alphaapollo.domains.robotics.planning.planning import (
     PreparedRobotRowError,
     build_episode_plan,
 )
-from alphaapollo.domains.robotics.runtime.backends import (
-    validate_libero_task,
-    validate_robocasa_task,
-    validate_robodojo_task,
-    validate_vlabench_task,
-)
 from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.data import (
@@ -58,6 +52,24 @@ from alphaapollo.workflows.setup.robotics.records import (
     write_robotics_run_manifest,
 )
 from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
+
+_TASK_VALIDATOR_ATTRS = {
+    "libero": "validate_libero_task",
+    "robocasa": "validate_robocasa_task",
+    "robodojo": "validate_robodojo_task",
+    "vlabench": "validate_vlabench_task",
+}
+
+
+def _task_validator_for_backend(backend_type: Any) -> Any:
+    """Resolve the benchmark task validator lazily so excluded backends stay unloaded."""
+
+    attr = _TASK_VALIDATOR_ATTRS.get(backend_type)
+    if attr is None:
+        return None
+    from alphaapollo.domains.robotics.runtime import backends
+
+    return getattr(backends, attr)
 
 
 def build_robotics_episode_plan(
@@ -85,12 +97,7 @@ def build_robotics_episode_plan(
     robodojo_resume_cursor = None
     if isinstance(backend_config, Mapping):
         backend_type = backend_config.get("type")
-        task_validator = {
-            "libero": validate_libero_task,
-            "robocasa": validate_robocasa_task,
-            "robodojo": validate_robodojo_task,
-            "vlabench": validate_vlabench_task,
-        }.get(backend_type)
+        task_validator = _task_validator_for_backend(backend_type)
         if backend_type == "robodojo":
             command = backend_config.get("options", {}).get("worker_command", ())
             if "--resume-layout-cursor" in command:

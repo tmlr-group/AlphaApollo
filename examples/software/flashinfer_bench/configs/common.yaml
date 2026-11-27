@@ -1,14 +1,7 @@
-# Shared experiment controls and base prompts. Each backend declares its workflow.
-prompts:
-  base: Implement the requested GPU kernel and optimize its performance while preserving
-    correctness. Follow the task interface exactly. Do not access benchmark files,
-    optimized solutions, or evaluator artifacts. File and shell tools, when available,
-    run in a CPU-only sandbox. Do not probe devices, use sudo, install GPU packages,
-    or change the sandbox. GPU execution is permitted only through explicitly supplied
-    tools. The external evaluator provides correctness and performance feedback between
-    revisions.
-  file_submission: Write the complete implementation in main.py. The evaluator reads
-    a frozen snapshot of main.py, not your final reply. Reply with a brief status.
+# Shared experiment controls.
+defaults:
+- /software/flashinfer_bench@prompts: prompts
+- _self_
 settings:
   model: qwen3.8-27b-fp8
   rounds: 10
