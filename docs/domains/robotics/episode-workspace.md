@@ -19,7 +19,7 @@ destroyed when the episode ends; nothing carries over to another episode.
   obs/call_NNNN/            frames of the call that produced a new observation
     <camera>.png|jpg        the frames exactly as the planner received them
     state.json              the observation fields the planner received
-  notes/  scripts/          agent area: writable through `write`; scripts are never run
+  notes/  scripts/          agent area: writable; with shell enabled, run scripts via `python scripts/<name>.py`
   robokit/                  public, read-only: robokit/README.md describes this layout
 ```
 
@@ -189,7 +189,7 @@ What bounds a command:
 | Bound | Default | How |
 |---|---|---|
 | Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one; a smaller one also bounds a call that drove the robot. With `robot_cli` enabled, a call whose program keeps acting on the robot (the relay calls `note_robot_activity()` before and after each action) runs until no action happened in the last `timeout_s`, and at most up to `robot_cli.bash_timeout_s`; there is no separate shell key for that limit. Pi's text `Command timed out after N seconds` is returned. |
-| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise the runner samples the container's tasks (threads included) every 0.1 s and stops the command past the limit (`runner_watch`). `RLIMIT_NPROC` is only a backstop at 4x: tasks entering by `podman exec` are counted for the rootless user namespace, shared by all of the user's containers, so at 1x one episode could block forks in the others. `--userns=auto` would separate them but needs a subuid range per container (each account has 65536) and breaks the `keep-id` ownership of `notes/`. Where the account has no subordinate IDs (COMP), the container's user is the host user itself and `RLIMIT_NPROC` would count all of that user's processes, simulators included; the runner then leaves the backstop out (`nproc_backstop_skipped` in the observed limits) and only its 0.1 s watch applies (so a fork loop faster than the sampling interval can briefly spawn tasks under the host user before the command is stopped and the container restarted). |
+| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise the runner samples the container's tasks (threads included) every 0.1 s and stops the command past the limit (`runner_watch`). `RLIMIT_NPROC` is only a backstop at 4x: tasks entering by `podman exec` are counted for the rootless user namespace, shared by all of the user's containers, so at 1x one episode could block forks in the others. `--userns=auto` would separate them but needs a subuid range per container (each account has 65536) and breaks the `keep-id` ownership of `notes/`. Where the account has no subordinate IDs (for example on shared HPC clusters without subuid allocations), the container's user is the host user itself and `RLIMIT_NPROC` would count all of that user's processes, simulators included; the runner then leaves the backstop out (`nproc_backstop_skipped` in the observed limits) and only its 0.1 s watch applies (so a fork loop faster than the sampling interval can briefly spawn tasks under the host user before the command is stopped and the container restarted). |
 | Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise the runner samples the summed resident memory of the container's processes every 0.1 s and stops the command past the limit (`runner_watch`), with `RLIMIT_AS` bounding each process. |
 | CPU | `cpus: 2` | `--cpus` with cgroup limits; otherwise CPU affinity to that many cores, which a process can widen again: recorded as `none`, not contained. |
 | File size | 16 MiB | `RLIMIT_FSIZE`, always. |
@@ -399,14 +399,6 @@ from robot import observe, locate, move, grasp, release, wait
 result = move(targets=[{"arm": "left", "pose": [...]}], profile="precision")
 ```
 
-## Skills (opt-in)
-
-A skill is a task-independent procedure the agent can run or adapt: a directory
-with a `SKILL.md` (frontmatter `name` and `description`, then when to use it, how
-to run it, what its output means and what it does not prove) and `scripts/*.py`
-built on the in-container `robot` module. The source is
-`alphaapollo/domains/robotics/skills/<name>/`.
-
 ```yaml
 driver:
   options:
@@ -463,6 +455,14 @@ driver:
 - The method identity records `workspace.robot_cli` (module and relay digests,
   protocol, limits), and `interface_sha256` then covers the README paragraph
   about the module. Without the option nothing changes.
+
+## Skills (opt-in)
+
+A skill is a task-independent procedure the agent can run or adapt: a directory
+with a `SKILL.md` (frontmatter `name` and `description`, then when to use it, how
+to run it, what its output means and what it does not prove) and `scripts/*.py`
+built on the in-container `robot` module. The source is
+`alphaapollo/domains/robotics/skills/<name>/`.
 
 ```yaml
 driver:
