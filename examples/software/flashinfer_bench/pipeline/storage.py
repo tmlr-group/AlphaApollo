@@ -33,9 +33,14 @@ def digest(data):
 
 def validate_queue_timeout(timeout_s):
     """`queue_timeout_s` is null (wait indefinitely) or a finite positive number."""
-    if timeout_s is not None and (
-        type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0
-    ):
+    if timeout_s is None:
+        return None
+    try:
+        # Integers beyond the float range overflow; they are not valid timeouts.
+        seconds = float(timeout_s) if type(timeout_s) in (int, float) else math.nan
+    except OverflowError:
+        seconds = math.inf
+    if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("queue_timeout_s must be a finite positive number or null")
     return timeout_s
 

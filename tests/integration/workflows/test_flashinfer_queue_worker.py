@@ -305,7 +305,9 @@ def test_queue_without_deadline_keeps_waiting_for_the_answer(tmp_path, monkeypat
     assert answer.read_text() == "{}"
 
 
-@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), 0, -1, True, "5"])
+@pytest.mark.parametrize(
+    "timeout", [float("nan"), float("inf"), 0, -1, True, "5", 10**400, -(10**400)]
+)
 def test_invalid_queue_timeouts_are_rejected_at_load(tmp_path, timeout):
     from flashinfer_bench.pipeline.storage import wait_for_answer
 
