@@ -126,15 +126,9 @@ def build_execution_evidence(env: Any) -> dict[str, Any]:
     }
     if env._action_feedback is not None:
         evidence["action_feedback"] = env._action_feedback.snapshot()
-    if env._readonly_workspace is not None:
-        evidence[env._workspace_evidence_key] = env._readonly_workspace.execution_evidence
+    evidence.update(env._workspace_runtime.execution_evidence)
     if env._robot_relay is not None:
         evidence["robot_relay"] = env._robot_relay.execution_evidence
-    if env._harness is not None:
-        workspace_evidence = evidence[env._workspace_evidence_key]
-        workspace_evidence["harness_errors"] = env._harness.errors
-        # False when any receipt, frame or summary could not be written.
-        workspace_evidence["harness_complete"] = not workspace_evidence["harness_errors"]
     if env._physical_form_routing_evidence is not None:
         evidence["physical_form_routing"] = deepcopy(env._physical_form_routing_evidence)
     wf_errors = getattr(env, "_workflow_control_errors", None)
@@ -203,14 +197,11 @@ def record_step(
             evidence[field] = deepcopy(transition.metadata[field])
     if transition.termination_reason == TERMINATION_INTERNAL:
         evidence["error"] = deepcopy(transition.metadata["internal_error"])
-    if env._harness is not None:
-        env._harness.turn(evidence, transition, env._harness_observation)
-        env._harness_observation = None
-        pointer = env._harness.take_image_pointer()
-        feedback = env._feedback
-        if pointer is not None and feedback is not None and feedback.image_blocks:
-            # Frames are written only by a step that also set this turn's feedback.
-            env._feedback = replace(feedback, image_blocks=(pointer, *feedback.image_blocks))
+    pointer = env._workspace_runtime.record_turn(evidence, transition)
+    feedback = env._feedback
+    if pointer is not None and feedback is not None and feedback.image_blocks:
+        # Frames are written only by a step that also set this turn's feedback.
+        env._feedback = replace(feedback, image_blocks=(pointer, *feedback.image_blocks))
     env._execution_ledger.publish(evidence)
     return replace(
         transition,

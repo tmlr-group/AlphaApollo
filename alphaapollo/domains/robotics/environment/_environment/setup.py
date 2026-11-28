@@ -328,51 +328,13 @@ def validate_budget_options(
     return validated_turns, validated_steps
 
 
-def wire_workspace_and_relay(
+def wire_robot_relay(
     env: Any,
     *,
-    readonly_workspace: Any | None,
     workspace: Any | None,
-    workspace_archive_dir: str | None,
-    workspace_image_pointers: bool,
-    workspace_compaction_guide: str | None,
-    load_artifact: ArtifactLoader | None,
-    image_frame: str,
     executable_catalog: ToolCatalog,
 ) -> None:
-    """Attach optional workspace routes, harness journal, and robot relay."""
-
-    if readonly_workspace is not None and workspace is not None:
-        raise ValueError("supply only one episode workspace")
-    env._workspace_evidence_key = "workspace" if workspace is not None else "readonly_workspace"
-    env._readonly_workspace = readonly_workspace if workspace is None else workspace
-    if env._readonly_workspace is not None:
-        from alphaapollo.domains.robotics.environment._environment.workspace import workspace_routes
-
-        env._tool_bridge, env._catalog = workspace_routes(
-            env._tool_bridge,
-            env._catalog,
-            env._readonly_workspace,
-            env._environment_execution_id,
-        )
-    env._harness = None
-    env._harness_observation = None
-    env._workspace_archive_dir = workspace_archive_dir
-    if callable(getattr(workspace, "append", None)):
-        from alphaapollo.domains.robotics.environment._harness_journal import HarnessJournal
-
-        # Harness-written episode files (receipts, frames, summary) in the workspace.
-        env._harness = HarnessJournal(
-            workspace,
-            load_artifact=load_artifact,
-            image_frame=image_frame,
-            image_pointers=workspace_image_pointers,
-        )
-    if workspace_image_pointers and env._harness is None:
-        raise ValueError("workspace_image_pointers requires an episode workspace")
-    if workspace_compaction_guide is not None and env._harness is None:
-        raise ValueError("workspace_compaction_guide requires an episode workspace")
-    env._compaction_guide = workspace_compaction_guide
+    """Attach optional robot relay and initialize its workflow-control state."""
     env._workflow_control = None
     env._workflow_control_errors = []
     env._physical_form_routing_config = None
