@@ -137,6 +137,13 @@ containers. Node.js 24 is needed for browser and external-agent bridge tests.
 Run the CPU Learning contract checks separately on Linux with Python 3.12, and
 the Robotics boundary checks with Python 3.11.
 
+Current source requires Core >=0.1.5. For the separate exact local candidate
+selection, run `python install/prepare_source_providers.py --help` from a complete
+checkout before `install/setup.sh`. The helper validates five provider wheels
+and exports hash constraints; it does not approve the candidate. Historical
+approved artifact files retain an older Core for reproduction and do not satisfy
+the current source requirement.
+
 `install/setup.sh` creates a virtual environment from a local directory of
 sibling-package wheels and runs `pip check` plus an import check; see
 [`install/README.md`](../install/README.md).
