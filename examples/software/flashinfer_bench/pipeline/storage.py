@@ -31,12 +31,18 @@ def digest(data):
     ).hexdigest()
 
 
-def wait_for_answer(path, timeout_s=None, poll_s=3.0):
-    """Wait for an evaluator answer; with `queue_timeout_s`, fail instead of hanging."""
+def validate_queue_timeout(timeout_s):
+    """`queue_timeout_s` is null (wait indefinitely) or a finite positive number."""
     if timeout_s is not None and (
         type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0
     ):
-        raise ValueError("queue_timeout_s must be a positive number or null")
+        raise ValueError("queue_timeout_s must be a finite positive number or null")
+    return timeout_s
+
+
+def wait_for_answer(path, timeout_s=None, poll_s=3.0):
+    """Wait for an evaluator answer; with `queue_timeout_s`, fail instead of hanging."""
+    validate_queue_timeout(timeout_s)
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     path = Path(path)
     while not path.exists():

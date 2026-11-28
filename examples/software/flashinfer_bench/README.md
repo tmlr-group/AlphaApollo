@@ -90,8 +90,12 @@ each candidate, the chain writes `inbox/<key>.json` with `request_id`,
 and the configured `timing_protocol`, `numerical_protocol` and `evidence_encoding`
 (`common.yaml` always sends the 3/100/5 timing protocol). It then polls every
 three seconds for `outbox/<key>.json`, without a deadline unless
-`settings.queue_timeout_s` is set (the round then fails with the request still
-queued):
+`settings.queue_timeout_s` (a finite positive number of seconds, checked when
+`run.py` loads the configuration) is set. A timed-out round fails, but its
+request stays in `inbox/` and the worker still evaluates it in digest order.
+To recover, keep the worker running and resume: a Direct chain resubmits the
+same payload digest and waits for that answer; Pi and Apollo chains need a new
+output directory, and the stale request is still scored but not consumed:
 
 ```json
 {"status": "complete",

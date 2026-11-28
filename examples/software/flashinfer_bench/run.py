@@ -32,6 +32,10 @@ def execute(config, task, output):
     native = copy.deepcopy(config["settings"])
     if type(native.get("rounds")) is not int or native["rounds"] < 1:
         raise ValueError("rounds must be a positive integer")
+    from flashinfer_bench.pipeline.storage import validate_queue_timeout
+
+    # Fail at load time, not after the first generation.
+    validate_queue_timeout(native.get("queue_timeout_s"))
     if config["agent"] == "direct":
         from flashinfer_bench.pipeline.direct import DirectAdapter
 
