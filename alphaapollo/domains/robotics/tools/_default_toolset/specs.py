@@ -145,8 +145,10 @@ LOCATE_SINGLE_VIEW_DESCRIPTION = (
 MOVE_DESCRIPTION = f"""Move one or both grippers to absolute target poses. The motion is a straight-line
 interpolation with no collision avoidance.
 
-Call: {{"targets": [{{"arm": "left", "pose": [-0.34, -0.10, 0.94, 0, 1.5708, 1.1]}}],
+Call: {{"targets": [{{"arm": "left", "pose": [x, y, z, roll, pitch, yaw]}}],
        "profile": "approach"}}
+Replace each pose symbol with a number grounded in the current observation and
+the intended motion; the symbols are not literal JSON values.
 - pose is [x, y, z, roll, pitch, yaw] of the grasp site in the world frame: metres,
   and fixed-axis XYZ angles in radians, R = Rz(yaw) Ry(pitch) Rx(roll). All six
   numbers are required.
@@ -260,7 +262,7 @@ objects. It does not know your plan and does not report what it achieved: look a
 the images and measure with locate before you continue. In later move calls each
 gripper keeps the open or closed command the policy left it with."""
 
-_V1_SOURCE = "AlphaApollo RoboDojo default toolset v1"
+_V1_SOURCE = "AlphaApollo robotics default toolset v1"
 _ARM = {"type": "string", "enum": list(ARMS)}
 _ARMS = {"type": "array", "items": _ARM, "minItems": 1, "maxItems": 2}
 _POSE = {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6}

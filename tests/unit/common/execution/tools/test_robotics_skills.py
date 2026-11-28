@@ -634,7 +634,18 @@ def test_bad_arguments_are_refused_before_anything_moves(tmp_path, argv, message
 def test_manual_example_places_several_objects_and_stops_at_the_first_failure(tmp_path):
     manual = (SKILLS_ROOT / "pick_and_place/SKILL.md").read_text(encoding="utf-8")
     example = manual.split("```python\n")[1].split("```")[0]
-    # The container path of the skill directory is the only thing that differs here.
+    # Supply the measured points required by the example from this test's scene.
+    observations = {
+        "first_pick_point": [-0.12, 0.05, 0.79],
+        "first_place_point": [-0.20, 0.10, 0.80],
+        "first_yaw": 1.57,
+        "second_pick_point": [-0.05, 0.12, 0.79],
+        "second_place_point": [-0.20, 0.18, 0.80],
+        "second_yaw": 0.0,
+    }
+    example = (
+        "\n".join(f"{key} = {value!r}" for key, value in observations.items()) + "\n" + example
+    )
     example = example.replace("/workspace/skills", str(SKILLS_ROOT))
     assert str(SKILLS_ROOT) in example
     done, calls = _run(tmp_path, command=["-c", example], scenario={"grasp": {"2": "no_contact"}})

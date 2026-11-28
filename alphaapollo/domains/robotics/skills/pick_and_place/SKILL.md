@@ -19,9 +19,13 @@ module, so it costs the same control steps (about 100 to 120) and time as those 
 
 ## Run it
 
+Set the following variables from points measured in the current observation and
+the object's observed orientation; do not copy coordinates from another scene.
+
 ```
 python skills/pick_and_place/scripts/pick_place.py --arm left \
-    --pick -0.12 0.05 0.79 --place -0.20 0.10 0.80 --yaw 1.57
+    --pick "${PICK_X:?}" "${PICK_Y:?}" "${PICK_Z:?}" \
+    --place "${PLACE_X:?}" "${PLACE_Y:?}" "${PLACE_Z:?}" --yaw "${YAW:?}"
 ```
 
 | Argument | Meaning |
@@ -32,7 +36,7 @@ python skills/pick_and_place/scripts/pick_place.py --arm left \
 | `--yaw` | Gripper heading in radians. The fingers close along the gripper's local y: choose the yaw that closes them across the object's narrow side. |
 | `--place-yaw` | Heading at the place point. Default: `--yaw`. |
 | `--grasp-depth` | How far below the pick point to hold the object. Default 0.02, at most 0.08. |
-| `--object-height` | Height of the object. Default: the pick point's height above the table (z = 0.765). Give it when the object does not stand on the table. |
+| `--object-height` | Height of the object. If omitted, the script estimates it from its configured table height. Supply a measured height when that assumption does not match the current surface. |
 | `--clearance` | Height above the pick and place points for approach, carry and retreat. Default 0.10. Raise it when something taller is on the route. |
 | `--lift` | First lift after the grasp. Default 0.05. |
 
@@ -89,7 +93,8 @@ cp skills/pick_and_place/scripts/pick_place.py scripts/my_pick_place.py
 ```
 
 To handle several located objects in one program, import the function and stop at the
-first one that is not placed:
+first one that is not placed. Set each point and yaw below from current observations
+before running the example:
 
 ```python
 # scripts/place_all.py
@@ -97,8 +102,8 @@ import sys
 sys.path.insert(0, "/workspace/skills/pick_and_place/scripts")
 from pick_place import pick_place
 
-jobs = [("left", [-0.12, 0.05, 0.79], [-0.20, 0.10, 0.80], 1.57),
-        ("left", [-0.05, 0.12, 0.79], [-0.20, 0.18, 0.80], 0.0)]
+jobs = [("left", first_pick_point, first_place_point, first_yaw),
+        ("left", second_pick_point, second_place_point, second_yaw)]
 for arm, pick, place, yaw in jobs:
     summary = pick_place(arm, pick, place, yaw)
     print(pick, "->", place, summary["result"], summary.get("reason", ""))

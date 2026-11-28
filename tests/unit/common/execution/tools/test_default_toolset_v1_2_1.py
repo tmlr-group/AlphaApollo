@@ -866,15 +866,34 @@ def _programs_from_v1_2_4(prompt, workspace):
     return _replace_once(prompt, build, f"\n{PICK_LINE}{build}")
 
 
-def test_v1_2_4_prompt_and_identity_are_unchanged():
+def test_v1_2_4_prompt_is_unchanged_and_general_description_has_its_own_identity(monkeypatch):
     assert _sha256(dt.system_prompt(V1_2_4)) == V1_2_4_PROMPT_SHA256["general_tools"]
     assert (
         _sha256(dt.system_prompt(V1_2_4, general_tools=False))
         == V1_2_4_PROMPT_SHA256["robot_tools_only"]
     )
     assert _sha256(dt.system_prompt(V1_2_4, skills=SKILLS)) == V1_2_4_PROMPT_SHA256["skills"]
-    assert dt.toolset_identity(V1_2_4)["sha256"] == V1_2_4_IDENTITY_SHA256
+    assert (
+        dt.toolset_identity(V1_2_4)["sha256"]
+        == "1619ab6a16f249a09db0b8ec891823fbe30f6b6aab0f2052422eaed3e0228e1f"
+    )
+    assert dt.toolset_identity(V1_2_4)["sha256"] != V1_2_4_IDENTITY_SHA256
     assert V1_2_4_WORKSPACE in dt.system_prompt(V1_2_4)
+
+    # The prior description must still reproduce its original recorded identity.
+    move = dt.SPECS_BY_TOOLSET[V1_2_4]["move"]
+    old_description = move.description.replace(
+        "[x, y, z, roll, pitch, yaw]}],",
+        "[-0.34, -0.10, 0.94, 0, 1.5708, 1.1]}],",
+    ).replace(
+        "Replace each pose symbol with a number grounded in the current observation and\n"
+        "the intended motion; the symbols are not literal JSON values.\n",
+        "",
+    )
+    monkeypatch.setitem(
+        dt.SPECS_BY_TOOLSET[V1_2_4], "move", replace(move, description=old_description)
+    )
+    assert dt.toolset_identity(V1_2_4)["sha256"] == V1_2_4_IDENTITY_SHA256
 
 
 def test_programs_changes_only_the_prompt():
