@@ -182,8 +182,8 @@ robotics-services = [
 # Host-side client and Diana-owned prepared task/action contracts. Isaac Sim
 # and the native OpenPI client/server remain in external policy environments.
 robodojo-client = [
+    "alphacore[robotics-media]>=0.1.4,<0.2",
     "alphadiana[robotics]>=0.2.0,<0.3",
-    "pillow>=10",
     "msgpack>=1,<2",
     "websockets>=15,<16",
 ]
