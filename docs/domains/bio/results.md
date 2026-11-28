@@ -69,4 +69,4 @@ The source records include the summary CSV, split-level CSV, per-Hallmark CSV, f
 
 ## Launch and evaluation
 
-See [reproduction.md](reproduction.md) for environment setup, current Apollo and Diana startup commands, and the original four-cell launch, scoring, and aggregation scripts. The current entry points and archived experiment launchers have distinct configurations.
+See [reproduction.md](reproduction.md) for the original four-cell environment requirements, launch commands, scoring, and aggregation scripts. These commands require the matching source archives and resolved configurations.
