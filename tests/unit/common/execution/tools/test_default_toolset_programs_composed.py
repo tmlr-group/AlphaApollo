@@ -62,7 +62,21 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def test_p1_default_fingerprint_matches_origin_main_byte_for_byte():
+def test_p1_default_fingerprint_matches_origin_main_byte_for_byte(monkeypatch):
+    # Reconstruct only the historical move example; keep the recorded hashes intact.
+    move = dt.SPECS_BY_TOOLSET[P1]["move"]
+    old_description = move.description.replace(
+        "[x, y, z, roll, pitch, yaw]}],",
+        "[-0.34, -0.10, 0.94, 0, 1.5708, 1.1]}],",
+        1,
+    ).replace(
+        "Replace each pose symbol with a number grounded in the current observation and\n"
+        "the intended motion; the symbols are not literal JSON values.\n",
+        "",
+        1,
+    )
+    assert old_description != move.description
+    monkeypatch.setitem(dt.SPECS_BY_TOOLSET[P1], "move", replace(move, description=old_description))
     assert dt.DEFAULT_TOOLSET_ID == P1
     assert _sha256(dt.system_prompt(P1)) == P1_MAIN_PROMPT_SHA256
     assert dt.toolset_identity(P1) == {
@@ -83,6 +97,35 @@ def test_p1_default_fingerprint_matches_origin_main_byte_for_byte():
         "vla_grasp_check",
     ):
         assert not hasattr(dt.ToolBehavior, excluded)
+
+
+@pytest.mark.parametrize(
+    "general_tools,current_sha256,historical_sha256",
+    [
+        (
+            True,
+            "a28cd2b2732b9eb7842d97d88cc905853cb6097b103f3e4be8f98736326ebcfc",
+            P1_MAIN_IDENTITY_SHA256,
+        ),
+        (
+            False,
+            "2d317a3d13f31977cfe1635ff85ea4054d324bf9a660fe1d7cbc6c1a53021db2",
+            P1_MAIN_IDENTITY_NO_GEN_SHA256,
+        ),
+    ],
+)
+def test_p1_general_description_has_its_own_identity(
+    general_tools, current_sha256, historical_sha256
+):
+    identity = dt.toolset_identity(P1, general_tools=general_tools)
+    assert identity == {
+        "toolset": P1,
+        "version": "v1.2.4",
+        "sha256": current_sha256,
+        "general_tools": ["read", "bash", "edit", "write"] if general_tools else [],
+        "skills": [],
+    }
+    assert identity["sha256"] != historical_sha256
 
 
 def test_composed_ids_appear_in_every_table_without_duplicates():
