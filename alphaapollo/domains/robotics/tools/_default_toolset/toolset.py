@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
+from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.tools._default_toolset.constants import (
     ARMS,
     BASE_BEHAVIOR,
@@ -132,16 +133,10 @@ class DefaultToolset:
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if self._closed_flag:
             raise RuntimeError("default toolset is closed")
-        handler = {
-            "observe": self._observe,
-            "locate": self._locate,
-            "move": self._move,
-            "grasp": self._grasp,
-            "release": self._release,
-            "wait": self._wait,
-        }.get(request.tool_id)
         if request.tool_id == VLA_TOOL_ID and self._vla is not None:
             # The common vla_act executor reads the step and time bounds from the context.
+            # It is a handler itself, after its pre-handler action capability check, so the
+            # call's accounting parents stay those of a direct vla_act call.
             self._start()
             try:
                 return self._vla_act(request, context)
@@ -149,8 +144,24 @@ class DefaultToolset:
                 return ToolsetResponse(
                     request, {"executed": False, "error": str(error)}, failed=True
                 )
-        if handler is None:
+        if request.tool_id not in self._HANDLERS:
             raise ValueError(f"the default toolset does not serve {request.tool_id!r}")
+        return self._execute_tool(request, context)
+
+    _HANDLERS = {
+        "observe": "_observe",
+        "locate": "_locate",
+        "move": "_move",
+        "grasp": "_grasp",
+        "release": "_release",
+        "wait": "_wait",
+    }
+
+    # The handler occurrence is the parent the accounting contract requires for every
+    # public action a toolset tool dispatches, as for the primitive tool executors.
+    @record_handler
+    def _execute_tool(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        handler = getattr(self, self._HANDLERS[request.tool_id])
         self._start()
         timeout_s = getattr(context, "timeout_s", None)
         deadline = None if timeout_s is None else time.monotonic() + float(timeout_s)
