@@ -35,9 +35,9 @@ allocated A100, Pi 1.5.0 and the Qwen3.8-27B-FP8 gateway. Keep the gateway and G
 allocation available until the commands finish. Set deployment paths explicitly:
 
 ```bash
-export APOLLO_SOURCE=/path/to/AlphaApollo-v3-dev
-export DIANA_SOURCE=/path/to/AlphaDiana-dev
-export CORE_SOURCE=/path/to/AlphaCore-dev
+export APOLLO_SOURCE=/path/to/AlphaApollo
+export DIANA_SOURCE=/path/to/AlphaDiana
+export CORE_SOURCE=/path/to/AlphaCore
 export BIO_ARCHIVE_ROOT=/path/to/retained-archives
 export BIO_BINDINGS_ROOT=/path/to/reviewed-bindings
 export BIO_RUN=/path/to/new-run-directory
