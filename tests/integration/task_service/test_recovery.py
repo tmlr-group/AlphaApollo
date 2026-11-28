@@ -355,17 +355,36 @@ def test_saved_completion_survives_service_crash(registry, tmp_path, monkeypatch
         recovered.shutdown()
 
 
-def test_corrupt_records_and_receipts_remain_visible(registry, tmp_path):
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        {"events": None},
+        {"ancestry": "broken"},
+        {"ancestry": ["broken"]},
+        {"ancestry": []},
+        {"ancestry": False},
+        {"ancestry": 0},
+    ],
+)
+def test_corrupt_records_and_receipts_remain_visible(registry, tmp_path, corrupt):
     state = tmp_path / "bad"
     folder = state / "broken"
     folder.mkdir(parents=True)
-    original = {"id": "broken", "project_id": "local", "status": "running", "events": None}
+    original = {
+        "id": "broken",
+        "project_id": "local",
+        "status": "running",
+        "events": [{"seq": 1, "state": "running"}],
+        **corrupt,
+    }
     atomic_json(folder / "task.json", original)
     (folder / "operations").mkdir()
     (folder / "operations/bad.json").write_text("{broken")
     atomic_json(folder / "read-boundary.json", [])
     service = TaskService(registry, state)
     try:
+        listed = next(job for job in service.inventory() if job["id"] == "broken")
+        assert listed["failure"]["category"] == "record_invalid"
         view = service.view("broken")
         assert view["failure"]["category"] == "record_invalid"
         assert view["operations"][0]["state"] == "uncertain"

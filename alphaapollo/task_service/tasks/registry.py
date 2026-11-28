@@ -136,6 +136,8 @@ def restore_tasks(self):
                 continue
             if job["status"] not in TERMINAL | ACTIVE:
                 raise ValueError("invalid saved task status")
+            if job.get("ancestry") is not None and not isinstance(job["ancestry"], dict):
+                raise ValueError("invalid saved task ancestry")
             if (
                 not isinstance(job.get("events"), list)
                 or len(job["events"]) > 100
