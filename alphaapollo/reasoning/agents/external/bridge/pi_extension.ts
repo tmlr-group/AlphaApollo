@@ -26,7 +26,6 @@
 // `mcpServers` shape the other agents take, written by PiSession, because pi
 // cannot pass arguments to an extension. Stdio only.
 
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -36,6 +35,23 @@ import { lstat, open, realpath, unlink } from "node:fs/promises";
 import { connect } from "node:net";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+
+import {
+  ImageWindow,
+  hasImages,
+  withoutImages,
+  withoutPiImages,
+  imageEvidenceDetails,
+  restoreInitialObservation,
+  restoreBufferedToolImages,
+  rememberToolImages,
+  imageIsolationFailure,
+  windowReasoningHistory,
+  type PiContent,
+  type ImageIsolationFailureReason,
+} from "./pi_history.ts";
+
+export { ImageWindow, windowReasoningHistory } from "./pi_history.ts";
 
 const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
 // Written by the Runtime's environment socket into Pi's working directory.
@@ -162,12 +178,9 @@ const TOKENIZE_RETRY_PREFIX = "ALPHAAPOLLO_PI_TOKENIZE_RETRY:";
 const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
 const COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:";
 const COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:";
-const IMAGE_EVIDENCE_DETAILS_KEY = "alphaapolloImageEvidence";
-const IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError";
 const IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:";
 const MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_BUFFERED_TOOL_IMAGE_RESULTS = 128;
-const OMITTED_IMAGES_TEXT = "[earlier image content omitted]";
 const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
 // Set by PiSession: gateways keep requests sharing this header value on one
 // replica, so a conversation reuses its prefix cache. Transport only.
@@ -479,11 +492,6 @@ interface McpContentBlock {
   mimeType?: string;
 }
 
-type PiContent = TextContent | ImageContent;
-type ImageIsolationFailureReason =
-  | "duplicate_tool_call_id"
-  | "pending_image_limit_exceeded"
-  | "internal_image_isolation_error";
 
 function isMcpErrorDetails(value: unknown): boolean {
   return (
@@ -501,212 +509,6 @@ function isPiContent(block: McpContentBlock): block is PiContent {
   return false;
 }
 
-function messageContent(message: AgentMessage): unknown {
-  if (message === null || typeof message !== "object" || !("content" in message)) {
-    return undefined;
-  }
-  return (message as { content?: unknown }).content;
-}
-
-function hasImages(message: AgentMessage): boolean {
-  const content = messageContent(message);
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (block) =>
-        block !== null &&
-        typeof block === "object" &&
-        (block as { type?: unknown }).type === "image",
-    )
-  );
-}
-
-function withoutImages(message: AgentMessage): AgentMessage {
-  const content = messageContent(message);
-  if (!Array.isArray(content)) return message;
-  const kept = content.filter(
-    (block) =>
-      block === null ||
-      typeof block !== "object" ||
-      (block as { type?: unknown }).type !== "image",
-  );
-  kept.push({ type: "text", text: OMITTED_IMAGES_TEXT });
-  return { ...message, content: kept } as AgentMessage;
-}
-
-function withoutPiImages(content: PiContent[]): PiContent[] {
-  const kept = content.filter((block) => block.type !== "image");
-  if (kept.length === content.length) return content;
-  return [...kept, { type: "text", text: OMITTED_IMAGES_TEXT }];
-}
-
-function imageEvidenceDetails(content: PiContent[]): Record<string, unknown> | undefined {
-  const images = content.flatMap((block, index) =>
-    block.type === "image"
-      ? [
-          {
-            type: "image",
-            contentIndex: index,
-            mimeType: block.mimeType,
-            base64Chars: block.data.length,
-            dataOmitted: true,
-          },
-        ]
-      : [],
-  );
-  if (images.length === 0) return undefined;
-  return { [IMAGE_EVIDENCE_DETAILS_KEY]: { version: 1, images } };
-}
-
-function restoreInitialObservation(
-  messages: AgentMessage[],
-  initialContent: PiContent[] | undefined,
-): AgentMessage[] {
-  if (initialContent === undefined) return messages;
-  return messages.map((message) => {
-    if (message === null || typeof message !== "object") return message;
-    const customType = (message as { customType?: unknown }).customType;
-    return customType === "alphaapollo-initial-observation"
-      ? ({ ...message, content: initialContent } as AgentMessage)
-      : message;
-  });
-}
-
-function restoreBufferedToolImages(
-  messages: AgentMessage[],
-  bufferedToolContent: Map<string, PiContent[]>,
-  keep: number,
-): AgentMessage[] {
-  const retained = new Set<string>();
-  for (let index = messages.length - 1; index >= 0 && retained.size < keep; index -= 1) {
-    const message = messages[index];
-    if (message === null || typeof message !== "object") continue;
-    const record = message as { role?: unknown; toolCallId?: unknown };
-    if (
-      record.role === "toolResult" &&
-      typeof record.toolCallId === "string" &&
-      bufferedToolContent.has(record.toolCallId)
-    ) {
-      retained.add(record.toolCallId);
-    }
-  }
-  for (const toolCallId of bufferedToolContent.keys()) {
-    if (!retained.has(toolCallId)) bufferedToolContent.delete(toolCallId);
-  }
-  return messages.map((message) => {
-    if (message === null || typeof message !== "object") return message;
-    const record = message as { role?: unknown; toolCallId?: unknown };
-    if (record.role !== "toolResult" || typeof record.toolCallId !== "string") {
-      return message;
-    }
-    const content = bufferedToolContent.get(record.toolCallId);
-    return content === undefined ? message : ({ ...message, content } as AgentMessage);
-  });
-}
-
-function rememberToolImages(
-  bufferedToolContent: Map<string, PiContent[]>,
-  toolCallId: string,
-  content: PiContent[],
-): void {
-  if (!content.some((block) => block.type === "image")) return;
-  bufferedToolContent.set(toolCallId, content);
-}
-
-function imageIsolationFailure(
-  content: PiContent[],
-  reason: ImageIsolationFailureReason,
-): { content: PiContent[]; details: Record<string, unknown>; isError: true } {
-  return {
-    content: withoutPiImages(content),
-    details: {
-      ...(imageEvidenceDetails(content) ?? {}),
-      [IMAGE_ISOLATION_ERROR_DETAILS_KEY]: reason,
-    },
-    isError: true,
-  };
-}
-
-function windowImageHistory(messages: AgentMessage[], keep: number): AgentMessage[] {
-  let remaining = keep;
-  const windowed: AgentMessage[] = [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (!hasImages(message)) {
-      windowed.push(message);
-    } else if (remaining > 0) {
-      remaining -= 1;
-      windowed.push(message);
-    } else {
-      windowed.push(withoutImages(message));
-    }
-  }
-  windowed.reverse();
-  return windowed;
-}
-
-/** Identity of an image-bearing message that stays the same across model calls. */
-function imageMessageKey(message: AgentMessage, index: number): string {
-  const record = message as { role?: unknown; toolCallId?: unknown; customType?: unknown };
-  if (record.role === "toolResult" && typeof record.toolCallId === "string") {
-    return `tool:${record.toolCallId}`;
-  }
-  if (typeof record.customType === "string") return `custom:${record.customType}`;
-  return `index:${index}`;
-}
-
-/**
- * The image-bearing messages whose images go to the model. With `slack` 0 these
- * are the `keep` most recent ones on every call. With `slack` > 0 newer ones are
- * added without dropping older ones until there are more than `keep + slack`; then
- * the window falls back to the `keep` most recent at once, and a dropped message
- * never regains its images. Between those drops each request only grows at its
- * end, so a prompt cache that reuses whole earlier requests keeps hitting (OpenAI's
- * did not reuse a prefix that ended inside an earlier request: with `slack` 0 it
- * cached only the system prompt and tools from the third call on).
- */
-export class ImageWindow {
-  private readonly dropped = new Set<string>();
-
-  constructor(
-    private readonly keep: number,
-    private readonly slack: number = 0,
-  ) {}
-
-  /**
-   * How many of the most recent buffered tool results must keep their images. With a
-   * slack the oldest kept message must still have its images when the next one arrives,
-   * or it would leave the window early and the window would only ever slide.
-   */
-  get capacity(): number {
-    return this.slack > 0 ? this.keep + this.slack + 1 : this.keep;
-  }
-
-  apply(messages: AgentMessage[]): AgentMessage[] {
-    if (this.slack === 0) return windowImageHistory(messages, this.keep);
-    const keys = messages.map((message, index) =>
-      hasImages(message) ? imageMessageKey(message, index) : undefined,
-    );
-    const active: string[] = [];
-    const seen = new Set<string>();
-    for (const key of keys) {
-      if (key !== undefined && !this.dropped.has(key) && !seen.has(key)) {
-        seen.add(key);
-        active.push(key);
-      }
-    }
-    if (active.length > this.keep + this.slack) {
-      for (const key of active.splice(0, active.length - this.keep)) {
-        this.dropped.add(key);
-      }
-    }
-    const kept = new Set(active);
-    return messages.map((message, index) => {
-      const key = keys[index];
-      return key !== undefined && !kept.has(key) ? withoutImages(message) : message;
-    });
-  }
-}
 
 
 /**
@@ -744,37 +546,6 @@ export function isRepetitionLoop(text: string, window = 12000): boolean {
   return grams.size / (words.length - n + 1) < 0.12;
 }
 
-export function windowReasoningHistory(messages: AgentMessage[], keep: number): AgentMessage[] {
-  let remaining = keep;
-  const windowed: AgentMessage[] = [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    const record = message as { role?: unknown; content?: unknown };
-    if (record.role !== "assistant" || !Array.isArray(record.content)) {
-      windowed.push(message);
-      continue;
-    }
-    const thinking = record.content.some(
-      (block) => block !== null && typeof block === "object" && (block as { type?: unknown }).type === "thinking",
-    );
-    if (!thinking) {
-      windowed.push(message);
-    } else if (remaining > 0) {
-      remaining -= 1;
-      windowed.push(message);
-    } else {
-      windowed.push({
-        ...(message as object),
-        content: record.content.filter(
-          (block) =>
-            !(block !== null && typeof block === "object" && (block as { type?: unknown }).type === "thinking"),
-        ),
-      } as AgentMessage);
-    }
-  }
-  windowed.reverse();
-  return windowed;
-}
 
 function hasExactKeys(block: Record<string, unknown>, expected: string[]): boolean {
   const actual = Object.keys(block).sort();

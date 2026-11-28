@@ -28,6 +28,12 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 | 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `alphaapollo/tool_execution/tools/mcp.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
 
+Pi's [extension entry point](../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts)
+registers MCP tools and session hooks. Its [history module](../../../alphaapollo/reasoning/agents/external/bridge/pi_history.ts)
+projects image and reasoning history for provider requests. Image windows and
+buffered results belong to one extension invocation; Pi's persisted session
+retains its existing evidence representation.
+
 Step 5 is the design. **The bridge adds no tool semantics** — catalog, policy,
 allowlist, budget, and observation payload are one implementation, not two kept
 in agreement. MCP's own input validation is switched off for the same reason: a
