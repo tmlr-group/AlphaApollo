@@ -9,7 +9,7 @@ import copy
 import json
 from types import SimpleNamespace
 
-from alphaapollo.task_service.models.tokens import TokenMeter as TokenMeter
+from alphaapollo.task_service.models.tokens import TokenMeter
 from alphaapollo.task_service.storage import atomic_json, read_json, read_records
 from alphaapollo.task_service.tasks.recovery import digest
 from alphaapollo.workflows.setup.environment import (

@@ -5,14 +5,10 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from alphaapollo.task_service.errors import RequestError as RequestError
+from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.tasks.control import operation_views
 from alphaapollo.task_service.tasks.projections import project_run
-from alphaapollo.task_service.tasks.state import ACTIVE as ACTIVE
-from alphaapollo.task_service.tasks.state import ID as ID
-from alphaapollo.task_service.tasks.state import TERMINAL as TERMINAL
-from alphaapollo.task_service.tasks.state import elapsed as elapsed
-from alphaapollo.task_service.tasks.state import now as now
+from alphaapollo.task_service.tasks.state import ACTIVE, TERMINAL
 
 
 class TaskViews:

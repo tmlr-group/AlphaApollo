@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from alphaapollo.task_service.errors import RequestError as RequestError
+from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.task_service.tasks.projections import tool_projection
 from alphaapollo.task_service.tasks.recovery import (
@@ -12,11 +12,7 @@ from alphaapollo.task_service.tasks.recovery import (
     supports_boundary,
     validate_resume,
 )
-from alphaapollo.task_service.tasks.state import ACTIVE as ACTIVE
-from alphaapollo.task_service.tasks.state import ID as ID
-from alphaapollo.task_service.tasks.state import TERMINAL as TERMINAL
-from alphaapollo.task_service.tasks.state import elapsed as elapsed
-from alphaapollo.task_service.tasks.state import now as now
+from alphaapollo.task_service.tasks.state import TERMINAL, now
 
 
 class TaskActions:

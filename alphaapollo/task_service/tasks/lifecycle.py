@@ -14,16 +14,12 @@ import uuid
 
 from alphacore.execution.process_group import signal_process_group
 
-from alphaapollo.task_service.errors import RequestError as RequestError
+from alphaapollo.task_service.errors import RequestError
 from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.task_service.tasks.recovery import (
     execution_lease,
 )
-from alphaapollo.task_service.tasks.state import ACTIVE as ACTIVE
-from alphaapollo.task_service.tasks.state import ID as ID
-from alphaapollo.task_service.tasks.state import TERMINAL as TERMINAL
-from alphaapollo.task_service.tasks.state import elapsed as elapsed
-from alphaapollo.task_service.tasks.state import now as now
+from alphaapollo.task_service.tasks.state import ACTIVE, ID, TERMINAL, now
 from alphaapollo.workflows.config import config_digest, parse_run_config
 from alphaapollo.workflows.local import validate_local_workflow
 from alphaapollo.workflows.setup.composition import validate_composition_config

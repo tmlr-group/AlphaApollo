@@ -6,8 +6,6 @@ import re
 import time
 from datetime import datetime, timezone
 
-from alphaapollo.task_service.errors import RequestError as RequestError
-
 ID = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
 
 
