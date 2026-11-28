@@ -233,6 +233,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     endpoints = parser.add_mutually_exclusive_group()
+    parser.add_argument(
+        "--workspace-tool-image",
+        help="local digest-pinned Podman image bound to this task's workspace",
+    )
     endpoints.add_argument(
         "--environment-socket",
         default=None,
@@ -254,6 +258,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.max_observation_stream_bytes is not None and args.max_observation_stream_bytes <= 0:
         parser.error("--max-observation-stream-bytes must be a positive integer")
     endpoint = args.environment_socket or args.tool_socket
+    if endpoint is not None and args.workspace_tool_image is not None:
+        parser.error("--workspace-tool-image requires a direct MCP bridge")
     if endpoint is not None and (
         args.timeout_s is not None
         or args.max_tool_calls is not None
@@ -300,6 +306,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             tool_ids,
             specs=resolved.specs,
             max_tool_calls=args.max_tool_calls,
+            **(
+                {"workspace_tool_image": args.workspace_tool_image}
+                if args.workspace_tool_image is not None
+                else {}
+            ),
         )
     else:
         from alphaapollo.reasoning.agents.external.bridge.environment_socket import (

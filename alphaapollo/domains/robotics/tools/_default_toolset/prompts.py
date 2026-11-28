@@ -62,7 +62,7 @@ _V1_SKILLS_INLINE = _PROMPT_TEXT["v1_skills_inline"]
 
 _V1_2_1_PICK = _PROMPT_TEXT["v1_2_1_pick"]
 
-# Programs toolsets on v1.2.4 (V1_2_4_PROGRAMS_TOOLSET_IDS; P1 is the default since 11-26).
+# Programs toolsets on v1.2.4 (V1_2_4_PROGRAMS_TOOLSET_IDS; P1 is the default).
 _V1_2_4_PROGRAMS_WORKSPACE = _PROMPT_TEXT["v1_2_4_programs_workspace"]
 
 _V1_2_4_PROGRAMS_PICK = _PROMPT_TEXT["v1_2_4_programs_pick"]
@@ -173,7 +173,7 @@ def build_system_prompt_v1_2_1(
     *,
     general_tools: bool = True,
 ) -> str:
-    """The v1.2.4 control system prompt."""
+    """The base v1.2.4 control system prompt (the builder kept its v1.2.1 name)."""
 
     return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, pick=_V1_2_1_PICK)
 

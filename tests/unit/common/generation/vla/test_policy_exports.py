@@ -10,6 +10,13 @@ import pytest
 
 POLICY = Path(__file__).resolve().parents[5] / "alphaapollo/domains/robotics/policy"
 FAMILIES = {
+    "robodojo_openpi": (
+        "ROBODOJO_OWNED_IMPLEMENTATION",
+        "ROBODOJO_POLICY_CONFIG",
+        "ROBODOJO_SHARED_IMPLEMENTATION",
+        "RoboDojoOpenPIAdapter",
+        "connect_robodojo_policy",
+    ),
     "vlabench_openpi": (
         "VLABENCH_OPENPI_ADAPTER_IDENTITY",
         "VLABenchOpenPIAdapter",
@@ -37,8 +44,8 @@ FAMILIES = {
 
 @pytest.mark.parametrize(
     "modules",
-    [tuple(FAMILIES), ("libero_openpi",), (), None],
-    ids=["complete", "partial", "empty", "package-absent"],
+    [tuple(FAMILIES), ("robodojo_openpi",), ("libero_openpi",), (), None],
+    ids=["complete", "robodojo-only", "partial", "empty", "package-absent"],
 )
 def test_policy_exports_inspect_files_without_importing_adapters(tmp_path, modules):
     package = tmp_path

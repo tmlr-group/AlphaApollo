@@ -59,6 +59,14 @@ or standings cannot be reported under stale provenance.
 
 ## Native evaluation
 
+The Apollo + Pi file-submission recipe also needs a compiler-capable workspace
+image. Set `runtimes.solver.options.workspace_tool_image` to a local pinned image
+ID before preparing the run. This grants only the task workspace to the direct
+MCP tools; public files and the generated `solution.cpp` then reach the same
+workspace used for candidate capture. The default independent Python sandbox is
+not a C++ development image and does not share the host candidate file. See the
+[tool bridge configuration](../../../docs/guides/reasoning/external-agent-tool-bridge.md).
+
 See the [shared evaluation guide](../README.md#native-evaluation-ale-bench-horizonmath-algotune). Prepare selected public
 inputs, then run the generated configuration with the native Workflow CLI:
 

@@ -99,6 +99,7 @@ def alphaapollo_bridge(
     tool_socket: str | None = None,
     tool_result_feedback: str = "guided",
     max_observation_stream_bytes: int | None = None,
+    workspace_tool_image: str | None = None,
 ) -> dict[str, Any]:
     """Return the stdio server declaration for AlphaApollo's own tool bridge.
 
@@ -109,6 +110,14 @@ def alphaapollo_bridge(
 
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
+    if workspace_tool_image is not None:
+        from alphaapollo.reasoning.agents.external.bridge.workspace_tools import (
+            validate_workspace_tool_image,
+        )
+
+        validate_workspace_tool_image(workspace_tool_image)
+        if environment_socket is not None or tool_socket is not None:
+            raise ValueError("workspace_tool_image requires a direct MCP bridge")
     if max_observation_stream_bytes is not None and (
         isinstance(max_observation_stream_bytes, bool)
         or not isinstance(max_observation_stream_bytes, int)
@@ -147,6 +156,8 @@ def alphaapollo_bridge(
         args.extend(("--max-tool-calls", str(int(max_tool_calls))))
     if max_observation_stream_bytes is not None:
         args.extend(("--max-observation-stream-bytes", str(max_observation_stream_bytes)))
+    if workspace_tool_image is not None:
+        args.extend(("--workspace-tool-image", workspace_tool_image))
     if environment_socket is not None:
         if not isinstance(environment_socket, str) or not environment_socket.strip():
             raise ValueError("environment_socket must be a non-empty string when provided")

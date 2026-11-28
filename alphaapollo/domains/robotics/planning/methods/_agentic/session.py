@@ -18,13 +18,7 @@ in the sibling private package ``_session``, one boundary per module:
 """
 
 from alphaapollo.domains.robotics.planning.methods._agentic._session.episode import AgentEpisode
-from alphaapollo.domains.robotics.planning.methods._agentic._session.memory import (
-    EpisodeMemory,
-    _episode_task_key,
-)
-from alphaapollo.domains.robotics.planning.methods._agentic._session.services import (
-    _DetachedPerceptionProvider,
-)
+from alphaapollo.domains.robotics.planning.methods._agentic._session.memory import EpisodeMemory
 from alphaapollo.domains.robotics.planning.methods._agentic._session.session import (
     AgentEpisodeSession,
 )
@@ -33,6 +27,4 @@ __all__ = [
     "AgentEpisode",
     "AgentEpisodeSession",
     "EpisodeMemory",
-    "_DetachedPerceptionProvider",
-    "_episode_task_key",
 ]

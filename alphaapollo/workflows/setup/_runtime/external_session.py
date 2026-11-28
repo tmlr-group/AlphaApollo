@@ -52,6 +52,17 @@ def _validate_common_external_session_options(
 ) -> None:
     if options.get("candidate_file") is not None and environment_backed:
         raise ConfigError(f"{where}.options.candidate_file requires environment.type 'none'")
+    if options.get("workspace_tool_image") is not None:
+        from alphaapollo.tool_execution.tools.base import PUBLIC_TOOL_IDS
+
+        if (
+            environment_backed
+            or mode == "final_response_with_tools"
+            or not any(tool in PUBLIC_TOOL_IDS or tool == "python_execute" for tool in tool_ids)
+        ):
+            raise ConfigError(
+                f"{where}.options.workspace_tool_image requires direct workspace tools"
+            )
     if "tool_result_feedback" in options and not tool_ids:
         raise ConfigError(
             f"{where}.options.tool_result_feedback requires at least one AlphaApollo tool"
@@ -350,6 +361,11 @@ def _attach_mcp_bridge_server(
             max_tool_calls=max_tool_calls,
             tool_result_feedback=tool_result_feedback,
             max_observation_stream_bytes=options.get("max_observation_stream_bytes"),
+            **(
+                {"workspace_tool_image": options["workspace_tool_image"]}
+                if options.get("workspace_tool_image") is not None
+                else {}
+            ),
         )
         bridge["env"] = _merge_bridge_environment(
             bridge["env"],

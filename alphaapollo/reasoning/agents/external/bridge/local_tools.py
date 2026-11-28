@@ -28,6 +28,7 @@ def build_tool_bridge(
     max_tool_calls: int | None,
     workspace: Path | None = None,
     cancellation: CancellationToken | None = None,
+    workspace_tool_image: str | None = None,
 ) -> RoutedToolBridge:
     """Compose selected local tools without flattening their execution semantics."""
 
@@ -63,11 +64,21 @@ def build_tool_bridge(
             if tool_id in PUBLIC_TOOL_IDS or tool_id == PYTHON_EXECUTE_TOOL_ID
         )
         if gateway_ids:
+            runtime_options = {}
+            if workspace_tool_image is not None:
+                from alphaapollo.reasoning.agents.external.bridge.workspace_tools import (
+                    WorkspaceToolSandbox,
+                )
+
+                runtime_options["sandbox_manager"] = WorkspaceToolSandbox(
+                    workspace, workspace_tool_image
+                )
             runtime = ExecutionRuntime(
                 catalog=ToolCatalog(tuple(spec for spec in specs if spec.tool_id in gateway_ids)),
                 additional_tools=(PythonExecuteTool(),)
                 if PYTHON_EXECUTE_TOOL_ID in gateway_ids
                 else (),
+                **runtime_options,
             )
             gateway = GatewayToolBridge(
                 ToolGateway(runtime=runtime),
@@ -76,6 +87,8 @@ def build_tool_bridge(
             )
             cleanup.callback(gateway.close)
             routes.update({tool_id: gateway for tool_id in gateway_ids})
+        elif workspace_tool_image is not None:
+            raise ValueError("workspace_tool_image requires a built-in workspace tool")
 
         if CGAL_SURFACE_REMESH_TOOL_ID in tool_ids:
             bridge = ExecutorToolBridge(

@@ -45,4 +45,4 @@ geometry, and service infrastructure:
 | --- | --- |
 | `episode.py`, `evidence.py`, `pose.py` | `RobotEpisode` lifecycle, episode evidence contracts, and pose utilities. |
 | `grasp_geometry.py`, `locate_geometry.py`, `gripper_commands.py` | Shared grasp/locate geometry helpers and boolean gripper-command intent handling. |
-| `services.py`, `_service_supervisor.py`, `sources.py`, `versions.json` | Service/process lifecycle supervision, pinned source verification, and shared runtime version manifest. |
+| `services.py`, `_service_supervisor.py`, `sources.py` | Service/process lifecycle supervision and pinned source verification (`sources.VERSIONS` re-exports AlphaCore's version manifest). |

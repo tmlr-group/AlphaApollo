@@ -20,10 +20,8 @@ from alphacore.media import (
 )
 
 from alphaapollo.domains.robotics.environment._projection.images import (
-    _upright_png as _upright_png,
-)
-from alphaapollo.domains.robotics.environment._projection.images import (
     load_observation_image_blocks,
+    upright_png,
 )
 from alphaapollo.domains.robotics.environment._projection.messages import (
     continuation_from_response,
@@ -81,4 +79,5 @@ __all__ = [
     "project_model_response",
     "robot_continuation_messages",
     "tool_call_payload",
+    "upright_png",
 ]

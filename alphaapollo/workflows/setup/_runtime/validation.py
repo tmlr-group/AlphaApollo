@@ -184,6 +184,7 @@ def _validate_external_runtime_resource(
             "workspace_binding_identity",
             "keep_workspaces",
             "candidate_file",
+            "workspace_tool_image",
             "reuse_workspace",
             "post_termination_grace_s",
             "session",
@@ -221,6 +222,15 @@ def _validate_external_runtime_resource(
     if workspace_root is not None:
         _non_empty_string(workspace_root, f"{where}.options.workspace_root")
     candidate_file = options.get("candidate_file")
+    if options.get("workspace_tool_image") is not None:
+        from alphaapollo.reasoning.agents.external.bridge.workspace_tools import (
+            validate_workspace_tool_image,
+        )
+
+        try:
+            validate_workspace_tool_image(options["workspace_tool_image"])
+        except ValueError as exc:
+            raise ConfigError(f"{where}.options.{exc}") from exc
     if candidate_file is not None:
         _non_empty_string(candidate_file, f"{where}.options.candidate_file")
         if candidate_file in {".", ".."} or Path(candidate_file).name != candidate_file:

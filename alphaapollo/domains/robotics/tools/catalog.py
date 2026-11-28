@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from importlib import import_module
+from importlib.util import find_spec
 from typing import Any
 
 from alphaapollo.domains.robotics.tools.control_arm import CONTROL_ARM_SPEC
@@ -109,11 +110,27 @@ _LAZY_SPEC_NAME_BY_TOOL_ID: dict[str, str] = {
 }
 
 
+def unavailable_tool_ids(tool_ids: Sequence[str]) -> tuple[str, ...]:
+    """Return the granted tool ids whose implementation this distribution omits."""
+
+    missing = []
+    for tool_id in tool_ids:
+        attr_name = _LAZY_SPEC_NAME_BY_TOOL_ID.get(tool_id)
+        if attr_name is not None and find_spec(_LAZY_SPEC_SOURCES[attr_name][0]) is None:
+            missing.append(tool_id)
+    return tuple(missing)
+
+
 def _load_lazy_spec(attr_name: str) -> ToolSpec:
     cached = globals().get(attr_name)
     if cached is not None:
         return cached
     module_name, symbol_name = _LAZY_SPEC_SOURCES[attr_name]
+    if find_spec(module_name) is None:
+        raise ModuleNotFoundError(
+            f"{symbol_name} is not included in this AlphaApollo distribution ({module_name})",
+            name=module_name,
+        )
     spec = getattr(import_module(module_name), symbol_name)
     globals()[attr_name] = spec
     return spec

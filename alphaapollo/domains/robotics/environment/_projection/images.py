@@ -84,7 +84,7 @@ def load_observation_image_blocks(
         corrected = (
             _libero_policy_png(data, orientation)
             if image_frame == "libero_policy"
-            else _upright_png(data, orientation)
+            else upright_png(data, orientation)
         )
         if corrected is not None:
             # The corrected copy is a PNG regardless of what was stored, so the
@@ -212,7 +212,7 @@ def _reject_oversized_frame(data: bytes, *, size: tuple[int, int] | None = None)
         )
 
 
-def _upright_png(
+def upright_png(
     data: bytes,
     orientation: RobotImageOrientation | str | None,
 ) -> bytes | None:

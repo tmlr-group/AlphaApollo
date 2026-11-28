@@ -47,8 +47,6 @@ def test_agentic_session_facade_reexports_split_implementations() -> None:
     assert session_facade.AgentEpisode is episode.AgentEpisode
     assert session_facade.AgentEpisodeSession is session.AgentEpisodeSession
     assert session_facade.EpisodeMemory is memory.EpisodeMemory
-    assert session_facade._episode_task_key is memory._episode_task_key
-    assert session_facade._DetachedPerceptionProvider is services._DetachedPerceptionProvider
     assert agentic.AgentEpisodeSession is session.AgentEpisodeSession
     assert agentic.EpisodeMemory is memory.EpisodeMemory
 

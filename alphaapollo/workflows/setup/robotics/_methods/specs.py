@@ -72,12 +72,12 @@ def _robotics_workflow_digest(value: object) -> str:
 def _checks_locate_service(toolset: str | None) -> bool:
     """Whether a run checks its single-view locate service (/health, identity, faults).
 
-    The v1 family does; v0 single view calls its service as on earlier methods.
+    Every default toolset does; runs without a toolset have no locate service.
     """
 
     from alphaapollo.domains.robotics.tools import default_toolset
 
-    return toolset in default_toolset.V1_FAMILY_TOOLSET_IDS
+    return toolset in default_toolset.TOOLSET_IDS
 
 
 def _shared_vla_deployment(config: RoboticsRunConfig) -> Mapping[str, Any] | None:

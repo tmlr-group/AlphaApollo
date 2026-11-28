@@ -8,8 +8,8 @@ Opt-in replacement for a native ``worker_command``. A batch sets::
 
 and the session appends the usual worker arguments. The worker module, its arguments and the
 harness code are unchanged; only the process runs in the ``rd-sim`` image (fixed Isaac Sim,
-RoboDojo, assets and run settings, GPU isolation, a manifest per run) instead of a host or
-Isaac6 enroot runtime.
+RoboDojo, assets and run settings, GPU isolation, a manifest per run) instead of directly on
+the host.
 
 The image holds no Git checkout and no Git binary, but the harness verifies its sources through
 Git. This launcher therefore runs those checks on the host, writes an attestation, and the
@@ -30,8 +30,8 @@ The worker builds one env and verifies its frozen panel against the image's Robo
 the launcher passes ``RD_NUM_ENVS=1`` and ``RD_EVAL_PATCHES=0``: rd-sim's seedpad eval patch only
 matters for multi-env batches and would replace a source file the panel digests.
 
-Requires rd-sim rc1.3.2 or later (rd-sim sha256 ``b67d5837…``): its run manifest records the
-``RD_NUM_ENVS`` this launcher passes (the worker builds one env); rc1.3.1 records 10 for every run.
+Requires an rd-sim release whose run manifest records the ``RD_NUM_ENVS`` this launcher passes
+(the worker builds one env); older releases record 10 for every run.
 The launcher requires a Linux host with process groups, waitid/WNOWAIT and kernel parent-death
 signals. Unsupported hosts are rejected before setup or process startup.
 

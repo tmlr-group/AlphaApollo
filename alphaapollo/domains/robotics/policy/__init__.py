@@ -31,6 +31,9 @@ if TYPE_CHECKING:
     from alphaapollo.domains.robotics.policy.adapters import (
         LIBERO_OPENPI_ADAPTER_IDENTITY,
         ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+        ROBODOJO_OWNED_IMPLEMENTATION,
+        ROBODOJO_POLICY_CONFIG,
+        ROBODOJO_SHARED_IMPLEMENTATION,
         VLABENCH_OPENPI_ADAPTER_IDENTITY,
         LiberoOpenPIAdapter,
         LiberoOpenPIAdapterError,
@@ -44,11 +47,18 @@ if TYPE_CHECKING:
         RoboCasaOpenPICompatibilityError,
         RoboCasaOpenPIEvidenceError,
         RoboCasaOpenPIProtocolError,
+        RoboDojoOpenPIAdapter,
         VLABenchOpenPIAdapter,
+        connect_robodojo_policy,
     )
     from alphaapollo.domains.robotics.policy.openpi import OpenPIClientPolicy
 
 __all__ = [
+    "ROBODOJO_OWNED_IMPLEMENTATION",
+    "ROBODOJO_POLICY_CONFIG",
+    "ROBODOJO_SHARED_IMPLEMENTATION",
+    "RoboDojoOpenPIAdapter",
+    "connect_robodojo_policy",
     "VLABENCH_OPENPI_ADAPTER_IDENTITY",
     "VLABenchOpenPIAdapter",
     "LIBERO_OPENPI_ADAPTER_IDENTITY",
@@ -76,6 +86,11 @@ _NAMES = tuple(__all__)
 del __all__
 
 _ADAPTER_EXPORTS: dict[str, str] = {
+    "ROBODOJO_OWNED_IMPLEMENTATION": "robodojo_openpi",
+    "ROBODOJO_POLICY_CONFIG": "robodojo_openpi",
+    "ROBODOJO_SHARED_IMPLEMENTATION": "robodojo_openpi",
+    "RoboDojoOpenPIAdapter": "robodojo_openpi",
+    "connect_robodojo_policy": "robodojo_openpi",
     "VLABENCH_OPENPI_ADAPTER_IDENTITY": "vlabench_openpi",
     "VLABenchOpenPIAdapter": "vlabench_openpi",
     "LIBERO_OPENPI_ADAPTER_IDENTITY": "libero_openpi",

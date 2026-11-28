@@ -15,11 +15,11 @@
 """Thin AlphaApollo client for a pinned OpenPI policy server.
 
 The GPU process starts through AlphaApollo's ``serve_openpi_server.sh``
-launcher. Its wrapper binds OpenPI commit
-``15a9616a00943ada6c20a0f158e3adb39df2ccac``, uses the official policy loader
-and WebSocket server, and adds the provenance envelope validated below. This
-module uses the official MessagePack codec and WebSocket message protocol,
-so the AlphaApollo process never imports the OpenPI JAX runtime.
+launcher. Its wrapper binds the pinned OpenPI commit (``VERSIONS["openpi"]``),
+uses the official policy loader and WebSocket server, and adds the provenance
+envelope validated below. This module uses the official MessagePack codec and
+WebSocket message protocol, so the AlphaApollo process never imports the OpenPI
+JAX runtime.
 
 Startup gets a reachability and handshake deadline, and cleanup is explicit
 and idempotent. Each inference runs on a daemon thread with a deadline; a call
@@ -47,13 +47,14 @@ from alphaapollo._installed_bootstrap import installed_package
 
 installed_package("alphacore")
 
+from alphacore.environments.robotics.sources import VERSIONS  # noqa: E402
 from alphacore.generation.vla.openpi import BoundedOpenPIClient  # noqa: E402
 
 __all__ = ["OpenPIClientPolicy"]
 
 _PROVENANCE_KEY = "alphaapollo"
 _PROVENANCE_SCHEMA_VERSION = 1
-_OPENPI_SOURCE_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
+_OPENPI_SOURCE_REVISION = VERSIONS["openpi"]
 _REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
 _CHECKPOINT_IDENTITY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}")
 _IDENTITY_KEYS = frozenset({"openpi_source_revision", "policy_config", "checkpoint_identity"})
@@ -66,11 +67,9 @@ def _validate_expected_identity(
     """Validate the experiment identity before opening a network connection.
 
     ``accepted_source_revisions`` names the OpenPI fork revisions this
-    client's transport may talk to. It defaults to this module's own LIBERO
-    pin; benchmark-keyed call sites pass their adapter's pin, because a
-    RoboCasa deployment speaks the robocasa-benchmark fork, not the LIBERO
-    one (with a single hard-coded pin, every RoboCasa composition would
-    fail at this gate before reaching its adapter).
+    client's transport may talk to. It defaults to the upstream OpenPI pin
+    (``VERSIONS["openpi"]``); benchmark-keyed call sites pass their adapter's
+    pin, because a benchmark-specific OpenPI fork reports its own revision.
     """
 
     accepted = (

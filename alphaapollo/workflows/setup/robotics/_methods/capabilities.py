@@ -164,24 +164,20 @@ def _resolve_toolset_capabilities(
             "remove cross-episode memory"
         )
     # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.
-    v1 = options["toolset"] in default_toolset.V1_FAMILY_TOOLSET_IDS
-    if v1:
-        # v1 owns its general tools: Pi's read, bash, edit and write, all or none.
-        try:
-            workspace_tools = default_toolset.validate_general_tool_ids(
-                tools, options["toolset"], available=WORKSPACE_TOOL_IDS
-            )
-        except ValueError as exc:
-            raise ConfigError(f"{where} is invalid: {exc}") from exc
-    else:
-        workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
+    # A toolset owns its general tools: Pi's read, bash, edit and write, all or none.
+    try:
+        workspace_tools = default_toolset.validate_general_tool_ids(
+            tools, options["toolset"], available=WORKSPACE_TOOL_IDS
+        )
+    except ValueError as exc:
+        raise ConfigError(f"{where} is invalid: {exc}") from exc
     if bool(workspace_tools) != (options.get("workspace") is not None):
         raise ConfigError(
             "the toolset grants workspace file tools only together with driver.options.workspace "
             f"(tools {list(workspace_tools)})"
         )
-    if v1 and workspace_tools:
-        # The v1 prompt tells the model to run programs that import the robot module.
+    if workspace_tools:
+        # The toolset prompt tells the model to run programs that import the robot module.
         workspace = options["workspace"]
         for name in ("shell", "robot_cli"):
             if not _mapping_enabled(workspace, name):
@@ -189,11 +185,8 @@ def _resolve_toolset_capabilities(
                     f"toolset {options['toolset']!r} with general tools requires "
                     f"driver.options.workspace.{name}.enabled"
                 )
-        # The v1.1 and v1.2 prompts say a program stops at its first failed grasp or move.
-        if (
-            options["toolset"] in default_toolset.PROGRAM_STOP_TOOLSET_IDS
-            and workspace["robot_cli"].get("stop_after_failure") is not True
-        ):
+        # The prompts say a program stops at its first failed grasp or move.
+        if workspace["robot_cli"].get("stop_after_failure") is not True:
             raise ConfigError(
                 f"toolset {options['toolset']!r} with general tools requires "
                 "driver.options.workspace.robot_cli.stop_after_failure: true"
