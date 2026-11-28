@@ -33,7 +33,7 @@ Packaged defaults and grader recipes live under `alphaapollo/configs/domains/bio
 
 ## Environment setup
 
-Start from an AlphaApollo checkout on Linux x86-64 with Git, Bash, Node.js/npm, and Python 3.11+ (`venv`). See [docs/INSTALL.md](../../docs/INSTALL.md) for installing the sibling packages from source; `install/setup.sh` takes them as locally built wheels (see [install/README.md](../../install/README.md)).
+Start from an AlphaApollo checkout on Linux x86-64 with Git, Bash, Node.js/npm, and Python 3.10+ (`venv`; `requires-python` is the authority, and the optional `bio-graphrag` extra needs 3.11+). Exercised interpreters: 3.10 ([release startup](../../docs/domains/bio/release-startup.md)), 3.11 (Gene Discovery smoke run) and 3.12 ([Agent vs Agent+STATE](agent_state_comparison/README.md)). The STATE container runtime is separate: `prepare_public_state.sh` builds it with its own pinned Python 3.12. See [docs/INSTALL.md](../../docs/INSTALL.md) for installing the sibling packages from source; `install/setup.sh` takes them as locally built wheels (see [install/README.md](../../install/README.md)).
 
 ```bash
 export BIO_WORK="$PWD/runs/bio/run-work"
@@ -46,7 +46,7 @@ source "$BIO_WORK/venv/bin/activate"
 npm install -g @earendil-works/pi-coding-agent@1.5.0
 ```
 
-For workflows that grade with Diana Bio contracts, also install the `alphadiana-bio` companion package (`alphadiana[bio]`) from [AlphaDiana](https://github.com/tmlr-group/AlphaDiana). For workflows that read or write released STATE H5AD files, keep `pandas==2.2.3` in the Bio environment for basal H5AD string compatibility.
+For workflows that grade with Diana Bio contracts, also install the `alphadiana-bio` companion package (`alphadiana[bio]`) from [AlphaDiana](https://github.com/tmlr-group/AlphaDiana). For workflows that read or write released STATE H5AD files, keep pandas in the 2.2–2.3 series (2.2.3 and 2.3.3 have both been exercised) for basal H5AD string compatibility. The sibling package links above are the public release repositories; build their wheels from the revisions you are testing.
 
 ### Quick offline validation
 
@@ -86,7 +86,7 @@ export BIO_SPLIT_DIR="$BIO_WORK/splits/split-build/splits"
 export BIO_ARCHIVE="$BIO_WORK/cache/downloads/analysis-data/analysis_data.zip"
 ```
 
-For live STATE inference, install `uv`, rootless Podman 5.8+, and NVIDIA container support (at least 10 GiB free for the image build). `prepare_public_state.sh` downloads the pinned K562 checkpoint, control H5AD and released TRAIN-prediction H5AD (read by Gene Discovery's `train_ridge` target scoring) from the [Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md) according to [state-fewshot-k562-release.yaml](state-fewshot-k562-release.yaml) and builds a digest-pinned local VC image and binding:
+For live STATE inference, install `uv`, rootless Podman 5 (exercised with 5.7.1 and 5.8.3; older major versions were not exercised), and NVIDIA container support through CDI (at least 10 GiB free for the image build, in a Podman storage location that is not on a full root filesystem — set `graphroot` in your `storage.conf` if needed). `prepare_public_state.sh` downloads the pinned K562 checkpoint, control H5AD and released TRAIN-prediction H5AD (read by Gene Discovery's `train_ridge` target scoring) from the [Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md) according to [state-fewshot-k562-release.yaml](state-fewshot-k562-release.yaml) and builds a digest-pinned local VC image and binding:
 
 ```bash
 bash examples/bio/prepare_public_state.sh "$BIO_WORK/state"
@@ -94,6 +94,34 @@ export BIO_STATE_MODEL_DIR="$BIO_WORK/state/model/fewshot/k562"
 export BIO_STATE_MODEL_BINDING="$BIO_WORK/state/state-model-binding.yaml"
 export BIO_GPU=0
 ```
+
+### Host prerequisites for STATE containers
+
+These checks are host-specific; adjust them to your site.
+
+- Apollo runs sandboxed STATE calls in rootless Podman with `--read-only` and
+  `--cap-drop all` through AlphaCore's Podman sandbox, which passes the CDI
+  device `nvidia.com/gpu=all` and selects `$BIO_GPU` with `CUDA_VISIBLE_DEVICES`
+  (other AlphaCore container paths request `nvidia.com/gpu=<index>`; check the
+  form your run uses). Some NVIDIA CDI specifications run
+  `nvidia-cdi-hook create-symlinks` / `update-ldcache` hooks that write into the
+  container root filesystem; with `--read-only` they fail with
+  `error executing hook ... nvidia-cdi-hook`. Verify with
+  `podman run --rm --read-only --device nvidia.com/gpu=all -e CUDA_VISIBLE_DEVICES="$BIO_GPU" <image> nvidia-smi`
+  (and the same with `--device "nvidia.com/gpu=$BIO_GPU"`)
+  (or a CUDA import in the VC image). If it fails, use a CDI specification that
+  does not need those hooks (for example, one generated with
+  `nvidia-ctk cdi generate --disable-hook create-symlinks --disable-hook update-ldcache`
+  whose library symlinks are provided as bind mounts), placed in a directory listed
+  by `cdi_spec_dirs` in `containers.conf`.
+- The STATE image build pulls a digest-pinned `docker.io/library/python` base,
+  `prepare_public_state.sh` downloads model files from Hugging Face and the runtime
+  from PyPI/PyTorch. Where those registries are unreachable or slow, configure a
+  registry mirror in `registries.conf`, `HF_ENDPOINT`, and pip/uv index URLs
+  (`PIP_INDEX_URL`, `UV_INDEX_URL`); digests and file hashes are still verified.
+- Gene Discovery's live database tools call PubMed, Open Targets, STRING,
+  UniProt, Reactome, GO, HPA and KEGG; the run writes `database-preflight.json`
+  and drops the tool when no source is reachable.
 
 ## Run the frozen K562 ranking
 
