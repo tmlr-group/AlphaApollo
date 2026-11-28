@@ -41,7 +41,13 @@ T10 replaces T1 (`classify_objects_by_language`). T1 belongs to the Open dimensi
 
 All tiers use the native step limit. The formal subset may also report native +1,000 steps separately.
 
-The wall clock starts before environment setup and covers model queueing, compaction, tools and retries. An episode ends on native termination, an accepted `finish`, or an exhausted budget. An exhausted budget is a failure; record infrastructure errors separately.
+The wall clock starts before environment setup and covers model queueing, compaction, tools and retries. An episode ends on:
+
+- native termination,
+- an accepted `finish`, or
+- an exhausted budget, which counts as a failure.
+
+Record infrastructure errors separately.
 
 ## Layouts and seeds
 
@@ -55,7 +61,11 @@ Layouts are pre-generated files in `Assets/Eval_Layout/RoboDojo/arx_x5/<group>/`
 | Episode (reset) seed | Layout ID, taken in order 0, 1, 2, … | Per tier |
 | Physics and NumPy seed | Startup RNG | 0 |
 
-Agent runs use `num_envs=1` so the simulator pauses while the model thinks; otherwise conveyors and other timed tasks keep moving. Scale agents across processes instead. The official VLA client uses `num_envs=10`, so compare agents with a VLA-only run through our harness at `num_envs=1`, not with official numbers. A process needs about 6.5 GB of GPU memory at `num_envs=1` and 16–18 GB at `num_envs=10`, plus the policy server.
+Parallel environments:
+
+- Agent runs use `num_envs=1` so the simulator pauses while the model thinks; otherwise conveyors and other timed tasks keep moving. Scale agents across processes instead.
+- The official VLA client uses `num_envs=10`, so compare agents with a VLA-only run through our harness at `num_envs=1`, not with official numbers.
+- A process needs about 6.5 GB of GPU memory at `num_envs=1` and 16–18 GB at `num_envs=10`, plus the policy server.
 
 ## Simulator and hardware
 

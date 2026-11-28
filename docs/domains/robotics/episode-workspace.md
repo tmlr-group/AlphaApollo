@@ -1,12 +1,19 @@
 # Episode workspace
 
-The episode workspace is a private rootless Podman container that the agent gets for one episode. In it the agent can reread earlier frames and tool results, keep notes, and run Python programs that drive the robot. Read this page if you write prompts, skills or programs for the agent.
+The episode workspace is a private rootless Podman container that the agent
+gets for one episode. In it the agent can reread earlier frames and tool
+results, keep notes, and run Python programs that drive the robot. Read this
+page if you write prompts, skills or programs for the agent.
 
-Each episode gets a new workspace, deleted when the episode ends. Nothing carries over between episodes.
+Each episode gets a new workspace, deleted when the episode ends. Nothing
+carries over between episodes.
 
 ## Enabling it
 
-The workspace is on when `driver.options.workspace` is set, as in all released default-toolset recipes. It needs a local [workspace image](../../../examples/robotics/ROBODOJO.md#episode-workspace-image). Shortened from `robodojo_default_toolset_base.yaml`:
+The workspace is on when `driver.options.workspace` is set, as in all released
+default-toolset recipes. It needs a local
+[workspace image](../../../examples/robotics/ROBODOJO.md#episode-workspace-image).
+Shortened from `robodojo_default_toolset_base.yaml`:
 
 ```yaml
 driver:
@@ -27,7 +34,9 @@ driver:
         max_actions_per_call: 16
 ```
 
-All other recipes inherit this block. All but the base recipes raise `max_actions_per_call` to 32. With `archive_dir`, each episode's files are copied there before removal.
+- All other recipes inherit this block.
+- All but the base recipes raise `max_actions_per_call` to 32.
+- With `archive_dir`, each episode's files are copied there before removal.
 
 ## Files
 
@@ -44,15 +53,19 @@ All other recipes inherit this block. All but the base recipes raise `max_action
   skills/<name>/      only when skills are enabled
 ```
 
-The agent can write only `notes/` and `scripts/`. Everything else is read-only; the harness writes the top-level files and `obs/`.
-
-`NNNN` is the call's `seq` in `receipts.jsonl`. Only calls that advance the simulator get a directory; the first observation is `obs/call_0000`. Frames use the simulator camera names, so the `head` frame of call 12 is `obs/call_0012/fixed_camera.jpg`.
-
-Files hold only what the model already received, never rewards, scores or simulator state.
+- The agent can write only `notes/` and `scripts/`. Everything else is
+  read-only; the harness writes the top-level files and `obs/`.
+- `NNNN` is the call's `seq` in `receipts.jsonl`. Only calls that advance the
+  simulator get a directory; the first observation is `obs/call_0000`.
+- Frames use the simulator camera names, not the public tool camera names: the
+  `head` frame of call 12 is `obs/call_0012/fixed_camera.jpg`.
+- Files hold only what the model already received, never rewards, scores or
+  simulator state.
 
 ## Tools
 
-The released recipes grant four workspace tools next to the robot tools. They are Pi Coding Agent's own tools; only the file location changes.
+The released recipes grant four workspace tools next to the robot tools. They
+are Pi Coding Agent's own tools; only the file location changes.
 
 | Tool | What it does |
 |---|---|
@@ -61,7 +74,12 @@ The released recipes grant four workspace tools next to the robot tools. They ar
 | `edit` | Replaces exact text in those files. |
 | `bash` | Runs a command in `/workspace` with the image's `python`. Use it for `ls`, `grep` and `find`. |
 
-Workspace calls do not move the robot and return no images. A bad path or a write elsewhere is refused. Files the agent wrote cannot be executed directly; run them as `python scripts/x.py`. After each `bash` call, files in `notes/` or `scripts/` that are not plain UTF-8 text within the limits are deleted and listed.
+- Workspace calls do not move the robot and return no images.
+- A bad path or a write elsewhere is refused.
+- Files the agent wrote cannot be executed directly; run them as
+  `python scripts/x.py`.
+- After each `bash` call, files in `notes/` or `scripts/` that are not plain
+  UTF-8 text within the limits are deleted and listed.
 
 ## Programs and the `robot` module
 
@@ -72,12 +90,20 @@ from robot import observe, locate, move, grasp, release, wait
 result = move(targets=[{"arm": "left", "pose": [...]}], profile="precision")
 ```
 
-- The module has the granted robot tools except `finish`, with the same arguments. Each returns the model-visible result as a dict. `python -m robot --help` lists them.
-- Each call runs on the host as a normal environment step and counts like a direct tool call.
-- Programs get image paths under `obs/`, not image data. When a `bash` call that moved the robot returns, the current images are attached.
-- One `bash` call may make at most `max_actions_per_call` actions (1–128, default 64). Past that limit, or after the episode ends, the program is stopped.
-- With `stop_after_failure: true`, the program also stops after its first grasp without contact or its first move that ends unreachable or stalled.
-- A command may run `shell.timeout_s` without a robot action and `robot_cli.bash_timeout_s` in total.
+- The module has the granted robot tools except `finish`, with the same
+  arguments. Each returns the model-visible result as a dict. `python -m robot
+  --help` lists them.
+- Each call runs on the host as a normal environment step and counts like a
+  direct tool call.
+- Programs get image paths under `obs/`, not image data. When a `bash` call that
+  moved the robot returns, the current images are attached.
+- One `bash` call may make at most `max_actions_per_call` actions (1–128,
+  default 64). Past that limit, or after the episode ends, the program is
+  stopped.
+- With `stop_after_failure: true`, the program also stops after its first grasp
+  without contact or its first move that ends unreachable or stalled.
+- A command may run `shell.timeout_s` without a robot action and
+  `robot_cli.bash_timeout_s` in total.
 
 ## Limits
 
@@ -92,11 +118,16 @@ result = move(targets=[{"arm": "left", "pose": [...]}], profile="precision")
 
 ## Isolation
 
-The container has no network, a read-only root filesystem and no Linux capabilities. It runs as an unprivileged user, with every mount `noexec`. The agent can write only `notes/`, `scripts/` and a 64 MB `/tmp`. No process keeps running between calls. The model endpoint and its credentials are never mounted or exported.
+- No network, a read-only root filesystem and no Linux capabilities.
+- Runs as an unprivileged user, with every mount `noexec`.
+- The agent can write only `notes/`, `scripts/` and a 64 MB `/tmp`.
+- No process keeps running between calls.
+- The model endpoint and its credentials are never mounted or exported.
 
 ## Memory aids (opt-in)
 
-Pi keeps only the latest images in context, so early facts can drop out. Four aids, each off by default, help the agent recover them.
+Pi keeps only the latest images in context, so early facts can drop out. Four
+aids, each off by default, help the agent recover them.
 
 ```yaml
 driver:
@@ -116,7 +147,9 @@ The aids are the same text for every task.
 
 ## Skills (opt-in)
 
-A skill is a task-independent procedure: a `SKILL.md` and Python scripts built on the `robot` module, in `alphaapollo/domains/robotics/skills/<name>/`. Skills need the shell and `robot_cli`.
+A skill is a task-independent procedure: a `SKILL.md` and Python scripts built
+on the `robot` module, in `alphaapollo/domains/robotics/skills/<name>/`. Skills
+need the shell and `robot_cli`.
 
 ```yaml
 driver:
@@ -125,7 +158,14 @@ driver:
       skills: {enabled: true, mode: inline, names: [rigid_skills]}
 ```
 
-With `mode: pull` (the default), the system prompt lists each skill's name and description, and the agent reads `SKILL.md` when it needs it. With `mode: inline`, the system prompt contains each `SKILL.md`. Either way the skill is mounted read-only at `/workspace/skills/<name>/` and its scripts are importable. Without `names`, every skill except `rigid_skills` is used.
+| `mode` | System prompt contains |
+|---|---|
+| `pull` (default) | Each skill's name and description; the agent reads `SKILL.md` when it needs it. |
+| `inline` | Each skill's full `SKILL.md`. |
+
+Either way the skill is mounted read-only at `/workspace/skills/<name>/` and its
+scripts are importable. Without `names`, every skill except `rigid_skills` is
+used.
 
 | Skill | What it gives the agent |
 |---|---|
@@ -134,4 +174,7 @@ With `mode: pull` (the default), the system prompt lists each skill's name and d
 
 ## Protocol compliance
 
-The workspace follows the [protocol rules](eval_setting.md#protocol-rules). Concurrent episodes share nothing. `robokit/README.md` is the same for every task, and `CONTEXT.md` holds exactly the task text and prompt layers the planner receives.
+The workspace follows the [protocol rules](eval_setting.md#protocol-rules).
+Concurrent episodes share nothing. `robokit/README.md` is the same for every
+task, and `CONTEXT.md` holds exactly the task text and prompt layers the
+planner receives.

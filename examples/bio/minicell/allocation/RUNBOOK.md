@@ -1,38 +1,50 @@
 # Run and accept a Mini_Cell allocation study
 
-For the requested smaller Agent-only / Agent+STATE test, start with the
-[small test subset](../../subsets/README.md). It supplies fixed real gene lists,
-two data-preparation YAMLs, and a measured-Parquet export command.
-K562 has ten planned tasks; four contexts have forty.
+This runbook takes an operator from retained inputs to a graded, auditable F/G/A/T
+allocation study: install, prepare the pilot, run each stage to completion, grade
+independently and check the acceptance gates. The study contract is described in
+the [allocation README](README.md).
 
-## Scope: the requested two-arm comparison is not implemented
+Run every command from the repository root on Linux.
 
-The requested experiment compares **Agent without STATE** with **Agent + STATE**.
-This allocation runner does not implement the Agent-without-STATE arm. Its A arm
-already uses STATE; its T arm also uses STATE and adds analysis/database tools.
-The coordinator's frozen mapper supplies final scores for every allocation arm.
-This is a different experiment from comparing the Agent's predictions with and
-without STATE evidence. Do not launch the matrix below as that two-arm comparison.
+| Entry point | Command |
+| --- | --- |
+| Executable pipeline | `python -m examples.bio.minicell.allocation.pipeline` |
+| Independent grading | `python -m examples.bio.minicell.allocation.grade` |
 
-The commands below document the existing F/G/A/T allocation implementation.
-Its 60-task pilot and 600-task main matrix are implementation-specific counts,
-not the requested two-arm task index. Tool ablation is an optional separate study;
-it is excluded from the default execution and acceptance flow below.
-The requested comparison needs an executable Agent-only arm, matched Agent output
-and grading contracts, and a runner that consumes the prepared two-arm task index.
+## Scope: this is not an Agent-only versus Agent+STATE comparison
 
-Run these commands from the repository root on Linux. The executable entry is
-`python -m examples.bio.minicell.allocation.pipeline`. The independent grading
-entry is `python -m examples.bio.minicell.allocation.grade`.
+This runner does not implement an **Agent without STATE** arm:
+
+- Its A arm already uses STATE; its T arm also uses STATE and adds analysis/database
+  tools.
+- The coordinator's frozen mapper supplies final scores for every allocation arm.
+  Comparing the Agent's own predictions with and without STATE evidence is a
+  different experiment.
+- The 60-task pilot and 600-task main matrix are counts for this allocation design,
+  not a two-arm task index.
+- Tool ablation is an optional separate study; it is excluded from the default
+  execution and acceptance flow below.
+
+Do not launch the matrix below as a two-arm comparison. For that experiment, see
+[Agent versus Agent+STATE](../../agent_state_comparison/README.md). The
+[small test subset](../../subsets/README.md) supplies fixed real gene lists, two
+data-preparation YAMLs and a measured-Parquet export command for a smaller two-arm
+test (ten K562 tasks; forty tasks over four contexts).
 
 ## 1. Obtain the inputs and execution access
 
-Obtain the retained input package from the study owner before preparation.
-The repository does not contain the cell files, historical bundle or protected TEST data.
-The owner must supply a team-accessible package location, its file/hash inventory,
-an available analysis image, and the provider endpoint/identity. These locations
-have not been verified for a second operator. Do not substitute generated cells
-or a newly fitted head when a retained input is missing.
+Obtain the retained input package from the study owner before preparation. The
+repository does not contain the cell files, historical bundle or protected TEST
+data. The owner must supply:
+
+- a team-accessible package location and its file/hash inventory;
+- an available analysis image;
+- the provider endpoint and identity.
+
+These locations have not been verified for a second operator; confirm access before
+preparation. Do not substitute generated cells or a newly fitted head when a retained
+input is missing.
 
 | Binding | Required content |
 | --- | --- |
@@ -44,28 +56,32 @@ or a newly fitted head when a retained input is missing.
 | `BIO_PROVIDER_IDENTITY` | Explicit service identity recorded in every provider receipt. |
 | `BIO_RESPONSES_ENDPOINT` | Working HTTPS Responses-compatible endpoint for `gpt-6.1-sol`, high effort, streaming function calls and usage. |
 
-`export-bank` checks source-manifest SHA-256
-`e0ae01aab101b2acebf6a0ef747d2abd14eca59d850b74dac9fd893075433fd2`,
-head SHA-256 `7adb8677c746d176ba02f230995cb4a8b1025a57aefdb183aec02961f9ba742c`,
-and equality with the six overlapping historical blocks. The implementation checks
-the original prompt hashes and TRAIN content. A matching filename alone is insufficient.
+`export-bank` checks:
 
-The grader operator separately obtains `BIO_TEST_EFFECTS` and
+- source-manifest SHA-256
+  `e0ae01aab101b2acebf6a0ef747d2abd14eca59d850b74dac9fd893075433fd2`;
+- head SHA-256 `7adb8677c746d176ba02f230995cb4a8b1025a57aefdb183aec02961f9ba742c`;
+- equality with the six overlapping historical blocks;
+- the original prompt hashes and TRAIN content. A matching filename alone is
+  insufficient.
+
+**Grader-only inputs.** The grader operator separately obtains `BIO_TEST_EFFECTS` and
 `BIO_NATIVE_EVALUATOR`. Their hashes must match `examples/bio/minicell/freeze.json`.
 Keep both files and grading outputs outside `BIO_RUN_ROOT`. Do not supply these
 bindings or `grading.yaml` to the controller.
 
-Use a host with enough storage for the retained source and purchased-cell artifacts.
-Replay needs no new STATE GPU inference. Preparation reads all retained blocks and
-acquires live public database evidence. On DAAI, run installation, preparation,
-controller, transport and grading inside a Slurm compute allocation. The master
-node permits SSH, light file management and Slurm submission/management only.
+**Host.** Use a host with enough storage for the retained source and purchased-cell
+artifacts. Replay needs no new STATE GPU inference. Preparation reads all retained
+blocks and acquires live public database evidence. On a shared Slurm cluster, run
+installation, preparation, controller, transport and grading inside a compute
+allocation; use the login node only for SSH, light file management and Slurm job
+submission/management.
 
 ## 2. Install and check the controller
 
 Use a fresh checkout so that another experiment's source identity stays intact.
-Python 3.11 and the controller data versions below are the local validation stack.
-The analysis image owns its separate analysis dependencies.
+Python 3.11 and the controller data versions below are the locally validated stack. The
+analysis image owns its separate analysis dependencies.
 
 ```bash
 set -euo pipefail
@@ -80,10 +96,10 @@ python -m pytest tests/integration/examples/bio/test_minicell_allocation.py \
   tests/integration/examples/bio/test_minicell_pipeline.py -q
 ```
 
-All focused tests must pass with the H5AD dependencies installed. A minimal
-`.[dev]` install skips H5AD replay tests; that result does not accept a Bio runtime.
-Do not combine this older AnnData version with pandas 3's inferred string arrays.
-Record `git rev-parse HEAD` and `python -m pip freeze` with the experiment evidence.
+- All focused tests must pass with the H5AD dependencies installed. A minimal
+  `.[dev]` install skips H5AD replay tests; that result does not accept a Bio runtime.
+- Do not combine this AnnData version with pandas 3's inferred string arrays.
+- Record `git rev-parse HEAD` and `python -m pip freeze` with the experiment evidence.
 
 Use the supplied analysis image, or build it on a host supporting rootless Podman:
 
@@ -100,12 +116,13 @@ successful real sandbox calls still need acceptance evidence.
 ## 3. Bind paths and prepare the pilot
 
 Replace the example paths and service values below with the supplied inputs.
-Every input path, operator directory and run root must be absolute. Keep operator
-YAML, scripts and output outside the checkout's `examples/bio`, `config` and
-`alphaapollo` trees: the runner fingerprints those source trees, including the
-canonical domain, tool-binding, and record owners. Previously prepared recipes
-with the former source inventory must be prepared again; their identity is not
-silently rewritten.
+
+- Every input path, operator directory and run root must be absolute.
+- Keep operator YAML, scripts and output outside the checkout's `examples/bio`,
+  `config` and `alphaapollo` trees. The runner fingerprints those source trees,
+  including the canonical domain, tool-binding and record owners.
+- Recipes prepared against a different source inventory must be prepared again;
+  their identity is not silently rewritten.
 
 ```bash
 export BIO_CHECKOUT="$(pwd -P)"
@@ -130,27 +147,35 @@ env -u OPENAI_API_KEY python -m examples.bio.minicell.allocation.pipeline \
   --config "$BIO_STUDY_CONFIG" check
 ```
 
-`validate` checks schema/import identity. `prepare` exports the bank, selects five
-phenotypes from TRAIN variance, freezes database acquisition, and writes
-`recipe.lock.json`, `resolved-run.yaml` and `ready.json`. `check` verifies the
-bank, prompts, selection and offline query bindings. Require `ready.json` to report
-100 candidates, 50 phenotypes, zero new GPU calls and the admitted database list.
-Inspect `database-preparation.json` for coverage and exclusions. Report the sources
-actually admitted; HPA or KEGG being enabled in YAML does not establish admission.
+| Action | Effect |
+| --- | --- |
+| `validate` | Checks schema/import identity |
+| `prepare` | Exports the bank, selects five phenotypes from TRAIN variance, freezes database acquisition, and writes `recipe.lock.json`, `resolved-run.yaml` and `ready.json` |
+| `check` | Verifies the bank, prompts, selection and offline query bindings |
 
-The pilot recipe has a **40,000,000-token per-stage admission ceiling** and
-60,000-token per-request reservation. Confirm the study owner's pilot authorization
-before transport. This is a local admission limit, not a provider billing cap or
-a cost forecast. `study.yaml`'s 2,500,000-token example is a small acceptance ceiling.
-It is not a full-matrix budget. Main and ablation require separate budget approval.
+Before continuing:
 
-Freeze YAML, source, inputs and image once prepared. A changed identity requires
-a fresh run root. Preparation creates no paid provider request and reads no TEST labels.
+- Require `ready.json` to report 100 candidates, 50 phenotypes, zero new GPU calls
+  and the admitted database list.
+- Inspect `database-preparation.json` for coverage and exclusions. Report the sources
+  actually admitted; HPA or KEGG being enabled in YAML does not establish admission.
+- Confirm the study owner's pilot authorization before transport. The pilot recipe
+  has a **40,000,000-token per-stage admission ceiling** and a 60,000-token
+  per-request reservation. This is a local admission limit, not a provider billing
+  cap or a cost forecast.
+
+`study.yaml`'s 2,500,000-token example is a small acceptance ceiling, not a
+full-matrix budget. Main and ablation require separate budget approval.
+
+Freeze YAML, source, inputs and image once prepared; a changed identity requires a
+fresh run root. Preparation creates no paid provider request and reads no TEST labels.
 
 ## 4. Run a stage to completion
 
-Create this operator script outside the checkout. It drives the existing CLI;
-`run` alone stops after at most one newly completed task or one pending request.
+Create this operator script outside the checkout. It drives the existing CLI. With
+the recipe's `execution.task_limit: 1`, `run` alone stops after at most one newly
+completed task or one pending request, so the script alternates `run` and
+`transport` until the stage reports `complete`.
 
 ```bash
 cat > "$BIO_OPERATOR_ROOT/run-stage.sh" <<'SH'
@@ -184,18 +209,19 @@ bash "$BIO_OPERATOR_ROOT/run-stage.sh" pilot
 unset OPENAI_API_KEY
 ```
 
-Keep the activated environment, bindings and working directory when resuming.
-Invoke the same script with the same stage/root. Sealed tasks and saved responses
-are reused; successful re-entry must make no new provider or STATE purchase.
-The script stops on exceptions. It never retries an uncertain paid request or
-silently increases a token ceiling. Protect the shell environment and evidence.
-Authentication headers and keys are not written to provider transcripts.
+**Resuming.** Keep the activated environment, bindings and working directory, and
+invoke the same script with the same stage/root. Sealed tasks and saved responses are
+reused; successful re-entry must make no new provider or STATE purchase.
+
+**Safety.** The script stops on exceptions. It never retries an uncertain paid request
+or silently increases a token ceiling. Authentication headers and keys are not
+written to provider transcripts. Protect the shell environment and evidence.
 
 ## 5. Run the existing allocation main matrix
 
 After pilot acceptance, create a fresh full-study root and recipe. Set the approved
-**per-stage** token ceiling before preparation. This example runs only the existing
-allocation main matrix. It does not schedule tool ablation.
+**per-stage** token ceiling before preparation. This example runs only the allocation
+main matrix; it does not schedule tool ablation.
 
 ```bash
 export BIO_RUN_ROOT='/absolute/path/to/fresh-full-study-run'
@@ -227,12 +253,15 @@ bash "$BIO_OPERATOR_ROOT/run-stage.sh" main
 unset OPENAI_API_KEY
 ```
 
-Pilot tasks are not reused. Tool ablation requires a separate study decision and
-budget. If explicitly scheduled, use the same full-study recipe/root/config identity
-and invoke `run-stage.sh ablation`; collection reuses the sealed main A/T tasks.
-Stop if a budget is exhausted. A recorded, explicit budget authorization is required
-to raise a started queue's ceiling; see `transport.usage` and the budget-authorization
-test. Do not edit the frozen recipe or remove request receipts to bypass admission.
+- Pilot tasks are not reused.
+- Tool ablation requires a separate study decision and budget. If explicitly
+  scheduled, use the same full-study recipe/root/config identity and invoke
+  `run-stage.sh ablation`; collection reuses the sealed main A/T tasks.
+- Stop if a budget is exhausted. Raising a started queue's ceiling requires a
+  recorded, explicit budget authorization; see `transport.usage`, the
+  [budget procedure](README.md#provider-transport) and
+  `test_transport_admission_and_saved_success`. Do not edit the frozen recipe or
+  remove request receipts to bypass admission.
 
 ## 6. Grade with the independent operator
 
@@ -253,11 +282,12 @@ env -u OPENAI_API_KEY python -m examples.bio.minicell.allocation.grade \
   --config "$BIO_GRADING_CONFIG" --stage main
 ```
 
-Require `status: graded` and `complete_tasks: 600` for the allocation main stage.
-Outputs under `BIO_GRADING_OUTPUT/main/` include `started.json`, `artifact-audit.json`,
-`per-task.csv`, `per-repeat.csv` and `report.json`. The grader audits receipts and
-pinned TEST/evaluator hashes before scoring. It rejects pilot, synthetic data,
-engineering acceptance profiles, incomplete matrices and previously started outputs.
+- Require `status: graded` and `complete_tasks: 600` for the allocation main stage.
+- Outputs under `BIO_GRADING_OUTPUT/main/` include `started.json`,
+  `artifact-audit.json`, `per-task.csv`, `per-repeat.csv` and `report.json`.
+- The grader audits receipts and pinned TEST/evaluator hashes before scoring. It
+  rejects pilot, synthetic data, engineering acceptance profiles, incomplete matrices
+  and previously started outputs.
 
 ## 7. Acceptance evidence for the existing allocation matrix
 
@@ -265,33 +295,28 @@ engineering acceptance profiles, incomplete matrices and previously started outp
 | --- | --- |
 | Pilot | 60 sealed tasks: 5 TRAIN-selected Hallmarks × 3 repeats × F/G/A/T. `collect` reports 60 completed; `audit` reports 60 verified episodes. No TEST grading. |
 | Main | 600 sealed tasks: 50 × 3 × F/G/A/T. Complete task index, 600 verified episodes, and a 600-task independent grade. |
-| Optional tool ablation, only if separately requested | 300 new A_analysis/A_database tasks plus 300 sealed main A/T tasks. Collection reports 600 completed and 300 reused; audit verifies 600 episodes. Independent grade covers 600 tasks. This is not a completion gate for the requested two-arm experiment. |
+| Optional tool ablation, only if separately requested | 300 new A_analysis/A_database tasks plus 300 sealed main A/T tasks. Collection reports 600 completed and 300 reused; audit verifies 600 episodes. Independent grade covers 600 tasks. This is not a completion gate for a two-arm Agent-only versus Agent+STATE experiment. |
 | Per task | 100 finite candidate scores; ten closed allocation rounds; 11 logical STATE calls and 1,200 logical target cells; no candidate above 88 cells; mapper parity at `atol=1e-12`, `rtol=0`. Inspect `predictions.json`, `ledger.json`, `journal.json` and sealed receipts. |
 | Integrity/recovery | `pipeline audit` succeeds for hashes, purchased blobs and original provider streams. A second completed `run` returns `complete`, `newly_completed: 0`; queue usage and sealed task bytes stay unchanged. |
 | Provider/cost | Retain per-stage `queue/usage.json` and `collection.costs.json`, known tokens, unknown attempts/reservations, provider failures and rejected tools. A clean completed run has zero unresolved provider attempts. Distinguish logical STATE cost from physical replay cost. |
 | Tool coverage | Count successful and rejected analysis/database calls by arm from the actual tool receipts. Record admitted sources. Report zero optional calls if the model chose none. The separate `tool_integration_v1` engineering profile is excluded from study collection. |
 | Metrics | Each grade has 1,200 per-task metric rows and 24 per-repeat rows. Report Recall at 5% budget and retrospective Recall at 20% FDR, repeat means/SD, paired contrasts and phenotype-bootstrap intervals from `report.json`. |
 
-The existing allocation main contrasts are G−F, A−G and T−A. A separately requested
-tool ablation adds analysis/database contrasts and T−A_analysis−A_database+A.
-The requested Agent-without-STATE versus Agent+STATE contrast is absent from this
-runner and cannot be obtained from its A/T comparison.
-Accept complete, auditable measurements regardless
-of the sign of the Agent's gain. Include costs, failures and actual tool use with
-the metric report. Historical engineering checks do not stand in for these
-matrix completion gates.
+**Contrasts.** The allocation main contrasts are G−F, A−G and T−A. A separately
+requested tool ablation adds analysis/database contrasts and T−A_analysis−A_database+A.
+An Agent-without-STATE versus Agent+STATE contrast is absent from this runner and
+cannot be obtained from its A/T comparison.
+
+Accept complete, auditable measurements regardless of the sign of the Agent's gain.
+Include costs, failures and actual tool use with the metric report. Earlier
+engineering checks do not stand in for these matrix completion gates.
 
 ## Failure handling
 
-- If `started.json` exists without `response.json`, preserve its failure and raw
-  stream. Usage is unknown and its reservation remains charged. Inspect/reconcile
-  the provider outcome; re-entry refuses automatic resubmission.
-- If a valid settled response precedes a trailing reset, timeout or incomplete
-  HTTP read, transport saves the response and known usage. Stream metadata records
-  `trailing_read_error`; the stored bytes remain available to the native audit.
-- If a tool or artifact audit fails, preserve ledger, journal, failure receipts
-  and purchased blobs. Resolve the recorded failure before resuming.
-- If collection is partial, inspect `collection-snapshots/`. It is not a grading
-  input; rerun the controller to complete the declared task index.
-- If grading has started or fails, inspect its `started.json` and output directory.
-  Do not erase the receipt and rescore without an explicit review of the failure.
+| Symptom | Action |
+| --- | --- |
+| `started.json` exists without `response.json` | Preserve its failure and raw stream. Usage is unknown and its reservation remains charged. Inspect/reconcile the provider outcome; re-entry refuses automatic resubmission. |
+| A valid settled response precedes a trailing reset, timeout or incomplete HTTP read | Transport saves the response and known usage. Stream metadata records `trailing_read_error`; the stored bytes remain available to the native audit. |
+| A tool or artifact audit fails | Preserve ledger, journal, failure receipts and purchased blobs. Resolve the recorded failure before resuming. |
+| Collection is partial | Inspect `collection-snapshots/`. It is not a grading input; rerun the controller to complete the declared task index. |
+| Grading has started or fails | Inspect its `started.json` and output directory. Do not erase the receipt and rescore without an explicit review of the failure. |

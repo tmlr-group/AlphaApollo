@@ -7,8 +7,9 @@ feedback, and revises its implementation over ten rounds.
 ## Shared settings
 
 The model and context settings align with the
-[ALE-Bench evaluation settings](../math/ale.md#model-requests). Software uses native **Pi 1.5.0**;
-this does not change other domains or relabel older experiment artifacts.
+[ALE-Bench evaluation settings](../math/ale.md#model-requests). Software uses
+native **Pi 1.5.0**; this does not change other domains or relabel older
+experiment artifacts.
 
 | Setting | FlashInfer-Bench |
 |---|---|
@@ -26,28 +27,45 @@ this does not change other domains or relabel older experiment artifacts.
 | Timing | **3 warmups, 100 iterations, 5 trials** |
 | Agent wall-clock limit | No additional workflow deadline; native tokenizer and evaluator limits remain explicit |
 
-For Pi/Apollo, ten rounds permit at most **1,280 assistant turns per task-seed
-chain**, or **11,520 per method** across three tasks and three seeds. Direct
-uses one generation per round. Compaction requests and usage are reported separately.
-The client seed is distinct from the server startup seed. Record model revision,
-serving version, package lock, provider profile and actual request payloads.
-Send model, reasoning_effort, temperature, top_p, top_k, seed and the computed
-output limit explicitly in every generation request. Pi's `medium` level also
-selects enabled thinking for this chat-template provider;
-it does not establish a server-enforced numerical thinking-token budget.
-In Pi1.5.0, compaction summaries use the model output limit, not `reserveTokens`
-as an output cap. Preserve that native request, constrain it to remaining context,
-and record the emitted summary budget.
+### Budgets and request rules
 
-Install the exact package with the [runtime lockfile](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/package-lock.json).
-Use its [model profile](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/models.example.json)
-and [settings](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/settings.json).
-Set the model profile's native `samplingParams` to `{top_k: 20, reasoning_effort: medium}`.
-These fields do not need an Apollo sampling override. Set `session.context_limit: 131072`, remove `sampling.max_tokens`, and use the
-matching model's `/tokenize` endpoint. Keep `pi.max_turns: 128`, fresh conversations,
-`reuse_workspace: true`, and `revision_budget: 9` in the
-[recipe](../../../alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml).
-The [context contract](../../guides/reasoning/external-agent-tool-bridge.md#pi-context-compaction-and-accounting)
+- For Pi/Apollo, ten rounds permit at most **1,280 assistant turns per
+  task-seed chain**, or **11,520 per method** across three tasks and three
+  seeds. Direct uses one generation per round.
+- Compaction requests and usage are reported separately from generation.
+- Send model, `reasoning_effort`, temperature, top_p, top_k, seed and the
+  computed output limit explicitly in every generation request.
+- The client seed is distinct from the server startup seed.
+- Pi's `medium` level also selects enabled thinking for this chat-template
+  provider; it does not establish a server-enforced numerical thinking-token
+  budget.
+- In Pi 1.5.0, compaction summaries use the model output limit, not
+  `reserveTokens`, as an output cap. Preserve that native request, constrain it
+  to the remaining context, and record the emitted summary budget.
+- Record model revision, serving version, package lock, provider profile and
+  actual request payloads.
+
+### Pi runtime setup
+
+1. Install the exact package with the
+   [runtime lockfile](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/package-lock.json).
+2. Use its
+   [model profile](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/models.example.json)
+   and [settings](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/settings.json).
+   Set the model profile's native `samplingParams` to
+   `{top_k: 20, reasoning_effort: medium}`; these fields need no Apollo
+   sampling override.
+3. Set `session.context_limit: 131072`, remove `sampling.max_tokens`, and use
+   the matching model's `/tokenize` endpoint.
+4. Keep `max_turns: 128` (set in
+   [`common.yaml`](../../../alphaapollo/configs/domains/software/flashinfer_bench/common.yaml)
+   and used by
+   [`pi.yaml`](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi.yaml)),
+   fresh conversations, and `reuse_workspace: true` and `revision_budget: 9` in the
+   [recipe](../../../alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml).
+
+The
+[context contract](../../guides/reasoning/external-agent-tool-bridge.md#pi-context-compaction-and-accounting)
 requires accounting for generation and native compaction separately.
 
 ## Tasks

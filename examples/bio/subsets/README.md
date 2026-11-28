@@ -1,22 +1,28 @@
 # Small test subset for Agent-only and Agent+STATE
 
-Start with **K562: 100 genes × 5 Hallmarks × 1 repeat × 2 methods = 10 tasks**.
-Then use the same split for all four contexts: **40 tasks**.
-Only `agent_only` and `agent_state` appear in the prepared task list.
+This entry point prepares real data and a paired task list for a small Agent-only
+versus Agent+STATE test. It does not run agents and makes no model calls.
 
-This entry point prepares real data and a task list. It does not run agents.
-The Mini_Cell allocation runner still lacks the requested Agent-only comparison.
-Its historical bank, 1,353-gene prompt and grading hashes cannot accept this split.
-Use these exports when binding the two-arm runner, prompt builder and grader.
+- Start with **K562: 100 genes × 5 Hallmarks × 1 repeat × 2 methods = 10 tasks**.
+- Then use the same split for all four contexts: **40 tasks**.
+- Only `agent_only` and `agent_state` appear in the prepared task list.
+
+Use these exports when binding a two-arm runner, prompt builder and grader. The
+[Mini_Cell allocation runner](../minicell/allocation/README.md) has no Agent-only arm,
+and its historical bank, 1,353-gene prompt and grading hashes cannot accept this
+split.
 
 ## Fixed split
 
-The packaged, digest-verified **few-shot** STATE mapping defines TRAIN membership
-for each context. Remove `non-targeting` from candidate genes. Exclude the 100
-historical Mini_Cell K562 candidates from DEV and TEST. Rank remaining held-out
-genes by SHA-256 of `42:<cell>:<gene>`, with gene ID as a tie breaker.
-Assign the first `floor(N / 7)` to DEV and the next 100 to small TEST.
-Reserve the remainder for later TEST expansion. Selection never reads effects.
+Selection never reads effects. For each context:
+
+1. The packaged, digest-verified **few-shot** STATE mapping defines TRAIN membership.
+2. Remove `non-targeting` from candidate genes.
+3. Exclude the 100 historical Mini_Cell K562 candidates from DEV and TEST.
+4. Rank the remaining held-out genes by SHA-256 of `42:<cell>:<gene>`, with gene ID
+   as a tie breaker.
+5. Assign the first `floor(N / 7)` to DEV and the next 100 to small TEST. Reserve the
+   remainder for later TEST expansion.
 
 All cells and guides for a gene inherit that gene's partition in the same context.
 STATE may have seen the gene in other contexts during few-shot training.
@@ -58,10 +64,12 @@ LLM token limits and STATE inference budgets belong to the execution config;
 these preparation YAMLs do not allocate tokens or perform inference.
 
 Run from the checkout root with Python, PyYAML, Pydantic, pandas and pyarrow.
-Set `BIO_K562_EFFECTS` to the real K562 measured Hallmark table.
-The source needs `pert`, `pheno`, `mean_diff`, and complete selected pairs.
-Use a new output root. The commands reject existing output files/directories.
-On DAAI, execute data preparation in a Slurm compute job.
+
+- Set `BIO_K562_EFFECTS` to the real K562 measured Hallmark table. The source needs
+  `pert`, `pheno`, `mean_diff`, and complete selected pairs.
+- Use a new output root. The commands reject existing output files/directories.
+- On a shared Slurm cluster, execute data preparation in a compute job, not on the
+  login node.
 
 ```bash
 set -euo pipefail
@@ -99,15 +107,18 @@ The exporter creates these files:
 | `private/test.parquet` | TEST grader after predictions are frozen | 500 |
 | `receipt.json` | Operator: data provenance and completeness | N/A |
 
-Give agents only the `public/` directory. The `private/` directory is created with
-mode `0700`; filesystem permissions still allow its owner to read it.
-Run the grader separately, and exclude private tables from agent mounts and tools.
-Exports carry `subset_split`; old `split-1`, `split-2`, `split-3` columns are omitted
-to prevent downstream code from silently applying a different split.
-These files contain Hallmark effects, not raw single-cell expression matrices.
+- Give agents only the `public/` directory. The `private/` directory is created
+  with mode `0700`; filesystem permissions still allow its owner to read it.
+- Run the grader separately, and exclude private tables from agent mounts and tools.
+- Exports carry `subset_split`; the source `split-1`, `split-2`, `split-3` columns
+  are omitted to prevent downstream code from silently applying a different split.
+- These files contain Hallmark effects, not raw single-cell expression matrices.
 
 Accept the later experiment when all 10 K562 tasks, or all 40 four-context tasks,
-return valid predictions for the complete candidate axis. Archive predictions and
-their hashes before grading. Report paired method scores for the same tasks.
-Grade top-2% hits within these 100 candidates, with a five-gene selection budget.
+return valid predictions for the complete candidate axis:
+
+1. Archive predictions and their hashes before grading.
+2. Grade top-2% hits within these 100 candidates, with a five-gene selection budget.
+3. Report paired method scores for the same tasks.
+
 One repeat serves a quick test; use additional repeats for variability estimates.
