@@ -36,14 +36,21 @@ vllm serve "$QWEN_MODEL_DIR" \
   --max-model-len 262144 \
   --gpu-memory-utilization 0.90 \
   --max-num-seqs 16 --max-num-batched-tokens 8192 \
-  --enable-prefix-caching --no-enable-log-requests \
+  --enable-prefix-caching --enable-prompt-tokens-details \
+  --no-enable-log-requests \
   --enable-auto-tool-choice --tool-call-parser qwen3_coder \
   --reasoning-parser qwen3 --seed 42 \
   --disable-uvicorn-access-log \
   > "qwen-${PORT}.log" 2>&1 &
 ```
 
-`bfloat16` is the compute dtype; the checkpoint supplies FP8 weights. The server
+`bfloat16` is the compute dtype; the checkpoint supplies FP8 weights.
+`--enable-prompt-tokens-details` makes each response report its prefix-cache
+hits (`usage.prompt_tokens_details.cached_tokens`); it changes no generation.
+Pi records them as `cacheRead`; only RoboDojo runs keep that as a separate
+`cached_input_tokens` process metric. vLLM leaves the flag off by default, and
+the Qwen servers behind the reported RoboDojo results ran without it, so those
+records show `cached_input_tokens: 0` although prefix caching was on. The server
 accepts up to 262,144 tokens, but each client sets its own context: evaluations
 pass the 131,072-token limit from the [table above](#agent-and-model). With
 `context_limit`, Pi counts tokens through the server's `/tokenize` endpoint and
