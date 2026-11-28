@@ -63,15 +63,29 @@ or standings cannot be reported under stale provenance.
 
 Install Apollo, Core/CLI and Diana in a fresh environment using the
 [installation guide](../../../docs/INSTALL.md), then provision the official
-inputs above. Install Pi 1.5.0 and configure its `models.json` in
-`PI_CODING_AGENT_DIR` with your provider endpoint and model. Environment-backed
-keys use Pi's `${ENVIRONMENT_VARIABLE}` syntax. Add your rootless Podman wrapper
+inputs above. Install Pi 1.5.0 with Node >=22.19.0, and copy the Math-specific
+provider example to a private Pi profile directory:
+
+```bash
+npm install --prefix /path/to/ale-pi --ignore-scripts \
+  @earendil-works/pi-coding-agent@1.5.0
+mkdir -m 700 /path/to/ale-pi-profile
+cp examples/math/ale_bench/models.example.json /path/to/ale-pi-profile/models.json
+export PI_CODING_AGENT_DIR=/path/to/ale-pi-profile
+```
+
+Edit `models.json` for your endpoint and model, and supply `ALE_API_KEY` through
+your credential environment. Environment-backed keys use Pi's
+`${ENVIRONMENT_VARIABLE}` syntax. The supplied profile declares text input; add
+image input only if your served model supports it. MCP image delivery alone
+does not establish that the model interprets images. Add your rootless Podman wrapper
 to `PATH`, and set `DOCKER_HOST` for the official judge when using a custom socket.
 The workspace tool image must already exist locally and contain Python and a
 C++20 compiler; it is separate from the official judge image.
 
 Copy `deployment.example.json` outside the source tree and fill in the paths,
-local image digest and Pi provider name. The launcher records resolved YAML under
+local image digest, `/path/to/ale-pi/node_modules/.bin/pi` and Pi provider name.
+The launcher records resolved YAML under
 a new output directory. It does not install packages, download data, create
 model servers or set a completion-token cap.
 
