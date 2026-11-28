@@ -1,185 +1,72 @@
-# Biology Evaluation Results
+# Biology Results
 
-This page summarizes verified Biology evaluation, offline reproduction,
-recorded replay, and integration validation results checked into AlphaApollo.
+Verified Biology results checked into AlphaApollo. Full multi-cell PerturbHD sweeps (3,600 episodes in [eval_setting.md](eval_setting.md)) and formal Agent vs. Agent+STATE runs are not graded yet; below are our offline-reproduced Mini_Cell benchmark results and single-slice replay demos. See [docs/guides/bio/README.md](../../guides/bio/README.md) and [examples/bio/README.md](../../../examples/bio/README.md) for setup.
 
-> **Transparency note**: The full 6-method × 4-cell × 3-split PerturbHD
-> comparison (3,600 Qwen episodes in [eval_setting.md](eval_setting.md)), the
-> full 60-task pilot / 600-task main Mini_Cell allocation matrices, and the
-> formal 100/400-episode Agent vs. Agent+STATE study have **not** been executed
-> or graded yet. Verified measurements checked into the repository currently
-> cover: (1) complete offline-reproduced Mini_Cell evaluations on 100 K562
-> split-1 TEST perturbations × 50 Hallmarks, (2) single-slice recorded replay
-> showcases for gene discovery and drug-perturbation triage, and (3) bounded
-> live provider, tool-integration, resident-STATE A100 parity, and four-cell
-> subset-export validations.
+## Benchmarks Covered
 
-## 1. Evaluation Scope & Benchmarks
+| Task | Scope | Main Metrics | Guide |
+|---|---|---|---|
+| **PerturbHD Gene Discovery** | CRISPRi hit discovery across K562, RPE1, HepG2, Jurkat (3 splits × 50 MSigDB Hallmarks) | Recall@5% Budget (`RB5`), Recall@20% FDR (`RF20`) | [eval_setting.md](eval_setting.md) |
+| **Mini_Cell (K562 Split-1)** | 100 K562 test perturbations × 50 Hallmarks (offline replay + learned baselines) | `RB5` (top 5 of 100), `RF20` | [Mini_Cell](../../../examples/bio/minicell/README.md), [baselines](../../../examples/bio/minicell/baselines/README.md) |
+| **Tahoe Drug Triage** | Rank 735 compound-dose pairs (268 compounds) to find 11 model failures within a 5% budget | Recall@5% Budget | [Bio tools](../../guides/bio/tool-catalog.md), [Replay viewer](../../../examples/basic/replay/README.md) |
 
-| Benchmark / Task | Scope & Splits | Primary Metrics | Settings & Public Recipes |
-| --- | --- | --- | --- |
-| **G1 — PerturbHD Gene Hit Discovery** | CRISPRi perturbation hit discovery across K562, RPE1, HepG2, and Jurkat (3 official splits × 50 MSigDB `2023.1.Hs` Hallmarks; plus the 10-Hallmark `Dev10` panel and the 100-candidate K562 split-1 `Mini_Cell` engineering set). Official revision `snap-stanford/perturb-hd@36620ca45f18fb088dd894cea5336744524dff0a`. | **Recall@5% Budget (RB5)** and **Recall@20% FDR (RF20)** (official PerturbHD definitions). | [Bio evaluation settings](eval_setting.md), [Apollo-Bio overview](../../guides/bio/README.md), [Bio examples](../../../examples/bio/README.md) |
-| **G1 — Mini_Cell Frozen Replay, Baselines & Allocation** | 100 frozen K562 split-1 TEST perturbations × 50 Hallmarks; compares historical R/S/T agent replay, independent learned/reference baselines, and bounded STATE-budget allocation (`F/G/A/T`). | **RB5** (top 5 of 100) and retrospective empirical **RF20** (100 tie shuffles, seed 0). | [Mini_Cell replay](../../../examples/bio/minicell/README.md), [Mini_Cell baselines](../../../examples/bio/minicell/baselines/README.md), [Mini_Cell allocation](../../../examples/bio/minicell/allocation/README.md) |
-| **G1 — Agent vs. Agent+STATE & Small Subsets** | Paired official-split comparison (100 K562 or 400 four-cell episodes) and deterministic small test subsets (10 K562 or 40 four-cell tasks). | **RB5**, **RF20**, and paired `Agent+STATE − Agent` differences. | [Agent vs. Agent+STATE](../../../examples/bio/agent_state_comparison/README.md), [Small subsets](../../../examples/bio/subsets/README.md) |
-| **D1 — Tahoe Drug-Perturbation Reliability Triage** | Query-conditioned compound-dose ranking on Tahoe-100M / ST-HVG-Tahoe (C32 context: 735 compound-dose candidates across 268 compounds, 11 hidden model failures, 5% budget = 37 candidates) with sandboxed RDKit tools. | **Recall@5% Budget**. | [Bio tool catalog](../../guides/bio/tool-catalog.md), [Recorded replay](../../../examples/basic/replay/README.md) |
+## Mini_Cell Benchmark (100 K562 Perturbations × 50 Hallmarks)
 
-## 2. Verified Results
+All rows below are scored by the official PerturbHD evaluator on the same 100 K562 split-1 test genes × 50 Hallmarks. Because Mini_Cell was used during engineering development, treat it as a development benchmark rather than an untouched final holdout.
 
-### 2.1 Offline-Reproduced Engineering Benchmark — Mini_Cell K562 Split-1 (100 TEST Perturbations × 50 Hallmarks)
+### Offline Agent Replay (`gpt-6-astra`, medium, 150 Episodes)
 
-All rows below were graded offline by the pinned PerturbHD hit-discovery
-evaluator on the exact same 100 K562 split-1 TEST candidates × 50 Hallmarks
-(top-2% signed measured effects as hits; expected recall over ties for RB5;
-retrospective 20% FDR threshold search with 100 tie shuffles and seed 0).
+| Method | Setup | Recall@5% Budget | Recall@20% FDR |
+|---|---|---:|---:|
+| **Direct prior** | 1 request per Hallmark, no tools | **39.17%** | **20.00%** |
+| **Review-only agent** | Prior + training examples + 5 review steps | **39.17%** | **20.00%** |
+| **STATE agent** | Prior + training examples + 5 STATE perturbation calls | 36.75% | 13.00% |
+| **STATE + diagnostics agent** | STATE agent with optional analysis tools (0 optional tools called) | 34.83% | 14.00% |
+| STATE model alone (from STATE runs) | Frozen linear mapper on STATE predictions only | 22.00%–24.00% | 8.00% |
 
-#### Historical Frozen R/S/T Agent Replay
+In this historical replay, adding STATE calls scored lower than the Direct prior and the model did not invoke the optional diagnostic tools, so this run does not yet show a recall gain from STATE.
 
-**Scope**: Complete offline replay of 150 episodes and 900 saved model
-responses (`gpt-6-astra`, reasoning `medium`, 1,353 measured TRAIN examples per
-Hallmark, zero overlap with the 100 TEST candidates; STATE frozen group 0
-blocks 0–5 with 120 logical blocks = 960 target cells per Hallmark in `S`/`T`
-and a 60-TRAIN × 1,694-gene RidgeCV α=10 mapper)
-([examples/bio/minicell/README.md](../../../examples/bio/minicell/README.md)).
+### Independent Learned & Reference Baselines (Same 100 × 50 Candidates)
 
-| Method | Protocol Summary | Recall@5% Budget | Recall@20% FDR |
-| --- | --- | ---: | ---: |
-| Direct prior | 1 request/Hallmark, no tools, 0–100 scores | **39.17%** | **20.00%** |
-| `R` (reasoning reviews) | Prior + TRAIN + 5 `record_review` calls (250 total) | **39.17%** | **20.00%** |
-| `S` (STATE) | Prior + TRAIN + 5 `state_predict` calls (250 total) | 36.75% | 13.00% |
-| `T` (STATE + diagnostics) | `S` + optional diagnostics (250 STATE calls, 0 diagnostic calls invoked) | 34.83% | 14.00% |
-| STATE-only (`S` evidence) | Frozen mapper on `S`'s granted STATE blocks | 22.00% | 8.00% |
-| STATE-only (`T` evidence) | Frozen mapper on `T`'s granted STATE blocks | 24.00% | 8.00% |
+| Baseline | Recall@5% Budget | Recall@20% FDR |
+|---|---:|---:|
+| Random (100-seed mean) | 5.17% | 1.11% |
+| Mean + RidgeCV | 5.00% | 0.93% |
+| Mean + TabPFN | 5.00% | 0.93% |
+| GenePT + RidgeCV | 19.00% | 3.00% |
+| GenePT + TabPFN | 28.00% | 9.00% |
+| PRESAGE + RidgeCV | 33.00% | **14.00%** |
+| **PRESAGE + TabPFN** | **34.00%** | 13.00% |
 
-#### Independent Mini_Cell Learned & Reference Baselines
+*(Note: these baselines use different training splits and feature sets from the frozen STATE mapper above, so compare them as reference points rather than controlled ablations.)*
 
-**Scope**: Offline re-scoring of 106 pinned prediction files generated by the
-independent Mini_Cell baseline operators on the exact same 100 × 50 Mini_Cell
-evaluation problem
-([examples/bio/minicell/baselines/README.md](../../../examples/bio/minicell/baselines/README.md)).
+## Recorded Replay Demos (Single-Slice)
 
-| Baseline Method | Setting Summary | Recall@5% Budget | Recall@20% FDR |
-| --- | --- | ---: | ---: |
-| Random (100 seeds) | Uniform rankings across seeds 0–99 (mean) | 5.17% | 1.11% |
-| Mean + RidgeCV | 1,328 eligible TRAIN perturbations; constant output | 5.00% | 0.93% |
-| Mean + TabPFN (constant branch) | TRAIN mean for constant features | 5.00% | 0.93% |
-| GenePT Linear + RidgeCV | 1,343 TRAIN × 1,536-dim embeddings -> RidgeCV mapper | 19.00% | 3.00% |
-| GenePT Linear + TabPFN | GenePT Linear -> PCA (≤100 PCs) + TabPFN v2.5 | 28.00% | 9.00% |
-| PRESAGE + RidgeCV | 1,353 TRAIN / 151 VAL -> RidgeCV mapper | 33.00% | **14.00%** |
-| PRESAGE + TabPFN | PRESAGE -> PCA (≤100 PCs) + TabPFN v2.5 | **34.00%** | 13.00% |
+Two single-slice runs are bundled under `examples/basic/replay/bundles/bio/` for offline inspection (`python examples/basic/replay/serve.py`). Both isolate hidden labels during execution; they are single-slice demos, not full-benchmark scores.
 
-**Interpretation boundaries**:
+| Demo | Task & Candidates | Baseline | AlphaApollo (`gpt-5.6-sol`, 15 rounds) |
+|---|---|---|---|
+| **Gene Discovery** | K562 `TNFA_SIGNALING_VIA_NFKB` validation slice (76 genes) | Virtual-cell Ridge: `66.67%` RB5 / `66.67%` RF20 | **`100.00%` RB5** / `66.67%` RF20 (best at Round 8) |
+| **Tahoe Drug Triage** | C32 context (735 compound-dose pairs, 11 failures, RDKit tools) | STATE ranking: `27.27%` (3/11) | **`54.55%`** (6/11, +27.3 pp, best at Round 14) |
 
-- In the historical R/S/T run, `S` and `T` scored **below** the Direct prior
-  and `R`, and `T` invoked zero optional diagnostics. These results do **not**
-  establish a benefit from STATE or optional diagnostics.
-- The independent learned baselines use different training partitions and
-  Hallmark mappers (1,328 TRAIN × 4,223 genes vs. STATE's 60 TRAIN × 1,694
-  genes) and separate compute recipes; equal candidate sets do not isolate
-  model, mapper, or data effects.
-- Mini_Cell has prior TEST exposure as an engineering benchmark and is not an
-  untouched final holdout.
+## Verified Engineering Checks (No Test Grading)
 
-### 2.2 Recorded Replay Showcases (Single-Slice Acceptance Demos)
+- **Allocation & tool pipeline**: 10-round live runs on `NOTCH_SIGNALING` (`gpt-6.1-sol`, 11 STATE calls / 1,200 cells) completed with zero provider errors and verified matrix inspection, differential expression, and Reactome/GO retrieval tools.
+- **Resident STATE worker parity**: On an A100-40GB, resident STATE workers matched cold execution bit-for-bit across 8 test patterns with clean VRAM release after teardown.
+- **Four-cell subset export**: Deterministic train/dev/test splits verified across K562, RPE1, HepG2, and Jurkat (40 tasks: 8,505 train / 2,820 dev / 2,000 test rows).
 
-**Scope**: Checked-in replay bundles under `examples/basic/replay/bundles/bio/`
-(inspectable offline via
-[examples/basic/replay/README.md](../../../examples/basic/replay/README.md)).
-Both bundles are explicitly labeled as single-slice acceptance demonstrations,
-**not** leaderboard-comparable benchmark results.
-
-| Replay Bundle | Task & Split | Method / Model | Metric | Baseline | Final Accepted Head |
-| --- | --- | --- | --- | ---: | ---: |
-| Gene Discovery (`apollo-bio-gene-demo-gpt56-issue252-aligned` vs. `apollo-bio-vc-baseline-20260819`) | `replogle_k562_essential_full`, `HALLMARK_TNFA_SIGNALING_VIA_NFKB`, 76 STATE-compatible validation candidates (TRAIN Ridge calibration on 634 examples, `R² = 0.7126`) | VC-Ridge baseline vs. `codex-via-pi` (`gpt-5.6-sol`, high, 15 rounds, hidden labels isolated) | RB5 / RF20 | `66.67%` / `66.67%` | **`100.00%`** / `66.67%` (accepted at Round 8) |
-| Drug Reliability Triage (`apollo-bio-drug-gpt56-high-15r-20260822` vs. `apollo-bio-drug-state-gpu4-20260822`) | Tahoe-100M / ST-HVG-Tahoe, C32 context, 735 compound-dose candidates (268 compounds), 11 hidden model failures, 5% budget = 37, RDKit `2025.09.6` | Released STATE-signal ranking vs. `codex-via-pi` (`gpt-5.6-sol`, high, 15 rounds, hidden labels isolated) | Recall@5% Budget | `27.27%` (3/11 hits) | **`54.55%`** (6/11 hits, `+27.27` pp; accepted at Round 14; progression `27.27% -> 36.36% -> 45.45% -> 54.55%`) |
-
-### 2.3 Bounded Live Integration & Infrastructure Validations (No TEST Grading)
-
-These verified runs validate end-to-end orchestration, sandboxed scientific
-tools, numerical parity, and data-split integrity without reading protected
-TEST labels or claiming recall gains:
-
-#### Mini_Cell Allocation Live Provider & Tool Acceptance (`HALLMARK_NOTCH_SIGNALING`, Repeat 0)
-
-All three bounded episodes used `gpt-6.1-sol` (`high`), 10 allocation rounds
-(1 coordinator scout + 10 model-requested STATE appends = 11 logical STATE
-calls, 1,200 logical target cells), 2,500,000-token admission ceiling, zero
-provider failures/retries/unknown usage, and independent cumulative mapper
-parity within `2.71e-19` (tolerance `1e-12`). No real TEST labels were read.
-
-| Run Profile / Arm | Closed Rounds | Model Responses | Logical STATE Calls / Cells | Reported Tokens | Optional Tools Exercised |
-| --- | ---: | ---: | --- | ---: | --- |
-| Scientific Arm `A` | 10 | 30 | 11 / 1,200 | 1,043,932 | Not granted (core plan/STATE/interpretation only) |
-| Scientific Arm `T` | 10 | 30 | 11 / 1,200 | 1,057,306 | 0 voluntary calls (5 analysis + DB tools advertised) |
-| Engineering `tool_integration_v1` Arm `T` (non-scientific) | 10 | 35 | 11 / 1,200 | 1,242,269 | Matrix inspect (1), DE (1), frozen Reactome/GO DB retrieval (1 passed, 2 unsupported-source calls rejected) |
-
-The planned 60-task pilot, 600-task main matrix, and 300-task ablation matrix
-remain unexecuted. Focused allocation and pipeline suites passed `45 passed`
-with the compatible Bio data stack (`NumPy 1.26.4`, `pandas 2.2.3`,
-`AnnData 0.10.9`, `h5py 3.16.0`, `PyArrow 24.0.0`).
-
-#### Additional Verified Bio Runtime & Data Checks
-
-- **Agent vs. Agent+STATE engineering smoke** ([agent_state_comparison/README.md](../../../examples/bio/agent_state_comparison/README.md#validation-status)):
-  A 5-gene real DeepSeek/STATE run completed in `237.78 s` using `79,508`
-  tokens, 2 STATE calls, and 8 successful tool calls across 7 distinct tools
-  (including DE-to-enrichment and STATE-to-DE chaining). The full 100/400-episode
-  study remains blocked on external Ready/eligible-model/readout assets.
-- **Resident STATE A100 bit-exactness** ([perturbhd-and-state.md](../../guides/bio/perturbhd-and-state.md#lifecycle-memory-guards-and-evidence)):
-  On a 40 GiB NVIDIA A100, paired `resident` and `resident_graph` workers on
-  the released K562 checkpoint passed 8 comparisons against cold native
-  execution (scout 100, append 5, reordered append with new seed, singleton)
-  with bit-exact prediction matrices, metadata, gene axes, and effects (minimum
-  observed free VRAM `38,103 MiB`, returning to `40,465 MiB` after teardown).
-- **Four-cell small-subset preparation** ([subsets/README.md](../../../examples/bio/subsets/README.md)):
-  Verified deterministic split export across all four PerturbHD contexts (40
-  paired tasks, 100 TEST genes × 5 Hallmarks per context; 0 model or STATE
-  calls):
-
-| Cell Context | Public TRAIN Rows | Private DEV Rows | Private TEST Rows |
-| --- | ---: | ---: | ---: |
-| K562 | 2,075 | 620 | 500 |
-| RPE1 | 2,190 | 755 | 500 |
-| HepG2 | 1,975 | 675 | 500 |
-| Jurkat | 2,265 | 770 | 500 |
-| **Total** | **8,505** | **2,820** | **2,000** |
-
-## 3. Notes, Scope Boundaries & How to Reproduce
-
-- **Protected evaluation boundaries**: All Bio workflows isolate measured
-  outcomes and TEST hit labels inside digest-pinned evaluator containers or
-  separate `--grade-only` hosts. Offline replay, preparation, and integration
-  runs never read TEST labels.
-- **Keep scopes separate**: Do not compare single-slice replay showcases,
-  Mini_Cell engineering runs, or learned baselines directly against future
-  untouched full-PerturbHD 6-method results.
-- **Quick offline configuration validation & synthetic Pi smoke** (no GPU,
-  dataset, or API key):
+## Reproducing
 
 ```bash
+# Validate a Bio config offline (no GPU or API key)
 python -m examples.bio.run_agent_only \
   --config examples/bio/configs/agent_only_qwen.yaml --validate-config
-ALPHAAPOLLO_FROZEN_SMOKE=1 python -m pytest -q -s \
-  tests/integration/examples/bio/test_frozen_ranking_bundle.py::test_generated_bundle_predicts_and_grades_with_pi
-```
 
-- **Inspect recorded Bio replays offline**:
-
-```bash
+# View recorded Bio replays offline
 python examples/basic/replay/serve.py
-```
 
-- **Reproduce Mini_Cell offline replay & grading** (with retained local bundle
-  and pinned PerturbHD evaluator; see
-  [examples/bio/minicell/README.md](../../../examples/bio/minicell/README.md#run)):
-
-```bash
+# Replay and grade the Mini_Cell bundle locally
 python -m examples.bio.minicell replay --bundle "$BUNDLE" --output "$REPLAY_REPORT"
 python -m examples.bio.minicell grade --bundle "$BUNDLE" \
   --evaluator "$EVALUATOR" --truth "$SOURCE" --output "$GRADES"
 ```
-
-- **Launch full runnable workflows** (frozen K562 ranking, multi-round Gene
-  Discovery, Mini_Cell allocation, and Agent vs. Agent+STATE): see
-  [examples/bio/README.md](../../../examples/bio/README.md),
-  [examples/bio/minicell/allocation/RUNBOOK.md](../../../examples/bio/minicell/allocation/RUNBOOK.md),
-  and [examples/bio/agent_state_comparison/README.md](../../../examples/bio/agent_state_comparison/README.md).
