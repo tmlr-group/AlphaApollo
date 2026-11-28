@@ -224,18 +224,13 @@ def diagnose_local(recipe: Path, overrides: list[str], output: Path | None) -> d
     """A public, bounded probe through the production workflow; no private input."""
     from alphaapollo.reasoning.agents.model.local import diagnose_exception
     from alphaapollo.workflows import WorkflowInput, run_workflow
-    from alphaapollo.workflows.config import (
-        _apply_override,
-        compose_config_mapping,
-        parse_run_config,
-    )
+    from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
     from alphaapollo.workflows.local import local_options, local_run_record
     from alphaapollo.workflows.setup.composition import validate_composition_config
 
     try:
-        raw = compose_config_mapping(recipe)
-        for override in overrides:
-            _apply_override(raw, override)
+        # The same --set precedence as alpha-workflow (see compose_config_mapping).
+        raw = compose_config_mapping(recipe, overrides)
         if output is not None:
             if output.exists() and any(output.iterdir()):
                 raise ValueError("probe output must be empty")

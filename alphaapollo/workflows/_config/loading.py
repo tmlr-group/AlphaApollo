@@ -70,6 +70,8 @@ def compose_config_mapping(path: str | Path, overrides: Sequence[str] = ()) -> d
     retried with the overridden values in place, so an override can replace the
     value that failed. Interpolations that reference an overridden key then see the
     override. A config that resolves without that retry composes exactly as before.
+    If the retry also fails, the original error is reported, followed by the
+    retry's error.
     """
 
     parsed = [_parse_override(expression) for expression in overrides]
@@ -103,6 +105,7 @@ def compose_config_mapping(path: str | Path, overrides: Sequence[str] = ()) -> d
         if packaged_path not in search_paths:
             search_paths.append(packaged_path)
 
+    retry_error: BaseException | None = None
     try:
         with initialize_config_dir(
             config_dir=str(source.parent),
@@ -120,10 +123,14 @@ def compose_config_mapping(path: str | Path, overrides: Sequence[str] = ()) -> d
                     raise
                 try:
                     resolved = OmegaConf.to_container(composed, resolve=True, throw_on_missing=True)
-                except OmegaConfBaseException:
+                except OmegaConfBaseException as retried:
+                    retry_error = retried
                     raise unresolved from None
     except (HydraException, OmegaConfBaseException, OSError, ValueError) as exc:
-        raise ConfigError(f"could not compose config {source}: {exc}") from exc
+        message = f"could not compose config {source}: {exc}"
+        if retry_error is not None and str(retry_error) != str(exc):
+            message += f"\nretry with the --set values in place also failed: {retry_error}"
+        raise ConfigError(message) from exc
 
     if not isinstance(resolved, Mapping):
         raise ConfigError("composed config root must be a mapping")

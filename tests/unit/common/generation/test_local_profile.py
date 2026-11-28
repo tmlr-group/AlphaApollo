@@ -583,3 +583,37 @@ def test_qwen3_overlay_preserves_tool_scope_and_admission_limits(tmp_path, recip
             config = parse_run_config(invalid)
             validate_composition_config(config)
             validate_local_workflow(config, 1)
+
+
+def test_doctor_applies_set_overrides_like_the_workflow_command(tmp_path, monkeypatch):
+    """`doctor --local-config ... --set` accepts what `alpha-workflow --set` accepts."""
+
+    monkeypatch.delenv("ALPHAAPOLLO_TEST_UNSET_BASE_URL", raising=False)
+    local = ROOT / "examples/basic/local_inference"
+    recipe = tmp_path / "doctor_recipe.yaml"
+    recipe.write_text(
+        f"""\
+hydra:
+  searchpath: ["file://{local}"]
+defaults:
+  - workflow
+  - _self_
+dataset:
+  path: {local / "single.jsonl"}
+runtimes:
+  solver:
+    options:
+      backend:
+        options:
+          base_url: ${{oc.env:ALPHAAPOLLO_TEST_UNSET_BASE_URL}}
+""",
+        encoding="utf-8",
+    )
+
+    unresolved = doctor.diagnose_local(recipe, [], None)
+    assert unresolved["status"] != "ok"
+    report = doctor.diagnose_local(
+        recipe, ["runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8080/v1"], None
+    )
+    assert report["status"] == "ok", report
+    assert report["mode"] == "inspect"
