@@ -45,7 +45,9 @@ _SECRET_ASSIGNMENT = re.compile(
 )
 _BEARER = re.compile(r"(?i)\b(bearer)\s+[^\s'\"]+")
 _AUTH_HEADER = re.compile(
-    r"(?i)\b(authorization|x-api-key|api-key)\s*[:=]\s*(?!bearer\b)[^\s'\"<]+"
+    r"""(\b(?:authorization|auth|x-api-key|api-key)["']?[ \t]*[:=][ \t]*)"""
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n]+)""",
+    re.IGNORECASE,
 )
 _TOKEN_SHAPED = re.compile(r"\b(?:sk|hf|ghp|gho|ghs|github_pat|xox[abps])[-_][A-Za-z0-9_-]{16,}")
 _URL_CREDENTIALS = re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+@")
@@ -82,13 +84,21 @@ def _secret_environment_values() -> list[str]:
     return sorted(values, key=len, reverse=True)
 
 
+def _redact_assignment(match: re.Match[str]) -> str:
+    prefix = match.group(1)
+    value = match.group(0)[len(prefix) :]
+    quote = value[0] if value[0] in "\"'" and value.endswith(value[0]) else ""
+    return f"{prefix}{quote}<redacted>{quote}"
+
+
 def _redact(text: str) -> str:
     for value in _secret_environment_values():
         text = text.replace(value, "<redacted>")
     text = _URL_CREDENTIALS.sub("<redacted>@", text)
-    text = _SECRET_ASSIGNMENT.sub(r"\1<redacted>", text)
+    # Authorization schemes can contain several fields; redact the whole header value.
+    text = _AUTH_HEADER.sub(_redact_assignment, text)
+    text = _SECRET_ASSIGNMENT.sub(_redact_assignment, text)
     text = _BEARER.sub(r"\1 <redacted>", text)
-    text = _AUTH_HEADER.sub(r"\1: <redacted>", text)
     text = _TOKEN_SHAPED.sub("<redacted>", text)
     text = _WINDOWS_PATH.sub("<host-path>", text)
     text = _POSIX_PATH.sub(_redact_path, text)

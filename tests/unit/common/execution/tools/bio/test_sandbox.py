@@ -384,6 +384,10 @@ def test_bounded_diagnostic_redacts_host_identity_and_is_idempotent(
         '{"client_secret": "fixture-secret-value\\" with escaped quote"}',
         "AUTH=fixture-secret-value; status=failed",
         "Authorization: Bearer fixture-secret-value",
+        "Authorization: Basic fixture-secret-value",
+        "AUTHORIZATION=Basic fixture-secret-value",
+        'Authorization: Digest username="fixture-secret-value", response="response-value"',
+        '{"Authorization": "Basic fixture-secret-value", "error": "hook failed"}',
     ],
 )
 def test_diagnostic_redacts_bare_and_quoted_credential_fields(assignment):
@@ -393,6 +397,18 @@ def test_diagnostic_redacts_bare_and_quoted_credential_fields(assignment):
     assert "with escaped quote" not in diagnostic
     assert "<redacted>" in diagnostic
     assert bounded_diagnostic(diagnostic) == diagnostic
+
+
+def test_authorization_redaction_keeps_other_diagnostic_lines():
+    text = (
+        "RuntimeError: hook failed\n"
+        "Authorization: CustomScheme fixture-secret-value another-secret\n"
+        "container exited with code 1"
+    )
+    diagnostic = bounded_diagnostic(text)
+    assert diagnostic == (
+        "RuntimeError: hook failed\nAuthorization: <redacted>\ncontainer exited with code 1"
+    )
 
 
 @pytest.mark.parametrize("suffix", ["", " RuntimeError: hook failed"])

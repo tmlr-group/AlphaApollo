@@ -149,3 +149,15 @@ def test_a_failed_state_cli_raises_with_its_bounded_stderr_tail(tmp_path, monkey
 def test_a_silent_state_cli_failure_says_so() -> None:
     assert state_operation._stderr_tail(b"") == "no stderr output"
     assert state_operation._stderr_tail(b"  boom \n") == "boom"
+
+
+@pytest.mark.parametrize("suffix", [b"", b"\nRuntimeError: hook failed"])
+def test_state_stderr_tail_discards_a_partially_cut_private_path(suffix):
+    from alphaapollo.domains.bio.tools.sandbox_diagnostics import bounded_diagnostic
+
+    stderr = b"/srv/private/" + b"private-component/" * 160 + suffix
+    tail = state_operation._stderr_tail(stderr)
+    assert tail == "[truncated] " + (
+        "RuntimeError: hook failed" if suffix else "no complete stderr token"
+    )
+    assert "private-component" not in bounded_diagnostic(tail)
