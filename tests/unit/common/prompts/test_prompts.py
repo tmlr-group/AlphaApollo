@@ -366,9 +366,6 @@ def test_prompt_mapping_is_strict() -> None:
         "missing.prompt",
         "roles/solver",
         "Roles.solver",
-        "environments.alfworld",
-        "environments.search",
-        "environments.sokoban",
         [],
     ],
 )

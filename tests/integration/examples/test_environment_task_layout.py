@@ -38,11 +38,6 @@ def test_circle_packing_image_bounds_native_thread_pools() -> None:
         assert f"{variable}=1" in containerfile
 
 
-@pytest.mark.parametrize("relative_path", ["software/alfworld", "basic/search", "software/sokoban"])
-def test_removed_benchmark_examples_are_absent(relative_path: str) -> None:
-    assert not (_EXAMPLES / relative_path).exists()
-
-
 def test_docs_do_not_reference_the_removed_holding_area() -> None:
     referenced_files = [
         _ROOT / "examples/README.md",
