@@ -21,48 +21,50 @@
 #include <string.h>
 
 #define EXPORT __attribute__((visibility("default")))
-#define MAX_HANDLES 256
 #define DEFAULT_LIMIT 0xffe00000ull
 
-typedef struct {
+typedef struct InstanceRecord {
     void *key;
     VkInstance instance;
     PFN_vkGetInstanceProcAddr gipa;
     PFN_vkGetPhysicalDeviceProperties2 properties2;
     PFN_vkGetPhysicalDeviceProperties2 properties2_khr;
+    struct InstanceRecord *next;
 } InstanceRecord;
 
-typedef struct {
+typedef struct DeviceRecord {
     void *key;
     PFN_vkGetDeviceProcAddr gdpa;
+    struct DeviceRecord *next;
 } DeviceRecord;
 
-static InstanceRecord instances[MAX_HANDLES];
-static int instance_count;
-static DeviceRecord devices[MAX_HANDLES];
-static int device_count;
+static InstanceRecord *instances;
+static DeviceRecord *devices;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void *dispatch_key(const void *handle) { return *(void *const *)handle; }
+// The loader shares one dispatch key within each instance/device object family.
+static void *dispatch_key(const void *handle) {
+    return handle ? *(void *const *)handle : NULL;
+}
 
-static InstanceRecord *find_instance(const void *handle) {
+static int find_instance(const void *handle, InstanceRecord *out) {
     void *key = dispatch_key(handle);
-    InstanceRecord *found = NULL;
+    int found = 0;
+    if (!key) return 0;
     pthread_mutex_lock(&lock);
-    for (int i = 0; i < instance_count; i++)
-        if (instances[i].key == key) found = &instances[i];
-    // A physical device need not share its instance's dispatch key: use the newest instance.
-    if (!found && instance_count > 0) found = &instances[instance_count - 1];
+    for (InstanceRecord *record = instances; record; record = record->next)
+        if (record->key == key) { *out = *record; found = 1; break; }
     pthread_mutex_unlock(&lock);
     return found;
 }
 
-static DeviceRecord *find_device(const void *handle) {
+static int find_device(const void *handle, DeviceRecord *out) {
     void *key = dispatch_key(handle);
-    DeviceRecord *found = NULL;
+    int found = 0;
+    if (!key) return 0;
     pthread_mutex_lock(&lock);
-    for (int i = 0; i < device_count; i++)
-        if (devices[i].key == key) found = &devices[i];
+    for (DeviceRecord *record = devices; record; record = record->next)
+        if (record->key == key) { *out = *record; found = 1; break; }
     pthread_mutex_unlock(&lock);
     return found;
 }
@@ -89,14 +91,20 @@ static void clamp(void *next) {
 
 static VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties2(
     VkPhysicalDevice device, VkPhysicalDeviceProperties2 *properties) {
-    find_instance(device)->properties2(device, properties);
+    InstanceRecord record;
+    if (!find_instance(device, &record) || !record.properties2) return;
+    record.properties2(device, properties);
     clamp(properties->pNext);
 }
 
 static VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties2KHR(
     VkPhysicalDevice device, VkPhysicalDeviceProperties2 *properties) {
-    InstanceRecord *record = find_instance(device);
-    (record->properties2_khr ? record->properties2_khr : record->properties2)(device, properties);
+    InstanceRecord record;
+    if (!find_instance(device, &record)) return;
+    PFN_vkGetPhysicalDeviceProperties2 next =
+        record.properties2_khr ? record.properties2_khr : record.properties2;
+    if (!next) return;
+    next(device, properties);
     clamp(properties->pNext);
 }
 
@@ -106,23 +114,26 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateInstance(
     while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO &&
                      link->function == VK_LAYER_LINK_INFO))
         link = (VkLayerInstanceCreateInfo *)link->pNext;
-    if (!link) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!link || !link->u.pLayerInfo) return VK_ERROR_INITIALIZATION_FAILED;
     PFN_vkGetInstanceProcAddr gipa = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
-    link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+    if (!gipa) return VK_ERROR_INITIALIZATION_FAILED;
     PFN_vkCreateInstance next = (PFN_vkCreateInstance)gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    if (!next) return VK_ERROR_INITIALIZATION_FAILED;
+    InstanceRecord *record = calloc(1, sizeof(*record));
+    if (!record) { *out = VK_NULL_HANDLE; return VK_ERROR_OUT_OF_HOST_MEMORY; }
+    link->u.pLayerInfo = link->u.pLayerInfo->pNext;
     VkResult result = next(info, allocator, out);
-    if (result != VK_SUCCESS) return result;
+    if (result != VK_SUCCESS) { free(record); return result; }
+    record->key = dispatch_key(*out);
+    record->instance = *out;
+    record->gipa = gipa;
+    record->properties2 =
+        (PFN_vkGetPhysicalDeviceProperties2)gipa(*out, "vkGetPhysicalDeviceProperties2");
+    record->properties2_khr =
+        (PFN_vkGetPhysicalDeviceProperties2)gipa(*out, "vkGetPhysicalDeviceProperties2KHR");
     pthread_mutex_lock(&lock);
-    if (instance_count < MAX_HANDLES) {
-        InstanceRecord *record = &instances[instance_count++];
-        record->key = dispatch_key(*out);
-        record->instance = *out;
-        record->gipa = gipa;
-        record->properties2 =
-            (PFN_vkGetPhysicalDeviceProperties2)gipa(*out, "vkGetPhysicalDeviceProperties2");
-        record->properties2_khr =
-            (PFN_vkGetPhysicalDeviceProperties2)gipa(*out, "vkGetPhysicalDeviceProperties2KHR");
-    }
+    record->next = instances;
+    instances = record;
     pthread_mutex_unlock(&lock);
     return result;
 }
@@ -137,23 +148,69 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
     while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO &&
                      link->function == VK_LAYER_LINK_INFO))
         link = (VkLayerDeviceCreateInfo *)link->pNext;
-    if (!link) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!link || !link->u.pLayerInfo) return VK_ERROR_INITIALIZATION_FAILED;
     PFN_vkGetInstanceProcAddr gipa = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
     PFN_vkGetDeviceProcAddr gdpa = link->u.pLayerInfo->pfnNextGetDeviceProcAddr;
-    link->u.pLayerInfo = link->u.pLayerInfo->pNext;
-    InstanceRecord *record = find_instance(physical);
+    InstanceRecord instance;
+    if (!gipa || !gdpa || !find_instance(physical, &instance))
+        return VK_ERROR_INITIALIZATION_FAILED;
     PFN_vkCreateDevice next =
-        (PFN_vkCreateDevice)gipa(record ? record->instance : VK_NULL_HANDLE, "vkCreateDevice");
+        (PFN_vkCreateDevice)gipa(instance.instance, "vkCreateDevice");
+    if (!next) return VK_ERROR_INITIALIZATION_FAILED;
+    DeviceRecord *record = calloc(1, sizeof(*record));
+    if (!record) { *out = VK_NULL_HANDLE; return VK_ERROR_OUT_OF_HOST_MEMORY; }
+    link->u.pLayerInfo = link->u.pLayerInfo->pNext;
     VkResult result = next(physical, info, allocator, out);
-    if (result != VK_SUCCESS) return result;
+    if (result != VK_SUCCESS) { free(record); return result; }
+    record->key = dispatch_key(*out);
+    record->gdpa = gdpa;
     pthread_mutex_lock(&lock);
-    if (device_count < MAX_HANDLES) {
-        devices[device_count].key = dispatch_key(*out);
-        devices[device_count].gdpa = gdpa;
-        device_count++;
-    }
+    record->next = devices;
+    devices = record;
     pthread_mutex_unlock(&lock);
     return result;
+}
+
+static VKAPI_ATTR void VKAPI_CALL DestroyInstance(
+    VkInstance instance, const VkAllocationCallbacks *allocator) {
+    // Unlink before calling down: destruction can reenter and reuse the key.
+    void *key = dispatch_key(instance);
+    InstanceRecord *removed = NULL;
+    pthread_mutex_lock(&lock);
+    for (InstanceRecord **entry = &instances; *entry; entry = &(*entry)->next) {
+        if ((*entry)->key == key) {
+            removed = *entry;
+            *entry = removed->next;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    if (!removed) return;
+    PFN_vkDestroyInstance next =
+        (PFN_vkDestroyInstance)removed->gipa(instance, "vkDestroyInstance");
+    next(instance, allocator);
+    free(removed);
+}
+
+static VKAPI_ATTR void VKAPI_CALL DestroyDevice(
+    VkDevice device, const VkAllocationCallbacks *allocator) {
+    // Never hold our lock across downstream callbacks.
+    void *key = dispatch_key(device);
+    DeviceRecord *removed = NULL;
+    pthread_mutex_lock(&lock);
+    for (DeviceRecord **entry = &devices; *entry; entry = &(*entry)->next) {
+        if ((*entry)->key == key) {
+            removed = *entry;
+            *entry = removed->next;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    if (!removed) return;
+    PFN_vkDestroyDevice next =
+        (PFN_vkDestroyDevice)removed->gdpa(device, "vkDestroyDevice");
+    next(device, allocator);
+    free(removed);
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance, const char *);
@@ -164,6 +221,8 @@ static PFN_vkVoidFunction intercept(const char *name) {
     if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)GetDeviceProcAddr;
     if (!strcmp(name, "vkCreateInstance")) return (PFN_vkVoidFunction)CreateInstance;
     if (!strcmp(name, "vkCreateDevice")) return (PFN_vkVoidFunction)CreateDevice;
+    if (!strcmp(name, "vkDestroyInstance")) return (PFN_vkVoidFunction)DestroyInstance;
+    if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)DestroyDevice;
     if (!strcmp(name, "vkGetPhysicalDeviceProperties2"))
         return (PFN_vkVoidFunction)GetPhysicalDeviceProperties2;
     if (!strcmp(name, "vkGetPhysicalDeviceProperties2KHR"))
@@ -173,18 +232,26 @@ static PFN_vkVoidFunction intercept(const char *name) {
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance instance,
                                                                     const char *name) {
+    if (!name) return NULL;
+    if (!strcmp(name, "vkGetInstanceProcAddr")) return (PFN_vkVoidFunction)GetInstanceProcAddr;
+    if (!strcmp(name, "vkCreateInstance")) return (PFN_vkVoidFunction)CreateInstance;
+    InstanceRecord record;
+    if (!find_instance(instance, &record)) return NULL;
+    if (!strcmp(name, "vkGetPhysicalDeviceProperties2") && !record.properties2) return NULL;
+    if (!strcmp(name, "vkGetPhysicalDeviceProperties2KHR") &&
+        !record.properties2_khr && !record.properties2) return NULL;
     PFN_vkVoidFunction own = intercept(name);
     if (own) return own;
-    if (!instance) return NULL;
-    InstanceRecord *record = find_instance(instance);
-    return record ? record->gipa(instance, name) : NULL;
+    return record.gipa(instance, name);
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device,
                                                                   const char *name) {
+    DeviceRecord record;
+    if (!name || !find_device(device, &record)) return NULL;
     if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)GetDeviceProcAddr;
-    DeviceRecord *record = find_device(device);
-    return record ? record->gdpa(device, name) : NULL;
+    if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)DestroyDevice;
+    return record.gdpa(device, name);
 }
 
 EXPORT VKAPI_ATTR VkResult VKAPI_CALL
