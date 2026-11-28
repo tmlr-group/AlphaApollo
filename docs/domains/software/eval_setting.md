@@ -1,7 +1,7 @@
 > Execution update (2026-11-18): the active launcher is the
 > [Diana Pi pipeline](../../../examples/software/flashinfer_bench/README.md),
 > following ALE's experiment-runner pattern. Diana owns the native turn cap and
-> context policy; the qpool worker retains official scoring. No Apollo PiSession
+> context policy; an independently operated evaluator owns official scoring. No Apollo PiSession
 > budget extension is required. This is a new protocol, separate from earlier runs.
 > Compaction/retries are reported separately from native assistant turns.
 
@@ -117,8 +117,8 @@ aggregate performance and sanitized candidate errors, not hidden input values.
 
 ### Scoring and qpool
 
-The optional [queue adapters](../../../examples/software/flashinfer_bench/tools/evaluation/README.md)
-make the experiment's policy explicit. They do not change the default verifier:
+The policies below record the selected experiment protocol. GPU allocation,
+scoring and reference-cache deployment belong to the external evaluator:
 
 - Keep **official correctness**, **search reward**, and **evaluation completeness**
   separate. All-correct candidates use geometric mean workload speedup as reward;

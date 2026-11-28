@@ -14,7 +14,7 @@ independently using its own generation backend.
 
 ```text
 pipeline/    Backend adapters, official prompts and baseline feedback loop
-tools/       NCU profiling and isolated evaluation workers
+tools/       NCU profiling and CPU-side evaluation adapters
 skills/      Pinned upstream skills
 workflow/    Apollo Workflow binding and optional Jev selection
 ```
@@ -60,7 +60,7 @@ An empty Pi home does not inherit provider definitions from the host.
 Optional [Jev selection](workflow/README.md) calls the same Apollo adapter.
 The separate [in-process verifier example](workflow/README.md#deployment--pi-feedback-revisions) uses
 `alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml`; it is not the external-queue experiment entry point.
-See [evaluation workers](tools/evaluation/README.md) for queue deployment.
+See [evaluation adapters](tools/evaluation/README.md) for CPU-side wiring.
 
 The previous `direct_pipeline`, `diana_pipeline` and `apollo_kda` entry points
 have been removed. New deployments use `run.py`; generation subprocess imports

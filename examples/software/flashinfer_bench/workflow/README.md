@@ -274,9 +274,9 @@ mode must expose the session, project, and audit directories.
 
 The selected contest protocol covers five definitions and 324 workloads; see
 [Software settings](../../../../docs/domains/software/eval_setting.md). The
-normal verifier stays strict, while the optional
-[evaluation queue](../tools/evaluation/README.md) implements the explicit
-candidate-failure continuation and qpool policy for exploratory runs.
+normal verifier stays strict. The independently operated evaluator owns GPU
+allocation and scoring; the exploratory pipeline retains candidate-failure
+feedback separately from official validity.
 
 ### Candidate, score, and turn-budget contracts
 
