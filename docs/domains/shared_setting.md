@@ -45,8 +45,10 @@ vllm serve "$QWEN_MODEL_DIR" \
 ```
 
 `bfloat16` is the compute dtype; the checkpoint supplies FP8 weights.
-`--enable-prompt-tokens-details` makes each response report its prefix-cache
-hits (`usage.prompt_tokens_details.cached_tokens`); it changes no generation.
+`--enable-prompt-tokens-details` enables prefix-cache hit reporting in
+`usage.prompt_tokens_details.cached_tokens`; it changes no generation. Streaming
+responses also require usage reporting, such as `stream_options.include_usage`.
+When the cached-token count is zero, vLLM may omit the details field.
 Pi records them as `cacheRead`; only RoboDojo runs keep that as a separate
 `cached_input_tokens` process metric. vLLM leaves the flag off by default, and
 the Qwen servers behind the reported RoboDojo results ran without it, so those
