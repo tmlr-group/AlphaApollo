@@ -17,8 +17,9 @@ Installing the base package does not install Torch or a simulator.
 | RoboDojo host client | `alphacore,alphaapollo,alphadiana` | `alphaapollo[robodojo-client]` | Diana Robotics contracts and an externally provisioned simulator/policy service. |
 | CPU development, Learning or Robotics | The provider set for the selected environment below. | Follow the corresponding section. | Source tests, training frameworks or simulator prerequisites specific to that environment. |
 
-Current source command, test, development and Learning extras require Core CLI
-0.2.1 or newer in the supported 0.2 series. The OpenPI serving parser must retain
+The `cli` and `dev-light` extras require Core CLI 0.2.1 or newer; the `dev`,
+`test`, and `learning` extras require 0.2.2 or newer for Hebe's canonical API.
+All retain the supported 0.2 series. The OpenPI serving parser must retain
 explicit `--policy-seed 0` and `--policy-rng-advance`; Core CLI 0.2.0 cannot do so.
 A historical approved combination containing CLI 0.2.0 remains suitable for
 reproduction, but cannot satisfy these current source extras. The checked-in
