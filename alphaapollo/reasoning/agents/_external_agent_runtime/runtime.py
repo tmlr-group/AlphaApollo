@@ -184,7 +184,7 @@ class ExternalAgentRuntime(AgentRuntime):
         )
         try:
             for workspace in workspaces:
-                workspace.mkdir(parents=True, exist_ok=True)
+                workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
 
             def execute(index: int) -> AgentResult:
                 return execute_task(
