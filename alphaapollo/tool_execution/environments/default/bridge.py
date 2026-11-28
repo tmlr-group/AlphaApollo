@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -335,10 +335,20 @@ class GatewayToolBridge:
     def closed(self) -> bool:
         return self._closed
 
-    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+    def _prepare_dispatch(
+        self, action: Any, context: ExecutionContext
+    ) -> ToolRequest | ToolBridgeResult:
         if self._closed:
             raise RuntimeError("GatewayToolBridge is closed")
         normalized = normalize(action)
+        return self._prepare_request(normalized, action, context)
+
+    def _prepare_request(
+        self,
+        normalized: ToolRequest | ToolError | None,
+        action: Any,
+        context: ExecutionContext,
+    ) -> ToolRequest | ToolBridgeResult:
         if normalized is None:
             return ToolBridgeResult(model_output=_extract_text_output(action))
         self._tool_calls += 1
@@ -363,6 +373,12 @@ class GatewayToolBridge:
 
         if self._session is None:
             self._session = self._gateway.open_session(context)
+        return normalized
+
+    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        normalized = self._prepare_dispatch(action, context)
+        if isinstance(normalized, ToolBridgeResult):
+            return normalized
         gateway_result = (
             self._session.invoke(normalized, context)
             if self._cancellation is None
@@ -393,6 +409,49 @@ class GatewayToolBridge:
             response=outcome,
             record=gateway_result.record,
         )
+
+    def _dispatch_granted(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        execute: Callable[[ToolRequest, ExecutionContext], ToolBridgeResult],
+    ) -> ToolBridgeResult:
+        """Authorize a trusted workspace adapter under this gateway's real session."""
+        if self._closed:
+            raise RuntimeError("GatewayToolBridge is closed")
+        prepared = self._prepare_request(request, None, context)
+        if isinstance(prepared, ToolBridgeResult):
+            return prepared
+        with self._session._granted_invocation(request, context) as active_context:
+            if isinstance(active_context, ToolError):
+                return ToolBridgeResult(request=request, error=active_context)
+            if self._cancellation is not None and self._cancellation.cancelled:
+                return ToolBridgeResult(
+                    request=request,
+                    error=ToolError(
+                        stage="policy",
+                        code="execution_cancelled",
+                        message="tool execution cancelled before workspace access",
+                        call_id=request.call_id,
+                        tool_id=request.tool_id,
+                    ),
+                )
+            result = execute(request, active_context)
+            if self._cancellation is not None and self._cancellation.cancelled:
+                response = ToolResponse(
+                    call_id=request.call_id,
+                    tool_id=request.tool_id,
+                    exit_code=130,
+                    stderr="tool execution cancelled during workspace access",
+                )
+                return ToolBridgeResult(
+                    request=request,
+                    response=response,
+                    record=result.record.model_copy(
+                        update={"stdout": "", "stderr": response.stderr, "exit_code": 130}
+                    ),
+                )
+            return result
 
     def close(self) -> None:
         """Release the lazily opened execution session; failed cleanup is retryable."""

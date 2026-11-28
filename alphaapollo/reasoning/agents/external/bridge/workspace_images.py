@@ -7,11 +7,13 @@ import hashlib
 import json
 import os
 import stat
+import time
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from alphacore.execution.tools.schemas import ToolCallRecord
 
+from alphaapollo.reasoning.agents.external.bridge.workspace_tools import WorkspaceToolSandbox
 from alphaapollo.tool_execution import ToolResponse
 from alphaapollo.tool_execution.environments.default.bridge import ToolBridgeResult
 from alphaapollo.tool_execution.environments.default.projection import normalize
@@ -34,7 +36,7 @@ class _ImageResult(ToolBridgeResult):
 class WorkspaceImageReadBridge:
     """Keep text reads in Core; attach image bytes only from the task grant."""
 
-    def __init__(self, workspace: Path, text_bridge):
+    def __init__(self, workspace: WorkspaceToolSandbox, text_bridge):
         self.workspace = workspace
         self.text_bridge = text_bridge
 
@@ -47,6 +49,11 @@ class WorkspaceImageReadBridge:
             or PurePosixPath(path).suffix.lower() not in _SUFFIXES
         ):
             return self.text_bridge.dispatch(action, context)
+        return self.text_bridge._dispatch_granted(request, context, self._read)
+
+    def _read(self, request, context):
+        path = request.arguments["path"]
+        started = time.monotonic()
         try:
             if "offset" in request.arguments or "limit" in request.arguments:
                 raise ValueError("Image reads do not accept text pagination")
@@ -88,7 +95,19 @@ class WorkspaceImageReadBridge:
                 stdout=response.stdout,
                 stderr=response.stderr,
                 exit_code=response.exit_code,
-                sandbox={"kind": "granted-task-image"},
+                sandbox={
+                    "kind": "granted-task-image",
+                    "session_id": context.session_id,
+                    "branch_id": context.branch_id,
+                    "actor": context.actor,
+                    "mode": context.mode,
+                    **(
+                        {"workspace_snapshot_ref": context.workspace_snapshot_ref}
+                        if context.workspace_snapshot_ref is not None
+                        else {}
+                    ),
+                },
+                cost={"tool_calls": 1, "wall_clock_s": time.monotonic() - started},
             ),
         }
         return ToolBridgeResult(**fields) if image is None else _ImageResult(**fields, image=image)
@@ -97,7 +116,7 @@ class WorkspaceImageReadBridge:
         self.text_bridge.close()
 
 
-def _read_image(workspace: Path, value: str) -> bytes:
+def _read_image(workspace: WorkspaceToolSandbox, value: str) -> bytes:
     path = PurePosixPath(value)
     if path.is_absolute():
         try:
@@ -108,7 +127,7 @@ def _read_image(workspace: Path, value: str) -> bytes:
         raise ValueError("Image path must stay within /workspace")
     # Traverse with dir_fd and O_NOFOLLOW so an agent cannot swap a symlink
     # between a containment check and the actual host file read.
-    descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    descriptor = workspace.open_workspace()
     try:
         for index, part in enumerate(path.parts):
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK

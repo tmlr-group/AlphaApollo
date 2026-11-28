@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -266,6 +268,21 @@ class ExecutionRuntimeSession:
         on_output: OutputSink | None = None,
         cancellation: CancellationToken | None = None,
     ) -> ToolInvocationResult:
+        with self._bound_invocation(request, context) as active_context:
+            if isinstance(active_context, ToolError):
+                return active_context
+            return self._runtime.invoke(
+                request,
+                active_context,
+                on_output=self._sandbox_manager.track_output(on_output),
+                cancellation=cancellation,
+            )
+
+    @contextmanager
+    def _bound_invocation(
+        self, request: ToolRequest, context: ExecutionContext | None
+    ) -> Iterator[ExecutionContext | ToolError]:
+        """Keep trusted composed operations inside the session's lifetime and identity."""
         with self._sandbox_manager.invocation():
             if not isinstance(request, ToolRequest):
                 raise TypeError("ExecutionRuntimeSession.invoke expects ToolRequest")
@@ -273,18 +290,14 @@ class ExecutionRuntimeSession:
             if not isinstance(active_context, ExecutionContext):
                 raise TypeError("ExecutionRuntimeSession.invoke expects ExecutionContext")
             if active_context != self.context:
-                return _runtime_error(
+                yield _runtime_error(
                     request,
                     stage="policy",
                     code="session_context_mismatch",
                     message="tool call context does not match the execution session",
                 )
-            return self._runtime.invoke(
-                request,
-                active_context,
-                on_output=self._sandbox_manager.track_output(on_output),
-                cancellation=cancellation,
-            )
+            else:
+                yield active_context
 
     def close(self) -> None:
         self._sandbox_manager.close()

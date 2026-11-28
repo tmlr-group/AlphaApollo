@@ -43,7 +43,9 @@ class WorkspaceToolSandbox:
         self.identity = self._workspace_identity()
 
     def _workspace_identity(self) -> tuple[int, int]:
-        status = self.workspace.lstat()
+        return self._validate_workspace_status(self.workspace.lstat())
+
+    def _validate_workspace_status(self, status: os.stat_result) -> tuple[int, int]:
         if (
             not stat.S_ISDIR(status.st_mode)
             or status.st_uid != self.uid
@@ -51,6 +53,17 @@ class WorkspaceToolSandbox:
         ):
             raise ValueError("workspace must be an owner-controlled directory")
         return status.st_dev, status.st_ino
+
+    def open_workspace(self) -> int:
+        """Open and validate the captured owner-controlled directory, not its pathname."""
+        descriptor = os.open(self.workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if self._validate_workspace_status(os.fstat(descriptor)) != self.identity:
+                raise ValueError("workspace identity changed before file access")
+            return descriptor
+        except BaseException:
+            os.close(descriptor)
+            raise
 
     def acquire(
         self, kind: str, *, profile: SandboxProfile, network: bool, tool_id: str

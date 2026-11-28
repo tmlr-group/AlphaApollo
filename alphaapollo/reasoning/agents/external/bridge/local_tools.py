@@ -95,7 +95,7 @@ def build_tool_bridge(
                     WorkspaceImageReadBridge,
                 )
 
-                routes["read"] = WorkspaceImageReadBridge(workspace, gateway)
+                routes["read"] = WorkspaceImageReadBridge(runtime.sandbox_manager, gateway)
         elif workspace_tool_image is not None:
             raise ValueError("workspace_tool_image requires a built-in workspace tool")
 

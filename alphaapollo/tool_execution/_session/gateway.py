@@ -7,12 +7,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from alphacore.execution.tools.schemas import ToolCallRecord
 
-from alphaapollo.tool_execution._session.runtime import ExecutionRuntime, ToolInvocationResult
+from alphaapollo.tool_execution._session.runtime import (
+    ExecutionRuntime,
+    ExecutionRuntimeSession,
+    ToolInvocationResult,
+)
 from alphaapollo.tool_execution.sandbox.base import CancellationToken, OutputSink
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
@@ -112,6 +118,25 @@ class ToolGatewaySession:
 
     def close(self) -> None:
         self._runtime_session.close()
+
+    @contextmanager
+    def _granted_invocation(
+        self, request: ToolRequest, context: ExecutionContext
+    ) -> Iterator[ExecutionContext | ToolError]:
+        """Private composition seam; never substitute another context authority."""
+        if not isinstance(self._runtime_session, ExecutionRuntimeSession):
+            raise TypeError("composed workspace operations require ExecutionRuntimeSession")
+        with self._runtime_session._bound_invocation(request, context) as active_context:
+            if isinstance(active_context, ToolError):
+                yield active_context
+            else:
+                runtime = self._runtime_session._runtime
+                spec = runtime.catalog.resolve(request)
+                yield (
+                    spec
+                    if isinstance(spec, ToolError)
+                    else runtime.policy.authorize(request, active_context, spec) or active_context
+                )
 
     def __enter__(self) -> ToolGatewaySession:
         if self.closed:
