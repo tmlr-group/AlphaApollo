@@ -16,6 +16,7 @@ runtimes:
       backend:
         options:
           base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          api_key: ${oc.env:ALPHAAPOLLO_API_KEY,EMPTY}
           timeout: 3600
       # Same env indirection as base_url above. The packaged default is the
       # placeholder `served-model`: a real server answers 404, every cell fails,
@@ -55,6 +56,7 @@ runtimes:
       backend:
         options:
           base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          api_key: ${oc.env:ALPHAAPOLLO_API_KEY,EMPTY}
           timeout: 3600
       model: ${oc.env:ALPHAAPOLLO_MODEL,qwen3.5-27b}
       sampling:
@@ -78,7 +80,7 @@ runtimes:
               enable_thinking: false
 
 scoring:
-  dataset_root: ../../../data
+  dataset_root: ../../../../data
   source_id: aime2026_30
   version: v1
   report_name: report.json

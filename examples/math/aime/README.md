@@ -11,7 +11,7 @@ installs AlphaDiana) and then runs `python -m alphaapollo.workflows.main`.
 | `run_aime26_cli.sh` | Native `bash` tool (endpoint must support tool calls) |
 
 Set `ALPHAAPOLLO_BASE_URL` and `ALPHAAPOLLO_MODEL` for your OpenAI-compatible
-endpoint, then start with one task:
+endpoint (and `ALPHAAPOLLO_API_KEY` if it requires a key), then start with one task:
 
 ```bash
 bash examples/math/aime/run_aime26_vanilla.sh --set execution.limit=1 --workdir "$(mktemp -d)/aime"
