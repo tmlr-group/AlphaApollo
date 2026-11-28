@@ -92,7 +92,7 @@ class ModelProcesses:
                 options = entry["profiles"][0]["runtimes"]["solver"]["options"]["backend"][
                     "options"
                 ]
-                meter = TokenMeter(options)
+                meter = TokenMeter(options, cancelled=self.closed.is_set)
                 result = meter.post(
                     "/tokenize", {"content": "", "add_special": False, "with_pieces": False}
                 )

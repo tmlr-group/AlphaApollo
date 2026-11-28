@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import os
 import socket
-import urllib.request
+
+from alphaapollo.reasoning.agents.model._local_probe import request as _probe
 
 LIMITS = {"cache_mib": (0, 2048), "idle_seconds": (0, 3600)}
 
@@ -40,16 +40,7 @@ def validate_settings(value):
 def properties(endpoint):
     """/props is explicitly non-waking in the supported llama.cpp server."""
 
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args):
-            return None
-
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(endpoint + "/props", timeout=1) as response:
-        raw = response.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
-        raise ValueError("Model status exceeds the response limit.")
-    result = json.loads(raw)
+    result = _probe(endpoint + "/props", timeout=1)
     if not isinstance(result, dict) or type(result.get("is_sleeping")) is not bool:
         raise ValueError("Backend does not report a supported sleep state.")
     return result

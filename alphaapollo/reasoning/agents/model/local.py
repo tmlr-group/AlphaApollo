@@ -10,14 +10,14 @@ import hashlib
 import json
 import math
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from alphacore.generation.base import GenerationError, with_backend_metadata
 from alphacore.hashing import file_sha256 as file_sha256
+
+from alphaapollo.reasoning.agents.model._local_probe import request as _probe
 
 LIMIT_CEILINGS = {
     "concurrency": 4,
@@ -188,22 +188,17 @@ def stable_profile(profile: Mapping) -> dict:
     return {k: plain(v) for k, v in profile.items() if k not in _EPHEMERAL}
 
 
-def server_properties(base_url: str, timeout: float = 2) -> dict:
+def server_properties(base_url: str, timeout: float = 2, execution_control=None) -> dict:
     """Optional llama.cpp evidence; no model-list API is required for generation."""
 
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            return None
-
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
-        with opener.open(
-            base_url.removesuffix("/").removesuffix("/v1") + "/props", timeout=timeout
-        ) as response:
-            payload = response.read(1024 * 1024 + 1)
-        if len(payload) > 1024 * 1024:
-            return {"status": "unavailable"}
-        raw = json.loads(payload)
+        raw = _probe(
+            base_url.removesuffix("/").removesuffix("/v1") + "/props",
+            timeout=timeout,
+            cancelled=(lambda: execution_control.cancelled)
+            if execution_control is not None
+            else None,
+        )
         if not isinstance(raw, dict):
             return {"status": "unavailable"}
         settings = raw.get("default_generation_settings") or {}
@@ -217,7 +212,11 @@ def server_properties(base_url: str, timeout: float = 2) -> dict:
             if isinstance(template, str)
             else None,
         }
-    except (OSError, ValueError, urllib.error.HTTPError):
+    except InterruptedError:
+        if execution_control is not None:
+            execution_control.check()
+        return {"status": "unavailable"}
+    except (OSError, ValueError):
         return {"status": "unavailable"}
 
 
@@ -236,7 +235,7 @@ def local_identity(profile: Mapping, base_url: str, *, execution_control=None) -
         remaining = execution_control.remaining_seconds()
         if remaining is not None:
             timeout = min(timeout, remaining)
-    reported = server_properties(base_url, timeout)
+    reported = server_properties(base_url, timeout, execution_control)
     if execution_control is not None:
         execution_control.check()
     if (

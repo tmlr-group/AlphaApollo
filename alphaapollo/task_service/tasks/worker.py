@@ -88,7 +88,9 @@ def main():
                 )
 
                 validate_snapshot(folder.parent, conversation["context"])
-                control.context = ContextGuard(folder, conversation["context"], backend)
+                control.context = ContextGuard(
+                    folder, conversation["context"], backend, cancelled=lambda: control.cancelled
+                )
             elif conversation["source"]:
                 control.history = validate_history(
                     folder.parent,
