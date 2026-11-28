@@ -172,8 +172,8 @@ installed-package acceptance result.
 ## Learning
 
 Use a separate Python 3.12 Linux environment for the CPU Learning contract
-checks. These cover the remaining Hebe contracts for offline DPO, the generic HF
-rollout worker, and the Megatron registry.
+checks. These cover the remaining Hebe contracts for offline DPO and the generic HF
+rollout worker.
 
 The `learning`, `dev`, and `test` extras require Core CLI 0.2.2 or later to
 load Hebe through `alphahebe.api`. Older clients target Hebe's removed
