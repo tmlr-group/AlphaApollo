@@ -1352,6 +1352,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_continuation_contract.mjs",
         FIXTURES / "pi_extension_reasoning_window_contract.mjs",
         FIXTURES / "pi_extension_idle_limit_contract.mjs",
+        FIXTURES / "pi_extension_budget_withdrawal_contract.mjs",
         FIXTURES / "pi_extension_idle_nudge_contract.mjs",
         FIXTURES / "pi_extension_repetition_contract.mjs",
         FIXTURES / "pi_extension_timing_contract.mjs",
@@ -1376,6 +1377,69 @@ def test_pi_extension_contract(contract: Path) -> None:
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+def test_pi_budget_refusal_reads_apollo_tool_projections() -> None:
+    """The bridge's budget parser reads the payloads Apollo's MCP server actually sends."""
+    if not _supports_transform_types():
+        if os.environ.get("CI"):
+            pytest.fail("CI must provide Node.js with TypeScript transform support")
+        pytest.skip("a Node.js release with TypeScript transform support is required")
+    from alphaapollo.tool_execution.environments.default.bridge import ToolBridgeResult
+    from alphaapollo.tool_execution.environments.default.projection import (
+        tool_response_payload,
+    )
+    from alphaapollo.tool_execution.tools.base import ToolResponse
+
+    def failure(code: str, exit_code: int) -> dict[str, Any]:
+        # Apollo-Bio's typed tool error: stderr JSON on a nonzero exit.
+        stderr = json.dumps({"error": {"code": code, "details": {"reason": "spent"}}})
+        response = ToolResponse(
+            call_id="call-1", tool_id="state_predict", stderr=stderr, exit_code=exit_code
+        )
+        return tool_response_payload(response, max_stream_bytes=None)
+
+    def refusal(code: str) -> dict[str, Any]:
+        return ToolBridgeResult(
+            refusal_code=code, refusal_message="tool budget exhausted"
+        ).observation_payload()
+
+    cases = {
+        "state": (failure("state_budget_exhausted", 2), "tool"),
+        "server": (refusal("budget_exhausted"), "server"),
+        "routed": (refusal("tool_budget_exhausted"), "server"),
+        "backend": (failure("backend_failure", 1), None),
+    }
+    extension = (
+        Path(__file__).parents[4] / "alphaapollo/reasoning/agents/external/bridge/pi_extension.ts"
+    )
+    # Core's MCP server sends each payload as one sorted-key JSON text block.
+    script = (
+        f"const {{ budgetRefusal }} = await import({json.dumps(extension.as_uri())});\n"
+        "const cases = JSON.parse(process.argv[1]);\n"
+        "console.log(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([name, text]) =>"
+        " [name, budgetRefusal([{ type: 'text', text }]) ?? null]))));\n"
+    )
+    texts = {name: json.dumps(case, sort_keys=True) for name, (case, _) in cases.items()}
+    completed = subprocess.run(
+        [
+            _NODE,
+            "--experimental-transform-types",
+            "--input-type=module",
+            "--eval",
+            script,
+            json.dumps(texts),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout.strip().splitlines()[-1]) == {
+        name: expected for name, (_, expected) in cases.items()
+    }
 
 
 @pytest.mark.parametrize(

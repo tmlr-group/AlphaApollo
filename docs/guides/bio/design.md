@@ -826,7 +826,10 @@ incompatible artifact/grant/candidate → `invalid_tool_input`; timed-out backen
 `backend_timeout`; backend exception → `backend_failure`; malformed, non-finite, or incomplete
 backend result → `invalid_tool_output`; a `state_predict` call after the episode's STATE budget
 is spent → `state_budget_exhausted` (exit code 2; `details.reason` states the spent budget so the
-agent stops requesting STATE evidence instead of retrying). All are nonzero `ToolResponse`s and,
+agent stops requesting STATE evidence instead of retrying). Apollo's Pi bridge then withdraws
+`state_predict` and keeps the other tools; calling it again withdraws every tool, so the next reply
+is the final answer. A bridge `budget_exhausted` or `tool_budget_exhausted` refusal withdraws every
+tool at once. All are nonzero `ToolResponse`s and,
 apart from that budget reason, expose no backend message. `tool_not_allowed` remains the
 bridge/catalog refusal for an ungranted tool ID.
 
