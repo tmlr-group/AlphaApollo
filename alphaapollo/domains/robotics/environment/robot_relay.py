@@ -331,14 +331,25 @@ class RobotRelay:
                 raise RuntimeError("robot relay is closed or already bound")
             if not specs:
                 raise ValueError("robot relay requires at least one robot tool")
-            self._environment = environment
-            self._workspace = workspace
-            self._tools = frozenset(spec.tool_id for spec in specs)
-        temporary = self._tools_file.with_suffix(".tmp")
-        # Not sorted: the parameter order of each tool is the order of its spec.
-        temporary.write_text(json.dumps(tool_documents(specs)), encoding="utf-8")
-        temporary.chmod(0o444)
-        temporary.replace(self._tools_file)
+            previous = self._environment, self._workspace, self._tools
+            temporary = self._tools_file.with_suffix(".tmp")
+            try:
+                tools = frozenset(spec.tool_id for spec in specs)
+                # Preserve the parameter order declared by each tool's spec.
+                document = json.dumps(tool_documents(specs))
+                temporary.write_text(document, encoding="utf-8")
+                temporary.chmod(0o444)
+                temporary.replace(self._tools_file)
+                self._environment = environment
+                self._workspace = workspace
+                self._tools = tools
+            except BaseException as binding_error:
+                self._environment, self._workspace, self._tools = previous
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    raise binding_error from cleanup_error
+                raise
 
     @property
     def execution_evidence(self) -> dict[str, Any]:
@@ -375,12 +386,12 @@ class RobotRelay:
     ) -> tuple[Any, _Call, ScriptRequestBroker | None]:
         if not isinstance(call_id, str) or not call_id:
             raise ValueError("during_bash requires the bash call identity")
-        environment = self._environment
-        if environment is None:
-            raise RuntimeError("robot relay is not bound to an Environment")
-        timeout = self._bash_timeout_s if timeout_s is None else float(timeout_s)
-        call = _Call(call_id)
         with self._lock:
+            environment = self._environment
+            if environment is None:
+                raise RuntimeError("robot relay is not bound to an Environment")
+            timeout = self._bash_timeout_s if timeout_s is None else float(timeout_s)
+            call = _Call(call_id)
             if self._closed:
                 raise RuntimeError("robot relay is closed")
             if self._call is not None:
