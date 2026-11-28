@@ -118,12 +118,10 @@ alphahebe-textgrad = ["alphahebe[textgrad]>=0.2.0,<0.3"]
 alphahebe-gepa = ["alphahebe[gepa]>=0.2.0,<0.3"]
 alphahebe-optimize-anything = ["alphahebe[optimize-anything]>=0.2.0,<0.3"]
 alphahebe-skillopt = ["alphahebe[skillopt]>=0.2.0,<0.3"]
-# Pillow is load-bearing here, not incidental: the robotics projection decodes
-# every model-visible frame to put a raw render buffer the right way up. The
-# official LIBERO environment happens to pull it in transitively, but a Remote
-# or custom Backend that declares ``raw`` would otherwise fail on its first
-# frame with nothing installed to decode it.
-environments = ["omegaconf>=2.3", "requests>=2.31", "pillow>=10"]
+# Pillow and SciPy are load-bearing here, not incidental: the robotics
+# projection decodes every model-visible frame and the robotics geometry/motion
+# helpers require SciPy's ``Rotation`` at runtime.
+environments = ["omegaconf>=2.3", "requests>=2.31", "pillow>=10", "scipy>=1.11,<2"]
 # Apollo-Bio preparation and runnable examples. anndata carries the .h5ad
 # expression matrices that preparation/calibration read and STATE writes;
 # scanpy joins at S2 for the mini-subset preparation scripts.
@@ -192,12 +190,18 @@ robotics-services = [
     "omegaconf>=2.3",
     "numpy>=1.24",
 ]
-# Host-side client and Diana-owned prepared task/action contracts. Isaac Sim
-# and the native OpenPI client/server remain in external policy environments.
+# Host-side client, Diana-owned prepared task/action contracts, robotics
+# geometry helpers (SciPy), and vla-evaluation-harness runtime deps used by
+# ``execution.engine: harness`` (Direct VLA). Isaac Sim and the native OpenPI
+# client/server remain in external policy environments.
 robodojo-client = [
     "alphacore[robotics-media]>=0.1.4,<0.2",
     "alphadiana[robotics]>=0.2.0,<0.3",
+    "jsonargparse[signatures]>=4.36",
+    "lazyregistry>=0.4.0",
     "msgpack>=1,<2",
+    "rich>=13.0",
+    "scipy>=1.11,<2",
     "websockets>=15,<16",
 ]
 
