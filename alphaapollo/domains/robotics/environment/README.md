@@ -171,7 +171,7 @@ runtimes:
 This is a configuration fragment for a custom Agent runtime, not a complete
 evaluation recipe. Existing runtime defaults remain `[vla_act, finish]`.
 These tools do not require a perception service or a new model. They work with
-the same public RGB artifact loader used by LIBERO and RoboCasa observations.
+the same public RGB artifact loader used across robotics observations.
 The ordinary robotics workflow also filters these Environment-owned tools by
 the task's grants before constructing the catalog. Direct Python compositions
 must likewise pass a catalog containing only authorized observation tools:
@@ -240,5 +240,5 @@ A live `qwen3-vl-plus` API smoke test also exercised the real Environment tool
 and continuation path with constructed frames: the model called `inspect_image`
 and `review_history`, received one crop and two historical images, and correctly
 reported the object's color and displacement. The tools left the environment's
-step count unchanged. This is a multimodal integration check, not a LIBERO-Pro
-or RoboCasa policy rollout or a benchmark result.
+step count unchanged. This is a multimodal integration check, not a simulator
+policy rollout or a benchmark result.

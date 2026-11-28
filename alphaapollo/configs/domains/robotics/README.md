@@ -8,9 +8,9 @@ Shared Agent runtimes, datasets, and cross-domain presets live under
 | Resource | Responsibility |
 | --- | --- |
 | `evaluation.yaml` | Compose the evaluation root and declare the execution mode, scoring, and required run inputs. |
-| `profiles/` | Define benchmark protocols (`robodojo/`; the development branch also carries LIBERO, LIBERO-Pro, RoboCasa, and VLABench profiles): seeds, resets, camera shape, rollout counts, horizons, and success metrics. Reserved profile IDs are validated against these packaged resources. |
-| `deployment/openpi/` | Launch a managed OpenPI service or connect to an operator-owned service (`robodojo_native`, `robodojo_shared`, `local`, `remote`, plus benchmark-specific external deployments on the development branch); declare endpoints, checkpoint identity, and timeouts. |
-| `environment/` | Select the simulator backend (`robodojo`; the development branch also carries `libero`, `robocasa`, and `vlabench`) and artifact storage. Benchmark protocol values come from the profile. |
+| `profiles/` | Define benchmark protocols (`robodojo/`): seeds, resets, camera shape, rollout counts, horizons, and success metrics. Reserved profile IDs are validated against these packaged resources. |
+| `deployment/openpi/` | Launch a managed OpenPI service or connect to an operator-owned service (`robodojo_native`, `robodojo_shared`, `local`, `remote`); declare endpoints, checkpoint identity, and timeouts. |
+| `environment/` | Select the simulator backend (`robodojo`) and artifact storage. Benchmark protocol values come from the profile. |
 | `preset/` | Define explicit multi-stage Robotics Workflow roles, prompts, stages, and transitions (`plan_execute_review`, `plan_execute_self_revise`). |
 
 A run selects these resources independently. The Agent runtime controls the
@@ -33,8 +33,8 @@ defaults:
 This is a composition fragment, not a complete run. The run must still supply
 the dataset, driver, scope, run ID, output directory, and operator inputs;
 [`robodojo_pi05_agentic.yaml`](../../../../examples/robotics/configs/runs/robodojo_pi05_agentic.yaml)
-is a complete run built this way. Always select a profile with `override`: the
-root's default profile belongs to a benchmark that RoboDojo releases do not ship.
+is a complete run built this way. Always select a RoboDojo profile explicitly
+with `override` so it replaces the composition root's default profile entry.
 
 `evaluation.yaml` uses Hydra's `_global_` package and absolute group references.
 Moving resources under `domains/robotics/` does not add a `robotics` key to the resolved

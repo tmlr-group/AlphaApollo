@@ -32,11 +32,10 @@ Each method builds on the previous layer. Recipes live in `examples/robotics/con
 | **Direct VLA** | π0.5 policy only (no LLM; predicts 50 steps, executes 10 per call) | [`robodojo_fast10_direct.yaml`](../../../examples/robotics/configs/runs/robodojo_fast10_direct.yaml) |
 | **Vanilla Model** | LLM with the 7 robot tools (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`); no sandbox or code execution | AlphaDiana `general_baselines/` |
 | **Pi Coding Agent** | LLM with the 7 robot tools plus a sandboxed shell (`read`, `bash`, `edit`, `write`) | AlphaDiana `general_baselines/` |
-| **Default Tools** | Calibrated 7 robot tools + sandboxed Python relay (up to 32 robot actions per script call, stops on failure) | [`robodojo_default_toolset_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_gpt.yaml) / [`robodojo_default_toolset.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset.yaml) |
-| **AlphaApollo (no skills/workflow)** | Default Tools + single-view depth (`MoGe-2`) + callable π0.5 policy (`vla_act`) | [`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml) |
+| **AlphaApollo (no skills/workflow)** | Calibrated 7 robot tools + sandboxed Python relay (up to 32 robot actions per script call, stops on failure) + single-view depth (`MoGe-2`) + callable π0.5 policy (`vla_act`) | [`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml) |
 | **AlphaApollo (+ skills)** | Adds reusable rigid-object pick/place skills | [`robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml) |
 | **AlphaApollo (+ workflow)** | Adds closed-loop workflow control (automatic handoff to VLA when stuck and object-type routing) | [`robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml) |
-| **AlphaApollo (full)** | Default Tools + single-view depth + VLA + skills + workflow | [`robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml) |
+| **AlphaApollo (full)** | AlphaApollo (no skills/workflow) + skills + workflow | [`robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml) |
 
 ## Main Results
 
@@ -49,20 +48,18 @@ Each method builds on the previous layer. Recipes live in `examples/robotics/con
 | Direct VLA (`replan=10`) \* | 28.0% (14/50) | 0.358 | — | 0 |
 | Vanilla Model | 24.0% (12/50) | 0.366 | 90.4 | 1.79M |
 | Pi Coding Agent | 30.0% (15/50) | 0.430 | 85.7 | 1.72M |
-| Default Tools † | 28.0%–36.0% (14–18/50) | 0.423–0.481 | 54.4–57.3 | — |
 | **AlphaApollo (no skills/workflow)** | **54.0% (27/50)** | **0.643** | **35.9** | **0.66M** |
 
 - \* Direct VLA uses `replan_steps=10` to match `vla_act`. Running the official `replan_steps=50` loop gives `20.0% (10/50)` success and `0.292` score.
-- † Range across two RTX 3090 runs (`14/50` and `18/50`). The full stack with skills and workflow was evaluated on held-out layouts `10–19` below to avoid overfitting to `0–9`.
+- The full stack with skills and workflow was evaluated on held-out layouts `10–19` below to avoid overfitting to `0–9`.
 
-#### Qwen3.8-27B-FP8 (medium, A100-80G / A800-80G, 350 Episodes Across 7 Arms)
+#### Qwen3.8-27B-FP8 (medium, A100-80G / A800-80G)
 
 | Method | Success | Score | Partial+ | Turns | Tokens / Ep |
 |---|---:|---:|---:|---:|---:|
 | Direct VLA (`replan=10`, RTX 3090 ref.) | 28.0% (14/50) | 0.358 | — | — | 0 |
 | Vanilla Model | 0.0% (0/50) | 0.010 | 4/50 | 50.7 | 2.03M |
 | Pi Coding Agent | 0.0% (0/50) | 0.001 | 1/50 | 44.4 | 1.72M |
-| Default Tools | 2.0% (1/50) | 0.032 | 4/50 | 56.7 | 2.78M |
 | **AlphaApollo (no skills/workflow)** | **18.0% (9/50)** | **0.190** | 15/50 | 45.1 | 2.22M |
 | AlphaApollo (+ skills) | 10.0% (5/50) | 0.134 | 18/50 | 40.1 | 1.93M |
 | AlphaApollo (full) | 8.0% (4/50) | 0.139 | **22/50** | **36.7** | **1.83M** |
@@ -79,11 +76,10 @@ Every row runs two methods side-by-side on the same unseen layouts and the same 
 | **Full vs. no skills/workflow** *(5 GPUs, `l10–19`)* | 250 | **51.2% (128/250)** / **0.604** / **29.7** / **0.44M** | 43.2% (108/250) / 0.548 / 39.7 / 0.62M | **+8.0 pp** (`p=0.033`) | **45.5%** vs 34.5% (**+11.0 pp**, `p=0.010`) | **-25.2%** / **-30.0%** |
 | ↳ *`l15–19` subset* | 125 | **54.4% (68/125)** / **0.630** / **29.7** / **0.47M** | 41.6% (52/125) / 0.527 / 41.2 / 0.69M | **+12.8 pp** (`p=0.020`) | **48.0%** vs 33.0% (**+15.0 pp**, `p=0.020`) | **-28.0%** / **-32.1%** |
 | ↳ *`l10–14` subset* | 125 | **48.0% (60/125)** / **0.578** / **29.7** / **0.40M** | 44.8% (56/125) / 0.569 / 38.2 / 0.54M | +3.2 pp (`p=0.627`) | **43.0%** vs 36.0% (+7.0 pp, `p=0.281`) | **-22.1%** / **-25.2%** |
-| **Full vs. Default Tools** *(3 GPUs, `l10–19`)* | 125 | **44.8% (56/125)** / **0.567** / **29.9** / **0.50M** | 33.6% (42/125) / 0.456 / 58.4 / 1.14M | **+11.2 pp** (`p=0.060`) | **37.0%** vs 35.0% (+2.0 pp) | **-48.8%** / **-55.9%** |
 | **+ skills vs. no skills/workflow** *(3 GPUs)* | 125 | **46.4% (58/125)** / **0.565** / **35.7** / — | 41.6% (52/125) / 0.522 / 40.0 / — | +4.8 pp (`p=0.461`) | **40.0%** vs 35.0% (+5.0 pp) | -10.7% / — |
 | **+ workflow vs. no skills/workflow** *(4 GPUs)* | 150 | 42.0% (63/150) / 0.534 / **34.3** / **0.50M** | 42.0% (63/150) / 0.541 / 41.5 / 0.71M | +0.0 pp (`p=1.000`) | 32.5% vs 32.5% (+0.0 pp) | **-17.3%** / **-30.6%** |
 
-Token averages in the paired table come from the archived token logs (`n=215` for the 250-pair matrix, `n=138` vs. Default Tools, `n=136` for the workflow ablation); restricting to strictly paired archived episodes gives the same reductions (`-25.3%`, `-54.5%`, `-31.1%`).
+Token averages in the paired table come from the archived token logs (`n=215` for the 250-pair matrix, `n=136` for the workflow ablation); restricting to strictly paired archived episodes gives the same reductions (`-25.3%`, `-31.1%`).
 
 ### Per-Task Breakdown
 
@@ -95,8 +91,7 @@ Token averages in the paired table come from the archived token logs (`n=215` fo
 | Direct VLA (`replan=10`) | 1/10 (0.15) | 3/10 (0.46) | **5/10 (0.58)** | 5/10 (0.58) | 0/10 (0.03) | 9/40 (22.5%) |
 | Vanilla Model | 4/10 | 1/10 | 1/10 | 1/10 | 5/10 | 11/40 (27.5%) |
 | Pi Coding Agent | 2/10 | 4/10 | 0/10 | 1/10 | 8/10 | 14/40 (35.0%) |
-| Default Tools (run 1 / run 2) | 4/10 / 3/10 | 3/10 / 4/10 | 1/10 / 0/10 | 0/10 / 0/10 | **10/10** / 7/10 | 18/40 / 14/40 |
-| **AlphaApollo (no skills/workflow)** | 4/10 (0.58) | **5/10 (0.65)** | 0/10 (0.17) | **9/10 (0.90)** | 9/10 (0.92) | **18/40 (45.0%)** |
+| **AlphaApollo (no skills/workflow)** | 4/10 (0.58) | **5/10 (0.65)** | 0/10 (0.17) | **9/10 (0.90)** | **9/10 (0.92)** | **18/40 (45.0%)** |
 
 #### Held-out Paired Matrix (`layouts 10–19`, GPT-6.1 Terra low, 50 Episodes per Task)
 
@@ -115,7 +110,6 @@ Format: `success / partial+ (mean score)`.
 |---|---|---|---|---|---|
 | Vanilla Model | 0 / 3 (0.035) | 0 / 1 (0.015) | 0 / 0 (0.000) | 0 / 0 (0.000) | 0 / 0 (0.000) |
 | Pi Coding Agent | 0 / 0 (0.000) | 0 / 0 (0.000) | 0 / 0 (0.000) | 0 / 0 (0.000) | 0 / 1 (0.005) |
-| Default Tools | 0 / 0 (0.000) | 0 / 0 (0.000) | 0 / 0 (0.000) | 0 / 3 (0.060) | **1 / 1 (0.100)** |
 | **AlphaApollo (no skills/workflow)** | 0 / 3 (0.015) | 0 / 1 (0.015) | 0 / 2 (0.020) | **9 / 9 (0.900)** | 0 / 0 (0.000) |
 | AlphaApollo (+ skills) | 0 / 5 (0.045) | 0 / 2 (0.030) | 0 / 1 (0.010) | 5 / 9 (0.580) | 0 / 1 (0.005) |
 | AlphaApollo (full) | 0 / 3 (0.050) | 0 / 1 (0.015) | 0 / **9 (0.130)** | 4 / 9 (0.500) | 0 / 0 (0.000) |
@@ -135,12 +129,6 @@ Stack: Isaac Sim `5.1.0`, IsaacLab `0.54.3`, RoboDojo `ee67a146`, OpenPI π0.5 c
 After preparing the group-1 dataset and starting the optional MoGe-2 and shared π0.5 sidecars ([ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#preparation-and-launch)):
 
 ```bash
-# Default Tools (GPT) on Fast-50
-python -m alphaapollo.workflows.robotics \
-  --config examples/robotics/configs/runs/robodojo_default_toolset_gpt.yaml \
-  --set evaluation_profile.profile_id=robodojo_fast50_v1 \
-  --set evaluation_profile.rollouts_per_task=10
-
 # AlphaApollo (no skills/workflow, GPT) on Fast-50
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml \
