@@ -1,4 +1,4 @@
-"""Serve the bundled AlphaApollo BIO, VLA, and MATH demos.
+"""Serve the bundled AlphaApollo BIO and MATH demos, plus VLA when its bundle is present.
 
 Run from the repository root with ``python examples/basic/replay/serve.py``. Optional paths let
 reviewers substitute newer recorded bundles without changing the UI.
@@ -66,10 +66,38 @@ def bundled_math_runs(index_path: Path = INDEX) -> tuple[Path, ...]:
     return tuple(by_id[run_id] for run_id in (default_run, *ordered_ids))
 
 
+def bundled_vla_bundle(index_path: Path = INDEX) -> Path | None:
+    """Resolve the registered VLA bundle, or None when it is not checked out.
+
+    VLA is optional: a registry entry whose root has no ``manifest.json`` is skipped so
+    distributions that omit the VLA fixture still serve BIO and MATH.
+    """
+
+    raw = json.loads(index_path.read_text(encoding="utf-8"))
+    domains = raw.get("domains") if isinstance(raw, dict) else None
+    if not isinstance(domains, dict):
+        raise ValueError(f"invalid bundle registry: {index_path}")
+    vla = domains.get("vla")
+    if vla is None:
+        return None
+    root_name = vla.get("root") if isinstance(vla, dict) else None
+    if not isinstance(root_name, str) or not root_name:
+        raise ValueError(f"invalid VLA bundle registry: {index_path}")
+    bundle_root = index_path.parent.resolve()
+    vla_root = (bundle_root / root_name).resolve()
+    if not vla_root.is_relative_to(bundle_root):
+        raise ValueError(f"VLA bundle root leaves the bundle directory: {root_name}")
+    return vla_root if (vla_root / "manifest.json").is_file() else None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bio-runs", type=Path, default=BUNDLES / "bio")
-    parser.add_argument("--vla-bundle", type=Path, default=BUNDLES / "vla" / "exp002")
+    parser.add_argument(
+        "--vla-bundle",
+        type=Path,
+        help="VLA bundle to show; defaults to the registered bundle, hidden when absent",
+    )
     parser.add_argument(
         "--math-data",
         type=Path,
@@ -81,19 +109,20 @@ def main() -> None:
 
     if not args.bio_runs.is_dir():
         raise SystemExit(f"no BIO demo runs at {args.bio_runs}")
-    if not (args.vla_bundle / "manifest.json").is_file():
+    if args.vla_bundle is not None and not (args.vla_bundle / "manifest.json").is_file():
         raise SystemExit(f"no VLA demo manifest at {args.vla_bundle}")
     if args.math_data is not None and not args.math_data.is_file():
         raise SystemExit(f"no MATH replay at {args.math_data}")
     try:
         math_runs = None if args.math_data is not None else bundled_math_runs()
+        vla_bundle = args.vla_bundle if args.vla_bundle is not None else bundled_vla_bundle()
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise SystemExit(str(exc)) from exc
     serve(
         args.bio_runs,
         host=args.host,
         port=args.port,
-        vla_bundle=args.vla_bundle,
+        vla_bundle=vla_bundle,
         math_data=args.math_data,
         math_runs=math_runs,
     )

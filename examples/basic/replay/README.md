@@ -1,7 +1,8 @@
 # AlphaApollo demo Workbench
 
-This directory is the maintained UI for public AlphaApollo demos. BIO, VLA,
-and MATH use one three-block interface while retaining domain-owned run lists:
+This directory is the maintained UI for public AlphaApollo demos. MATH, BIO,
+and the optional VLA domain use one three-block interface while retaining
+domain-owned run lists:
 
 1. task description, workflow, and loop summary;
 2. step media or animation synchronized with the LLM trajectory;
@@ -30,6 +31,14 @@ mesh repair, job-shop scheduling, and a CGAL 50,000-face remeshing replay. The
 CGAL canvas is explicitly a metric-driven diagnostic wireframe; recorded
 Verifier values, statuses, and retention decisions remain the authoritative
 evidence.
+
+VLA is optional. The server shows it only when a VLA bundle with a
+`manifest.json` is available: either the `vla` entry registered in
+`bundles/index.json` (skipped when its directory is not checked out) or an
+explicit `--vla-bundle` path. Without one, the VLA page and its navigation entry
+are hidden and the workbench serves MATH and BIO only. Distributions may omit
+the VLA fixture; when present, it is a historical comparison trace whose own
+manifest notice describes its status.
 
 For BIO, point `--bio-runs` at a tree containing both `demo_run.json` and
 `vc_baseline_run.json`. The adapter compares the Apollo accepted head with the
