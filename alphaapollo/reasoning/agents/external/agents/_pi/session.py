@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.evidence import attach_partial_external_outcome
 from alphaapollo.reasoning.agents.external.agents._pi.config import AUDIT_ENV
 from alphaapollo.reasoning.agents.external.agents._pi.observation import stage_initial_observation
 from alphaapollo.reasoning.agents.external.agents._pi.options import (
@@ -214,6 +215,7 @@ class PiSession:
 
         resolved_workspace = workspace.resolve()
         resumed = self._conversation_id is not None
+        outcome: ExternalRunOutcome | None = None
         try:
             if resumed:
                 if self._conversation_context != (resolved_workspace, task.system):
@@ -246,8 +248,12 @@ class PiSession:
                     "conversation_continued": resumed,
                 },
             )
-        except BaseException:
+        except BaseException as exc:
             self._conversation_failed = True
+            if outcome is not None:
+                # No partial result is returned, but the turns Pi completed
+                # remain evidence of the failed round.
+                attach_partial_external_outcome(exc, outcome)
             raise
 
     def _conversation_path(self) -> Path:

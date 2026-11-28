@@ -44,6 +44,11 @@ from alphaapollo.reasoning.agents._external_agent_runtime.transitions import (
 from alphaapollo.reasoning.agents._external_environment import _ConfinedEnvironment
 from alphaapollo.reasoning.agents.agent_runtime import AgentResult, AgentTask
 from alphaapollo.reasoning.agents.environment_lifecycle import EnvironmentInitialization
+from alphaapollo.reasoning.agents.evidence import (
+    attach_partial_agent_evidence,
+    partial_agent_evidence,
+    partial_external_outcome,
+)
 from alphaapollo.records.trajectory.recorder import ensure_safe_environment_input
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
@@ -332,21 +337,48 @@ def _finalize_task_result(
         result,
         metadata={**dict(result.metadata), "runtime_seconds": runtime_seconds},
     )
-    if config.candidate_file is not None:
-        result = snapshot_candidate(
-            result,
-            workspace,
-            allow_reasoning_only=(
-                resources.environment is None
-                and config.agent == "pi"
-                and task.metadata.get("actor") == "solver"
-                and bool(task.metadata.get("workflow_input_id"))
-                and bool(task.metadata.get("workflow_step_id"))
-            ),
-        )
-    if config.workspace_observe is not None:
-        config.workspace_observe(task, workspace)
+    try:
+        if config.candidate_file is not None:
+            result = snapshot_candidate(
+                result,
+                workspace,
+                allow_reasoning_only=(
+                    resources.environment is None
+                    and config.agent == "pi"
+                    and task.metadata.get("actor") == "solver"
+                    and bool(task.metadata.get("workflow_input_id"))
+                    and bool(task.metadata.get("workflow_step_id"))
+                ),
+            )
+        if config.workspace_observe is not None:
+            config.workspace_observe(task, workspace)
+    except Exception as exc:
+        # The invocation still fails; its completed turns travel with the error.
+        attach_partial_agent_evidence(exc, task, result)
+        raise
     return result
+
+
+def _attach_rejected_outcome(
+    error: BaseException, task: AgentTask, session_task: AgentTask, config: _TaskExecutionConfig
+) -> None:
+    """Project a harness outcome its session rejected, so its turns stay recorded."""
+
+    outcome = partial_external_outcome(error)
+    if not isinstance(outcome, ExternalRunOutcome) or partial_agent_evidence(error):
+        return
+    try:
+        result = project_outcome(
+            session_task,
+            outcome,
+            agent=config.agent,
+            model=config.model,
+            sampling=config.sampling,
+            environment_mode=config.environment_mode,
+        )
+    except Exception:  # noqa: BLE001 - evidence recovery must not mask the original failure
+        return
+    attach_partial_agent_evidence(error, task, result)
 
 
 def execute_task(
@@ -443,6 +475,7 @@ def execute_task(
         )
     except BaseException as exc:
         execution_error = exc
+        _attach_rejected_outcome(exc, task, session_task, config)
         raise
     finally:
         cleanup_errors = _cleanup_task_resources(

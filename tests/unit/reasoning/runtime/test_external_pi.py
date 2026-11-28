@@ -34,6 +34,7 @@ import pytest
 from alphacore.generation.base import SamplingOptions
 
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.evidence import partial_external_outcome
 from alphaapollo.reasoning.agents.external.agents import pi as pi_module
 from alphaapollo.reasoning.agents.external.agents.pi import (
     AUDIT_ENV,
@@ -453,8 +454,14 @@ class TestSessionContinuation:
         try:
             session.run(_task(), workspace=tmp_path)
             recorder.returncode = 1
-            with pytest.raises(RuntimeError, match="Pi conversation round failed.*external_error"):
+            with pytest.raises(
+                RuntimeError, match="Pi conversation round failed.*external_error"
+            ) as failure:
                 session.run(_task(), workspace=tmp_path)
+            # No result, but the rejected round stays available as evidence.
+            rejected = partial_external_outcome(failure.value)
+            assert rejected.termination_reason == "external_error"
+            assert rejected.events
             with pytest.raises(RuntimeError, match="cannot resume a failed Pi conversation"):
                 session.run(_task(), workspace=tmp_path)
             assert recorder.calls == 2

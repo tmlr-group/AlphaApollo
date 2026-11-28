@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.agents.agent_runtime import AgentResult, AgentTurn
+from alphaapollo.reasoning.agents.agent_runtime import AgentResult, AgentTask, AgentTurn
 
 AGENT_TRAJECTORY_SCHEMA_VERSION = 1
 
@@ -198,7 +199,76 @@ def json_value(value: object) -> Any:
     raise TypeError(f"cannot encode non-JSON value of type {type(value).__name__}")
 
 
+_PARTIAL_AGENT_ATTRIBUTE = "_alphaapollo_partial_agent_evidence"
+_PARTIAL_OUTCOME_ATTRIBUTE = "_alphaapollo_partial_external_outcome"
+
+
+@dataclass(frozen=True, slots=True)
+class PartialAgentEvidence:
+    """Model turns an Agent completed before its invocation failed.
+
+    A failed invocation produces no AgentResult for the workflow, so its turns
+    would otherwise vanish with the exception. The evidence rides on that
+    exception unchanged; it is never a result, answer, or candidate.
+    """
+
+    task: AgentTask
+    result: AgentResult
+
+
+def attach_partial_agent_evidence(
+    error: BaseException, task: AgentTask, result: AgentResult
+) -> None:
+    """Record the completed turns of a failing invocation on its exception."""
+
+    if not isinstance(task, AgentTask) or not isinstance(result, AgentResult):
+        raise TypeError("partial evidence requires an AgentTask and an AgentResult")
+    if getattr(error, _PARTIAL_AGENT_ATTRIBUTE, None) is None:
+        try:
+            setattr(error, _PARTIAL_AGENT_ATTRIBUTE, PartialAgentEvidence(task, result))
+        except (AttributeError, TypeError):
+            pass
+
+
+def attach_partial_external_outcome(error: BaseException, outcome: object) -> None:
+    """Keep a harness outcome on the exception that rejected it, for projection."""
+
+    if getattr(error, _PARTIAL_OUTCOME_ATTRIBUTE, None) is None:
+        try:
+            setattr(error, _PARTIAL_OUTCOME_ATTRIBUTE, outcome)
+        except (AttributeError, TypeError):
+            pass
+
+
+def partial_external_outcome(error: BaseException) -> object | None:
+    """Return a harness outcome kept on ``error`` itself, if any."""
+
+    return getattr(error, _PARTIAL_OUTCOME_ATTRIBUTE, None)
+
+
+def partial_agent_evidence(error: BaseException) -> tuple[PartialAgentEvidence, ...]:
+    """Collect partial invocation evidence along an exception's cause chain."""
+
+    found: list[PartialAgentEvidence] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        evidence = getattr(current, _PARTIAL_AGENT_ATTRIBUTE, None)
+        if isinstance(evidence, PartialAgentEvidence) and all(
+            item is not evidence for item in found
+        ):
+            found.append(evidence)
+        current = current.__cause__ or current.__context__
+    return tuple(found)
+
+
 __all__ = [
+    "PartialAgentEvidence",
+    "attach_partial_agent_evidence",
+    "attach_partial_external_outcome",
+    "partial_agent_evidence",
+    "partial_external_outcome",
     "AGENT_TRAJECTORY_SCHEMA_VERSION",
     "agent_trajectory_record",
     "environment_transition_record",

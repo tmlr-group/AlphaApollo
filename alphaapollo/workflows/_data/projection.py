@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.reasoning.agents import AgentResult
-from alphaapollo.reasoning.agents.evidence import wire_generation_tool_call
+from alphaapollo.reasoning.agents.evidence import PartialAgentEvidence, wire_generation_tool_call
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.records.trajectory.events import (
     TRAJECTORY_SCHEMA_VERSION,
@@ -59,25 +59,7 @@ def write_trajectory_projection(
         agent = step.output if isinstance(step.output, AgentResult) else step.output.agent_result
         if agent is None:
             continue
-        # Read only the fields consumed by metrics. Complete durable trajectories
-        # include prompts and observations, which are outside this projection.
-        turns = [
-            {
-                "index": turn.index,
-                "generation_response": {
-                    "usage": getattr(turn.generation_response, "usage", None),
-                    "backend_metadata": getattr(turn.generation_response, "backend_metadata", {}),
-                    "tool_calls": [
-                        wire_generation_tool_call(call)
-                        for call in (getattr(turn.generation_response, "tool_calls", ()) or ())
-                    ],
-                },
-                "environment_transition": {
-                    "metadata": getattr(turn.environment_transition, "metadata", {})
-                },
-            }
-            for turn in agent.turns
-        ]
+        turns = _metric_turns(agent)
         events.extend(
             _step_trajectory_events(
                 task_id=agent.task_id,
@@ -95,32 +77,63 @@ def write_trajectory_projection(
     _write_trajectory_events(events, path)
 
 
+def _metric_turns(agent: AgentResult) -> list[dict[str, Any]]:
+    # Read only the fields consumed by metrics. Complete durable trajectories
+    # include prompts and observations, which are outside this projection.
+    return [
+        {
+            "index": turn.index,
+            "generation_response": {
+                "usage": getattr(turn.generation_response, "usage", None),
+                "backend_metadata": getattr(turn.generation_response, "backend_metadata", {}),
+                "tool_calls": [
+                    wire_generation_tool_call(call)
+                    for call in (getattr(turn.generation_response, "tool_calls", ()) or ())
+                ],
+            },
+            "environment_transition": {
+                "metadata": getattr(turn.environment_transition, "metadata", {})
+            },
+        }
+        for turn in agent.turns
+    ]
+
+
 def write_checkpoint_trajectory_projection(
     config: RunConfig,
     path: Path,
     *,
     input_id: str,
     session_id: str,
+    failed_invocations: Sequence[PartialAgentEvidence] = (),
 ) -> bool:
     """Recover completed-step evidence from this cell's active attempt only.
 
     The scoring boundary archives the previous canonical directory before each
     attempt. Never search its siblings or ``attempts/``: invocation IDs repeat
     across retries and cannot establish attempt ownership by themselves.
+    ``failed_invocations`` carries the turns of an invocation whose own failure
+    ended the workflow; they are recorded after the completed steps and named
+    in the failure gap, never as a completed step.
     """
 
     directory = config.output.directory
-    if not directory.is_dir():
+    checkpoints = (
+        sorted(directory.glob(f"{IncrementalWorkflowRecorder._PREFIX}*.json"))
+        if directory.is_dir()
+        else []
+    )
+    if not checkpoints and not failed_invocations:
         return False
-    checkpoints = sorted(directory.glob(f"{IncrementalWorkflowRecorder._PREFIX}*.json"))
-    if not checkpoints:
-        return False
-    marker = directory / IncrementalWorkflowRecorder._MARKER
-    try:
-        if marker.read_text(encoding="utf-8") != "1\n":
-            raise TrajectoryEvidenceError("unrecognized workflow attempt marker")
-    except OSError as exc:
-        raise TrajectoryEvidenceError("completed checkpoints lack their attempt marker") from exc
+    if checkpoints:
+        marker = directory / IncrementalWorkflowRecorder._MARKER
+        try:
+            if marker.read_text(encoding="utf-8") != "1\n":
+                raise TrajectoryEvidenceError("unrecognized workflow attempt marker")
+        except OSError as exc:
+            raise TrajectoryEvidenceError(
+                "completed checkpoints lack their attempt marker"
+            ) from exc
 
     events: list[dict[str, Any]] = []
     gaps = ["workflow failed: in-flight model usage and tool activity are unknown"]
@@ -148,6 +161,20 @@ def write_checkpoint_trajectory_projection(
             events.extend(projected)
         except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
             gaps.append(f"checkpoint {checkpoint.name}: {exc}")
+    for failed in failed_invocations:
+        if not failed.result.turns:
+            # Nothing was recorded before the error; claim no evidence and add no gap.
+            continue
+        try:
+            projected = _failed_invocation_events(failed, seen, input_id, session_id)
+        except (ValueError, TypeError, KeyError) as exc:
+            gaps.append(f"failed invocation: {exc}")
+            continue
+        if projected:
+            events.extend(projected)
+            gaps.append(
+                f"failed invocation {failed.result.task_id!r}: turns recorded before its error"
+            )
     if not events:
         if len(gaps) > 1:
             raise TrajectoryEvidenceError("; ".join(gaps[1:]))
@@ -162,6 +189,37 @@ def write_checkpoint_trajectory_projection(
     )
     _write_trajectory_events(events, path)
     return True
+
+
+def _failed_invocation_events(
+    failed: PartialAgentEvidence, seen: set[str], input_id: str, session_id: str
+) -> list[dict[str, Any]]:
+    """Project the completed turns of one failed Agent invocation of this input."""
+
+    task, agent = failed.task, failed.result
+    metadata = task.metadata
+    if agent.task_id != task.task_id or metadata.get("workflow_input_id") != input_id:
+        raise TrajectoryEvidenceError("failed invocation does not belong to this workflow input")
+    if agent.task_id in seen:
+        raise TrajectoryEvidenceError(f"failed invocation {agent.task_id!r} already completed")
+    step_id, branch, iteration = (
+        metadata["workflow_step_id"],
+        metadata["branch_index"],
+        metadata["iteration"],
+    )
+    if not isinstance(step_id, str) or type(branch) is not int or type(iteration) is not int:
+        raise TrajectoryEvidenceError("failed invocation lacks workflow coordinates")
+    seen.add(agent.task_id)
+    return _step_trajectory_events(
+        task_id=agent.task_id,
+        metadata=agent.metadata,
+        turns=_metric_turns(agent),
+        step_id=step_id,
+        branch_index=branch,
+        iteration=iteration,
+        role="solver",
+        session_id=session_id,
+    )
 
 
 def _validated_checkpoint(
