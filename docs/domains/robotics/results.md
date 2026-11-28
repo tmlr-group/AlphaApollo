@@ -2,6 +2,13 @@
 
 Benchmark results for AlphaApollo on a 5-task subset of RoboDojo, evaluated with **GPT-6.1 Terra (low)** and **Qwen3.8-27B-FP8 (medium)**. See [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md) for setup and [eval_setting.md](eval_setting.md) for full protocol details.
 
+## Updating this record
+
+Append dated results using the [shared entry format](../README.md#add-or-update-a-result).
+Retain existing tables, their settings and unsuccessful outcomes. Use the same
+run ID for corresponding Diana evaluations, and link scored coverage and
+artifacts that the intended readers can access.
+
 ## Tasks and Splits
 
 We evaluate five tasks from RoboDojo layout group `1` covering all four scored dimensions of the Agent Track (four rigid-object tasks plus one cloth-folding task):

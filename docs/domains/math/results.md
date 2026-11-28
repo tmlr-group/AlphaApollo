@@ -2,6 +2,13 @@
 
 Results for AlphaApollo on Math benchmarks and iterative scientific-computing workflows. See [examples/math/README.md](../../../examples/math/README.md) for recipes and [ale.md](ale.md) for ALE-Bench settings.
 
+## Updating this record
+
+Append dated results using the [shared entry format](../README.md#add-or-update-a-result).
+Retain existing tables, their settings and unsuccessful outcomes. Use the same
+run ID for corresponding Diana evaluations, and link scored coverage and
+artifacts that the intended readers can access.
+
 ## Benchmarks Covered
 
 | Benchmark | Tasks & Setup | Main Metric | Guide |

@@ -2,6 +2,13 @@
 
 Completed PerturbHD evaluation across K562, RPE1, HepG2, and Jurkat. The eight-method comparison below uses archived predictions and scoring code from November 2026. [Launch and evaluation commands](reproduction.md) identify the corresponding entry points and environments.
 
+## Updating this record
+
+Append dated results using the [shared entry format](../README.md#add-or-update-a-result).
+Retain existing tables, their settings and unsuccessful outcomes. Use the same
+run ID for corresponding Diana evaluations, and link scored coverage and
+artifacts that the intended readers can access.
+
 ## PerturbHD Four-Cell Comparison
 
 Each displayed method completed **150/150 tasks per cell line**: three official TEST splits and 50 Hallmarks per split. Values are **mean ± sample SD (%) across the three split means**. The error bars describe split variation.
