@@ -105,15 +105,14 @@ first Hallmark and retained no score or correctness value. The remaining
 49 Hallmarks per cell were not run. These runs verify startup; the archived
 Recall table above is unchanged.
 
-The fixes and reviewed recipes are in [Core #111](https://github.com/tmlr-group/AlphaCore/pull/111),
-[Apollo #1026](https://github.com/tmlr-group/AlphaApollo/pull/1026) and
-[Diana #393](https://github.com/tmlr-group/AlphaDiana/pull/393). Each run
-retains configuration/profile hashes, model and image identity, raw artifacts,
+The startup commands and required runtime versions are documented in the
+[release startup guide](release-startup.md). Each run retains
+configuration/profile hashes, model and image identity, raw artifacts,
 tool receipts and Pi trajectories. Installed-source fingerprints are recorded
 separately for each environment. The Apollo four-cell CLI run preceded final
 formatting and the session-factory lambda-to-partial binding change. Diana's
 four-cell run used the exact reviewed wheels and exercised the final Apollo
-runtime in all four cells. The PR validation records also identify the merged
+runtime in all four cells. The validation records also identify the merged
 wheel checks.
 
 Affected regression checks passed: Core 91, Apollo 56 and Diana 9. Core and
