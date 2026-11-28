@@ -167,7 +167,7 @@ def _resolve_post_tool_workflow(
         except Exception as exc:  # noqa: BLE001 - control plane must fail open
             handle_workflow_control_error(env, "after_tool", exc)
             post_pause, post_push = None, None
-        # Hard guard (PR #887): vla_act only resyncs arm telemetry; never attach pause/push.
+        # Hard guard: vla_act only resyncs arm telemetry; never attach pause/push.
         if request.tool_id != "vla_act":
             if post_pause is not None:
                 workflow_pause = post_pause

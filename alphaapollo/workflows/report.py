@@ -99,7 +99,7 @@ def build_report(
             "k": k,
             "code_sha": code_sha,
             "n_records": len(records),
-            # #158 report requires model, prompt/config version, decoding settings,
+            # The evaluation report requires model, prompt/config version, decoding settings,
             # seeds, code SHA, and trajectory locations. config_digest pins the exact
             # config (prompts + max_rounds + tool grants); decoding carries the
             # sampling knobs; trajectory locations are per-record (see trajectory_note).
@@ -151,7 +151,7 @@ def build_report(
                 "mean_score": sum(scores) / len(scores) if scores else None,
             }
 
-    # Plan modes (#160): a purely ADDITIVE block, present only when some run actually
+    # Plan modes: a purely ADDITIVE block, present only when some run actually
     # executed under a plan mode. A vanilla report keeps exactly its previous keys.
     plan_mode = _plan_mode_summary(records)
     if plan_mode is not None:
@@ -291,8 +291,8 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     n_correct = sum(1 for r in records if r.correct is True)
     n_unscoreable = sum(1 for r in records if r.correct is None)
 
-    # Run-level typed-failure accounting (#158 Gate 2: "32 completed or explicitly
-    # typed-failure runs" per pair). A typed failure is a run that ended in a typed
+    # Run-level typed-failure accounting: every pair needs a fixed number of
+    # completed or explicitly typed-failure runs. A typed failure is a run that ended in a typed
     # error rather than a scored final answer.
     n_error_runs = sum(1 for r in records if r.termination_reason == "error")
     n_max_turns_runs = sum(1 for r in records if r.termination_reason == "max_turns")
@@ -312,7 +312,7 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     # every run revised.
     n_revised_runs = sum(1 for r in records if r.repeated_steps > 0)
 
-    # Verifier verdict distribution (#158: "Verifier and revision counts"). One
+    # Verifier verdict distribution (verifier and revision counts). One
     # verifier verdict is produced per round; total_rounds counts verifier
     # invocations, which under the shipped solver presets is the bounded
     # revision loop plus one terminal certification step per run.
@@ -417,7 +417,7 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
             "verifier_python_failures": verifier_python_fail,
             "solver_success_rate": _rate(solver_calls - solver_fail, solver_calls),
             "verifier_success_rate": _rate(verifier_calls - verifier_fail, verifier_calls),
-            # Python-call rates (#158): calls per run and the fraction of runs in
+            # Python-call rates: calls per run and the fraction of runs in
             # which the actor invoked Python at least once.
             "solver_calls_per_run": _rate(solver_calls, n),
             "verifier_calls_per_run": _rate(verifier_calls, n),

@@ -170,7 +170,7 @@ class RunRecord:
     n_branches: int | None = None
     vote: dict[str, Any] | None = None
     # RESERVED, currently never written: the verifiers whose bounded retry edge
-    # was spent without ever passing. #160's DAG engine filled it from its
+    # was spent without ever passing. The former DAG plan engine filled it from its
     # ``plan_audit``; that engine was retired and the canonical WorkflowExecutor
     # has not been given a producer, so ``report._plan_mode_summary``'s
     # "retries exhausted" section cannot fire today and no result.json carries

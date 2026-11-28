@@ -389,7 +389,7 @@ class WorkflowTelemetryController:
     def _after_vla_act(
         self, receipt: Mapping[str, Any] | None, *, is_orchestrated: bool = False
     ) -> None:
-        # Hard guard (PR #887): NEVER intercept or push on vla_act; only resync
+        # Hard guard: NEVER intercept or push on vla_act; only resync
         # arm telemetry and clear stale rigid-grasp/fault flags after VLA control.
         if not is_orchestrated:
             self._counts["vla_bypassed"] += 1

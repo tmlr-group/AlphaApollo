@@ -582,7 +582,7 @@ def _project_review_result(output: Mapping[str, Any]) -> dict[str, Any]:
     elif "previous_result" in output:
         result["previous_result"] = None
     if len(json.dumps(result, sort_keys=True).encode("utf-8")) > MAX_REVIEW_RESULT_BYTES:
-        raise ValueError("GPT-6 review result exceeds the complete proposal feedback budget")
+        raise ValueError("review result exceeds the complete proposal feedback budget")
     return result
 
 

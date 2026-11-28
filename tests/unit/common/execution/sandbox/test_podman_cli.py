@@ -475,7 +475,7 @@ def test_copy_out_rejects_empty_args() -> None:
             copy_out(a, b, c, runner=_FakeRunner())
 
 
-# --- resource caps: cpu_seconds / max_open_files / cpus (Yiming P1+P2) ---------
+# --- resource caps: cpu_seconds / max_open_files / cpus -------------------------
 def test_run_container_emits_ulimit_cpu_and_nofile() -> None:
     r = _FakeRunner()
     run_container(

@@ -225,15 +225,15 @@ def test_shell_options_are_bounded():
 @pytest.mark.parametrize(
     ("host", "cgroup", "rlimits"),
     [
-        # gpu-host: cgroup v2 with every controller delegated.
+        # Host A: cgroup v2 with every controller delegated.
         ({"cgroupVersion": "v2", "cgroupControllers": ["cpu", "memory", "pids"]}, 3, set()),
-        # A100-1/A100-2: only memory and pids delegated; --cpus would stop the start.
+        # Host B: only memory and pids delegated; --cpus would stop the start.
         (
             {"cgroupVersion": "v2", "cgroupControllers": ["memory", "pids"]},
             2,
             {"cpu_affinity", "cpu_offset"},
         ),
-        # gpu-host/gpu-host: rootless cgroup v1 ignores every limit.
+        # Host C: rootless cgroup v1 ignores every limit.
         (
             {"cgroupVersion": "v1", "cgroupControllers": ["cpu", "memory", "pids"]},
             0,

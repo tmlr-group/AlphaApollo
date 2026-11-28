@@ -1,6 +1,7 @@
 # Attach each episode to one operator-owned shared RoboDojo policy service.
-# Start it with the public Python serve() operation documented in
-# docs/guides/robodojo-shared-vla.md; published Core CLI lacks --shared flags.
+# Start it with the public Python operation
+# alphaapollo.domains.robotics.policy.serving.robodojo_server.serve(..., shared=True);
+# published Core CLI lacks --shared flags.
 # Memory60 task-scoped RNG is not supported by this external deployment.
 # Every episode opens its own session; the recipe never spawns or stops the service.
 type: robodojo_native

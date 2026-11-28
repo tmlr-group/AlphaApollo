@@ -73,8 +73,8 @@ CONTEXT_EXHAUSTED_AFTER_COMPACTION = "context_exhausted_after_compaction"
 def context_exhaustion_stop(exc: BaseException) -> AgenticRunOutcome | None:
     """Score a context exhausted despite enabled compaction as a method budget stop.
 
-    The runtime's declared context management is part of the method under test
-    (AlphaDiana-dev#332): a prompt it can no longer fit is the method's failure,
+    The runtime's declared context management is part of the method under test:
+    a prompt it can no longer fit is the method's failure,
     not infrastructure. Any other failure, or an incomplete record, returns None.
     """
 

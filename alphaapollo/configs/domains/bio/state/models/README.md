@@ -52,7 +52,7 @@ the 2,024-entry perturbation axis, the 2,000-entry gene identity axis,
 
 - Every digest in these bindings is regenerated from real on-disk assets by
   `scripts/generate_state_model_specs.py` (run with the STATE Python on the
-  canonical A100-2 asset layout; output example: `/path/to/state-model-specs.json`).
+  canonical STATE asset layout; output example: `/path/to/state-model-specs.json`).
 - Images are built from one reviewed binding by
   `examples/bio/build_vc_image_a100.sh`. Before and after the build, the scripts
   verify checkpoint, config, public mapping, both ordered axes, runtime version,

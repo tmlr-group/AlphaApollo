@@ -1,4 +1,4 @@
-"""Single configured producer composing the domain projectors (#347)."""
+"""Single configured producer composing the domain projectors."""
 
 from __future__ import annotations
 

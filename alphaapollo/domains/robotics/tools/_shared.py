@@ -199,8 +199,8 @@ def runtime_failure(
     """Convert a provider or backend fault into a failed, recoverable tool result.
 
     A flaky provider service or a refused robot action is episode data the
-    planner must see and react to within the same episode (#252 demonstration
-    point 4), not an environment-internal error that kills the episode.  The
+    planner must see and react to within the same episode, not an
+    environment-internal error that kills the episode.  The
     payload deliberately follows RPent's debugging contract: argument failures
     echo the rejected public tool arguments, while execution failures include
     the exception message and traceback.  Backend observations and provider

@@ -222,7 +222,7 @@ class DriverRequest:
     The evaluator retains the private ``EpisodeSpec`` and raw Backend
     observation. A Driver receives only the public instruction, schedule
     identity needed for correlation, and the established public observation
-    DTO from Issue #292.
+    DTO.
     """
 
     episode_id: str

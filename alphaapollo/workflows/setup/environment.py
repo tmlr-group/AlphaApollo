@@ -195,7 +195,7 @@ class _OwnedEnvironment:
 
 
 def _provider_response_action(response: object) -> dict[str, Any]:
-    """Losslessly project #185's response into #175's provider-response ingress."""
+    """Losslessly project a generation response into the provider-response ingress."""
 
     message = _generation_response_message(response)
     action: dict[str, Any] = {

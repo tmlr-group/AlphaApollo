@@ -1,7 +1,7 @@
 """Decide whether reviewed STATE models may serve frozen PerturbHD tasks.
 
 This trusted, offline coordinator consumes only public PerturbHD task objects
-and the reviewed STATE bindings/public mappings from #414. It never runs
+and the reviewed STATE bindings/public mappings. It never runs
 inference, changes a candidate index, or opens protected PerturbHD outcomes.
 """
 
@@ -326,7 +326,7 @@ class StateEligibilityReport(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class ResolvedStateModelSpec:
-    """A #414 model spec paired with its digest-verified public values."""
+    """A reviewed STATE model spec paired with its digest-verified public values."""
 
     binding: StateModelBinding
     public_mapping: StatePublicMapping
@@ -372,7 +372,7 @@ def load_reviewed_state_models(
     mapping_root: str | Path | None = None,
     review_inventory_path: str | Path | None = None,
 ) -> tuple[ResolvedStateModelSpec, ...]:
-    """Load exactly the eight reviewed #414 bindings in canonical order."""
+    """Load exactly the eight reviewed STATE bindings in canonical order."""
 
     root = Path(bindings_root)
     expected_files = {f"{model_id}.yaml" for model_id in EXPECTED_MODEL_IDS}

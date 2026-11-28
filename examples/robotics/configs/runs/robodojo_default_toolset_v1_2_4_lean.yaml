@@ -7,7 +7,7 @@
 # the official Detail Description is the only task text. RGB and camera calibration only:
 # simulator depth is off and no VLA is started.
 #
-# This was the Qwen default from 11-25 (#827) until 11-26, when the default moved to P1
+# This was the Qwen default from 11-25 until 11-26, when the default moved to P1
 # (programs) with the GPT default; it stays as the control and base recipe for the defaults:
 # - images sent to the model as JPEG (driver.options.model_image_format);
 # - an image window that keeps the 2 newest image-bearing tool results and may grow to

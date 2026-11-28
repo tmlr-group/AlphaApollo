@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Thin AlphaApollo client for a pinned OpenPI policy server (#294).
+"""Thin AlphaApollo client for a pinned OpenPI policy server.
 
 The GPU process starts through AlphaApollo's ``serve_openpi_server.sh``
-launcher from #321. Its wrapper binds OpenPI commit
+launcher. Its wrapper binds OpenPI commit
 ``15a9616a00943ada6c20a0f158e3adb39df2ccac``, uses the official policy loader
 and WebSocket server, and adds the provenance envelope validated below. This
 module uses the official MessagePack codec and WebSocket message protocol,
@@ -69,8 +69,8 @@ def _validate_expected_identity(
     client's transport may talk to. It defaults to this module's own LIBERO
     pin; benchmark-keyed call sites pass their adapter's pin, because a
     RoboCasa deployment speaks the robocasa-benchmark fork, not the LIBERO
-    one (PR #434 review finding: with the single hard-coded pin, every
-    RoboCasa composition died at this gate before reaching its adapter).
+    one (with a single hard-coded pin, every RoboCasa composition would
+    fail at this gate before reaching its adapter).
     """
 
     accepted = (
@@ -134,7 +134,7 @@ def _same_typed_value(actual: Any, expected: Any) -> bool:
 def _validate_server_metadata(
     metadata: Any, expected_identity: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Validate and copy the metadata frame emitted by the #321 server."""
+    """Validate and copy the metadata frame emitted by the OpenPI server launcher."""
     if not isinstance(metadata, Mapping):
         raise ValueError("OpenPI server metadata must be a mapping")
     reported = dict(metadata)

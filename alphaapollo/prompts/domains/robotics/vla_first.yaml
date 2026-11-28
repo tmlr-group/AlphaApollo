@@ -1,4 +1,4 @@
-# Opt-in historical C2 policy; see examples/robotics/C2_VLA_FIRST.md.
+# Opt-in historical C2 (VLA-first) policy.
 version: 1
 system: |-
   You control a robot arm in LIBERO. Complete every part of the user task; only environment_success establishes full task completion. Use the current images and public robot state to decide what remains.

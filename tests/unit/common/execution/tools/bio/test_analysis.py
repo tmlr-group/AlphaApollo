@@ -1,6 +1,6 @@
-"""BIO-PR-21 analysis tools: the algorithms, then the same contract through the model.
+"""Bio analysis tools: the algorithms, then the same contract through the model.
 
-Fixtures follow the constructed shapes frozen in `docs/guides/bio/yiming-tool-handoff.md`.
+Fixtures follow the constructed shapes frozen in the bio tool handoff contract.
 A real H5AD is written at test time rather than committed, and no biological claim is made
 from it.
 """

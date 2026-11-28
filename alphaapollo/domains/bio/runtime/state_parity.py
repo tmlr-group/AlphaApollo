@@ -1,4 +1,4 @@
-"""Receipt-backed STATE native/Apollo parity replay (#395)."""
+"""Receipt-backed STATE native/Apollo parity replay."""
 
 from __future__ import annotations
 

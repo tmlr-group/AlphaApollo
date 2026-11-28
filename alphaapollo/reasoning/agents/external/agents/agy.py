@@ -48,7 +48,7 @@ never modified. The stream input accepts text blocks only, so an Environment's
 initial images are replaced by an explicit note to call the observation tool,
 and the count is recorded.
 
-Verified with agy 1.5.14 on Linux (see ``docs/guides/reasoning/external-agy.md``).
+Verified with agy 1.5.14 on Linux.
 """
 
 from __future__ import annotations
@@ -143,7 +143,7 @@ class AgySession:
         ):
             raise ValueError("memory_max must look like '3G' when provided")
         if proxy is not None and (not isinstance(proxy, str) or "://" not in proxy):
-            raise ValueError("proxy must be a URL such as http://127.0.0.1:17911")
+            raise ValueError("proxy must be a URL such as http://127.0.0.1:8080")
         if isinstance(sandbox_read_only, (str, bytes)) or not isinstance(
             sandbox_read_only, Sequence
         ):

@@ -164,7 +164,7 @@ class TestRunFilesAndArgv:
         }
 
     def test_argv_sandboxes_agy_and_mounts_the_run_mcp_config(self, tmp_path: Path) -> None:
-        session = _session(tmp_path, proxy="http://127.0.0.1:17911", memory_max="3G", effort="low")
+        session = _session(tmp_path, proxy="http://127.0.0.1:8080", memory_max="3G", effort="low")
         workspace = tmp_path / "ws"
         workspace.mkdir()
         argv = session.argv(_task(), workspace)
@@ -181,7 +181,7 @@ class TestRunFilesAndArgv:
             for i, arg in enumerate(argv)
             if arg == "--setenv" and argv[i + 1] == "HTTPS_PROXY"
         ]
-        assert proxy == ["http://127.0.0.1:17911"]
+        assert proxy == ["http://127.0.0.1:8080"]
         agy = argv.index(str((tmp_path / "bin" / "agy").resolve()), bwrap + 1)
         # The binary is mounted read-only and then run with the stream flags.
         tail = argv[argv.index("--chdir") + 2 :]
