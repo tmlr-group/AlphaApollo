@@ -15,13 +15,13 @@ from alphaapollo.workflows.config import ConfigError, ScoringConfig, parse_run_c
 from .test_main import _run_mapping, _solver_then_verifier
 
 
-def test_execute_problem_refuses_retired_webshop_before_output(tmp_path):
+def test_execute_problem_refuses_unknown_environment_before_output(tmp_path):
     raw = _run_mapping(tmp_path)
-    raw["environment"] = {"type": "webshop"}
+    raw["environment"] = {"type": "unsupported_environment"}
     config = parse_run_config(raw)
     output = tmp_path / "run"
 
-    with pytest.raises(ConfigError, match="WebShop has been retired"):
+    with pytest.raises(ConfigError, match="environment.type must be"):
         execute_problem(config, task_id="public", problem="question", output_dir=output)
 
     assert not output.exists()
