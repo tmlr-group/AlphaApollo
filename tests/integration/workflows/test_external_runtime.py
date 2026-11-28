@@ -1525,6 +1525,7 @@ def test_interrupted_concurrent_cells_are_retried_on_resume(
     # Capture the original check before fallback cleanup; surviving agents still fail.
     assert survivor_status == 1
     results = sorted((tmp_path / "w").glob("*/p000*/sample-000/result.json"))
+    assert len(results) == 2
     for path in results:
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["termination_reason"] == "error"

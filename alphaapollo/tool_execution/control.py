@@ -152,6 +152,8 @@ def interrupt_process_runs() -> None:
 
 
 def clear_process_interrupt() -> None:
+    """Accept new runs without discarding cancellation queued for older listeners."""
+
     global _interrupt_requested
     _interrupt_requested = False
 
@@ -181,10 +183,12 @@ def process_stop_listener(event: threading.Event) -> Iterator[None]:
 def interrupted_runs() -> Iterator[None]:
     """Interrupt registered runs while the caller waits for its workers to unwind."""
 
-    interrupt_process_runs()
-    # Outside a signal handler the fan-out can run synchronously.
-    _fan_out_interrupt()
     try:
+        # Inside the try: a second Ctrl-C here must still reach the clear,
+        # or the process would refuse every later run.
+        interrupt_process_runs()
+        # Outside a signal handler the fan-out can run synchronously.
+        _fan_out_interrupt()
         yield
     finally:
         clear_process_interrupt()
