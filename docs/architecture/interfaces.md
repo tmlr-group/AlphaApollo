@@ -62,6 +62,20 @@ Inputs:
   the selected runtime's declared `workspace_binding_identity`; ordinary
   workspace restrictions and Runtime cleanup apply. This optional argument
   preserves execution API version 1 and text-only calls.
+- Callers can supply public tools with
+  `environment_binding=tool_environment_binding(executor, tool_specs=..., identity=...)`
+  (or any `WorkflowEnvironmentBinding`). The recipe must declare
+  `environment.type: provided` with the same `identity`; provided environments
+  currently require native AlphaApollo runtimes and refuse scoring, grading and
+  private payloads. Each acquisition gets a fresh tool Environment that offers
+  only the tools granted to the role; `max_tool_calls` and
+  `max_observation_stream_bytes` bound the calls and the model-visible output
+  per stream. The tools run in the caller's `ToolExecutor`, in the caller's
+  process and under the caller's isolation, outside Apollo's sandboxes; Apollo
+  neither inspects nor closes that executor. `EXECUTION_API_VERSION` stays 1 and
+  calls without the binding are unchanged. AlphaDiana's `apollo` agent uses this
+  to serve its task-owned Bio MCP session
+  ([`diana_solver.yaml`](../../examples/bio/configs/diana_solver.yaml)).
 
 Results and failures:
 

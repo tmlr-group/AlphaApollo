@@ -9,16 +9,25 @@ belong to their owning applications and are rejected at this boundary.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.records.workflow.models import WorkflowInput, WorkflowResult
 from alphaapollo.records.workflow.storage import workflow_result_record
 from alphaapollo.tool_execution.control import RunControl
+from alphaapollo.tool_execution.tools.base import (
+    ExecutionContext,
+    ToolExecutor,
+    ToolRequest,
+    ToolResponse,
+    ToolSpec,
+)
 from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config
+from alphaapollo.workflows.environment_binding import WorkflowEnvironmentBinding
 from alphaapollo.workflows.generation_binding import WorkflowGenerationBinding
 from alphaapollo.workflows.run import run_workflow
 from alphaapollo.workflows.workspace_binding import WorkflowWorkspaceBinding
@@ -29,8 +38,10 @@ __all__ = [
     "EXECUTION_API_VERSION",
     "ExecutionResult",
     "RunControl",
+    "WorkflowEnvironmentBinding",
     "execute_problem",
     "load_run_config",
+    "tool_environment_binding",
     "workflow_result_record",
 ]
 
@@ -69,6 +80,7 @@ def execute_problem(
     event_observer: Callable | None = None,
     generation_binding: WorkflowGenerationBinding | None = None,
     workspace_binding: WorkflowWorkspaceBinding | None = None,
+    environment_binding: WorkflowEnvironmentBinding | None = None,
 ) -> ExecutionResult:
     """Execute one public problem, persist evidence, and release owned resources.
 
@@ -78,6 +90,8 @@ def execute_problem(
     This interface does not claim a hard deadline for arbitrary provider calls.
     An optional ordinary workspace binding can supply caller-owned public files;
     the Workflow validates its declared identity and the Runtime owns cleanup.
+    An optional environment binding supplies caller-owned public tools to a recipe
+    with ``environment.type: provided``; see :func:`tool_environment_binding`.
     """
 
     if not isinstance(config, RunConfig):
@@ -114,6 +128,7 @@ def execute_problem(
         execution_control=execution_control,
         **({"generation_binding": generation_binding} if generation_binding is not None else {}),
         **({"workspace_binding": workspace_binding} if workspace_binding is not None else {}),
+        **({"environment_binding": environment_binding} if environment_binding is not None else {}),
     )
     if len(results) != 1 or results[0].input_id != task_id:
         raise RuntimeError("Workflow did not return exactly the requested public problem")
@@ -146,6 +161,80 @@ def execute_problem(
         trajectory_path=effective.output.directory / "trajectories.jsonl",
         workflow_result=result,
     )
+
+
+def tool_environment_binding(
+    executor: ToolExecutor,
+    *,
+    tool_specs: Sequence[ToolSpec],
+    identity: Mapping[str, Any],
+    max_tool_calls: int | None = None,
+    max_observation_stream_bytes: int | None = None,
+) -> WorkflowEnvironmentBinding:
+    """Expose a caller-owned atomic tool executor to one ``provided`` recipe.
+
+    Each Workflow acquisition gets a fresh ordinary tool Environment over the same
+    executor; the executor stays caller-owned and is not closed here. Only the
+    supplied specs are granted, and the recipe's roles select a subset of them.
+    ``max_observation_stream_bytes`` raises the Environment's per-stream limit on
+    the model-visible tool output (default 1 KiB) when results carry evidence the
+    model must read in full. Provided environments currently require native
+    AlphaApollo runtimes.
+    """
+
+    from alphaapollo.tool_execution.environments.default import (
+        DefaultEnvironment,
+        ExecutorToolBridge,
+    )
+    from alphaapollo.tool_execution.tools.registry import ToolCatalog
+
+    specs = tuple(tool_specs)
+    if max_tool_calls is not None and (
+        isinstance(max_tool_calls, bool)
+        or not isinstance(max_tool_calls, int)
+        or max_tool_calls < 1
+    ):
+        raise ValueError("max_tool_calls must be a positive integer when provided")
+    if max_observation_stream_bytes is not None and (
+        isinstance(max_observation_stream_bytes, bool)
+        or not isinstance(max_observation_stream_bytes, int)
+        or not 1 <= max_observation_stream_bytes <= 2 * 1024 * 1024
+    ):
+        raise ValueError("max_observation_stream_bytes must be between 1 and 2097152")
+    forwarding = _CallerOwnedExecutor(executor, ToolCatalog(specs))
+
+    limits = (
+        {}
+        if max_observation_stream_bytes is None
+        else {"max_observation_stream_bytes": max_observation_stream_bytes}
+    )
+
+    def acquire(task):
+        # Workflow has already checked these grants against the specs; the bridge
+        # enforces the same role grant again before any call reaches the executor.
+        return DefaultEnvironment(
+            tool_bridge=ExecutorToolBridge(
+                forwarding,
+                max_tool_calls=max_tool_calls,
+                allowed_tool_ids=tuple(task.tools),
+            ),
+            **limits,
+        )
+
+    return WorkflowEnvironmentBinding(acquire, specs, identity)
+
+
+class _CallerOwnedExecutor:
+    """Forward calls while leaving the caller's executor open across acquisitions."""
+
+    def __init__(self, executor: ToolExecutor, catalog: Any) -> None:
+        if not isinstance(executor, ToolExecutor):
+            raise TypeError("tool_environment_binding requires a ToolExecutor")
+        self._executor = executor
+        self.catalog = catalog
+
+    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        return self._executor.execute(request, context)
 
 
 def _token_total(turns, key: str) -> int | None:
