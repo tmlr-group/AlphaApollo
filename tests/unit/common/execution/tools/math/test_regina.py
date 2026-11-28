@@ -555,9 +555,11 @@ def test_process_timeout_kills_and_reaps_the_worker_subtree(
 
     def start_ready_worker(argv, *args, **kwargs):
         nonlocal grandchild_pid
-        process = real_popen(argv, *args, **kwargs)
         if argv[0] != str(wrapper):
-            return process
+            return real_popen(argv, *args, **kwargs)
+        # Execute the known interpreter, not the newly written fixture as an
+        # executable. Script admission/startup is outside the process-group oracle.
+        process = real_popen(["/bin/sh", *argv], *args, **kwargs)
         try:
             # Establish the live subtree before communicate starts its unchanged
             # timeout. Cold interpreter startup is fixture setup, not the oracle.
