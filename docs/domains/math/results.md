@@ -82,18 +82,37 @@ Full multi-model sweeps for HorizonMath, AlgoTune, and AIME 2026 are not checked
 
 ## Reproducing
 
+The 40-task tables above describe the historical **256K / Pi 1.3.0 / native
+Apollo** campaign, with five public cases per revision. The current
+[evaluation protocol](ale.md) uses **131K / Pi 1.5.0 / Apollo + Pi**, with all
+50 public cases. Running the current recipe produces a new experiment; it does
+not reproduce the historical tables. The historical frozen run configurations,
+model-serving lock and complete raw submissions/results are not bundled here,
+so this checkout does not yet provide an end-to-end reproduction of those numbers.
+
+After [installing the official inputs and judge](../../../examples/math/ale_bench/README.md#repository-local-official-inputs)
+and configuring Pi for the current protocol, prepare and run all 40 tasks:
+
+```bash
+python -m alphaapollo.workflows.prepare_math \
+  --config examples/math/ale_bench/config_apollo_pi.yaml \
+  --all-tasks --rounds 5 --output runs/ale-apollo-pi
+python -m alphaapollo.workflows.main --config runs/ale-apollo-pi/run.yaml
+```
+
+This recipe performs public-feedback search followed by one private evaluation
+of the selected candidate per task. Use a new output directory for each run.
+For a one-task check, replace `--all-tasks` with `--official-task-ids ahc027`.
+
+The following are separate offline checks and adapter examples, not commands
+for reproducing the result tables:
+
 ```bash
 # View recorded math replays offline
 python examples/basic/replay/serve.py
 
 # Validate an iterative math task offline
 python -m examples.math.main steiner --validate-only --no-publish
-
-# Prepare and run an ALE-Bench task
-python -m alphaapollo.workflows.prepare_math \
-  --config examples/math/ale_bench/config_iterative.yaml \
-  --task-ids 0 --rounds 4 --output runs/ale-prepared
-python -m alphaapollo.workflows.main --config runs/ale-prepared/run.yaml
 
 # Run a 1-task AIME 2026 smoke test
 bash examples/math/aime/run_aime26_vanilla.sh --set execution.limit=1 --workdir "$(mktemp -d)/aime"

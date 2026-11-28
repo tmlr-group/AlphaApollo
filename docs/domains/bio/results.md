@@ -1,72 +1,72 @@
 # Biology Results
 
-Verified Biology results checked into AlphaApollo. Full multi-cell PerturbHD sweeps (3,600 episodes in [eval_setting.md](eval_setting.md)) and formal Agent vs. Agent+STATE runs are not graded yet; below are our offline-reproduced Mini_Cell benchmark results and single-slice replay demos. See [docs/guides/bio/README.md](../../guides/bio/README.md) and [examples/bio/README.md](../../../examples/bio/README.md) for setup.
+Completed PerturbHD evaluation across K562, RPE1, HepG2, and Jurkat. The eight-method comparison below uses archived predictions and scoring code from November 2026. [Launch and evaluation commands](reproduction.md) identify the corresponding entry points and environments.
 
-## Benchmarks Covered
+## PerturbHD Four-Cell Comparison
 
-| Task | Scope | Main Metrics | Guide |
-|---|---|---|---|
-| **PerturbHD Gene Discovery** | CRISPRi hit discovery across K562, RPE1, HepG2, Jurkat (3 splits × 50 MSigDB Hallmarks) | Recall@5% Budget (`RB5`), Recall@20% FDR (`RF20`) | [eval_setting.md](eval_setting.md) |
-| **Mini_Cell (K562 Split-1)** | 100 K562 test perturbations × 50 Hallmarks (offline replay + learned baselines) | `RB5` (top 5 of 100), `RF20` | [Mini_Cell](../../../examples/bio/minicell/README.md), [baselines](../../../examples/bio/minicell/baselines/README.md) |
-| **Tahoe Drug Triage** | Rank 735 compound-dose pairs (268 compounds) to find 11 model failures within a 5% budget | Recall@5% Budget | [Bio tools](../../guides/bio/tool-catalog.md), [Replay viewer](../../../examples/basic/replay/README.md) |
+Each displayed method completed **150/150 tasks per cell line**: three official TEST splits and 50 Hallmarks per split. Values are **mean ± sample SD (%) across the three split means**. The error bars describe split variation.
 
-## Mini_Cell Benchmark (100 K562 Perturbations × 50 Hallmarks)
+| Method | K562 Recall@5% | K562 Recall@FDR20% | RPE1 Recall@5% | RPE1 Recall@FDR20% | HepG2 Recall@5% | HepG2 Recall@FDR20% | Jurkat Recall@5% | Jurkat Recall@FDR20% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Random | 5.11 ± 0.17 | 0.27 ± 0.02 | 5.25 ± 0.06 | 0.23 ± 0.02 | 5.22 ± 0.09 | 0.21 ± 0.01 | 5.19 ± 0.11 | 0.20 ± 0.01 |
+| Mean | 5.09 ± 0.12 | 0.26 ± 0.03 | 5.14 ± 0.07 | 0.21 ± 0.04 | 5.15 ± 0.02 | 0.25 ± 0.03 | 5.17 ± 0.04 | 0.21 ± 0.02 |
+| GenePT-linear | 32.84 ± 4.91 | 6.28 ± 3.72 | 31.28 ± 0.62 | 7.53 ± 1.18 | 34.25 ± 1.23 | 6.96 ± 1.40 | 20.40 ± 2.01 | 2.45 ± 0.72 |
+| GEARS | 33.54 ± 4.51 | 8.13 ± 1.09 | 28.45 ± 4.31 | 6.31 ± 2.46 | 27.07 ± 4.80 | 5.96 ± 1.93 | 19.06 ± 1.11 | 1.77 ± 1.04 |
+| Virtual Cell (STATE-only) | 33.04 ± 5.45 | 7.23 ± 0.86 | 33.77 ± 0.76 | 6.68 ± 0.35 | 34.07 ± 3.57 | 6.40 ± 0.65 | 28.53 ± 1.32 | 5.34 ± 0.83 |
+| Qwen-only | 11.36 ± 3.55 | 2.76 ± 1.68 | 7.45 ± 0.46 | 0.46 ± 0.26 | 11.81 ± 1.14 | 3.17 ± 0.92 | 6.86 ± 1.05 | 0.64 ± 0.28 |
+| Pi + Qwen | 10.49 ± 2.30 | 2.25 ± 1.28 | 7.49 ± 2.63 | 0.67 ± 0.59 | 11.72 ± 0.73 | 2.39 ± 0.42 | 7.28 ± 0.53 | 0.58 ± 0.74 |
+| **AlphaApollo (DB-on)** | **37.03 ± 3.96** | **13.23 ± 2.18** | **39.79 ± 4.06** | **11.85 ± 2.61** | **40.66 ± 3.62** | **7.56 ± 0.91** | **35.29 ± 2.00** | **7.42 ± 0.75** |
 
-All rows below are scored by the official PerturbHD evaluator on the same 100 K562 split-1 test genes × 50 Hallmarks. Because Mini_Cell was used during engineering development, treat it as a development benchmark rather than an untouched final holdout.
+Within a cell and split, all methods use the same candidates with genuine predictions. Candidate sets remain fixed after omitting PRESAGE from the display.
 
-### Offline Agent Replay (`gpt-6-astra`, medium, 150 Episodes)
+| Cell line | Split 1 candidates | Split 2 candidates | Split 3 candidates |
+|---|---:|---:|---:|
+| K562 | 420 | 417 | 421 |
+| RPE1 | 466 | 461 | 473 |
+| HepG2 | 447 | 445 | 468 |
+| Jurkat | 488 | 481 | 482 |
 
-| Method | Setup | Recall@5% Budget | Recall@20% FDR |
-|---|---|---:|---:|
-| **Direct prior** | 1 request per Hallmark, no tools | **39.17%** | **20.00%** |
-| **Review-only agent** | Prior + training examples + 5 review steps | **39.17%** | **20.00%** |
-| **STATE agent** | Prior + training examples + 5 STATE perturbation calls | 36.75% | 13.00% |
-| **STATE + diagnostics agent** | STATE agent with optional analysis tools (0 optional tools called) | 34.83% | 14.00% |
-| STATE model alone (from STATE runs) | Frozen linear mapper on STATE predictions only | 22.00%–24.00% | 8.00% |
+### Evaluation and workflow
 
-In this historical replay, adding STATE calls scored lower than the Direct prior and the model did not invoke the optional diagnostic tools, so this run does not yet show a recall gain from STATE.
+Hits are defined from the top 2% of signed Hallmark effects on the full TEST axis, including ties at the threshold. Scoring then restricts those labels to the common candidate set. Recall denominators and the 5% inspection budget use that common set. Recall@FDR20% retrospectively uses TEST outcomes to select the highest-recall ranked prefix with empirical FDR at most 20%.
 
-### Independent Learned & Reference Baselines (Same 100 × 50 Candidates)
+Apollo used Pi 1.5.0 and Qwen3.8-27B-FP8 with medium reasoning. Initial zero-shot STATE evidence used 64 predicted cells per supported candidate and 64 controls. Each TEST episode queried the frozen database and completed at least one QC-passing STATE append before finalization. Each append selected at most five candidates and generated 64 additional predicted cells per selected candidate, with at most three accepted appends per task. TRAIN-fitted readouts and database weights remained frozen during TEST. Evo2 was disabled.
 
-| Baseline | Recall@5% Budget | Recall@20% FDR |
-|---|---:|---:|
-| Random (100-seed mean) | 5.17% | 1.11% |
-| Mean + RidgeCV | 5.00% | 0.93% |
-| Mean + TabPFN | 5.00% | 0.93% |
-| GenePT + RidgeCV | 19.00% | 3.00% |
-| GenePT + TabPFN | 28.00% | 9.00% |
-| PRESAGE + RidgeCV | 33.00% | **14.00%** |
-| **PRESAGE + TabPFN** | **34.00%** | 13.00% |
+| Cell line | DB weight, split 1 | Split 2 | Split 3 |
+|---|---:|---:|---:|
+| K562 | 0.10 | 0.10 | 0.20 |
+| RPE1 | 0.20 | 0.20 | 0.10 |
+| HepG2 | 0.10 | 0.10 | 0.20 |
+| Jurkat | 0.025 | 0.025 | 0.10 |
 
-*(Note: these baselines use different training splits and feature sets from the frozen STATE mapper above, so compare them as reference points rather than controlled ablations.)*
+Jurkat split 2 used the predeclared positive TRAIN weight 0.025 for the required DB-on arm; the standard K562 selection rule selected zero.
 
-## Recorded Replay Demos (Single-Slice)
+### Interpretation
 
-Two single-slice runs are bundled under `examples/basic/replay/bundles/bio/` for offline inspection (`python examples/basic/replay/serve.py`). Both isolate hidden labels during execution; they are single-slice demos, not full-benchmark scores.
+AlphaApollo exceeds STATE-only on both mean Recall metrics in all four cell lines. The differences are 3.99–6.76 percentage points for Recall@5% and 1.16–6.00 points for Recall@FDR20%.
 
-| Demo | Task & Candidates | Baseline | AlphaApollo (`gpt-5.6-sol`, 15 rounds) |
-|---|---|---|---|
-| **Gene Discovery** | K562 `TNFA_SIGNALING_VIA_NFKB` validation slice (76 genes) | Virtual-cell Ridge: `66.67%` RB5 / `66.67%` RF20 | **`100.00%` RB5** / `66.67%` RF20 (best at Round 8) |
-| **Tahoe Drug Triage** | C32 context (735 compound-dose pairs, 11 failures, RDKit tools) | STATE ranking: `27.27%` (3/11) | **`54.55%`** (6/11, +27.3 pp, best at Round 14) |
+The audit reconstructed all 600 Apollo rankings from saved evidence. All 600 episodes queried the database, completed a QC-passing append, and finalized. Rankings changed in 597 episodes. Of 1,405 accepted appends, 1,403 matched a retained Pi tool return. The two HepG2 exceptions had verified raw matrices and merge records.
 
-## Verified Engineering Checks (No Test Grading)
+Most of the advantage over STATE-only was present in the fused initial ranking. These results do not isolate Pi's candidate-selection benefit; that requires a control with the same append budget.
 
-- **Allocation & tool pipeline**: 10-round live runs on `NOTCH_SIGNALING` (`gpt-6.1-sol`, 11 STATE calls / 1,200 cells) completed with zero provider errors and verified matrix inspection, differential expression, and Reactome/GO retrieval tools.
-- **Resident STATE worker parity**: On an A100-40GB, resident STATE workers matched cold execution bit-for-bit across 8 test patterns with clean VRAM release after teardown.
-- **Four-cell subset export**: Deterministic train/dev/test splits verified across K562, RPE1, HepG2, and Jurkat (40 tasks: 8,505 train / 2,820 dev / 2,000 test rows).
+This is a retrospective comparison on previously evaluated public TEST splits. The archive includes TRAIN/TEST membership checks and database exclusion checks. Indirect database overlap and model pretraining exposure remain unresolved.
 
-## Reproducing
+### Figures and evidence
 
-```bash
-# Validate a Bio config offline (no GPU or API key)
-python -m examples.bio.run_agent_only \
-  --config examples/bio/configs/agent_only_qwen.yaml --validate-config
+![PerturbHD comparison across four cell lines](assets/perturbhd-results.png)
 
-# View recorded Bio replays offline
-python examples/basic/replay/serve.py
+The left panel reports Recall@5% budget; the right reports Recall@FDR20%. Bars show three-split means and error bars show sample SD. Both metrics use each split's common candidate set. The lower error bars are clipped at zero.
 
-# Replay and grade the Mini_Cell bundle locally
-python -m examples.bio.minicell replay --bundle "$BUNDLE" --output "$REPLAY_REPORT"
-python -m examples.bio.minicell grade --bundle "$BUNDLE" \
-  --evaluator "$EVALUATOR" --truth "$SOURCE" --output "$GRADES"
-```
+[Vector PDF](assets/perturbhd-results.pdf) · [Plot source](assets/plot_perturbhd.py) · [Plot data](assets/matched-summary.csv)
+
+![AlphaApollo single-task workflow](assets/alphaapollo-single-task-workflow.png)
+
+[Workflow HTML](assets/alphaapollo-single-task-workflow.html)
+
+The workflow summarizes TRAIN calibration, initial ranking, evidence acquisition and reranking, sealing, and independent scoring. The VC weight is fixed at one; database weights are fitted on TRAIN and frozen.
+
+The source records include the summary CSV, split-level CSV, per-Hallmark CSV, frozen common candidate axes, protocol audit, and append-stage comparisons. [Archive inventory](reproduction.md#archive-inventory) identifies the supporting files and original launchers.
+
+## Launch and evaluation
+
+See [reproduction.md](reproduction.md) for the original four-cell environment requirements, launch commands, scoring, and aggregation scripts. These commands require the matching source archives and resolved configurations.

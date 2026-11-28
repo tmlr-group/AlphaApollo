@@ -21,6 +21,7 @@ from alphaapollo.tool_execution.control import RunControl
 from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config
 from alphaapollo.workflows.generation_binding import WorkflowGenerationBinding
 from alphaapollo.workflows.run import run_workflow
+from alphaapollo.workflows.workspace_binding import WorkflowWorkspaceBinding
 
 EXECUTION_API_VERSION = 1
 
@@ -67,6 +68,7 @@ def execute_problem(
     control: RunControl | None = None,
     event_observer: Callable | None = None,
     generation_binding: WorkflowGenerationBinding | None = None,
+    workspace_binding: WorkflowWorkspaceBinding | None = None,
 ) -> ExecutionResult:
     """Execute one public problem, persist evidence, and release owned resources.
 
@@ -74,6 +76,8 @@ def execute_problem(
     available for diagnosis. Cancellation uses ``RunControl.cancel()``; dispatch
     is cooperative, and KeyboardInterrupt still traverses Workflow cleanup.
     This interface does not claim a hard deadline for arbitrary provider calls.
+    An optional ordinary workspace binding can supply caller-owned public files;
+    the Workflow validates its declared identity and the Runtime owns cleanup.
     """
 
     if not isinstance(config, RunConfig):
@@ -109,6 +113,7 @@ def execute_problem(
         event_observer=event_observer,
         execution_control=execution_control,
         **({"generation_binding": generation_binding} if generation_binding is not None else {}),
+        **({"workspace_binding": workspace_binding} if workspace_binding is not None else {}),
     )
     if len(results) != 1 or results[0].input_id != task_id:
         raise RuntimeError("Workflow did not return exactly the requested public problem")

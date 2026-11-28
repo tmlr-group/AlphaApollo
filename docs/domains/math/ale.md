@@ -89,6 +89,10 @@ generation request.
 
 [Apollo + Pi ALE configuration](../../../examples/math/ale_bench/config_apollo_pi.yaml)
 
+These are the current experiment settings, not the settings of the historical
+256K results in [results.md](results.md). See that page for the reproduction
+boundary and the full-task preparation/run commands.
+
 ### Apollo tools in Pi
 
 Apollo exposes the 12 tools below to Pi through MCP. `tool_mode: no_builtin`
