@@ -263,8 +263,9 @@ def preflight(worker_command, python=None, source=SOURCE_ROOT):
         names = ", ".join(name for name, _ in missing)
         raise RuntimeError(
             f"rd-sim host env {python} cannot import {names} with only the harness source on "
-            "PYTHONPATH (how the agent bridge starts); build one with rdsim_hostenv.py build, "
-            "see docs/domains/robotics/components/rdsim-worker.md"
+            "PYTHONPATH (how the agent bridge starts); build one with "
+            "`rdsim_hostenv.py build --base PY --out DIR [--site-dir DIR ...]` and verify it "
+            "with `rdsim_hostenv.py check --python PY --source SRC`"
         )
 
 

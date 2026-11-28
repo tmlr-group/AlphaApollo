@@ -10,19 +10,16 @@ This standalone page answers two questions with a native AlphaApollo Workflow re
 Run it from the repository root:
 
 ```bash
-python -m http.server 4173 --bind 127.0.0.1 --directory demo
+python -m http.server 4173 --bind 127.0.0.1 --directory examples/basic/replay
 ```
 
 Open <http://127.0.0.1:4173/cgal-remeshing/>. The current replay is run
-`20260902T104327334396Z`: eight `gpt-5.6-sol` high-reasoning invocations selected
-bounded strategies; Workflow-owned CGAL execution produced eight measured candidates.
-The independently verified poor-triangle count improves monotonically from 2,310 to
-2,203 while surface error, topology, the 50,000-face budget, and intersection checks
-remain valid.
-
-This checked-in replay predates direct Solver tool wiring and remains visualization
-data only; it is not claimed as evidence of model-initiated CGAL calls. New runs now
-fail closed unless every round contains a matching Solver tool receipt.
+`20260904T081542947810Z`: eight `gpt-5.6-sol` high-reasoning Solver invocations each
+chose a bounded strategy and called the required `cgal_surface_remesh` tool, producing
+eight measured candidates. Every round carries a matching CGAL tool receipt; runs fail
+closed without one. The independently verified poor-triangle count improves
+monotonically from 2,310 to 2,203 while surface error, topology, the 50,000-face
+budget, and intersection checks remain valid.
 
 The page reads the same canonical replay as the shared math demo from
 `examples/basic/replay/bundles/math/cgal-remeshing/run-data.js`. Its baseline/current comparison is

@@ -1,6 +1,6 @@
 # Using Apollo Math tools from Agent harnesses
 
-This guide is the handoff for harness/evolving integrations. Use the shared
+This guide covers harness and evolutionary-search integrations. Use the shared
 Workflow configuration and public tool IDs; do not construct CGAL, MATLAB,
 SageMath, Regina, or Python executors inside a harness.
 
@@ -322,17 +322,11 @@ pytest -q \
   tests/unit/common/execution/tools/test_cgal.py \
   tests/unit/common/execution/tools/test_matlab.py \
   tests/unit/common/execution/tools/test_sage.py \
+  tests/unit/common/execution/tools/test_mcp_content.py \
   tests/unit/common/environment/test_routed_tool_bridge.py \
-  tests/unit/reasoning/runtime/test_external_bridge.py \
-  tests/integration/workflows/test_external_runtime.py
-```
-
-Opt-in real Python/MCP/Podman smoke:
-
-```bash
-ALPHAAPOLLO_LIVE_MATH_TOOLS=1 \
-  pytest -q tests/unit/reasoning/runtime/test_external_bridge.py \
-  -k live_entrypoint_executes_public_python
+  tests/unit/reasoning/runtime/test_external_mcp_lifecycle.py \
+  tests/integration/workflows/test_external_runtime.py \
+  tests/integration/workflows/memory/test_math_external_tools.py
 ```
 
 Checks requiring an installed CGAL image, licensed MATLAB, SageMath, or Regina

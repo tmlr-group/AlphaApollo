@@ -7,8 +7,7 @@ no pending job queue, and no remote-provider fallback.
 
 For local model downloads, `llama.cpp` server commands, and lightweight
 development setup, see [local development](mac-local-development.md). For
-approved wheel combinations and installation profiles, see
-[INSTALL.md](../../INSTALL.md).
+installation profiles, see [INSTALL.md](../../INSTALL.md).
 
 ## Architecture and evidence ownership
 
@@ -40,8 +39,8 @@ These files stay outside Git and are exposed only through configured projects.
 
 ## Setup and launch
 
-Install the `web` extra using the approved provider wheels in
-[INSTALL.md](../../INSTALL.md#choose-an-installation). The canonical launcher
+Install the `web` extra (which needs `alphacore-gui`) as described in
+[INSTALL.md](../../INSTALL.md). The canonical launcher
 is `alpha-workbench`; `python -I -m alphacore_gui` forwards the same arguments.
 
 Default storage locations:
@@ -317,7 +316,7 @@ completion. A file lock prevents two services from sharing one state directory.
 - Disconnected clients, worker termination, or HTTP timeouts do not prove
   server-side inference cancellation or complete token accounting.
 - Local status and token-count probes use Core's owned-process API v2 or newer
-  (included in the approved Core 0.1.4 build). Their timeout covers worker startup
+  (included in Core 0.1.4 and later). Their timeout covers worker startup
   and the complete HTTP response; Core has a separate three-second cleanup bound.
   Only the loopback status and token-count endpoints are admitted. Task deadlines
   and Stop also apply while counting context, before generation can dispatch.
@@ -348,13 +347,14 @@ JSON envelopes carry `api_version: 1`. Security boundaries:
 ## Validation
 
 Run offline backend and browser checks from a development environment. Set
-`ALPHA_CORE_CHECKOUT` to the reviewed Core source selected for that environment.
+`ALPHA_CORE_CHECKOUT` to a checkout of
+[AlphaCore](https://github.com/tmlr-group/AlphaCore) matching the installed version.
 Workbench assets are static files; its `build` script checks asset references.
 
 ```bash
 python scripts/check_dev.py
 python -m pytest -q tests/integration/task_service
-# Browser checks run in the reviewed Core GUI source:
+# Browser checks run in the Core GUI source:
 export ALPHA_CORE_GUI_SOURCE="$ALPHA_CORE_CHECKOUT/alphacore/interfaces/gui"
 cd "$ALPHA_CORE_GUI_SOURCE/browser-tests"
 corepack pnpm install --frozen-lockfile
@@ -363,8 +363,8 @@ corepack pnpm run build
 corepack pnpm test
 ```
 
-For installed-wheel verification (using verified wheel paths and SHA-256 hashes
-from the approved combination manifest):
+For installed-wheel verification, pass locally built Core, CLI and GUI wheels
+(see [local development](mac-local-development.md#development-setup)):
 
 ```bash
 python scripts/check_wheel.py --web \

@@ -18,7 +18,9 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping, Sequence
+from importlib.util import find_spec
 from typing import Any
 
 from alphaapollo.records._json import _thaw_json
@@ -42,6 +44,7 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
             "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
             f"'robocasa', 'robodojo', or 'vlabench', got {resource.type!r}"
         )
+    _require_backend_installed(resource.type)
     if artifact_root is None:
         raise ConfigError(
             f"environment.options.artifact_root is required for a {resource.type} backend"
@@ -74,6 +77,24 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     ):
         raise ConfigError(
             "environment.options.backend.options.timeout_s must be finite and positive"
+        )
+
+
+def _require_backend_installed(backend_type: str) -> None:
+    """Fail at config load when a benchmark backend is absent from this distribution."""
+
+    if backend_type == "remote":
+        return
+    module = f"alphaapollo.domains.robotics.runtime.backends.{backend_type}"
+    try:
+        installed = module in sys.modules or find_spec(module) is not None
+    except (ImportError, ValueError):
+        installed = False
+    if not installed:
+        raise ConfigError(
+            f"environment.options.backend.type {backend_type!r} is not included in this "
+            f"AlphaApollo distribution (module {module} is missing); use a distribution that "
+            "ships it, or select an installed backend such as 'robodojo'"
         )
 
 

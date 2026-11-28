@@ -1,8 +1,8 @@
-# A100-2 reproducible per-checkpoint Bio VC runtime build.
+# A100 reproducible per-checkpoint Bio VC runtime build.
 #
 # The reviewed base image (localhost/alphaapollo-state-apollo:v3) already
 # contains the pinned arc-state 0.11.1 runtime and all eight Replogle
-# checkpoints byte-identical to the canonical A100-2 checkpoint inventory.  Each build
+# checkpoints byte-identical to the canonical checkpoint inventory.  Each build
 # keeps exactly one checkpoint (STATE_RELEASE) at the canonical in-container
 # path /models/state-model and removes the other seven, so one digest-pinned
 # image contains exactly one baked checkpoint.

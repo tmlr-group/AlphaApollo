@@ -1,4 +1,4 @@
-# prepare_database.py 写出同样的真实绑定；本模板只说明结构。
+# prepare_database.py writes the same real binding; this template only shows the structure.
 cache:
   path: database-cache/retrieval.sqlite3
   sha256: REPLACE_WITH_REAL_SQLITE_SHA256

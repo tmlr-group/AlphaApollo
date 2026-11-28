@@ -12,6 +12,7 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.worker import Native
 
 @pytest.fixture
 def worker(tmp_path, monkeypatch):
+    pytest.importorskip("vla_eval")
     from vla_eval.benchmarks.robodojo.benchmark import RoboDojoBenchmark
 
     events = []

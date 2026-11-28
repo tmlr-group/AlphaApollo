@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from copy import deepcopy
-from pathlib import Path
 from typing import Any
 
 from alphaapollo.domains.robotics.environment._environment.evidence import (
@@ -126,20 +125,6 @@ def _verify_body_control_capabilities(episode: Any) -> None:
     )
 
 
-def _prepare_workspace_if_present(env: Any, session: EnvironmentSession) -> None:
-    """Prepare the optional episode workspace with its bounded setup timeout."""
-
-    if env._readonly_workspace is None:
-        return
-    # Setting up the container may take longer than one tool call on a
-    # loaded host; the workspace bounds it (setup_timeout_s).
-    setup_s = getattr(env._readonly_workspace, "setup_timeout_s", None)
-    timeout_s = env._tool_timeout_s
-    if setup_s is not None and timeout_s is not None:
-        timeout_s = max(timeout_s, setup_s)
-    env._readonly_workspace.prepare(session.execution_context(timeout_s=timeout_s))
-
-
 def init_environment(env: Any, context: EnvironmentContext) -> EnvironmentInitResult:
     """Reset the bound episode, prepare optional workspace, and emit opening input."""
 
@@ -157,7 +142,7 @@ def init_environment(env: Any, context: EnvironmentContext) -> EnvironmentInitRe
     session.activate()
     env._session = session
     try:
-        _prepare_workspace_if_present(env, session)
+        env._workspace_runtime.prepare(session, timeout_s=env._tool_timeout_s)
         reset = env._episode.reset()
         if env._receipt_hints is not None:
             env._receipt_hints.reset()
@@ -188,16 +173,14 @@ def init_environment(env: Any, context: EnvironmentContext) -> EnvironmentInitRe
             initial_observation["prompt_layers"] = _build_prompt_layers_context(
                 env, public_observation
             )
-        if env._harness is not None:
-            env._harness.start(
-                instruction=env._instruction,
-                payload=initial_observation,
-                observation=public_observation,
-                context=initial_observation.get("prompt_layers"),
-            )
-            pointer = env._harness.take_image_pointer()
-            if pointer is not None and image_blocks:
-                image_blocks = (pointer, *image_blocks)
+        pointer = env._workspace_runtime.start_recording(
+            instruction=env._instruction,
+            payload=initial_observation,
+            observation=public_observation,
+            context=initial_observation.get("prompt_layers"),
+        )
+        if pointer is not None and image_blocks:
+            image_blocks = (pointer, *image_blocks)
         initial_view = (
             initial_observation
             if env._toolset is None
@@ -228,11 +211,10 @@ def init_environment(env: Any, context: EnvironmentContext) -> EnvironmentInitRe
             {"model_input": {"role": "environment", "content": model_content}}
         )
     except Exception as exc:
-        if env._readonly_workspace is not None:
-            try:
-                env._readonly_workspace.close()
-            except Exception as cleanup_error:
-                session.cleanup_errors.append(str(cleanup_error))
+        try:
+            env._workspace_runtime.close()
+        except Exception as cleanup_error:
+            session.cleanup_errors.append(str(cleanup_error))
         session.fail(TERMINATION_INTERNAL)
         env._recorder.emit(
             EnvironmentEventKind.FAILED,
@@ -308,10 +290,9 @@ def close_environment(env: Any) -> None:
     """Close owned tool/episode/workspace resources and emit the CLOSED event."""
 
     if env._closed:
-        if env._readonly_workspace is not None:
-            # A failed engine cleanup stays visible and can be retried even
-            # after the native episode/session have already closed.
-            env._readonly_workspace.close()
+        # A failed engine cleanup stays visible and can be retried even
+        # after the native episode/session have already closed.
+        env._workspace_runtime.close()
         return
     env._closed = True
     if env._observation_tools is not None:
@@ -320,12 +301,7 @@ def close_environment(env: Any) -> None:
         env._feedback_artifacts.close()
     session = env._session
     cleanup_errors = session.cleanup_errors if session is not None else []
-    if env._harness is not None and env._workspace_archive_dir is not None:
-        # Archive before the workspace container and its files are removed.
-        target = Path(env._workspace_archive_dir) / env._environment_execution_id
-        env._harness.export(target)
-    if env._harness is not None:
-        env._harness.report_incomplete()
+    env._workspace_runtime.finish_recording(env._environment_execution_id)
     try:
         close = getattr(env._tool_bridge, "close", None)
         if callable(close):
@@ -346,10 +322,6 @@ def close_environment(env: Any) -> None:
         {
             "cleanup_errors": list(cleanup_errors),
             "event_errors": list(session.event_errors) if session is not None else [],
-            **(
-                {env._workspace_evidence_key: env._readonly_workspace.execution_evidence}
-                if env._readonly_workspace is not None
-                else {}
-            ),
+            **env._workspace_runtime.close_evidence,
         },
     )

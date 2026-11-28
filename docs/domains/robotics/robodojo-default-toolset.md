@@ -44,6 +44,14 @@ Registered in `alphaapollo/domains/robotics/tools/_default_toolset/constants.py`
 | `robodojo_default_v1_2_4` | 7 | no | no | Base `v1.2.4` (16-action relay cap, pre-`P1` prompt) |
 | `robodojo_general_v1_2_4` | 7 | no | no | General baseline without the pick/carry/place prompt or skills |
 
+## Opt-In Composed Layers (`rigid_skills` & Workflow V4.3)
+
+Two opt-in layers compose cleanly on top of `robodojo_default_v1_2_4_programs_single_view_vla` without modifying the default `P1` recipes or introducing new toolset IDs:
+
+- **Skill V2 (`rigid_skills`)**: Enabled via `driver.options.workspace.skills: {enabled: true, mode: inline, names: [rigid_skills]}` (included in `toolset_identity()`). Places `alphaapollo/domains/robotics/skills/rigid_skills/scripts/rigid_skills.py` on `PYTHONPATH` inside the episode container so workspace scripts can call `from rigid_skills import pick, place, pick_and_place`. Built directly on `robot` (`observe`, `move`, `grasp`, `release`), each helper validates arguments before motion, uses `profile="precision"` on contact-critical descend/lift/set steps, tracks measured `bottom_offset` across `pick` and `place`, stays within the 32-action per-bash relay cap (~8–10 actions per `pick_and_place`), and returns structured `{"ok": bool, ...}` results rather than raising on physical failures.
+- **Workflow V4.3 (`workflow_control` + advisory `physical_form_routing`)**: Enabled via `driver.options.workflow_control` (`enabled: true`, `vla_escalation: true`, `vla_chunk_actions: 100`, `max_escalations: 1`, with passive receipt guards and `active_stall_recovery` disabled) together with `driver.options.physical_form_routing` (`enabled: true`, `mode: advisory`). Wraps `RobotEnvironment` with `WorkflowV4Environment`, which performs capability-level closed-loop `vla_act` escalation and progress-gated safe handback on contact-rich or continuous tasks while leaving symbolic rigid-manipulation turns unchanged. All orchestration hooks sit behind a fail-open circuit breaker that records errors and disables orchestration for the remainder of the episode without corrupting robot state.
+- **Full Composed Recipe**: `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` inherits `robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml` (which builds on `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`) and enables inline `rigid_skills`, combining `P1`, MoGe-2 single-view `locate`, shared π0.5 `vla_act`, `rigid_skills`, and Workflow V4.3 in a single GPT-via-Pi recipe.
+
 ## Run Configs
 
 All configs live in `examples/robotics/configs/runs/`:
@@ -53,12 +61,20 @@ All configs live in `examples/robotics/configs/runs/`:
 | `robodojo_default_toolset_gpt.yaml` | `robodojo_default_v1_2_4_programs` | none | Default GPT baseline (`P1`) |
 | `robodojo_default_toolset.yaml` | `robodojo_default_v1_2_4_programs` | none | Default Qwen baseline (`P1`) |
 | `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Primary `P1 + MoGe-2 + VLA` config (GPT) |
-| `robodojo_default_toolset_programs_gpt.yaml` | `robodojo_default_v1_2_4_programs` | none | Same as `robodojo_default_toolset_gpt.yaml` with `run_id: robodojo-default-toolset-programs-gpt` |
-| `robodojo_default_toolset_programs_single_view_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view` | MoGe-2 | `P1 + MoGe-2` ablation |
-| `robodojo_default_toolset_programs_vla_gpt.yaml` | `robodojo_default_v1_2_4_programs_vla` | π0.5 | `P1 + VLA` ablation |
+| `robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | `P1 + MoGe-2 + VLA` + inline `rigid_skills` (Skill V2, GPT) |
+| `robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | `P1 + MoGe-2 + VLA` + Workflow V4.3 closed-loop orchestration (GPT) |
+| `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Full composed recipe: `P1 + MoGe-2 + shared π0.5 VLA + rigid_skills + Workflow V4.3` (GPT) |
+| `robodojo_default_toolset_programs_single_view_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view` | MoGe-2 | `P1 + MoGe-2` single-view control for the Workflow recipes (GPT) |
 | `robodojo_default_toolset_v1_2_4_lean_gpt.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (GPT, 16-action cap) |
 | `robodojo_default_toolset_v1_2_4_lean.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (Qwen, `context_limit: 131072`, `thinking_token_budget: 1536`) |
-| `robodojo_default_toolset_workflow_gpt.yaml` | `robodojo_default_v1_2_4_programs` | none | Experimental compatibility config (not default); enables `workflow_control` and advisory `physical_form_routing` on top of `P1` |
+
+Additional opt-in telemetry workflow configs (`robodojo_default_toolset_workflow_gpt.yaml`, `robodojo_default_toolset_programs_single_view_workflow_gpt.yaml`, and `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml`) compose non-destructive `workflow_control` and advisory `physical_form_routing` on top of their matching controls.
+
+The `P1 + VLA` (`robodojo_default_v1_2_4_programs_vla`) ablation toolset has no public recipe: derive one from `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` by setting `driver.options.toolset` and keeping only the tools and sidecars that toolset uses (see the table above).
+
+### Evaluation Profiles
+
+All `robodojo_default_toolset*.yaml` recipes default to `robodojo/fast10_v1` (layout group 1, layouts `0–1`, 6,000 s per episode). For larger paired comparisons across the same five Fast tasks (T3, T5, T6, T8, T10), opt into `alphaapollo/configs/domains/robotics/profiles/robodojo/fast50_v1.yaml` (`robodojo_fast50_v1`, layouts `0–9`) or `alphaapollo/configs/domains/robotics/profiles/robodojo/fast100_v1.yaml` (`robodojo_fast100_v1`, layouts `0–19`, with layouts `10–19` reserved as an unseen confirmation split, keeping 50/10 decoding and the 6,000 s clock) via Hydra defaults (`override /domains/robotics/profiles@evaluation_profile: robodojo/fast100_v1`) or CLI `--set` overrides against a matching prepared dataset.
 
 ### Sidecar Services
 
@@ -86,4 +102,3 @@ python examples/robotics/services/single_view_locate.py \
 - [examples/robotics/ROBODOJO.md](../../../examples/robotics/ROBODOJO.md): setup, dataset preparation, sidecars, and launch commands
 - [eval_setting.md](eval_setting.md): evaluation tiers, metrics, and Agent Track protocol rules
 - [episode-workspace.md](episode-workspace.md): container workspace and `robot` relay details
-- [evaluation/tool-metrics/README.md](evaluation/tool-metrics/README.md): offline per-tool metrics

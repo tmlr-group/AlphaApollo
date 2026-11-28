@@ -12,7 +12,6 @@
 # + bridge 0.5.0 — full-chain single-env flow validated 2026-08-25), or the optional
 # alphaapollo-pretrain fast lane (torch 2.12). The same unified env also runs the RL
 # side — the HF checkpoint is the artifact crossing, not an env boundary.
-# See docs/archive/design/pretrain-extension.md.
 #
 # NOTE on attention: flash-attn 2.7.4.post1 (source-built in the env) provides
 # the flash backend. TE's cuDNN *fused* attention hits CUDNN_STATUS_BAD_PARAM on

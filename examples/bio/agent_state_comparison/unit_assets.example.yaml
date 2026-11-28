@@ -1,10 +1,10 @@
-# 每个细胞系对应已审核的 checkpoint、表达轴和 frozen readout。
-# sha256 为文件字节的真实 SHA-256，可用 sha256sum FILE 获得。
-# K562 实验只读取 K562 节；四细胞系实验要求全部四节。
-# readout JSON 的 SHA 还必须与 review_inventory 中的 phenotype_projection_digest 一致。
+# Each cell line maps to a reviewed checkpoint, expression axis, and frozen readout.
+# sha256 is the real SHA-256 of the file bytes, e.g. from sha256sum FILE.
+# The K562 experiment reads only the K562 section; the four-cell-line experiment requires all four.
+# The readout JSON SHA must also match phenotype_projection_digest in review_inventory.
 K562:
-  model_id: state-fewshot-k562 # 当前官方 split 准入可能失败；必须用真实兼容资产。
-  gpu: '7'                 # A100_40G_1 已实测的卡；启动前确认当前可用资源。
+  model_id: state-fewshot-k562 # Admission may fail on the current official split; use real compatible assets.
+  gpu: '7'                 # GPU index used in testing; confirm availability before launch.
   basal: {path: assets/k562/basal-64.h5ad, sha256: REPLACE}
   readout: {path: assets/k562/readout.json, sha256: REPLACE}
   train_examples: {path: assets/k562/train-examples.json, sha256: REPLACE}

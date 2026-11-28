@@ -49,7 +49,7 @@ Treat earlier drafts and reviewer discussion as evidence about what was unclear,
 
 ## Review gate
 
-Before handing the issue to an RA, check:
+Before handing the issue to an implementer, check:
 
 - Can a new reader state the intended outcome after reading the first section?
 - Is it clear what is in scope, out of scope, and owned by adjacent issues?
@@ -62,5 +62,3 @@ Before handing the issue to an RA, check:
 - Does the final version preserve accepted decisions while moving nonessential detail into references?
 
 Return a concise title and Markdown body, followed by `Missing information` and `Readiness`. Draft by default; create or edit a GitHub issue only when the user explicitly asks for publication. A request to create or update the issue supplies publication authorization; preserve the author's intent and verify the resulting URL and fields. Do not add a second confirmation step.
-
-For the rationale distilled from the LIBERO proposal issues, read [issue-evolution.md](issue-evolution.md).

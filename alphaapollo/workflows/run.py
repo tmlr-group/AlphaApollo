@@ -382,8 +382,8 @@ def run_batch(
     condition = execution_label(normalized)
     if tool_executor_factory is not None:
         raise ConfigError(
-            "tool_executor_factory is a legacy execution injection; canonical tool "
-            "composition is owned by #186"
+            "tool_executor_factory is a legacy execution injection; tools are composed "
+            "from the canonical Workflow configuration"
         )
     run_config_for_cell(
         normalized,

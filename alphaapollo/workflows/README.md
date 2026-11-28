@@ -121,9 +121,6 @@ package. The standalone LIBERO OpenPI service ships in
 `alphaapollo.domains.robotics.policy.serving.openpi`; `setup/robotics/deployment.py` consumes its
 resources and owns the process lifecycle for managed evaluation. The operator's
 separate model checkout is selected by `deployment.options.source_checkout`.
-See `alphaapollo/domains/robotics/policy/serving/openpi/README.md` (on `main`)
-for wheel and source-checkout entry points and the scope of the LIBERO dependency
-pins.
 
 Tests that patch implementation details must target their actual `setup`
 module. Shared resource interface changes should stay coordinated with the

@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # between; formal scoring needs them independent, which is why enabling memory
 # under formal scope is refused outright.
 #
-# Under ``memory.cross_run`` (#340) the robotics adapter drops the branch suffix
+# Under ``memory.cross_run`` the robotics adapter drops the branch suffix
 # from the task id and writes PERSISTENT entries, so evidence also crosses
 # invocations. This route needs that channel rather than journal recovery: a
 # real evaluation refuses to resume and refuses a non-empty output directory, so

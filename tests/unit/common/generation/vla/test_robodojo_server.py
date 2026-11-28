@@ -10,6 +10,7 @@ from alphaapollo.domains.robotics.policy.serving.robodojo_server import (
 
 
 def test_native_predictor_receives_observation_without_a_second_preprocessor():
+    pytest.importorskip("vla_eval")
     from vla_eval.model_servers.robodojo_pi05 import RoboDojoPi05ModelServer
 
     calls = []

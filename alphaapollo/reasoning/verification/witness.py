@@ -2,7 +2,7 @@
 
 The store is injected and intentionally duck-typed.  Verification owns the
 witness document and validation rules, but it does not freeze the durable store
-or artifact-reference interface that belongs to Common under #186.
+or artifact-reference interface, which belongs to Common.
 """
 
 from __future__ import annotations

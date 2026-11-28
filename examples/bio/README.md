@@ -32,20 +32,20 @@ Packaged defaults and grader recipes live under `alphaapollo/configs/domains/bio
 
 ## Environment setup
 
-Start from an AlphaApollo checkout on Linux x86-64 with Git, Bash, Node.js/npm, and Python 3.11+ (`venv`). See [docs/INSTALL.md](../../docs/INSTALL.md) and [approved package combinations](../../docs/guides/environments/package-combinations.md) for wheelhouse and version-pinning requirements.
+Start from an AlphaApollo checkout on Linux x86-64 with Git, Bash, Node.js/npm, and Python 3.11+ (`venv`). See [docs/INSTALL.md](../../docs/INSTALL.md) for installing the sibling packages from source; `install/setup.sh` takes them as locally built wheels (see [install/README.md](../../install/README.md)).
 
 ```bash
 export BIO_WORK="$PWD/runs/bio/run-work"
 mkdir -p "$BIO_WORK"
 bash install/setup.sh \
-  --alpha-wheelhouse /path/to/approved/wheels \
+  --alpha-wheelhouse /path/to/alpha/wheels \
   --venv "$BIO_WORK/venv" \
   --extras cli,evaluation,mcp,data-parquet,bio
 source "$BIO_WORK/venv/bin/activate"
 npm install -g @earendil-works/pi-coding-agent@1.5.0
 ```
 
-For workflows that grade with Diana Bio contracts, install `alphadiana[bio]` from the approved wheelhouse. For workflows that read or write released STATE H5AD files, keep `pandas==2.2.3` in the Bio environment for basal H5AD string compatibility.
+For workflows that grade with Diana Bio contracts, also install the `alphadiana-bio` companion package (`alphadiana[bio]`) from [AlphaDiana](https://github.com/tmlr-group/AlphaDiana). For workflows that read or write released STATE H5AD files, keep `pandas==2.2.3` in the Bio environment for basal H5AD string compatibility.
 
 ### Quick offline validation
 
@@ -57,7 +57,7 @@ python -m examples.bio.run_agent_only \
   --config examples/bio/configs/agent_only_qwen.yaml --validate-config
 ```
 
-Run the synthetic 150-task frozen-ranking Pi smoke test (local simulated gateway, no credentials required):
+Run the synthetic 150-task frozen-ranking Pi smoke test (local simulated endpoint, no credentials required):
 
 ```bash
 ALPHAAPOLLO_FROZEN_SMOKE=1 python -m pytest -q -s \
@@ -72,7 +72,7 @@ Generate the offline browser editor for the frozen K562, Gene Discovery, and Age
 python -m examples.bio.workflow_settings --html bio-settings.html
 ```
 
-Invoke without `--html` to print the full field catalog. The editor defaults to native Pi 1.5.0 with the Qwen/vLLM gateway (`BIO_PI_BASE_URL`, `POOL_API_KEY`) and exports a launcher YAML together with its referenced `settings.json` and `models.json` files. It also exposes Diana evaluation protocol settings (`experiment.grading`) and optional `pi_audit` / Diana Research export (`--export-audit`).
+Invoke without `--html` to print the full field catalog. The editor defaults to native Pi 1.5.0 with a Qwen model served by an OpenAI-compatible vLLM endpoint (`BIO_PI_BASE_URL`, `POOL_API_KEY`) and exports a launcher YAML together with its referenced `settings.json` and `models.json` files. It also exposes Diana evaluation protocol settings (`experiment.grading`) and optional `pi_audit` / Diana Research export (`--export-audit`).
 
 ## Prepare public K562 inputs
 

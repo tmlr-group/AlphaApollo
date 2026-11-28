@@ -13,23 +13,19 @@ own images, memory, turn, budget and execution settings.
 | Context | **131,072 tokens**, set by the client: Pi agent `context_limit: 131072` and the Pi model's `contextWindow: 131072`; output budget comes from the remaining context |
 | Compaction | Enabled; default: `reserveTokens=16384`, `keepRecentTokens=20000` |
 
-## Qwen server
+## Model server
 
-The shared Qwen pool runs on three hosts with **vLLM 0.23.0**, checked on 2026-11-18:
-
-| Host | GPUs | One replica |
-|---|---|---|
-| A800 | 8 × A800 80 GB | **1 GPU** (TP1) |
-| A100-1 | 8 × A100 40 GB | **2 GPUs** (TP2) |
-| A100-2 | 8 × A100 40 GB | **2 GPUs** (TP2) |
-
-Use the command below when serving Qwen yourself; only the GPUs, port and tensor-parallel size differ between replicas. The pool's replicas run the same command, except that they still use `--max-num-seqs 32`; since no replica has run more than 11 requests at once, the two caps behave the same.
+Evaluations call an OpenAI-compatible endpoint that you provide. The reported
+runs served the model with **vLLM 0.23.0**: one replica per A800 80 GB GPU
+(tensor parallel 1) or per pair of A100 40 GB GPUs (tensor parallel 2). The
+command below starts one replica; set the GPUs, port and tensor-parallel size
+for your hardware.
 
 ```bash
 QWEN_MODEL_DIR="/path/to/Qwen3.8-27B-FP8"
-GPUS="0"   # A800: one GPU, e.g. "3"; A100: a pair, e.g. "2,3"
-TP=1       # A800: 1; A100: 2
-PORT=19401
+GPUS="0"   # 80 GB GPU: one GPU; 40 GB GPUs: a pair, e.g. "0,1"
+TP=1       # 80 GB GPU: 1; 40 GB GPUs: 2
+PORT=8000
 
 CUDA_VISIBLE_DEVICES="$GPUS" CUDA_DEVICE_ORDER=PCI_BUS_ID \
 HF_HUB_OFFLINE=1 VLLM_WORKER_MULTIPROC_METHOD=spawn \
@@ -43,10 +39,21 @@ vllm serve "$QWEN_MODEL_DIR" \
   --enable-prefix-caching --no-enable-log-requests \
   --enable-auto-tool-choice --tool-call-parser qwen3_coder \
   --reasoning-parser qwen3 --seed 42 \
-  --enable-server-load-tracking --disable-uvicorn-access-log \
+  --disable-uvicorn-access-log \
   > "qwen-${PORT}.log" 2>&1 &
 ```
 
-In the pool, each replica also gets `VLLM_API_KEY` (the gateway's upstream key), and A800 replicas set `VLLM_USE_FLASHINFER_SAMPLER=0`. `--enable-server-load-tracking` exposes the load the gateway uses for routing. `bfloat16` is the compute dtype; the checkpoint supplies FP8 weights. The server accepts up to 262,144 tokens (256K) so that other users can send longer requests; each client sets its own context, and evaluations pass the 131,072 tokens (128K) from the [table above](#agent-and-model). With `context_limit`, Pi counts tokens through the gateway's `/tokenize` and fits each request within that limit. `--max-num-seqs 16` leaves headroom over the observed peak of 11 concurrent requests. Long requests are limited by KV cache instead: about 610,000–645,000 tokens per replica fit only about 4–6 requests of 100K or more at once. The server seed **42** is separate from the generation seed.
+`bfloat16` is the compute dtype; the checkpoint supplies FP8 weights. The server
+accepts up to 262,144 tokens, but each client sets its own context: evaluations
+pass the 131,072-token limit from the [table above](#agent-and-model). With
+`context_limit`, Pi counts tokens through the server's `/tokenize` endpoint and
+fits each request within that limit. Long requests are limited by KV cache
+rather than `--max-num-seqs`: one replica holds roughly 610,000-645,000 tokens,
+so only about 4-6 requests of 100K tokens or more run at once. The server seed
+**42** is separate from the generation seed.
 
-Clients do not call replicas directly. On any of the three hosts, use the gateway at `http://127.0.0.1:19400/v1` with model ID `qwen3.8-27b-fp8` and `Authorization: Bearer <pool key>`, and send the reasoning effort, temperature, top_p and generation seed from the [table above](#agent-and-model). Every gateway balances over the replicas of all three hosts. Run `qpool` on a host to see replicas, load and GPUs.
+Point clients at `http://<host>:<port>/v1` with model ID `qwen3.8-27b-fp8` and,
+if the server sets one, its API key. Send the reasoning effort, temperature,
+top_p and generation seed from the [table above](#agent-and-model) with every
+request. When several replicas serve one evaluation, any load balancer works
+as long as every replica uses the same command and model revision.

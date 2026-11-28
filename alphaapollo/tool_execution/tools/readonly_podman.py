@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
@@ -189,6 +190,44 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             if not isinstance(owner_id, str) or not owner_id:
                 raise ValueError("workspace requires an Environment owner identity")
             self._owner = owner_id
+
+    @contextmanager
+    def claim_environment_for_setup(self, owner_id, *, has_owned_resources=None):
+        """Release unused claims or close resources owned by a failed setup.
+
+        An optional ownership query accounts for resources attached before the
+        container starts. An uncertain query retains the claim for cleanup.
+        """
+
+        if has_owned_resources is not None and not callable(has_owned_resources):
+            raise TypeError("has_owned_resources must be callable")
+
+        already_owned = True
+        try:
+            with self._lock:
+                already_owned = self._owner is not None
+                self.claim_environment(owner_id)
+            yield
+        except BaseException as setup_error:
+            with self._lock:
+                if not already_owned and self._owner == owner_id:
+                    try:
+                        unused = self._context is None and not self._closed and not self._failed
+                        owns_resources = False
+                        if unused and has_owned_resources is not None:
+                            owns_resources = has_owned_resources()
+                            if type(owns_resources) is not bool:
+                                raise TypeError("has_owned_resources must return a boolean")
+                        if unused and not owns_resources:
+                            self._owner = None
+                        else:
+                            self.close()
+                    except BaseException as cleanup_error:
+                        self._cleanup_unconfirmed = True
+                        if isinstance(cleanup_error, Exception):
+                            raise setup_error from cleanup_error
+                        raise
+            raise
 
     @property
     def execution_evidence(self):

@@ -330,7 +330,7 @@ def _validate_feedback_mode(feedback_mode: str) -> FeedbackMode:
 
 
 def _mode_for_tool(feedback_mode: FeedbackMode, tool_id: str | None) -> FeedbackMode:
-    """Apply the #170 ablation only to the internal Python tool.
+    """Apply the feedback-mode ablation only to the internal Python tool.
 
     A workflow may grant Python alongside public tools such as Bash or read. Those
     tools keep their production differentiated failures in every ablation arm;
@@ -450,7 +450,7 @@ def tool_response_payload(
     """Return the governed JSON payload placed inside ``<tool_response>``.
 
     ``differentiated`` is the production contract. For Python failures only, the
-    ``generic`` and ``missing`` modes intentionally redact details for the #170
+    ``generic`` and ``missing`` modes intentionally redact details for the feedback-mode
     ablation, where the tool and retry budget must remain identical across arms.
     Failures from every other tool always retain the differentiated contract.
     ``max_stream_bytes`` bounds every stream. Executor-declared JSON stdout is

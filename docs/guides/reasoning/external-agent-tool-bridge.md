@@ -400,27 +400,37 @@ policy fields the native path uses.
 
 ## Tests
 
-`tests/unit/reasoning/runtime/test_external_bridge.py` covers both halves:
-protocol round trips over the SDK's in-memory transport, catalog and budget
-refusals, call serialization, image blocks, size bounds, the real subprocess
-entrypoint, and the per-agent wiring. `tests/unit/common/execution/tools/test_mcp_content.py` pins strict
-content conversion, while `test_external_pi.py` drives the TypeScript extension
-through Node and verifies tool-result and initial-image preservation. They run
-offline against fake backends.
+Offline tests exercise the MCP bridge, lifecycle, and per-agent wiring against
+fake backends:
 
-The live tests are skipped unless their variable is set:
+- `tests/unit/common/execution/tools/test_mcp_content.py` pins strict MCP
+  content conversion (text, image blocks, and size bounds).
+- `tests/unit/reasoning/runtime/test_external_mcp_lifecycle.py` tests the real
+  stdio subprocess entrypoint (`mcp_server.py`) and `SIGTERM` shutdown behavior.
+- `tests/unit/reasoning/runtime/test_external_tool_socket.py` covers the
+  parent-owned tool socket bridge and cleanup on abrupt client termination.
+- `tests/unit/reasoning/runtime/test_external_pi.py` drives the TypeScript Pi
+  extension through Node and verifies tool-result and initial-image
+  preservation, alongside per-agent session suites in
+  `tests/unit/reasoning/runtime/test_external_claude_code.py`,
+  `tests/unit/reasoning/runtime/test_external_codex.py`, and
+  `tests/unit/reasoning/runtime/test_external_agy.py`.
+- `tests/integration/workflows/test_external_runtime.py` verifies
+  composition-root wiring for `runtime.type: external` and bridged tool grants.
+
+The opt-in live CLI smoke tests are skipped unless their variable and CLI are
+available:
 
 ```bash
-ALPHAAPOLLO_LIVE_BRIDGED_CLAUDE=1 ALPHAAPOLLO_LIVE_BRIDGED_PI=1 \
-  python -m pytest tests/unit/reasoning/runtime/test_external_bridge.py -k live
+ALPHAAPOLLO_LIVE_CLAUDE=1 \
+  python -m pytest tests/unit/reasoning/runtime/test_external_claude_code.py -k live
 
-ALPHAAPOLLO_LIVE_MATH_TOOLS=1 \
-  python -m pytest tests/unit/reasoning/runtime/test_external_bridge.py \
-  -k live_entrypoint_executes_public_python
+ALPHAAPOLLO_LIVE_CODEX=1 \
+  python -m pytest tests/unit/reasoning/runtime/test_external_codex.py -k live
+
+ALPHAAPOLLO_LIVE_PI=1 \
+  python -m pytest tests/unit/reasoning/runtime/test_external_pi.py -k live
 ```
-
-The gated live pi test additionally asserts the property the extension exists
-for: the tool the model called was named `bash`.
 
 ### Pi context compaction and accounting
 
@@ -638,7 +648,7 @@ layers isolate them from the model and host:
 
 | Layer | Behavior |
 |---|---|
-| Custom agent | Each run writes `.agents/agents/<agent_name>.md` with `tools: [view_file]` and the bridge under `mcpServers`. No other built-in tool is exposed; bridge tools load eagerly as `mcp_<server>_<tool>` (MCP names cannot appear in `tools`). |
+| Custom agent | Each run writes `<workspace>/.agents/agents/<agent_name>.md` with `tools: [view_file]` and the bridge under `mcpServers`. No other built-in tool is exposed; bridge tools load eagerly as `mcp_<server>_<tool>` (MCP names cannot appear in `tools`). |
 | Policy | Per-session `--settings` allows `mcp(<server>/*)` and reads under agy's conversation directory, denies `write_file`, `command`, `read_url`, and `execute_url`, and sets `useG1Credits: false` so purchased AI credits are never spent. A `PreToolUse` hook (`agy_hook.py`) denies every tool except granted MCP tools and conversation-local saved images, logging decisions to `.alphaapollo-agy/hook-decisions.jsonl`. |
 | Filesystem | `agy` runs under `bwrap` with a cleared environment and empty home, seeing system directories, `~/.gemini`, its binary, read-only Python paths for the bridge, and the run workspace. Because agy 1.5.14 reads MCP servers only from `~/.gemini/config/mcp_config.json`, the sandbox bind-mounts a per-run copy there without altering the operator's file. |
 
@@ -659,7 +669,7 @@ with `[Resource offloaded to file://...]`). RoboDojo camera frames are
 instructs the model to open saved images with it. The hook permits reads only
 when the real path resolves to a `media_*` file inside this conversation's
 `steps/` directory and denies all other paths (verified against `/etc/hostname`,
-`.agents/hooks.json`, and agy's `settings.json`). These reads are counted in
+the per-run `<workspace>/.agents/hooks.json`, and agy's `settings.json`). These reads are counted in
 `provider_metadata.media_reads` rather than reported as Environment tool steps,
 at the cost of one extra model turn per image.
 

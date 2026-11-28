@@ -31,7 +31,7 @@ Only perturbations supported by public Arc Institute [STATE checkpoints](https:/
 
 Related repository references:
 
-- [Installation guide](../../INSTALL.md) and [approved package combinations](../environments/package-combinations.md)
+- [Installation guide](../../INSTALL.md)
 - [Canonical package layout](../../architecture/layout.md)
 - [External evaluation artifacts](../../domains/bio/artifacts/README.md)
 

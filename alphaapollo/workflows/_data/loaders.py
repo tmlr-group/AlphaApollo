@@ -176,7 +176,7 @@ def _records_to_inputs(
                     f"prepared dataset record {index} has no task payload for id {input_id!r}"
                 )
             if dataset.task_payload_envelope == "robot_task":
-                # Per #260 the private env_payload names the robot benchmark and
+                # By contract the private env_payload names the robot benchmark and
                 # simulator checkout itself; source_id stays dataset provenance
                 # and must not be treated as an alias for either. Both identity
                 # fields are required non-empty at load time: tolerating an

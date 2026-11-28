@@ -94,7 +94,15 @@ def test_fast_profile_pins_the_preregistered_decoding():
     [
         ("robodojo_fast10_direct.yaml", "direct", None),
         ("robodojo_fast10_agentic.yaml", "agent", 6000),
-        ("robodojo_general_served.yaml", "agent", 6000),
+        pytest.param(
+            "robodojo_general_served.yaml",
+            "agent",
+            6000,
+            marks=pytest.mark.skipif(
+                not (RUNS / "robodojo_general_served.yaml").is_file(),
+                reason="Recipe is not part of every distribution",
+            ),
+        ),
     ],
 )
 def test_direct_and_agent_recipes_plan_the_frozen_cases(fast_env, recipe, driver, timeout):
@@ -159,6 +167,10 @@ def test_fast_profile_rejects_other_protocols(field, value):
         parse_robot_evaluation_profile(profile)
 
 
+@pytest.mark.skipif(
+    not (RUNS / "robodojo_fast5x50_direct_officialloop.yaml").is_file(),
+    reason="Recipe is not part of every distribution",
+)
 def test_official_loop_is_a_separate_direct_only_diagnostic(official_loop_env):
     config = load_configured_robotics(RUNS / "robodojo_fast5x50_direct_officialloop.yaml")
     robodojo.validate_config(config)

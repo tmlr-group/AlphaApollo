@@ -361,10 +361,12 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
     assert "state_predict" in page
     assert PHENOTYPE in page
 
+    # Without a VLA bundle the VLA view is hidden and falls back to BIO.
     vla_page = render(tmp_path / "runs", "view=vla")
-    assert "Video + execution trajectory" in vla_page
-    assert "DATA PENDING" in vla_page
-    assert "Scientific discovery loop" not in vla_page
+    assert "data-run-domain=bio" in vla_page
+    assert 'href="/?view=vla"' not in vla_page
+    assert "DATA PENDING" not in vla_page
+    assert "Video + execution trajectory" not in vla_page
     assert "Proposal-by-proposal optimization" not in vla_page
 
     math_page = render(tmp_path / "runs", "view=math")

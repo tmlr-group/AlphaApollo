@@ -5,7 +5,7 @@ description: Triage existing issues, PRs, and branches to identify actual blocke
 
 # Clean up the work queue
 
-Read the target repository's `AGENTS.md` and `docs/DEVELOPMENT.md`, especially review deadlines, branch cleanup, recovery, and cross-repository dependencies. Begin from the requested repositories and time window; state inventory coverage and observation time.
+Read the target repository's `AGENTS.md` and `docs/DEVELOPMENT.md`, especially change categories, validation and cross-repository dependencies. Begin from the requested repositories and time window; state inventory coverage and observation time.
 
 ## Find what is actually waiting
 
@@ -23,7 +23,7 @@ Classify each relevant item using concrete evidence:
 | Delivered, not closed | Are all acceptance conditions actually met, including post-merge checks? |
 | Paused, superseded, or duplicate | What remains unique, and what must be retained or linked? |
 
-For each item record repository, issue/PR/branch, head SHA where applicable, actual owner or `unassigned`, evidence for the blocker, next action, and agreed deadline or a clearly labeled proposed deadline. PR assignee is not proof of review acceptance. Use actual ready-for-review and decision events to measure waiting; `updated_at` and bot comments are not review start or human response. Apply the policy's working-time deadlines and backup route; timeout is never approval.
+For each item record repository, issue/PR/branch, head SHA where applicable, actual owner or `unassigned`, evidence for the blocker, next action, and agreed deadline or a clearly labeled proposed deadline. PR assignee is not proof of review acceptance. Use actual ready-for-review and decision events to measure waiting; `updated_at` and bot comments are not review start or human response.
 
 ## Separate a cleanup proposal from authorized mutations
 
@@ -31,11 +31,11 @@ When asked for an inventory or recommendations, return a compact action list wit
 
 For closure, check the issue's full acceptance conditions. An implementation merged while an agreed evaluation is pending is only partial delivery. A duplicate needs compared scope and a linked replacement, not a similar title. Preserve original authorship and the source-head-to-delivery record.
 
-For branch deletion, age and the absence of an open PR are insufficient. Compare actual patch or feature coverage after squash/rebase, inspect unique commits and active stacked/dependent branches, and protect uncommitted work and ongoing experiments. Follow DEVELOPMENT's archive rules: retained unmerged content needs a verified, recoverable reference before deletion; fully integrated or fully replaced content with no remaining dependents does not need a redundant archive. Record original branch, head, owner, replacement or archive, and reason.
+For branch deletion, age and the absence of an open PR are insufficient. Compare actual patch or feature coverage after squash/rebase, inspect unique commits and active stacked/dependent branches, and protect uncommitted work and ongoing experiments. Retained unmerged content needs a verified, recoverable reference before deletion; fully integrated or fully replaced content with no remaining dependents does not need a redundant archive. Record original branch, head, owner, replacement or archive, and reason.
 
 ## Complete authorized integration
 
-Queue cleanup does not waive landing gates. Before an authorized merge, classify the entire target-main-to-candidate range, check final-candidate evidence using `docs/development/validation.md`, obtain required independent human approval for class B, and honor current server rules. Recheck changes introduced by synchronization; never force-push main or weaken checks. PR creation or assignment alone does not authorize merge.
+Queue cleanup does not waive landing gates. Before a requested merge, classify the entire base-to-candidate range under `docs/DEVELOPMENT.md`, check final-candidate evidence, confirm the required maintainer review, and honor branch-protection rules. Recheck changes introduced by synchronization; never force-push main or weaken checks. PR creation or assignment alone does not authorize merge.
 
 After any main publication, follow [post-merge checks](../_shared/post-merge-checks.md) on the actual integration SHA before reporting full completion or closing remaining acceptance work. If integration or a remote mutation has an uncertain result, read current state before retrying. After two identical failures without new evidence, change approach or report the specific blocker rather than looping or expanding permissions.
 

@@ -20,7 +20,7 @@ are shared with the MCP web-tool example.
 
 ## Benchmark results
 
-The 2026-10-13 DeepResearchBench run attempted all 100 tasks using
+The reported DeepResearchBench run attempted all 100 tasks using
 `gpt-5.6-terra` for research and page summaries, with Serper search.
 
 | Generation outcome | Tasks |
@@ -61,10 +61,9 @@ task exceeded the original limit; its saved research evidence was reused to
 resume writing under the increased limit. Later tasks used the increased limit
 from the start. The default example configuration remains unchanged.
 
-Local evidence is retained under `runs/deepresearch-bench-20261013/`, including
-`evaluation/summary.json`, `evaluation/configuration.json`,
+The run produced `evaluation/summary.json`, `evaluation/configuration.json`,
 `evaluation/full/race/raw_results.jsonl`, and per-task reports and trajectories.
-These ignored experiment artifacts are not distributed with the example.
+These experiment artifacts are not distributed with the example.
 Generation orchestration and official scoring were run by experiment-specific
 scripts; the standalone runner below does not automatically batch or grade.
 

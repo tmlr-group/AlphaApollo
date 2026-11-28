@@ -19,7 +19,7 @@ from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 class VerificationMemoryAdapter:
     """Convert candidate-bound verifier judgments into ``MemoryEntry`` values.
 
-    With ``cross_run`` (#340) the entries become explicit per-run evidence
+    With ``cross_run`` the entries become explicit per-run evidence
     that outlives the run: lifetime turns ``PERSISTENT`` and the task id drops
     its branch suffix so every run of the same input shares one scope. Branch
     isolation is deliberately traded away for these entries; the default

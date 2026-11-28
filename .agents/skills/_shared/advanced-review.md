@@ -1,6 +1,6 @@
 # Explicit multi-round hardening
 
-This reference preserves the substantive review/fix method from `review-fix-loop`. Read it only for an explicitly requested iterative hardening task or a requested goal prompt for that task. It is not the ordinary completion gate, and AI rounds never replace the policy's independent human approval or authorize merging.
+Read this reference only for an explicitly requested iterative hardening task or a requested goal prompt for that task. It is not the ordinary completion gate, and AI rounds never replace a maintainer's review or authorize merging.
 
 ## Set a bounded acceptance rule
 
@@ -28,6 +28,6 @@ For other bounded hardening requests, preserve valid evidence and recheck change
 
 ## Finish honestly
 
-Confirm the final candidate matches the remote PR head, targeted and broad relevant checks cover it, required human approval is current, dependencies/artifacts changed only as intended and the PR description matches the result. Report the rounds actually performed and any unresolved limits. Leave the PR unmerged for a PR-only task; authorized main integration also requires [post-merge-checks.md](post-merge-checks.md).
+Confirm the final candidate matches the remote PR head, targeted and broad relevant checks cover it, required maintainer review is current, dependencies/artifacts changed only as intended and the PR description matches the result. Report the rounds actually performed and any unresolved limits. Leave the PR unmerged for a PR-only task; authorized main integration also requires [post-merge-checks.md](post-merge-checks.md).
 
 When asked for a goal prompt instead of execution, express the same state, authority, criterion, ledger and completion checks in the prompt. Writing the prompt does not execute the reviews.

@@ -1,13 +1,11 @@
 # Apollo-Bio Tool and Connector Catalog
 
-Last reviewed: 2026-10-03
-
 The optional [`bio_kg_query`](#12-task-bound-knowledge-graph-queries) tool provides task-bound KG
 retrieval, and the optional [drug perturbation tools](#13-drug-perturbation-task-and-chemistry-tools)
 (`compound_profile`, `compound_similarity`) run sandboxed RDKit chemistry over frozen Tahoe conditions.
 Both require explicit candidate bindings and are disabled by default.
 
-The six-tool Phase-A first-release bundle (`response_matrix_inspect`,
+The six-tool first-release bundle (`response_matrix_inspect`,
 `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich`,
 and `bio_retrieve`) is ready for opt-in use. Runtime source access and
 configured KEGG permission checks remain enforced.
@@ -22,7 +20,7 @@ Apollo runs upstream libraries as fixed, task-bound backends. It does not expose
 
 Public tool IDs name biological tasks, not packages. The catalog keeps four decisions apart: task, backend, execution class, and replay profile. A package may add or replace a backend without changing the model request.
 
-## Phase-A execution evidence (2026-10-03)
+## Tool validation results
 
 These results cover the opt-in six-tool bundle, not registered evaluation
 grants. `Passed (constructed)` is execution evidence, not admission of a
@@ -52,14 +50,14 @@ records for PPIA.
 The registered GPT-5.6 Sol/medium captured model check passed all six tools in
 170.81 seconds, including the default DE request and its pathway artifact handoff.
 
-### Historical constructed-input checks (2026-10-01)
+### Earlier constructed-input checks
 
 A registered DeepSeek/Pi run passed on constructed inputs.
 At that checkpoint, matching capture inputs had not been established. The
 2026-10-03 check above supplies captured-input execution evidence through
 `BIO_TOOL_BUNDLE_CONFIG`.
 
-### Canonical capability-readiness table (2026-10-03)
+### Capability readiness
 
 | Phase / capability | Designation | Implementation / evidence | Release disposition |
 | --- | --- | --- | --- |
@@ -695,7 +693,7 @@ Save the provider configuration as `provider.json` with absolute paths and curat
 }
 ```
 
-In the stdio server interpreter, follow the [approved package installation](../environments/package-combinations.md#installed-apollo-profiles) (Core, `alphacore-cli`, `alphaapollo[cli,mcp]`, and the compatible Diana provider). Run the following client (`python query_kg.py /path/to/provider.json`) to launch Apollo's stdio server and query bound candidates:
+In the stdio server interpreter, install Core, `alphacore-cli`, `alphaapollo[cli,mcp]` and a compatible AlphaDiana as described in the [installation guide](../../INSTALL.md). Run the following client (`python query_kg.py /path/to/provider.json`) to launch Apollo's stdio server and query bound candidates:
 
 ```python
 import asyncio

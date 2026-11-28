@@ -43,7 +43,7 @@ Trace suspicious behavior before reporting it. Do not invent findings to make th
 
 ## 4. Run proportionate checks
 
-Choose checks by impact using `docs/DEVELOPMENT.md` and `docs/development/validation.md`. Start with affected tests/static checks; add contract, full CPU, install, or real runtime checks when applicable. Governance and skill changes need document and workflow-scenario checks, not unrelated runtime suites. For GPU, credentialed, network-heavy, or long-running validation, use existing task authorization and budget; ask only when they do not cover the work.
+Choose checks by impact using `docs/DEVELOPMENT.md`. Start with affected tests/static checks; add contract, full CPU, install, or real runtime checks when applicable. Documentation and skill changes need document and workflow-scenario checks, not unrelated runtime suites. For GPU, credentialed, network-heavy, or long-running validation, use the task's existing budget; ask only when it does not cover the work.
 
 Distinguish clearly among:
 
@@ -53,7 +53,7 @@ Distinguish clearly among:
 
 A passing test suite does not replace code-path review.
 
-Separate concrete blockers from optional suggestions. A single substantive review is the ordinary route; read [advanced-review.md](../_shared/advanced-review.md) only when the user explicitly requests multi-round hardening. An AI review is supporting evidence, not the independent human approval required for class B. After a fix, review the affected portions and apply the same response/decision deadlines from `docs/DEVELOPMENT.md`.
+Separate concrete blockers from optional suggestions. A single substantive review is the ordinary route; read [advanced-review.md](../_shared/advanced-review.md) only when the user explicitly requests multi-round hardening. An AI review is supporting evidence, not a maintainer's review. After a fix, review the affected portions.
 
 ## 5. Write the review
 
@@ -76,10 +76,10 @@ After findings, include:
 
 If no qualifying findings exist, say `No actionable findings.` and still state untested or residual risks.
 
-## 6. When review and merge are both authorized
+## 6. When review and merge are both requested
 
-A read-only review ends with findings and evidence. If the task explicitly includes landing, continue within that scope without another permission ritual: classify the **entire** target-main-to-candidate range under `docs/DEVELOPMENT.md`, confirm applicable checks, unresolved blockers, current server requirements and any required independent human approval. An AI review or assignee is not that approval.
+A read-only review ends with findings and evidence. If the task explicitly includes merging (for maintainers), continue within that scope: classify the **entire** base-to-candidate range under `docs/DEVELOPMENT.md` and confirm applicable checks, unresolved blockers and branch-protection requirements. An AI review or an assignee is not a maintainer's approval.
 
-Refresh the remote base/head before landing. Inspect integration changes and rerun affected checks; significant protected changes need updated approval, while nonsemantic synchronization does not reset the entire review. Use the permitted normal merge/fast-forward route, never force-push main or bypass branch rules. On an uncertain write result, query the remote before retrying.
+Refresh the remote base and head before merging. Inspect integration changes and rerun affected checks. Use the normal merge route; never force-push `main` or bypass branch rules. On an uncertain write result, query the remote before retrying.
 
-After every successful merge/direct-main publication, complete [post-merge-checks.md](../_shared/post-merge-checks.md) against the **actual integrated SHA**. Report merge and validation separately; close the issue only when its acceptance is met and closure is authorized. Merge alone does not authorize deployment, paid evaluation, extra messages or branch deletion.
+After a merge, complete [post-merge-checks.md](../_shared/post-merge-checks.md) against the **actual merged commit**. Report merge and validation separately; close the issue only when its acceptance is met. A merge does not imply deployment, paid evaluation, extra messages or branch deletion.

@@ -21,25 +21,30 @@ from tests.integration.workflows.test_robodojo_evaluation import prepared as pre
 
 RUNS_DIR = Path(__file__).resolve().parents[4] / "examples/robotics/configs/runs"
 
-COMPOSED_RECIPES = (
-    (
-        "robodojo_default_toolset_programs_vla_gpt.yaml",
-        default_toolset.TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
-        True,
-        False,
-    ),
-    (
-        "robodojo_default_toolset_programs_single_view_gpt.yaml",
-        default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
-        False,
-        True,
-    ),
-    (
-        "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
-        default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
-        True,
-        True,
-    ),
+COMPOSED_RECIPES = tuple(
+    recipe
+    for recipe in (
+        (
+            "robodojo_default_toolset_programs_vla_gpt.yaml",
+            default_toolset.TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+            True,
+            False,
+        ),
+        (
+            "robodojo_default_toolset_programs_single_view_gpt.yaml",
+            default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+            False,
+            True,
+        ),
+        (
+            "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
+            default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+            True,
+            True,
+        ),
+    )
+    # Some recipes are not part of every distribution.
+    if (RUNS_DIR / recipe[0]).is_file()
 )
 
 

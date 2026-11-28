@@ -3,9 +3,9 @@ defaults:
   - override /domains/robotics/profiles@evaluation_profile: robodojo/fast10_v1
   - _self_
 
-# Direct pi0.5 VLA-only reference on the RoboDojo Fast subset, launched through
-# AlphaDiana (configs/robotics/robodojo_fast10_direct.yaml): Diana supplies the
-# ten Fast episodes and the worker count. Prepare the dataset with AlphaDiana's
-# prepare_robodojo(fast=True, eval_seed=1).
+# Direct pi0.5 VLA-only reference on the RoboDojo Fast-10 subset (ten frozen
+# episodes, no LLM): the quickest end-to-end check of the worker launcher, policy
+# launcher and dataset. The dataset must be prepared with the Fast-10 selection
+# on layout group 1 (prepare_robodojo(fast=True, eval_seed=1)).
 execution:
   run_id: robodojo-fast10-direct-harness

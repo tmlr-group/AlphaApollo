@@ -101,7 +101,7 @@ class VerificationResult:
     ``details`` is normalized to recursively immutable JSON audit data.
 
     ``witness`` is deliberately opaque until Common owns a durable artifact-reference
-    contract under #186.  A deterministic verifier may expose the handle returned by
+    contract.  A deterministic verifier may expose the handle returned by
     its injected store; Workflow orchestration must not interpret that handle.
     """
 

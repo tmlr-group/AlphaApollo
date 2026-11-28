@@ -1,7 +1,7 @@
-"""BIO-PR-22 retrieval: the ranking, then the same contract through the model.
+"""Bio retrieval: the ranking, then the same contract through the model.
 
-The constructed snapshot follows the shape frozen in
-`docs/guides/bio/yiming-tool-handoff.md`. One captured PubMed snapshot is replayed
+The constructed snapshot follows the shape frozen in the bio tool handoff
+contract. One captured PubMed snapshot is replayed
 offline so the acceptance path uses real public records rather than only invented ones.
 """
 
@@ -1358,7 +1358,7 @@ def test_the_captured_snapshot_is_served_through_the_model_path(tmp_path: Path) 
 
 
 def test_retrieval_defines_no_sandbox_runner_receipt_or_network_call() -> None:
-    """`BIO-PR-11` owns execution; the preparation step owns the network."""
+    """The sandbox runner owns execution; the preparation step owns the network."""
 
     from alphaapollo.domains.bio.tools import retrieval
 

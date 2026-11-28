@@ -136,7 +136,7 @@ def _close_best_effort(resource: Any) -> None:
         close = getattr(resource, "close", None)
         if callable(close):
             close()
-    except BaseException:
+    except Exception:
         pass
 
 
@@ -166,13 +166,14 @@ def _validate_tasks(tasks: Sequence[AgentTask]) -> tuple[AgentTask, ...]:
 
 
 def _normalize_transition(result: Any) -> _EnvironmentTransition:
-    """Project a pre-#195 transition through one strict temporary adapter.
+    """Project an Environment transition through one strict compatibility adapter.
 
     Current Environments return either the legacy mapping contract or an object
     record matching ``EnvironmentTransition``.  Runtime never retains either
     object directly: both paths validate every lifecycle field and produce the
-    same private transition record.  Once #195 lands, this adapter can be
-    replaced by an exact canonical type check at this single boundary.
+    same private transition record.  Once every Environment returns the
+    canonical transition record, this adapter can be replaced by an exact
+    canonical type check at this single boundary.
     """
 
     if result is None:
@@ -187,7 +188,7 @@ def _normalize_transition(result: Any) -> _EnvironmentTransition:
 
 
 def _adapt_legacy_transition(result: Mapping[str, Any]) -> _EnvironmentTransition:
-    """Validate and convert the one supported pre-#195 mapping contract."""
+    """Validate and convert the one supported legacy mapping contract."""
 
     try:
         observation = result["observations"]

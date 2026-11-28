@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def provider_wheel(path: Path, distribution: str) -> dict[str, str]:
-    """Record an explicit local provider; approval belongs to the combination manifest."""
+    """Record an explicit local sibling wheel with its SHA256 digest."""
     path = path.resolve(strict=True)
     if path.suffix != ".whl":
         raise ValueError(f"{distribution} provider must be a wheel")
@@ -34,9 +34,13 @@ def provider_wheel(path: Path, distribution: str) -> dict[str, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--core-wheel", type=Path, required=True, help="approved Core wheel")
-    parser.add_argument("--cli-wheel", type=Path, required=True, help="approved CLI wheel")
-    parser.add_argument("--gui-wheel", type=Path, help="approved GUI wheel, required by --web")
+    parser.add_argument("--core-wheel", type=Path, required=True, help="local AlphaCore wheel")
+    parser.add_argument("--cli-wheel", type=Path, required=True, help="local AlphaCore CLI wheel")
+    parser.add_argument(
+        "--gui-wheel",
+        type=Path,
+        help="local AlphaCore GUI wheel, required by --web",
+    )
     parser.add_argument("--live", action="store_true", help="also use the loopback model server")
     parser.add_argument("--constraints", type=Path, help="optional previously frozen dependencies")
     parser.add_argument("--artifact-path", type=Path)
@@ -48,7 +52,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     if args.web and args.gui_wheel is None:
-        parser.error("--web requires --gui-wheel from the same approved combination")
+        parser.error("--web requires --gui-wheel alongside --core-wheel and --cli-wheel")
     try:
         providers = {
             "alphacore": provider_wheel(args.core_wheel, "alphacore"),

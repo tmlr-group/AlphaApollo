@@ -1,4 +1,4 @@
-# Bounded integration recipe for #439. Live capability status: ../EXTERNAL_AGENTS.md.
+# Bounded external-agent integration recipe. Live capability status: ../EXTERNAL_AGENTS.md.
 defaults:
   - /shared/runtime@runtimes.solver: external
   - domains/math/environment@environment: circle_packing

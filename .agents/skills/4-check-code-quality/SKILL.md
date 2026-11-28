@@ -1,6 +1,6 @@
 ---
 name: 4-check-code-quality
-description: Review source code, architecture, and tests for actionable quality problems. Use for a focused quality check or a systematic review with a full baseline and weekly incremental follow-ups across one or more repositories.
+description: Review source code, architecture, and tests for actionable quality problems. Use for a focused quality check or a systematic review with a full baseline and incremental follow-ups across one or more repositories.
 ---
 
 # Check code quality
@@ -28,6 +28,6 @@ Do not report a broad architectural preference as a blocker without showing its 
 
 ## Record and hand off
 
-Return findings directly for a read-only review. For authorized systematic tracking, reuse each repository's standing GitHub issue and keep its title, body, and comments in English. Use the [systematic review protocol](references/systematic-review.md) for the date, run history, and closure. Use the [issue-writing guidance](../_shared/issue-writing.md) for separately actionable fixes and reuse existing issues for the same root cause. Carry unresolved items forward by link with their next action and actual or proposed owner.
+Return findings directly for a read-only review. When tracking in an issue is requested, follow the [systematic review protocol](references/systematic-review.md) for run history and checkpoints. Use the [issue-writing guidance](../_shared/issue-writing.md) for separately actionable fixes and reuse existing issues for the same root cause. Carry unresolved items forward by link with their next action and actual or proposed owner.
 
 Surface severe active regressions promptly with a bounded recovery action. Hand off fixes and justified refactors to `2-implement-and-deliver` within the user's scope. Keep each delivery independently verifiable, using observable behavior and affected consumer checks for refactors.

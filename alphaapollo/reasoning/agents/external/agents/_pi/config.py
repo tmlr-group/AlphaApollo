@@ -117,7 +117,7 @@ class PiContextExhausted(RuntimeError):
     """The counted prompt still exceeds context_limit although compaction is enabled.
 
     ``context_exhaustion`` is the auditable record a caller may score as the
-    method exhausting its declared context budget (AlphaDiana-dev#332).
+    method exhausting its declared context budget.
     """
 
     def __init__(self, message: str, *, context_exhaustion: Mapping[str, Any]) -> None:

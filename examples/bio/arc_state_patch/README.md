@@ -33,7 +33,7 @@ COPY arc_state_patch/state/ \
 
 ## Validation evidence
 
-On A100-2, fewshot/k562, the canonical receipt-backed sandbox ran one native
+On an A100 host, fewshot/k562, the canonical receipt-backed sandbox ran one native
 `tx predict` and three Apollo `tx infer --batch-manifest` replays. All three
 1,500 x 2,000 predicted matrices were element-exact after one-to-one row and
 ordered-gene identity validation (`max_abs_error = MAE = RMSE = 0`). The

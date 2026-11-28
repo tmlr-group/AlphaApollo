@@ -24,34 +24,35 @@ def _data() -> dict:
 def test_presentation_explains_the_task_and_pipeline_concisely() -> None:
     page = (PRESENTATION / "index.html").read_text(encoding="utf-8")
 
-    assert "保形网格优化" in page
-    assert "最小角 &lt; 15° 的劣质三角形" in page
+    assert "Shape-Preserving Mesh Optimization" in page
+    assert "poor triangles with minimum angle &lt; 15°" in page
     assert "Stanford Armadillo" in page
-    assert "外形误差不增加" in page
-    assert "拓扑不变" in page
-    assert "无自相交" in page
-    assert "解与指标同步演进" in page
+    assert "Surface error does not increase" in page
+    assert "Topology unchanged" in page
+    assert "No self-intersections" in page
+    assert "Solution and metric evolve together" in page
     assert "REAL MESH SNAPSHOTS" in page
     assert '<canvas id="mesh-preview">' in page
     assert "gpt-5.6-sol · high" in page
-    assert "生成真实候选网格" in page
-    assert "独立计算质量与约束" in page
-    assert "只保留更优合法解" in page
-    assert "没有 CGAL，策略只是一段文本" in page
+    assert "Generates a real candidate mesh" in page
+    assert "Independently measures quality and constraints" in page
+    assert "Keeps only better valid solutions" in page
+    assert "Without CGAL, a strategy is only text" in page
+    assert '<html lang="en">' in page
     assert "unified-nav" not in page
 
 
 def test_presentation_makes_selection_decisions_explicit() -> None:
     script = (PRESENTATION / "app.js").read_text(encoding="utf-8")
 
-    assert "接受候选 · 改善" in script
-    assert "拒绝候选 · 保留上一版" in script
-    assert "未产生候选" in script
-    assert "所有硬约束通过" in script
-    assert "Verifier 检测到非法几何变化" in script
+    assert "Candidate accepted · improved by" in script
+    assert "Candidate rejected · previous solution kept" in script
+    assert "No candidate produced" in script
+    assert "all hard constraints pass" in script
+    assert "Verifier detected an invalid geometry change" in script
     assert "candidate_metrics?.bad_triangles" in script
     assert "drawMeshPane" in script
-    assert "本轮实际变化" in script
+    assert "vertices changed this round" in script
     assert "rounds.slice(0, active + 1)" in script
 
 
@@ -60,6 +61,8 @@ def test_readme_embeds_a_compact_solution_evolution_gif() -> None:
     payload = EVOLUTION_GIF.read_bytes()
 
     assert "![Real CGAL solution evolution](assets/solution-evolution.gif)" in readme
+    assert "--directory examples/basic/replay" in readme
+    assert f"`{_data()['run']['run_id']}`" in readme
     assert payload.startswith((b"GIF87a", b"GIF89a"))
     assert len(payload) < 1_000_000
 

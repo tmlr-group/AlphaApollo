@@ -25,7 +25,7 @@ from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 class RoboticsMemoryAdapter:
     """Store explicit environment terminals or controller-judged Episodes.
 
-    With ``cross_run`` (#340) the terminal outcomes become explicit per-run
+    With ``cross_run`` the terminal outcomes become explicit per-run
     evidence that outlives the run: lifetime turns ``PERSISTENT`` and the task
     id drops its branch suffix so every run of the same task shares one scope.
     The default keeps today's scope, lifetime, and isolation byte-identically.

@@ -5,12 +5,23 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "alphaapollo"
 dynamic = ["version"]
-description = "Clean architecture foundation for AlphaApollo"
+description = "Deep agentic reasoning workflows for math, software, biology, and robotics."
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE.txt"]
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "alphacore[memory]>=0.1.2,<0.2",
     "hydra-core>=1.3",
@@ -46,6 +57,7 @@ codex-subscription = ["alphacore[codex-subscription]>=0.1.2,<0.2"]
 mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
     "textgrad==0.1.8",  # Actual local improvement and failure/recovery contracts.
+    "alphacore[robotics-media]>=0.1.4,<0.2",
     "alphacore-cli>=0.2.2,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
     "alphadiana[bio,data,robotics]>=0.2.0,<0.3",
@@ -65,6 +77,7 @@ test = [
 ]
 dev = [
     "textgrad==0.1.8",  # The complete CPU suite executes the real optimizer.
+    "alphacore[robotics-media]>=0.1.4,<0.2",
     "alphacore-cli>=0.2.2,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
     "alphadiana[bio,data,robotics]>=0.2.0,<0.3",
@@ -189,7 +202,11 @@ robodojo-client = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/tmlr-group/AlphaApollo"
+Homepage = "https://alphaapollo.org/"
+Repository = "https://github.com/tmlr-group/AlphaApollo"
+Documentation = "https://github.com/tmlr-group/AlphaApollo/blob/main/docs/README.md"
+Issues = "https://github.com/tmlr-group/AlphaApollo/issues"
+Changelog = "https://github.com/tmlr-group/AlphaApollo/blob/main/CHANGELOG.md"
 
 [project.scripts]
 alphaapollo-sam3 = "alphaapollo.domains.robotics.tools.serving.sam3:main"

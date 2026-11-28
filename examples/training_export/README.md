@@ -19,9 +19,8 @@ Diana's existing exact-match scorer supplies training verdicts. Valid wrong
 responses remain zero-score training rows under the explicit all-valid selection.
 
 Follow the [cross-repository guide](../../docs/guides/integrations/hebe/trajectory-to-sft.md)
-for the exact Core, Diana and Hebe profile, the editable Apollo installation and
-a synthetic checkpoint generator. The Apollo wheel in `mac-metal-20261113`
-predates this exporter. Use a fresh output directory and the selected
+for the Core, Diana and Hebe installation, the editable Apollo installation and
+a synthetic checkpoint generator. Use a fresh output directory and that
 environment's Python. `checkpoint.json` serializes Hebe's checkpoint identity.
 The collector accepts up to 100,000 parameters and uses local model files.
 

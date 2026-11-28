@@ -1,6 +1,11 @@
 AlphaApollo
 
-Third-party notices
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It includes or adapts the third-party material listed below. Each item keeps
+its own license.
+
+------------------------------------------------------------------------------
+verl-agent (GiGPO): Environment lifecycle contract
 
 The Environment lifecycle contract is adapted from work by:
 
@@ -13,12 +18,34 @@ Copyright 2025-2026 Hong Kong Baptist University (HKBU), Hong Kong and TMLR Grou
 
 The minimal Environment lifecycle contract came through the prior AlphaApollo
 v2 SkyRL-style environment interface. The separate veRL dependency is owned
-by AlphaHebe. The reusable OpenAI-compatible transport
-developed from the AlphaApollo v3 API client now lives in AlphaCore. AlphaApollo
-retains its local model admission policy. Historical design and migration
-records are available under docs/archive/design/refactor/.
+by AlphaHebe. The reusable OpenAI-compatible transport developed from the
+AlphaApollo v3 API client lives in AlphaCore; AlphaApollo retains its local
+model admission policy.
 
-Pi-derived tool output handling
+------------------------------------------------------------------------------
+OpenEvolve: Circle Packing benchmark
+
+The Circle Packing task (alphaapollo/domains/math/circle_packing/ and
+examples/math/circle_packing/, including initial_program.py) is derived from
+the circle_packing example of algorithmicsuperintelligence/openevolve at
+commit 411fb59c886c18704caaffb611e17cf9e7d824d2, licensed under the Apache
+License, Version 2.0. AlphaApollo replaces the upstream evaluation transport
+with its own sandboxed execution boundary. Provenance and the list of changes
+are in alphaapollo/domains/math/circle_packing/UPSTREAM.md.
+
+------------------------------------------------------------------------------
+flashinfer-ai/mlsys26-agent-baseline: FlashInfer-Bench prompts
+
+The prompt templates in
+alphaapollo/prompts/domains/software/flashinfer_bench/official/ are adapted
+from prompt/proposer_prompt.py and prompt/tuner_prompt.py of
+https://github.com/flashinfer-ai/mlsys26-agent-baseline at commit
+780e8878661afd9b4e974c03882912d3041098c9, licensed under the Apache License,
+Version 2.0. The license text and a description of the modifications are in
+that directory (LICENSE and SOURCE.md).
+
+------------------------------------------------------------------------------
+Pi: tool output handling
 
 AlphaApollo originally adapted Pi's tail truncation and streaming output
 accumulation to Python. The shared implementation now lives in
@@ -50,3 +77,45 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+------------------------------------------------------------------------------
+Code-review development skill (MIT)
+
+.agents/skills/7-code-review/ is distributed under the MIT License,
+Copyright (c) 2026 Matt Pocock. The full license text is in
+.agents/skills/7-code-review/LICENSE.
+
+------------------------------------------------------------------------------
+CGAL remeshing tool (GPL-3.0-or-later)
+
+examples/math/cgal_remeshing/tool/main.cpp and the executable built from it
+use CGAL Polygon Mesh Processing and Surface Mesh Simplification and are
+licensed under the GNU General Public License, version 3 or (at your option)
+any later version. See examples/math/cgal_remeshing/tool/LICENSE.md. The
+Apache-2.0 Python code calls this separately built executable through a JSON
+process boundary and does not link CGAL.
+
+------------------------------------------------------------------------------
+Stanford Armadillo model
+
+The CGAL remeshing example downloads the Armadillo model from the Stanford 3D
+Scanning Repository (Stanford University Computer Graphics Laboratory,
+https://graphics.stanford.edu/data/3Dscanrep/). The recorded replay bundle in
+examples/basic/replay/bundles/math/cgal-remeshing/ contains mesh previews
+derived from that model. The Stanford terms permit research use and free
+redistribution with attribution; commercial use requires permission.
+
+------------------------------------------------------------------------------
+arc-state: STATE CLI patch
+
+examples/bio/arc_state_patch/state/_cli/_tx/_infer.py and _predict.py are
+modified copies of the corresponding files of the arc-state 0.11.1 package
+(STATE). They remain subject to the license of the upstream arc-state
+distribution.
+
+------------------------------------------------------------------------------
+Git submodules
+
+third_party/openpi (Physical Intelligence OpenPI) and
+third_party/vla-evaluation-harness (allenai/vla-evaluation-harness) are pinned
+submodules distributed under their own licenses; see third_party/README.md.

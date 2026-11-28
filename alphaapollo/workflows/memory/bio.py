@@ -293,7 +293,7 @@ class BioMemoryAdapter:
         self._namespace_id = namespace_id
         self._budget = discovery_budget_count
         # Bio's task_id is already run-stable, so cross_run only switches the
-        # lifetime (#340); the scope is unchanged either way.
+        # lifetime; the scope is unchanged either way.
         self._cross_run = bool(cross_run)
 
     def scope(self, *, context: WorkflowMemoryContext) -> MemoryScope:
@@ -377,7 +377,7 @@ class BioMemoryAdapter:
                 artifact_ids=record.artifact_refs,
             ),
             # Run evidence by default; explicit per-run cross-run evidence when
-            # the deployment opts in (#340).
+            # the deployment opts in.
             lifetime=MemoryLifetime.PERSISTENT if self._cross_run else MemoryLifetime.RUN,
         )
 

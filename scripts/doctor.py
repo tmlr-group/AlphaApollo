@@ -142,7 +142,7 @@ def collect(repo: Path, projects: Path, expected: Path | None = None) -> dict:
             listeners[str(port)] = "not reachable"
     siblings = {}
     for name in ("AlphaApollo", "AlphaDiana", "AlphaHebe", "AlphaCore"):
-        paths = [projects / name, projects / f"{name}-dev", projects / f"{name}-v3-dev"]
+        paths = [projects / name]
         siblings[name] = [str(path) for path in paths if path.is_dir()]
     translated = command(["sysctl", "-in", "sysctl.proc_translated"])
     required = {

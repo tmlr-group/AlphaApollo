@@ -1,15 +1,12 @@
-> Execution update (2026-11-18): the active launcher is the
-> [Diana Pi pipeline](../../../examples/software/flashinfer_bench/README.md),
-> following ALE's experiment-runner pattern. Diana owns the native turn cap and
-> context policy; an independently operated evaluator owns official scoring. No Apollo PiSession
-> budget extension is required. This is a new protocol, separate from earlier runs.
-> Compaction/retries are reported separately from native assistant turns.
-
 # Software Evaluation Settings
 
 FlashInfer-Bench tests GPU kernel generation and feedback-based optimization.
-The current experiment asks whether Pi improves candidates over ten rounds
-on the five KDA / MLSys contest definitions.
+The experiment asks whether Pi improves candidates over ten rounds on the five
+KDA / MLSys contest definitions. The
+[FlashInfer-Bench example](../../../examples/software/flashinfer_bench/README.md)
+launches it through AlphaDiana's Pi pipeline: AlphaDiana owns the native turn cap
+and context policy, and a separately run evaluator owns official scoring.
+Compaction and retries are reported separately from native assistant turns.
 
 ## Shared settings
 
@@ -29,8 +26,6 @@ this does not change other domains or relabel older experiment artifacts.
 | Samples | **1 trajectory per definition**; no best-of-seed resampling |
 | Generation concurrency | **5 independent definitions**, with no barrier between rounds of different definitions |
 | GPU evaluation | **One candidate at a time**, on an uncontended **NVIDIA A100-PCIE-40GB** |
-| GPU acquisition | Request one card through **qpool** when a candidate is queued and no owned valid hold/request exists |
-| Idle queue | **Do not proactively release** the GPU; reuse the hold and let qpool expire idle allocations |
 | Evaluation timeout | **60 seconds per candidate workload**, including candidate startup/compile/correctness/timing; reference preparation is outside this cap |
 | Agent wall-clock limit | No additional workflow deadline; native tokenizer and evaluator limits remain explicit |
 
@@ -100,7 +95,7 @@ and A100 results are not B200 leaderboard numbers.
 1. Start a fresh CPU-only Pi conversation. Round1 receives the public definition
    and its public reference; no optimized candidate is seeded into `main.py`.
 2. Native read/write/edit/bash tools inspect and modify the task workspace.
-   Freeze `main.py` and its SHA256 at completion or the Diana-attested128-turn limit.
+   Freeze `main.py` and its SHA256 at completion or the AlphaDiana-enforced 128-turn limit.
    The final chat reply is not the kernel submission.
 3. Queue the candidate immediately. Other definitions keep generating or
    advancing their own rounds; GPU scoring is globally serial.
@@ -115,10 +110,10 @@ Keep optimized solutions, workload inputs, evaluator files, provider credentials
 and CUDA devices outside the Pi sandbox. Feedback contains status categories,
 aggregate performance and sanitized candidate errors, not hidden input values.
 
-### Scoring and qpool
+### Scoring
 
-The policies below record the selected experiment protocol. GPU allocation,
-scoring and reference-cache deployment belong to the external evaluator:
+The policies below record the experiment protocol. GPU allocation, scoring and
+reference-cache deployment belong to the external evaluator:
 
 - Keep **official correctness**, **search reward**, and **evaluation completeness**
   separate. All-correct candidates use geometric mean workload speedup as reward;
@@ -129,11 +124,7 @@ scoring and reference-cache deployment belong to the external evaluator:
 - GPU contention or lost ownership requeues the **same frozen candidate**.
   Missing traces, reference failures and engineering errors remain visible and
   cannot justify a model resample or an invented score.
-- Reuse the experiment's qpool hold. While a request is pending, do not submit
-  duplicate requests. Never take another user's reserved or held card.
-- An empty queue can mean generation is still running: **do not release** its
-  hold early. Let qpool reclaim expired idle resources; request again only when
-  candidates await scoring and no valid hold or pending request remains.
+- Score one candidate at a time on a GPU that no other job is using.
 - Clear workload-owned allocations outside measured kernel calls. The60s limit
   includes candidate compilation; there is no separate cold-compilation allowance.
   Native worker startup handshake remains30s; record resolved evaluator config.
@@ -149,10 +140,10 @@ coverage, candidate versus infrastructure failures, and generation/queue/scoring
 time separately. Missing results stay visible. All rounds use the same workloads:
 selected performance is a search-set result, not held-out generalization.
 
-### Historical runs
+### Earlier configurations
 
 Earlier development used Pi0.85.1 with a different ten-definition trace subset
 (371 workloads), including a GEMM/GQA/Fused Add RMSNorm priority phase. Some runs
 used thinking off, seed42, context262144 and fixed65536 output. The initial KDA
-launch also used Pi0.85.1 before the requested upgrade. Preserve these identities
-and results separately; do not mix them into a clean Pi1.5.0 contest comparison.
+launch also used Pi 0.85.1 before the upgrade to Pi 1.5.0. Report those runs
+separately; do not mix them into a Pi 1.5.0 contest comparison.

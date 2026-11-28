@@ -3,6 +3,7 @@
 This checks contracts and feedback, not Isaac Sim kinematics or benchmark success.
 """
 
+import importlib.util
 import json
 from copy import deepcopy
 
@@ -344,6 +345,10 @@ def test_the_planner_sees_a_call_that_moved_nothing():
     assert shown["no_motion"] == note
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("alphaapollo.domains.robotics.tools.control_body") is None,
+    reason="needs the full robotics tool catalog, which not every distribution ships",
+)
 def test_default_grants_keep_grounded_parameters_opt_in():
     """Default-off grounded actions publish the exact schemas of the #697 base.
 

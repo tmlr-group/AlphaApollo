@@ -147,8 +147,9 @@ class DirectAdapter(AgentAdapter):
             "wall_time_sec": generation["wall_time_sec"],
             "timing_protocol": self.config["timing_protocol"],
         }
-        if "numerical_protocol" in self.config:
-            payload["numerical_protocol"] = self.config["numerical_protocol"]
+        for field in ("numerical_protocol", "evidence_encoding"):
+            if field in self.config:
+                payload[field] = self.config[field]
         retry = read(folder / "retry.json") if (folder / "retry.json").exists() else {}
         if retry.get("scoring"):
             payload["request_id"] += f"/infrastructure-retry-{retry['scoring']}"

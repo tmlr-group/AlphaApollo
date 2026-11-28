@@ -1,4 +1,4 @@
-"""Strict grants for the opt-in #507 engineering smoke, not scored experiments.
+"""Strict grants for the opt-in engineering smoke, not scored experiments.
 
 This resolver is the only owner of the smoke's effective tools. Runtime composition
 must pass its tuple unchanged to the AgentTask, Environment bridge, and executor.

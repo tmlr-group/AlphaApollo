@@ -19,6 +19,7 @@ was edited.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -2017,6 +2018,10 @@ def test_pi_refuses_a_run_whose_compaction_differs_from_the_declared(tmp_path):
         PiSession(compaction={"enabled": True})
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("alphaapollo.domains.robotics.tools.control_body") is None,
+    reason="needs the full robotics tool catalog, which not every distribution ships",
+)
 def test_pi_extension_records_ungranted_and_truncated_tool_refusals(tmp_path):
     """Ungranted or truncated tool calls rejected before execute() still step the Environment."""
 
@@ -2032,15 +2037,14 @@ def test_pi_extension_records_ungranted_and_truncated_tool_refusals(tmp_path):
         ENVIRONMENT_SOCKET_NAME,
     )
     from alphaapollo.tool_execution.tools import ToolCatalog
-    from tests.unit.common.environment.test_robot_environment import (
-        ScriptedBridge,
-        _environment,
-        _ok_result,
-    )
-    from tests.unit.reasoning.runtime.test_external_agent_runtime import _runtime
 
-    physical = ScriptedBridge([_ok_result()])
-    environment = _environment(tool_bridge=physical, catalog=ToolCatalog((VLA_ACT_SPEC,)))
+    robot_env = pytest.importorskip("tests.unit.common.environment.test_robot_environment")
+    external_runtime = pytest.importorskip(
+        "tests.unit.reasoning.runtime.test_external_agent_runtime"
+    )
+
+    physical = robot_env.ScriptedBridge([robot_env._ok_result()])
+    environment = robot_env._environment(tool_bridge=physical, catalog=ToolCatalog((VLA_ACT_SPEC,)))
     driver = tmp_path / "ungranted_refusal_driver.mjs"
     driver.write_text(
         """
@@ -2184,7 +2188,7 @@ try {
         def close(self):
             pass
 
-    runtime = _runtime(
+    runtime = external_runtime._runtime(
         Session, environment_factory=lambda _task: environment, workspace_root=tmp_path / "ws"
     )
     result = runtime.run(

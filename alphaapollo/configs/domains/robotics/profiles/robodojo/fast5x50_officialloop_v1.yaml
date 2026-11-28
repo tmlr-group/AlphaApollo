@@ -2,8 +2,8 @@
 # tasks' complete official group-1 streams (rollouts 0..49, including random
 # variants; AlphaDiana's robodojo_fast5x50_officialloop_v1 catalog) with the
 # official Pi0.5 client loop (XPolicyLab Pi_05 deploy.py executes each whole
-# 50-action chunk), for the Direct VLA gate's per-task paired check against
-# `rd-sim eval <task> native 1`. The Fast protocol is robodojo_fast10_v1.
+# 50-action chunk), for the Direct VLA gate's per-task paired parity check
+# against the native RoboDojo evaluator. The Fast protocol is robodojo_fast10_v1.
 profile_id: robodojo_fast5x50_officialloop_v1
 authority_revision: 5cf77e86884d3efa2a398c55343338dd6701c748
 benchmark: robodojo

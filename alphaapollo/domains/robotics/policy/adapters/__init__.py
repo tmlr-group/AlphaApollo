@@ -22,6 +22,7 @@ or optional evaluation providers.
 from __future__ import annotations
 
 from importlib import import_module
+from importlib.util import find_spec
 from typing import Any
 
 _EXPORTS: dict[str, str] = {
@@ -43,10 +44,29 @@ _EXPORTS: dict[str, str] = {
     "RoboCasaOpenPIProtocolError": "robocasa_openpi",
 }
 
-__all__ = list(_EXPORTS)
+
+def _public_names() -> list[str]:
+    """Exported adapters whose module is installed, computed on first use.
+
+    A distribution may omit benchmark adapters; ``from ... import *`` and
+    ``dir()`` then list only what can be imported.
+    """
+
+    names = globals().get("__all__")
+    if names is None:
+        available = {
+            submodule
+            for submodule in set(_EXPORTS.values())
+            if find_spec(f"{__name__}.{submodule}") is not None
+        }
+        names = [name for name, submodule in _EXPORTS.items() if submodule in available]
+        globals()["__all__"] = names
+    return names
 
 
 def __getattr__(name: str) -> Any:
+    if name == "__all__":
+        return _public_names()
     submodule = _EXPORTS.get(name)
     if submodule is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -56,4 +76,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(_public_names()))

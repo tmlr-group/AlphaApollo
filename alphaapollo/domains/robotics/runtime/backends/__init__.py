@@ -1,6 +1,7 @@
 """Lazy backend facade; benchmark policies load only when selected."""
 
 from importlib import import_module
+from importlib.util import find_spec
 
 _EXPORTS = {
     "FakeBackend": "alphaapollo.domains.robotics.runtime.backends.fake",
@@ -20,10 +21,32 @@ _EXPORTS = {
     "validate_vlabench_task": "alphaapollo.domains.robotics.runtime.backends.vlabench",
 }
 
-__all__ = sorted(_EXPORTS)
+
+def _module_available(module_name):
+    try:
+        return find_spec(module_name) is not None
+    except ImportError:
+        return False
+
+
+def _public_names():
+    """Exported names whose module is installed, computed on first use.
+
+    A distribution may omit benchmark backends; ``from ... import *`` and
+    ``dir()`` then list only what can be imported.
+    """
+
+    names = globals().get("__all__")
+    if names is None:
+        available = {module for module in set(_EXPORTS.values()) if _module_available(module)}
+        names = [name for name in sorted(_EXPORTS) if _EXPORTS[name] in available]
+        globals()["__all__"] = names
+    return names
 
 
 def __getattr__(name):
+    if name == "__all__":
+        return _public_names()
     module = _EXPORTS.get(name)
     if module is None:
         raise AttributeError(name)

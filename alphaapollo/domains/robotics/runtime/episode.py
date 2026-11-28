@@ -557,7 +557,7 @@ class BackendRobotEpisode:
     ) -> PublicRobotTransition:
         after = self._backend.status()
         delta = after.episode_steps_used - before.episode_steps_used
-        # The #302 contract: one RobotAction is exactly one native simulator
+        # The step-accounting contract: one RobotAction is exactly one native simulator
         # step, and RobotTransition.steps_used is the cumulative post-action
         # count. Both are cross-checked against the atomic status snapshot so
         # a Backend whose accounting drifts cannot publish a plausible number.

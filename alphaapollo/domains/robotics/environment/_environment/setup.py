@@ -328,57 +328,13 @@ def validate_budget_options(
     return validated_turns, validated_steps
 
 
-def wire_workspace_and_relay(
+def bind_robot_relay(
     env: Any,
     *,
-    readonly_workspace: Any | None,
     workspace: Any | None,
-    workspace_archive_dir: str | None,
-    workspace_image_pointers: bool,
-    workspace_compaction_guide: str | None,
-    load_artifact: ArtifactLoader | None,
-    image_frame: str,
     executable_catalog: ToolCatalog,
 ) -> None:
-    """Attach optional workspace routes, harness journal, and robot relay."""
-
-    if readonly_workspace is not None and workspace is not None:
-        raise ValueError("supply only one episode workspace")
-    env._workspace_evidence_key = "workspace" if workspace is not None else "readonly_workspace"
-    env._readonly_workspace = readonly_workspace if workspace is None else workspace
-    if env._readonly_workspace is not None:
-        from alphaapollo.domains.robotics.environment._environment.workspace import workspace_routes
-
-        env._tool_bridge, env._catalog = workspace_routes(
-            env._tool_bridge,
-            env._catalog,
-            env._readonly_workspace,
-            env._environment_execution_id,
-        )
-    env._harness = None
-    env._harness_observation = None
-    env._workspace_archive_dir = workspace_archive_dir
-    if callable(getattr(workspace, "append", None)):
-        from alphaapollo.domains.robotics.environment._harness_journal import HarnessJournal
-
-        # Harness-written episode files (receipts, frames, summary) in the workspace.
-        env._harness = HarnessJournal(
-            workspace,
-            load_artifact=load_artifact,
-            image_frame=image_frame,
-            image_pointers=workspace_image_pointers,
-        )
-    if workspace_image_pointers and env._harness is None:
-        raise ValueError("workspace_image_pointers requires an episode workspace")
-    if workspace_compaction_guide is not None and env._harness is None:
-        raise ValueError("workspace_compaction_guide requires an episode workspace")
-    env._compaction_guide = workspace_compaction_guide
-    env._workflow_control = None
-    env._workflow_control_errors = []
-    env._physical_form_routing_config = None
-    env._physical_form_routing_vla_available = False
-    env._physical_form_routing_evidence = None
-    env._robot_relay = getattr(workspace, "robot_relay", None)
+    """Bind the optional robot relay after configuration and workspace ownership."""
     if env._robot_relay is not None:
         # vla_act is granted to the model, never to programs: one call runs many
         # control steps chosen by a learned policy, and only the camera images,
@@ -401,14 +357,12 @@ def wire_feedback_and_prompt_layers(
     feedback_artifact_store: Any,
     supplied_specs: tuple[Any, ...],
     prompt_layers: Any,
-) -> None:
-    """Attach opt-in toolset loader, feedback CAS, observation tools, and prompt layers."""
+) -> Callable[[ArtifactLoader], None] | None:
+    """Configure feedback and prompts, then return the deferred toolset loader binder."""
 
     # An opt-in toolset owns the model-visible turn text and images.
     env._toolset = toolset
     env._toolset_outcome = None
-    if toolset is not None and load_artifact is not None:
-        toolset.bind_artifact_loader(load_artifact)
     env._load_artifact = load_artifact
     env._feedback_budget = feedback_budget
     env._feedback_artifacts = (
@@ -436,3 +390,11 @@ def wire_feedback_and_prompt_layers(
         check_skill_grant(env._prompt_layers, (spec.tool_id for spec in env.tool_specs()))
         if enabled(env._prompt_layers, "L5"):
             env._receipt_hints = PublicReceiptHints()
+    # Reject malformed layers, missing grants and invalid stores before invoking
+    # a caller-owned collaborator or committing workspace/relay ownership.
+    if toolset is not None and load_artifact is not None:
+        bind_loader = toolset.bind_artifact_loader
+        if not callable(bind_loader):
+            raise TypeError("toolset.bind_artifact_loader must be callable")
+        return bind_loader
+    return None

@@ -1,6 +1,4 @@
 *.sh text eol=lf
-# Catalog metadata hashes the exact JSONL bytes on every platform.
-alphaapollo/data_preprocess/robotics/snapshots/*_task_catalog.jsonl text eol=lf
 
 # Local development aliases are not part of release source archives.
 .claude/skills export-ignore

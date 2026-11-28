@@ -41,16 +41,17 @@ from alphaapollo.domains.robotics.environment._environment.lifecycle import (
 from alphaapollo.domains.robotics.environment._environment.setup import (
     TERMINATION_ENVIRONMENT,
     ArtifactLoader,
+    bind_robot_relay,
     build_catalog_setup,
     validate_budget_options,
     validate_core_options,
     wire_feedback_and_prompt_layers,
-    wire_workspace_and_relay,
 )
 from alphaapollo.domains.robotics.environment._environment.step import (
     ProgramActionResult,
     execute_step,
 )
+from alphaapollo.domains.robotics.environment._environment.workspace import build_workspace
 from alphaapollo.domains.robotics.environment._recording import RobotEventRecorder
 from alphaapollo.domains.robotics.environment.feedback_budget import FeedbackBudget
 from alphaapollo.domains.robotics.environment.projection import (
@@ -177,17 +178,23 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._environment_execution_id = str(uuid4())
         # One relay result per owning workspace call, consumed by the step pipeline.
         self._program_calls: dict[str, ProgramActionResult] = {}
-        wire_workspace_and_relay(
-            self,
+        self._workspace_runtime, self._tool_bridge, self._catalog = build_workspace(
+            self._tool_bridge,
+            self._catalog,
             readonly_workspace=readonly_workspace,
             workspace=workspace,
-            workspace_archive_dir=workspace_archive_dir,
-            workspace_image_pointers=workspace_image_pointers,
-            workspace_compaction_guide=workspace_compaction_guide,
+            archive_dir=workspace_archive_dir,
+            image_pointers=workspace_image_pointers,
+            compaction_guide=workspace_compaction_guide,
             load_artifact=load_artifact,
             image_frame=image_frame,
-            executable_catalog=catalogs.executable_catalog,
         )
+        self._workflow_control = None
+        self._workflow_control_errors = []
+        self._physical_form_routing_config = None
+        self._physical_form_routing_vla_available = False
+        self._physical_form_routing_evidence = None
+        self._robot_relay = getattr(workspace, "robot_relay", None)
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_ledger = ExecutionTurnLedger()
         self._request_sequence = 0
@@ -204,7 +211,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._closed = False
         self._turns_used = 0
         self._steps_used = 0
-        wire_feedback_and_prompt_layers(
+        bind_loader = wire_feedback_and_prompt_layers(
             self,
             toolset=toolset,
             load_artifact=load_artifact,
@@ -217,6 +224,23 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._vla_public_facts = vla_public_facts
         self._feedback: TurnFeedback | None = None
         self._agent_claim: str | None = None
+        binding_query = getattr(self._robot_relay, "is_bound_to", None)
+        owns_relay = (lambda: binding_query(self)) if callable(binding_query) else None
+        # Roll back unused claims, and close an owned relay if setup fails after
+        # binding. Opaque relay adapters keep their existing binding sequence.
+        with self._workspace_runtime.claim_for_setup(
+            self._environment_execution_id, has_owned_resources=owns_relay
+        ):
+            if bind_loader is not None and load_artifact is not None:
+                bind_loader(load_artifact)
+            if owns_relay is not None:
+                bind_robot_relay(
+                    self, workspace=workspace, executable_catalog=catalogs.executable_catalog
+                )
+        if owns_relay is None:
+            bind_robot_relay(
+                self, workspace=workspace, executable_catalog=catalogs.executable_catalog
+            )
 
     @property
     def execution_evidence(self) -> dict[str, Any]:
@@ -362,20 +386,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     def records_compaction_summary(self) -> bool:
         """Whether this Environment keeps a workspace that stores summaries."""
 
-        return self._harness is not None
+        return self._workspace_runtime.records_compaction_summary
 
     @property
     def compaction_guide(self) -> str | None:
         """The focus for the agent's context summaries, when the memory aid is on."""
 
-        return self._compaction_guide
+        return self._workspace_runtime.compaction_guide
 
     def record_compaction_summary(self, summary: str) -> bool:
         """Write the agent's context-compaction summary to the workspace."""
 
-        if self._harness is None or self._closed:
+        if self._closed:
             return False
-        return self._harness.summary(summary)
+        return self._workspace_runtime.record_compaction_summary(summary)
 
     def close(self) -> None:
         close_environment(self)

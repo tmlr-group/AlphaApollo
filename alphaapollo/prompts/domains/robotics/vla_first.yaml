@@ -1,4 +1,4 @@
-# Opt-in C2 policy; see examples/robotics/C2_VLA_FIRST.md for revision provenance.
+# Opt-in C2 (VLA-first) policy, revision 2.
 version: 2
 system: |-
   You control a robot arm. Complete every part of the user task; only environment_success establishes full task completion. Use the current images and public robot state to decide what remains.

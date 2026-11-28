@@ -167,7 +167,7 @@ def _resolve_post_tool_workflow(
         except Exception as exc:  # noqa: BLE001 - control plane must fail open
             handle_workflow_control_error(env, "after_tool", exc)
             post_pause, post_push = None, None
-        # Hard guard (PR #887): vla_act only resyncs arm telemetry; never attach pause/push.
+        # Hard guard: vla_act only resyncs arm telemetry; never attach pause/push.
         if request.tool_id != "vla_act":
             if post_pause is not None:
                 workflow_pause = post_pause
@@ -206,8 +206,7 @@ def _dispatch_bridge_request(
         env._execution_ledger.publish(evidence)
         with execution_scope(env._boundary_journal, evidence["request_id"]):
             outcome = execute_bridge_tool(env, request, session)
-        if env._harness is not None:
-            image_blocks = env._harness.image_blocks(request)
+        image_blocks = env._workspace_runtime.image_blocks(request)
         evidence["disposition"] = "dispatch_returned"
         program = env._program_calls.pop(request.call_id, None)
         if program is not None:
@@ -275,10 +274,10 @@ def _dispatch_projected_action(
         env._recorder.record_tool_rejection(session, outcome)
         if request is not None and request.tool_id in env._observation_tool_ids:
             image_blocks = ()
-        elif request is not None and env._harness is not None:
+        elif request is not None:
             # A rejected workspace call moves nothing either, so it
             # carries no frames; robot tools keep ``None``.
-            image_blocks = env._harness.image_blocks(request)
+            image_blocks = env._workspace_runtime.image_blocks(request)
     elif request.tool_id == env._finish_tool_id:
         claim = request.arguments.get("status")
         env._agent_claim = claim if isinstance(claim, str) and claim.strip() else None
@@ -367,7 +366,7 @@ def _finalize_turn_transition(
         )
     else:
         transition = build_running_transition(env, payload, request=req, outcome=out)
-    env._harness_observation = observation
+    env._workspace_runtime.observe(observation)
     env._feedback = TurnFeedback(
         req, out, dispatch.call_id, transition.observation, selected_images
     )

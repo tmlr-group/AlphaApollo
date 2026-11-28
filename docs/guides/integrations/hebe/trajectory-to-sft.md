@@ -7,10 +7,10 @@ HTTP endpoint. The scores measure agreement with the exercise's frozen labels.
 
 ## Prepare the environment
 
-Use an approved Apple Silicon wheel bundle containing an Apollo wheel with the
-exporter, along with the example files from the Apollo and Hebe revisions named
-in its manifest. The earlier `mac-metal-20261113` profile requires the editable
-Apollo step described below.
+Install AlphaCore, AlphaDiana and AlphaHebe from source (see
+[INSTALL.md](../../../INSTALL.md)) together with this AlphaApollo checkout and a
+checkout of [AlphaHebe](https://github.com/tmlr-group/AlphaHebe) for its tiny
+checkpoint fixture.
 
 Use Bash, uv and Python 3.11+ with venv support and a working PyTorch MPS
 backend. Use the current Apollo checkout for all commands. Set
@@ -26,24 +26,18 @@ local files and require loopback access to `127.0.0.1`.
 | Diana | `alphadiana` | The library's `ExactMatchScorer`, called by Apollo during export. |
 | Hebe | `alphahebe[apple-metal-sft]` | Verified checkpoint loading and the Apple Metal SFT backend. |
 
-Use the approved manifest and its matching wheelhouse. Set
-`ALPHA_CORE_CHECKOUT` to the reviewed AlphaCore checkout, select the profile
-below, and run **Install the selected profile** from its `docs/getting-started.md`
-in the same shell from the AlphaApollo checkout. The block sets `quick_root`
-and activates the environment.
+Create a fresh environment from the AlphaApollo checkout and set `quick_root`
+to a new working directory:
 
 ```bash
-alpha_packages=alphacore,alphaapollo,alphadiana,alphahebe
-alpha_requirements=('alphacore[process]' 'alphaapollo[api]' alphadiana 'alphahebe[apple-metal-sft]')
-```
-
-If you selected `mac-metal-20261113`, its Apollo wheel predates
-`training_export`. Install the Apollo source from the checkout in the active
-environment and record the Git revision.
-
-```bash
-uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps -e . &&
-python -m pip check
+python3 -m venv .venv-sft && source .venv-sft/bin/activate
+python -m pip install --upgrade pip
+python -m pip install \
+  "alphacore[process] @ git+https://github.com/tmlr-group/AlphaCore.git" \
+  "alphadiana @ git+https://github.com/tmlr-group/AlphaDiana.git" \
+  "alphahebe[apple-metal-sft] @ git+https://github.com/tmlr-group/AlphaHebe.git"
+python -m pip install -e ".[api]" && python -m pip check
+quick_root="$(mktemp -d)"
 ```
 
 Check the installed runtime before collecting trajectories.

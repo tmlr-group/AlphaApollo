@@ -37,6 +37,8 @@ from alphaapollo.workflows.setup.robotics.config import (
 from alphaapollo.workflows.setup.robotics.resources import validate_composition_config
 from tests.unit.common.execution.robotics.test_robodojo_backend import NativeRPC, Policy
 
+RUNS = Path(__file__).resolve().parents[3] / "examples/robotics/configs/runs"
+
 
 @pytest.fixture
 def prepared(tmp_path, monkeypatch, request):
@@ -102,6 +104,8 @@ def prepared(tmp_path, monkeypatch, request):
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     recipe = "robodojo_memory_harness.yaml" if memory else "robodojo_pi05_direct.yaml"
+    if not (RUNS / recipe).is_file():
+        pytest.skip(f"{recipe}: Recipe is not part of every distribution")
     raw = compose_config_mapping(Path("examples/robotics/configs/runs") / recipe)
     raw["dataset"].update(
         path=str(dataset.public_splits["test"]),
@@ -801,6 +805,10 @@ def test_monocular_depth_grants_depth_tools_only_in_the_rgb_calibration_setting(
         validate_composition_config(parse_run_config(raw))
 
 
+@pytest.mark.skipif(
+    not (RUNS / "robodojo_general_served.yaml").is_file(),
+    reason="Recipe is not part of every distribution",
+)
 def test_general_served_recipe_grants_only_the_generic_interface(prepared, monkeypatch):
     raw = compose_config_mapping(
         Path("examples/robotics/configs/runs/robodojo_general_served.yaml")
@@ -1030,6 +1038,10 @@ def test_exact_layout_configuration_rejects_non_boolean_before_launch(prepared, 
     assert not peers.launched
 
 
+@pytest.mark.skipif(
+    not (RUNS / "robodojo_memory_direct.yaml").is_file(),
+    reason="Recipe is not part of every distribution",
+)
 def test_memory60_external_policy_is_rejected_before_resource_acquisition(prepared):
     raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_memory_direct.yaml"))
     raw["deployment"]["options"] = dict(EXTERNAL_POLICY)
@@ -1037,6 +1049,10 @@ def test_memory60_external_policy_is_rejected_before_resource_acquisition(prepar
         validate_composition_config(parse_run_config(raw))
 
 
+@pytest.mark.skipif(
+    not (RUNS / "robodojo_memory_direct.yaml").is_file(),
+    reason="Recipe is not part of every distribution",
+)
 def test_memory60_managed_task_session_remains_supported(prepared):
     raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_memory_direct.yaml"))
     config = parse_run_config(raw)

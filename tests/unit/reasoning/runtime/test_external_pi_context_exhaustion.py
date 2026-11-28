@@ -1,4 +1,4 @@
-"""Context exhaustion after compaction is reported as the method's own stop (AlphaDiana-dev#332)."""
+"""Context exhaustion after compaction is reported as the method's own stop."""
 
 from __future__ import annotations
 
