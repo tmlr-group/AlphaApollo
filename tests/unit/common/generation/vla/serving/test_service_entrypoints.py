@@ -9,6 +9,7 @@ import pytest
 
 @pytest.fixture
 def shared_service(monkeypatch):
+    pytest.importorskip("vla_eval")
     from alphaapollo.domains.robotics.policy.serving import batch_server, harness
 
     calls = []

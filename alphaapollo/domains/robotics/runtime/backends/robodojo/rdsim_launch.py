@@ -37,13 +37,13 @@ signals. Unsupported hosts are rejected before setup or process startup.
 
 Configuration: ``RDSIM_LAUNCH_CONFIG`` names a JSON file::
 
-    {"rd_sim": "/release/tools/install/robotics-robodojo/rd-sim",
-     "rd_config": "/home/u/.config/rd-sim/env",          # optional
-     "root": "/home/u/rdh",                              # RD_OUT, bound into the container
-     "cache_base": "/home/u/rdh-cache",                  # per GPU/port RD_CACHE below it
-     "source": "/home/u/rdh/batches/b1/source",          # contains alphaapollo/
-     "deps": "/home/u/rdh/deps",                         # alphacore, alphadiana
-     "vla_eval": "/home/u/rdh/vla-evaluation-harness",   # Git checkout
+    {"rd_sim": "/path/to/rd-sim",
+     "rd_config": "/path/to/rd-sim/env",                 # optional
+     "root": "/path/to/rdh",                             # RD_OUT, bound into the container
+     "cache_base": "/path/to/rdh-cache",                 # per GPU/port RD_CACHE below it
+     "source": "/path/to/rdh/batches/b1/source",         # contains alphaapollo/
+     "deps": "/path/to/rdh/deps",                        # alphacore, alphadiana
+     "vla_eval": "/path/to/rdh/vla-evaluation-harness",  # Git checkout
      "robodojo_revision": "<full commit of the image's RoboDojo>",
      "image_sha256": "<sha256 of the released image>",   # rd-sim must resolve exactly this image
      "gpu": 0,                                           # unless ROBODOJO_GPU is set

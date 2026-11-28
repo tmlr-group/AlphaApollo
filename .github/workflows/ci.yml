@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-sanity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ruff
+        run: python -m pip install --no-cache-dir ruff==0.15.6
+
+      - name: Lint with Ruff
+        run: ruff check alphaapollo install tests
+
+      - name: Check formatting with Ruff
+        run: ruff format --check alphaapollo install tests
+
+      - name: Byte-compile Python sources
+        run: python -m compileall -q alphaapollo install tests
+
+      - name: Validate pyproject.toml metadata
+        run: |
+          python -c "import pathlib, tomllib; data = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8')); assert data['project']['name'] == 'alphaapollo'"

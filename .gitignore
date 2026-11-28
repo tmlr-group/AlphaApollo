@@ -40,8 +40,6 @@ CLAUDE.local.md
 logs/
 outputs/
 results/
-# Curated, portable VLABench evidence is part of the integration documentation.
-!docs/robotics/vlabench/results/
 tmp/
 *.out
 *.log
@@ -55,8 +53,6 @@ runs/
 # Apollo-Bio: downloaded weights, raw archives and generated mini subsets stay local.
 examples/bio/data/
 examples/bio/models/
-# Pre-layout Apollo-Bio source/tests retained only as a local migration backup.
-.apollo-bio-legacy/
 # Downloaded CGAL fixtures, generated meshes, and local binaries.
 examples/math/cgal_remeshing/artifacts/
 examples/math/cgal_remeshing/.build/

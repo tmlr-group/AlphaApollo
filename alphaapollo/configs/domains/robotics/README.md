@@ -65,11 +65,10 @@ not physical budget exhaustion or benchmark success.
 
 When comparing the paired presets, keep physical budgets, datasets, and
 prompt-policy limits matched across both arms and inspect the persisted stage
-and action evidence. The paired examples are LIBERO recipes on the development
-branch (`libero_openpi_pi05_workflow.yaml` and `libero_openpi_pi05_self_revise.yaml`);
-no RoboDojo recipe selects a preset yet. A recipe that selects one with
-`domains/robotics/preset@workflow: <preset>` must not set `driver.options.runtime`
-or `driver.options.system_prompt`, because the Workflow roles own them.
+and action evidence. No shipped RoboDojo recipe selects a preset by default yet.
+A recipe that selects one with `domains/robotics/preset@workflow: <preset>`
+must not set `driver.options.runtime` or `driver.options.system_prompt`, because
+the Workflow roles own them.
 
 ## Migrating existing defaults lists
 
@@ -79,15 +78,15 @@ follows; resolved field names, profile IDs, values, and CLI flags are unchanged.
 | Previous selection | Current selection |
 | --- | --- |
 | `robotics_evaluation` | `domains/robotics/evaluation` |
-| `deployment/openpi@deployment: local` | `domains/robotics/deployment/openpi@deployment: local` |
-| `override environment: robotics/libero` | `domains/robotics/environment@environment: libero` |
+| `deployment/openpi@deployment: robodojo_native` | `domains/robotics/deployment/openpi@deployment: robodojo_native` |
+| `override environment: robotics/robodojo` | `domains/robotics/environment@environment: robodojo` |
 | `preset@workflow: robotics/plan_execute_review` | `domains/robotics/preset@workflow: plan_execute_review` |
-| `override /evaluation_profile@evaluation_profile: robotics/robocasa/robocasa365_v1` | `override /domains/robotics/profiles@evaluation_profile: robocasa/robocasa365_v1` |
+| `override /evaluation_profile@evaluation_profile: robotics/robodojo/panel60_v1` | `override /domains/robotics/profiles@evaluation_profile: robodojo/panel60_v1` |
 
-The same group changes apply to the `remote` and `robocasa365_external`
-deployments, the `robocasa` environment, and the other profiles. A standalone
-profile selection is now `domains/robotics/profiles@evaluation_profile: <resource>`.
-Overrides of an already selected deployment use
+The same group changes apply to the `robodojo_shared`, `local`, and `remote`
+deployments and the other `robodojo/` profiles. A standalone profile selection
+is now `domains/robotics/profiles@evaluation_profile: <resource>`. Overrides of
+an already selected deployment use
 `override domains/robotics/deployment/openpi@deployment: remote`.
 
 The environment selection no longer uses `override`: it selects a different

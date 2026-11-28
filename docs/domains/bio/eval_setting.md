@@ -263,7 +263,7 @@ Resolve every relative path from the file containing it, regardless of the worki
 
 Supply model endpoints and credentials through the deployment environment. Resolve Node.js from `PATH` and install Pi **1.5.0** in the declared package location. Select GPUs and scheduling locally. Apply the same scientific settings across hosts. Each endpoint must support the pinned model, **262,144-token** context and exact tokenizer accounting. Record hardware and numerical precision with results.
 
-**Execution status: draft specification.** Direct execution requires a six-method runner, frozen source and calibration assets, and runtime qualification.
+**Execution prerequisites:** Direct execution requires a six-method runner, frozen source and calibration assets, and runtime qualification.
 
 ## Source records
 

@@ -53,7 +53,7 @@ class ToolArgumentError(ValueError):
 
     Catalog schema validation happens before execution, but some argument
     checks (value ranges, camera names) only the handler can perform. Raising
-    this type is the explicit marker that selects RPent's ``bad arguments``
+    this type is the explicit marker that selects the ``bad arguments`` error
     envelope; any other exception — including a ``TypeError`` raised inside a
     provider or backend — is a runtime fault and keeps its traceback.
     """
@@ -200,11 +200,11 @@ def runtime_failure(
 
     A flaky provider service or a refused robot action is episode data the
     planner must see and react to within the same episode, not an
-    environment-internal error that kills the episode.  The
-    payload deliberately follows RPent's debugging contract: argument failures
-    echo the rejected public tool arguments, while execution failures include
-    the exception message and traceback.  Backend observations and provider
-    responses are never attached here.
+    environment-internal error that kills the episode.  The payload
+    deliberately follows the robotics tool debugging contract: argument
+    failures echo the rejected public tool arguments, while execution failures
+    include the exception message and traceback.  Backend observations and
+    provider responses are never attached here.
 
     ``executed`` carries exact partial-execution counters only while the tool can
     still validate its Backend snapshot. ``progress_uncertain`` is the

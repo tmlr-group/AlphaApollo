@@ -3,13 +3,13 @@
 # install/setup.sh -- install an AlphaApollo profile and verify base imports.
 #
 # pyproject.toml is the single source of truth for dependencies. This script
-# reads capability dependencies from the selected extras. Private Alpha providers
-# must come from explicitly supplied wheels whose hashes you have checked against
-# the approved combination manifest; they are never selected from an index.
+# reads capability dependencies from the selected extras. Sibling Alpha packages
+# (AlphaCore, AlphaCore CLI/GUI, AlphaDiana, AlphaHebe) must come from locally
+# built wheels passed explicitly; they are never selected from a package index.
 #
-#   ./install/setup.sh --alpha-wheelhouse /approved/wheels  # dev into ./.venv
-#   ./install/setup.sh --alpha-wheel /approved/alphacore-0.1.0-py3-none-any.whl --extras api
-#   ./install/setup.sh --alpha-wheelhouse /approved/wheels --extras test
+#   ./install/setup.sh --alpha-wheelhouse ./wheels  # dev into ./.venv
+#   ./install/setup.sh --alpha-wheel ./wheels/alphacore-0.1.0-py3-none-any.whl --extras api
+#   ./install/setup.sh --alpha-wheelhouse ./wheels --extras test
 #   Add --hf-mirror for CN hosts where huggingface.co is unreachable.
 #   Default verification checks dependencies and base API imports, not tests.
 #   Add --skip-verify to install only, or --extras dev-light --verify-fast.
@@ -133,8 +133,8 @@ else
   CREATE_VENV=1
 fi
 
-# Pin every private provider to a local artifact before pip can resolve extras.
-# A missing provider has a deliberately absent local path, so selecting an extra
+# Pin every sibling Alpha package to a local artifact before pip can resolve extras.
+# A missing package has a deliberately absent local path, so selecting an extra
 # that needs it fails locally instead of falling back to a same-named index package.
 PROVIDER_CONSTRAINTS="$(mktemp "${TMPDIR:-/tmp}/apollo-alpha-wheels.XXXXXX")"
 trap 'rm -f "$PROVIDER_CONSTRAINTS"' EXIT
@@ -147,7 +147,15 @@ from email.parser import BytesParser
 from pathlib import Path
 
 constraints = Path(sys.argv[1])
-providers = {"alphacore", "alphacore-cli", "alphacore-gui", "alphadiana", "alphahebe"}
+providers = {
+    "alphacore",
+    "alphacore-cli",
+    "alphacore-gui",
+    "alphadiana",
+    "alphadiana-bio",
+    "alphadiana-robotics",
+    "alphahebe",
+}
 wheels = {}
 
 def fail(message):
@@ -177,15 +185,15 @@ for kind, value in zip(sys.argv[2::2], sys.argv[3::2]):
         name = re.sub(r"[-_.]+", "-", str(metadata.get("Name", ""))).lower()
         if name not in providers:
             if kind == "directory":
-                continue  # A release wheelhouse may also contain Apollo or public dependencies.
-            fail(f"{wheel} is not a supported private provider ({name!r})")
+                continue  # A wheelhouse may also contain Apollo or public dependencies.
+            fail(f"{wheel} is not a supported sibling Alpha package ({name!r})")
         if name in wheels:
-            fail(f"multiple wheels supplied for {name}; select one approved artifact")
+            fail(f"multiple wheels supplied for {name}; supply one wheel per package")
         wheels[name] = wheel
 
 if "alphacore" not in wheels:
-    fail("supply the approved AlphaCore wheel with --alpha-wheel or --alpha-wheelhouse")
-lines = ["# Local provider selection, not approval of the supplied wheel hashes.\n"]
+    fail("supply the AlphaCore wheel with --alpha-wheel or --alpha-wheelhouse")
+lines = ["# Local sibling-package selection pinned by SHA256.\n"]
 for name in sorted(providers):
     wheel = wheels.get(name)
     if wheel is None:

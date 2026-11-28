@@ -3,7 +3,7 @@
 All notable changes to AlphaApollo are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## AlphaApollo v3 - 2026-11-28
+## [0.3.0] - 2026-11-28
 
 AlphaApollo v3 is a rewrite of the system as one of four packages: AlphaCore
 (shared runtime), AlphaApollo (reasoning workflows), AlphaDiana (datasets and

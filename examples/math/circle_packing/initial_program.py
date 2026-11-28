@@ -115,7 +115,7 @@ def visualize(centers, radii):
     ax.grid(True)
 
     # Draw circles
-    for i, (center, radius) in enumerate(zip(centers, radii)):
+    for i, (center, radius) in enumerate(zip(centers, radii, strict=True)):
         circle = Circle(center, radius, alpha=0.5)
         ax.add_patch(circle)
         ax.text(center[0], center[1], str(i), ha="center", va="center")

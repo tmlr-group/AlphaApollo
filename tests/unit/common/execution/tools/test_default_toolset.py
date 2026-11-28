@@ -939,6 +939,7 @@ def test_environment_turns_use_toolset_text_images_and_finish(tmp_path):
 def test_evaluation_finish_turn_is_the_toolset_projection(tmp_path):
     """The accepted finish that stops an evaluation episode carries no outcome field."""
 
+    pytest.importorskip("vla_eval")
     from alphaapollo.domains.robotics.planning.methods._agentic.finish_environment import (
         _EvaluationFinishEnvironment,
     )

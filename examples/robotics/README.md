@@ -56,4 +56,4 @@ Module READMEs:
 | MoGe-2 single-view `locate` | `examples/robotics/services/single_view_locate.py` | [ROBODOJO.md](ROBODOJO.md#2-start-optional-sidecars) |
 | Shared RoboDojo π0.5 policy server | `alphaapollo.domains.robotics.policy.serving.robodojo_server` | [ROBODOJO.md](ROBODOJO.md#2-start-optional-sidecars) |
 
-Other robotics benchmarks (LIBERO, LIBERO-Pro, RoboCasa365, VLABench) are maintained only on the AlphaApollo development branch, where `examples/robotics/OTHER_BENCHMARKS.md` indexes them; they are not part of the RoboDojo release.
+Other robotics benchmarks (LIBERO, LIBERO-Pro, RoboCasa365, VLABench) are maintained only on the AlphaApollo development branch and are not part of this RoboDojo release.

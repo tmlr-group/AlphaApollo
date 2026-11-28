@@ -40,15 +40,21 @@ The same shape is applied at `tool_execution/session.py` → `_session/` and
 
 An identity test asserts the public name *is* the split implementation, so a
 later edit cannot leave a second definition behind the facade. See
-`tests/unit/common/test_facade_layout.py`:
+`tests/unit/common/execution/sandbox/test_session_layout.py` (and
+`tests/unit/reasoning/robotics/test_controller_layout.py` for AST-level facade
+purity and README checks):
 
 ```python
-from alphaapollo.tool_execution._workspace.export import WorkspaceExporter as SplitExporter
-from alphaapollo.tool_execution.workspace import WorkspaceExporter
+from alphaapollo.tool_execution._session.gateway import ToolGateway as SplitGateway
+from alphaapollo.tool_execution._session.legacy import SandboxSession as SplitSandboxSession
+from alphaapollo.tool_execution._session.runtime import ExecutionRuntime as SplitRuntime
+from alphaapollo.tool_execution.session import ExecutionRuntime, SandboxSession, ToolGateway
 
 
-def test_workspace_facade_reexports_split_implementations() -> None:
-    assert WorkspaceExporter is SplitExporter
+def test_session_facade_reexports_split_implementations() -> None:
+    assert ExecutionRuntime is SplitRuntime
+    assert ToolGateway is SplitGateway
+    assert SandboxSession is SplitSandboxSession
 ```
 
 ### The README entry that makes it findable

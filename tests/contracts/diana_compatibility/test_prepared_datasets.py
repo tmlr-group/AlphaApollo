@@ -365,10 +365,13 @@ def test_a_hub_source_records_the_commit_it_read(
     finished build still names exactly what it read.
     """
 
-    import alphadiana.data_preprocess.prepare_aime as module
+    import importlib
+
+    module = importlib.import_module(prepare_aime.__module__)
 
     resolved = "0" * 40
     monkeypatch.setattr(module, "resolve_hub_revision", lambda _source: resolved)
+    monkeypatch.setattr(io, "resolve_hub_revision", lambda _source: resolved)
     monkeypatch.setattr(
         io,
         "load_source",

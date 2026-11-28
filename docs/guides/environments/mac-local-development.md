@@ -105,16 +105,16 @@ python -m pytest -q -ra \
   tests/unit/common/generation/vla/test_robodojo_policy_lifecycle.py
 ```
 
-Native scheduler and Managed OpenPI startup fixtures additionally require POSIX
+Native RoboDojo scheduler and parallel worker fixtures additionally require POSIX
 process groups and `os.waitid` with `os.WNOWAIT` (present on Apple Silicon
 CPython 3.13+, absent on some 3.10 builds):
 
 ```bash
 if python -c 'import os; raise SystemExit(not (os.name == "posix" and callable(getattr(os, "waitid", None)) and hasattr(os, "WNOWAIT")))'; then
   python -m pytest -q -ra \
-    tests/unit/common/execution/robotics/test_native_setup.py \
-    tests/integration/workflows/test_robotics_parallel.py \
-    tests/integration/workflows/test_robotics_episode_parallel.py
+    tests/unit/common/execution/robotics/test_robodojo_official.py \
+    tests/integration/workflows/test_robodojo_evaluation.py \
+    tests/integration/workflows/test_robodojo_parallel.py
 else
   printf '%s\n' 'This interpreter lacks the native parallel process capability.'
 fi

@@ -51,8 +51,9 @@ Used by RoboDojo agentic/served recipes (`robodojo_fast10_agentic.yaml`,
 
 ### Non-RoboDojo Benchmarks (excluded from RoboDojo release)
 
-Active and tested on `main` for LIBERO, RoboCasa365, VLABench, and standalone VLA
-review, but excluded when cutting a RoboDojo-only release:
+Active and tested on the development branch for LIBERO, RoboCasa365, VLABench,
+and standalone VLA review, but absent from public RoboDojo releases (along with
+their optional dependencies and CLI entrypoints):
 
 | Module | Owns |
 | --- | --- |
@@ -61,4 +62,4 @@ review, but excluded when cutting a RoboDojo-only release:
 | `perception.py` | External segmentation and detection tools (`segment`, `detect_objects`). |
 | `review.py` | Episode-scoped propose/review/execute VLA proposal wrapper (`vla_review`). |
 | `mcp.py` | Streamable HTTP MCP client adapters for external perception/VLA servers. |
-| `serving/` (`sam3.py`) | Packaged SAM3 perception server (`alphaapollo-sam3` / `robotics-services` extra). |
+| `serving/` (`sam3.py`) | SAM3 perception server (development branch only; not packaged or installable in public releases). |

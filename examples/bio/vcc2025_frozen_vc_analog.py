@@ -1090,7 +1090,9 @@ def _record_anonymous_transport_amendment(run_dir: Path) -> None:
                     "official split and evaluator contracts",
                     "protected response isolation and test-once policy",
                 ],
-                "authorization": "user follow-up on 2026-08-27 (translated): Can't you download it?",
+                "authorization": (
+                    "user follow-up on 2026-08-27 (translated): Can't you download it?"
+                ),
             }
         )
     _write_json_atomic(experiment_path, experiment)

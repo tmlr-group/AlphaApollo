@@ -250,7 +250,8 @@ python -m pytest -q \
   tests/integration/workflows/memory \
   tests/integration/workflows/test_math_presets.py \
   tests/integration/workflows/test_external_runtime.py \
-  tests/unit/reasoning/runtime/test_external_agent_runtime.py \
+  tests/unit/reasoning/test_external_agent_runtime_layout.py \
+  tests/unit/reasoning/runtime/test_external_cli.py \
   tests/unit/reasoning/runtime/test_external_codex.py \
   tests/unit/reasoning/runtime/test_external_claude_code.py \
   tests/unit/reasoning/runtime/test_external_pi.py \
