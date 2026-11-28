@@ -13,9 +13,11 @@ from importlib.resources import files
 from pathlib import Path
 from threading import Thread
 
+import pytest
+
 from examples.basic.replay.adapters.math_view import build_math_view
 from examples.basic.replay.adapters.vla_view import build_vla_view, resolve_vla_video
-from examples.basic.replay.serve import bundled_math_runs
+from examples.basic.replay.serve import bundled_math_runs, bundled_vla_bundle
 from examples.basic.replay.ui import app as demo_app
 from examples.basic.replay.ui.app import render
 
@@ -28,10 +30,17 @@ BIO_DRUG_EVOLUTION_RUN = BIO / "apollo-bio-drug-gpt56-high-15r-20260822"
 VLA = BUNDLES / "vla" / "exp002"
 MATH = BUNDLES / "math" / "steiner-scale" / "run-data.js"
 MATH_RUNS = bundled_math_runs()
+# The VLA fixture is optional; distributions may omit bundles/vla entirely.
+HAS_VLA = (VLA / "manifest.json").is_file()
+requires_vla = pytest.mark.skipif(not HAS_VLA, reason="optional VLA bundle is not present")
+
+
+def _navigation(page: str) -> str:
+    return page.split("<nav class=unified-nav", 1)[1].split("</nav>", 1)[0]
 
 
 def test_bundled_domains_render_the_shared_three_block_interface() -> None:
-    for domain in ("bio", "vla", "math"):
+    for domain in ("bio", "math", *(("vla",) if HAS_VLA else ())):
         page = render(BIO, f"view={domain}", math_data=MATH, vla_bundle=VLA)
 
         assert page.count("data-workbench-block=") == 3
@@ -42,17 +51,81 @@ def test_bundled_domains_render_the_shared_three_block_interface() -> None:
         assert sum(f"data-run-domain={other}" in page for other in ("bio", "vla", "math")) == 1
 
 
+@requires_vla
 def test_navigation_and_domain_indices_follow_math_bio_vla_order() -> None:
     expected = {"math": "01 · MATH", "bio": "02 · BIO", "vla": "03 · VLA"}
     for domain, domain_index in expected.items():
         page = render(BIO, f"view={domain}", math_data=MATH, vla_bundle=VLA)
-        navigation = page.split("<nav class=unified-nav", 1)[1].split("</nav>", 1)[0]
+        navigation = _navigation(page)
 
         assert navigation.index("01 MATH") < navigation.index("02 BIO")
         assert navigation.index("02 BIO") < navigation.index("03 VLA")
         assert domain_index in page
 
 
+def test_workbench_hides_vla_when_its_bundle_is_absent(tmp_path: Path) -> None:
+    missing = tmp_path / "vla" / "exp002"
+    for query in ("view=bio", "view=math", "view=vla", "view=vla&case=C2", ""):
+        page = render(BIO, query, math_runs=MATH_RUNS, vla_bundle=missing)
+        navigation = _navigation(page)
+
+        assert page.count("data-workbench-block=") == 3
+        assert navigation.index("01 MATH") < navigation.index("02 BIO")
+        assert "VLA" not in navigation
+        assert "view=vla" not in navigation
+        assert "data-run-domain=vla" not in page
+    assert "01 · MATH" in render(BIO, "view=math", math_runs=MATH_RUNS, vla_bundle=None)
+    vla_fallback = render(BIO, "view=vla", math_runs=MATH_RUNS, vla_bundle=missing)
+    assert "data-run-domain=bio" in vla_fallback
+    assert "02 · BIO" in vla_fallback
+
+
+def test_bundle_registry_skips_a_missing_vla_root(tmp_path: Path) -> None:
+    index = tmp_path / "index.json"
+    shutil.copy(BUNDLES / "index.json", index)
+
+    assert bundled_vla_bundle(index) is None
+    assert bundled_vla_bundle(BUNDLES / "index.json") == (VLA.resolve() if HAS_VLA else None)
+    registry = json.loads(index.read_text(encoding="utf-8"))
+    del registry["domains"]["vla"]
+    index.write_text(json.dumps(registry), encoding="utf-8")
+    assert bundled_vla_bundle(index) is None
+
+
+def test_http_server_serves_without_a_vla_bundle(tmp_path: Path) -> None:
+    handler = partial(
+        demo_app._Handler,
+        runs_dir=BIO,
+        math_data=None,
+        math_runs=MATH_RUNS,
+        vla_bundle=tmp_path / "missing",
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    responses = {}
+    try:
+        for path in ("/?view=vla", "/vla-media/C2/agentic/episode.mp4"):
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+            try:
+                connection.request("GET", path)
+                response = connection.getresponse()
+                responses[path] = (response.status, response.read().decode(errors="ignore"))
+            finally:
+                connection.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    status, page = responses["/?view=vla"]
+    assert status == 200
+    assert "VLA" not in _navigation(page)
+    assert "data-run-domain=bio" in page
+    assert responses["/vla-media/C2/agentic/episode.mp4"][0] == 404
+
+
+@requires_vla
 def test_vla_sidebar_and_media_are_owned_by_the_vla_bundle() -> None:
     view = build_vla_view(VLA, "C2")
 
