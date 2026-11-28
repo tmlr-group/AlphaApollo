@@ -60,6 +60,8 @@ Workflow resume and task-service recovery have distinct entry points.
   domain setup and contract.
 - [Math tool surface](../examples/math/TOOLS.md) covers Python, CGAL, MATLAB,
   SageMath, and Regina prerequisites and tool results.
+- [Math results](domains/math/results.md) summarize verified ALE-Bench, Circle
+  Packing, iterative workflow replay, and evaluator probe outcomes.
 
 ### Bio
 
@@ -68,12 +70,16 @@ Workflow resume and task-service recovery have distinct entry points.
   workflows, datasets, scoring, and operating prerequisites.
 - [Bio examples](../examples/bio/README.md) provide runnable scientific tasks
   and reusable tool setups.
+- [Bio results](domains/bio/results.md) summarize verified Mini_Cell replay and
+  baseline scores, recorded replay showcases, and integration validations.
 
 ### Robotics
 
 - [Robotics domain documentation](domains/robotics/README.md) and the
   [RoboDojo guide](../examples/robotics/ROBODOJO.md) cover the RoboDojo default
   toolset, evaluation settings, workspace components, and run recipes.
+- [Robotics results](domains/robotics/results.md) summarize verified RoboDojo
+  evaluation outcomes.
 
 ### Software
 
@@ -81,6 +87,8 @@ Workflow resume and task-service recovery have distinct entry points.
   task sets, feedback revisions, and evaluation reporting.
 - [Software examples](../examples/software/README.md) cover workspace and
   application tasks.
+- [Software results](domains/software/results.md) summarize FlashInfer-Bench
+  evaluation scope, bounded GPU pilot measurements, and protocol validations.
 
 ## Provider integrations
 
