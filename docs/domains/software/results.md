@@ -3,6 +3,13 @@
 GPU kernel optimization with Direct, Pi, and Apollo on three FlashInfer-Bench
 tasks. See [evaluation settings](eval_setting.md) for the task set and protocol.
 
+## Updating this record
+
+Append dated results using the [shared entry format](../README.md#add-or-update-a-result).
+Retain existing tables, their settings and unsuccessful outcomes. Use the same
+run ID for corresponding Diana evaluations, and link scored coverage and
+artifacts that the intended readers can access.
+
 ## Results by Task
 
 Qwen3.8-27B-FP8 on A100 40 GB, three tasks, three seeds per task, with results

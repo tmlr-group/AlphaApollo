@@ -48,6 +48,8 @@ Workflow resume and task-service recovery have distinct entry points.
 
 ## Domain guides
 
+- [Domain result collection](domains/README.md) links all four result pages and
+  the shared format for contributors.
 - [Shared evaluation settings](domains/shared_setting.md) document the agent,
   model, sampling, context, and serving settings shared across domains.
 
