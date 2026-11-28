@@ -31,8 +31,8 @@ ROUND_FAILURE_FIELDS = (
 ROUND_FAILURE_DETAIL_LIMIT = 2000
 ROUND_FAILURE_FIELD_LIMIT = 400
 _REDACTED = "[REDACTED]"
-#: Redaction scans at most this much of each field, from the end that is
-#: reported. The patterns are linear, so this only bounds pathological output.
+#: Longer strings are withheld whole: cutting before redaction could discard
+#: a credential key or opening quote and expose its unrecognizable remainder.
 _REDACTION_SCAN_LIMIT = 64 * 1024
 #: A credential value, not a word: 8+ characters with a digit or token punctuation.
 _TOKEN_VALUE = r"(?-i:(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=]|[a-z][A-Z])))[A-Za-z0-9._~+/=-]{8,}"
@@ -100,6 +100,14 @@ def redact_diagnostic(text: str) -> str:
     return _HOME_PATH.sub("~", text)
 
 
+def _bounded_redaction(text: str) -> str:
+    """Scan complete values only; preserve other short diagnostic fields."""
+
+    if len(text) > _REDACTION_SCAN_LIMIT:
+        return _REDACTED
+    return redact_diagnostic(text)
+
+
 def _cut(text: str, size: int, *, tail: bool = False) -> str:
     """Keep at most ``size`` characters from one end of ``text``.
 
@@ -132,7 +140,7 @@ def _redacted_value(value: Any) -> Any:
     """Redact strings inside structured fields before they are serialized."""
 
     if isinstance(value, str):
-        return redact_diagnostic(_cut(value, _REDACTION_SCAN_LIMIT))
+        return _bounded_redaction(value)
     if isinstance(value, Mapping):
         return {
             str(key): _REDACTED if _SECRET_KEY.match(str(key)) else _redacted_value(item)
@@ -145,10 +153,10 @@ def _redacted_value(value: Any) -> Any:
 
 def _field_text(value: Any, *, tail: bool = False) -> str:
     if isinstance(value, str):
-        return redact_diagnostic(_cut(value.strip(), _REDACTION_SCAN_LIMIT, tail=tail))
+        return _bounded_redaction(value.strip())
     # Serialized fallbacks (default=str) are free text again; redact them too.
     serialized = json.dumps(_redacted_value(value), default=str)
-    return redact_diagnostic(_cut(serialized, _REDACTION_SCAN_LIMIT))
+    return _bounded_redaction(serialized)
 
 
 def _is_empty(value: Any) -> bool:

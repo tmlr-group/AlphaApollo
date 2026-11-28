@@ -269,3 +269,46 @@ def test_secret_values_under_an_auth_mapping_key_are_redacted() -> None:
     detail = round_failure_detail({"provider_error": {"auth": ["user", "pa55word"], "code": 401}})
     assert "pa55word" not in detail
     assert '"code": 401' in detail
+
+
+@pytest.mark.parametrize("field", ["stderr", "provider_error", "extension_errors"])
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        'password="',
+        'Authorization: "',
+        'Proxy-Authorization: "',
+        'Authorization: Digest username="',
+    ],
+)
+def test_oversized_quoted_credentials_are_not_cut_before_redaction(field, prefix) -> None:
+    # Whitespace and newlines inside a quoted value prevent a truncated suffix
+    # from being recognized as a credential, even at a complete line boundary.
+    secret = "SYNTHETIC_PRIVATE_WORD with spaces\n" * 2500
+    value = prefix + secret + '"'
+    assert len(value) > 64 * 1024
+    metadata = {"returncode": 17, "timeout_s": 2.5, "assistant_stop_reason": "error"}
+    metadata[field] = (
+        [{"type": "RuntimeError", "message": value}] if field == "extension_errors" else value
+    )
+    detail = round_failure_detail(metadata)
+    assert "SYNTHETIC_PRIVATE_WORD" not in detail
+    assert "with spaces" not in detail
+    assert "[REDACTED]" in detail
+    assert "returncode=17" in detail
+    assert "timeout_s=2.5" in detail
+    assert "assistant_stop_reason=error" in detail
+    if field == "extension_errors":
+        assert '"type": "RuntimeError"' in detail
+    assert len(detail) <= ROUND_FAILURE_DETAIL_LIMIT + len(": ")
+
+
+def test_oversized_serialized_fallback_cannot_leak_a_partial_quoted_value() -> None:
+    class Failure:
+        def __str__(self) -> str:
+            return 'password="' + "SYNTHETIC_PRIVATE_WORD " * 4000 + '"'
+
+    detail = round_failure_detail({"provider_error": Failure(), "returncode": 23})
+    assert "SYNTHETIC_PRIVATE_WORD" not in detail
+    assert "[REDACTED]" in detail
+    assert "returncode=23" in detail
