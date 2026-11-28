@@ -11,6 +11,24 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 prefix=$data/alphaapollo-vulkan-clamp-layer
 manifest=$data/vulkan/implicit_layer.d/VkLayer_alphaapollo_clamp_max_allocation.json
 library=$prefix/libVkLayer_alphaapollo_clamp_max_allocation.so
+json_string_content() {
+  local value=$1 character code index
+  for ((index = 0; index < ${#value}; index++)); do
+    character=${value:index:1}
+    case "$character" in
+      '"') printf '\\"' ;;
+      '\') printf '\\\\' ;;
+      *)
+        printf -v code '%d' "'$character"
+        if ((code < 32)); then
+          printf '\\u%04x' "$code"
+        else
+          printf '%s' "$character"
+        fi
+        ;;
+    esac
+  done
+}
 if [ "${1:-}" = --uninstall ]; then
   rm -f "$manifest" "$library"
   rmdir "$prefix" 2>/dev/null || true
@@ -20,6 +38,8 @@ fi
 mkdir -p "$prefix" "$(dirname "$manifest")"
 gcc -O2 -shared -fPIC ${VULKAN_INCLUDE:+-I "$VULKAN_INCLUDE"} -o "$library" \
   "$here/clamp_max_allocation_layer.c" -lpthread
-sed "s#@LIBRARY_PATH@#$library#" "$here/VkLayer_alphaapollo_clamp_max_allocation.json.in" > "$manifest"
+manifest_template=$(<"$here/VkLayer_alphaapollo_clamp_max_allocation.json.in")
+printf '%s%s%s\n' "${manifest_template%%@LIBRARY_PATH@*}" \
+  "$(json_string_content "$library")" "${manifest_template#*@LIBRARY_PATH@}" > "$manifest"
 echo "layer: $library"
 echo "manifest: $manifest"
