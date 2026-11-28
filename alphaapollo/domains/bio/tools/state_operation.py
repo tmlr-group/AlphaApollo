@@ -226,9 +226,8 @@ def _stderr_tail(stderr: bytes | None) -> str:
 
     tail = (stderr or b"")[-_STDERR_TAIL_BYTES:].decode("utf-8", errors="replace").strip()
     if len(stderr or b"") > _STDERR_TAIL_BYTES:
-        # Preserve whole tokens so the host can still identify and redact paths/secrets.
-        parts = tail.split(maxsplit=1)
-        tail = parts[1] if len(parts) == 2 else "no complete stderr token"
+        # Partial lines can lose credential labels needed for host-side redaction.
+        tail = tail.partition("\n")[2] or "no complete stderr line"
         tail = f"[truncated] {tail}"
     return tail or "no stderr output"
 

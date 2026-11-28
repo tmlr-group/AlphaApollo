@@ -158,6 +158,16 @@ def test_state_stderr_tail_discards_a_partially_cut_private_path(suffix):
     stderr = b"/srv/private/" + b"private-component/" * 160 + suffix
     tail = state_operation._stderr_tail(stderr)
     assert tail == "[truncated] " + (
-        "RuntimeError: hook failed" if suffix else "no complete stderr token"
+        "RuntimeError: hook failed" if suffix else "no complete stderr line"
     )
     assert "private-component" not in bounded_diagnostic(tail)
+
+
+@pytest.mark.parametrize("prefix", [b'Authorization: Digest username="', b'{"api_key": "'])
+def test_state_stderr_tail_discards_a_cut_structured_credential_line(prefix):
+    from alphaapollo.domains.bio.tools.sandbox_diagnostics import bounded_diagnostic
+
+    stderr = prefix + b"x" * 3000 + b'", response="fixture-secret-value"\nRuntimeError: hook failed'
+    assert bounded_diagnostic(state_operation._stderr_tail(stderr)) == (
+        "[truncated] RuntimeError: hook failed"
+    )

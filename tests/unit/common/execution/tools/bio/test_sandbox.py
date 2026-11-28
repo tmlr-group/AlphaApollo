@@ -411,8 +411,14 @@ def test_authorization_redaction_keeps_other_diagnostic_lines():
     )
 
 
-@pytest.mark.parametrize("suffix", ["", " RuntimeError: hook failed"])
+@pytest.mark.parametrize("suffix", ["", "\nRuntimeError: hook failed"])
 def test_diagnostic_drops_a_path_cut_inside_the_scan_window(suffix):
     text = "/srv/private/" + "private-component" * 5000 + suffix
     diagnostic = bounded_diagnostic(text)
     assert diagnostic == ("RuntimeError: hook failed" if suffix else None)
+
+
+@pytest.mark.parametrize("prefix", ['Authorization: Digest username="', '{"api_key": "'])
+def test_diagnostic_discards_a_cut_structured_credential_line(prefix):
+    text = prefix + "x" * 70000 + '", response="fixture-secret-value"\nRuntimeError: hook failed'
+    assert bounded_diagnostic(text) == "RuntimeError: hook failed"

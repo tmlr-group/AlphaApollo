@@ -122,9 +122,8 @@ def bounded_diagnostic(text: Any) -> str | None:
         text = text.decode("utf-8", errors="replace")
     text = _CONTROL.sub("", _ANSI_ESCAPE.sub("", str(text).replace("\r", "\n"))).strip()
     if len(text) > _SCAN_MAX_CHARS:
-        # Drop the first, possibly partial, token so a cut host path cannot survive.
-        parts = text[-_SCAN_MAX_CHARS:].split(maxsplit=1)
-        text = parts[1] if len(parts) == 2 else ""
+        # A partial line may have lost a path or credential label before this window.
+        text = text[-_SCAN_MAX_CHARS:].partition("\n")[2]
     text = _redact(text).strip()
     if not text:
         return None
