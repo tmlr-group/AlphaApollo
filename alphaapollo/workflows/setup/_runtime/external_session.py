@@ -22,12 +22,15 @@ from typing import Any
 
 from alphaapollo.reasoning.agents.external_agent_runtime import FINAL_RESPONSE_MODES
 from alphaapollo.records._json import _thaw_json
-from alphaapollo.workflows.config import ConfigError, ResourceConfig, _positive_int
+from alphaapollo.workflows.config import ConfigError, ResourceConfig
 from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
 from alphaapollo.workflows.setup._runtime.specs import (
     _MATH_TOOL_AGENTS,
     _external_agents,
     _uses_pi_configured_default,
+)
+from alphaapollo.workflows.setup._runtime.validation import (
+    _validate_common_external_session_options,
 )
 
 
@@ -39,56 +42,6 @@ def _probe_external_session(agent: str, options: Mapping[str, Any], *, where: st
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{where} cannot configure the {agent!r} session: {exc}") from exc
     lifecycle_resources._shutdown_resources((session,))
-
-
-def _validate_common_external_session_options(
-    options: Mapping[str, Any],
-    session: dict[str, Any],
-    tool_ids: Sequence[str],
-    *,
-    where: str,
-    environment_backed: bool,
-    mode: str,
-) -> None:
-    if options.get("candidate_file") is not None and environment_backed:
-        raise ConfigError(f"{where}.options.candidate_file requires environment.type 'none'")
-    if options.get("workspace_tool_image") is not None:
-        from alphaapollo.tool_execution.tools.base import PUBLIC_TOOL_IDS
-
-        if (
-            environment_backed
-            or mode == "final_response_with_tools"
-            or not any(tool in PUBLIC_TOOL_IDS or tool == "python_execute" for tool in tool_ids)
-        ):
-            raise ConfigError(
-                f"{where}.options.workspace_tool_image requires direct workspace tools"
-            )
-    if "tool_result_feedback" in options and not tool_ids:
-        raise ConfigError(
-            f"{where}.options.tool_result_feedback requires at least one AlphaApollo tool"
-        )
-    if "max_observation_stream_bytes" in options:
-        _positive_int(
-            options["max_observation_stream_bytes"],
-            f"{where}.options.max_observation_stream_bytes",
-        )
-        if environment_backed or mode == "final_response_with_tools":
-            raise ConfigError(
-                f"{where}.options.max_observation_stream_bytes requires a direct MCP bridge; "
-                "Runtime-owned projections must configure their owning Environment or tool socket"
-            )
-        if not tool_ids:
-            raise ConfigError(
-                f"{where}.options.max_observation_stream_bytes requires AlphaApollo tool grants"
-            )
-    if options["agent"] == "served" and not (environment_backed and mode == "tool_loop"):
-        raise ConfigError(f"{where} agent 'served' requires an Environment-owned tool loop")
-    if options.get("reuse_session", False):
-        if options["agent"] not in {"codex", "pi"}:
-            raise ConfigError(
-                f"{where}.options.reuse_session is supported for agents 'codex' and 'pi'"
-            )
-        session["continuation"] = True
 
 
 def _validate_codex_final_response_overrides(session: Mapping[str, Any], *, where: str) -> None:

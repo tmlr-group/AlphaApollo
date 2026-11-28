@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,56 @@ from alphaapollo.workflows.setup._runtime.specs import (
     _external_agents,
     _ResolvedRuntime,
 )
+
+
+def _validate_common_external_session_options(
+    options: Mapping[str, Any],
+    session: dict[str, Any],
+    tool_ids: Sequence[str],
+    *,
+    where: str,
+    environment_backed: bool,
+    mode: str,
+) -> None:
+    if options.get("candidate_file") is not None and environment_backed:
+        raise ConfigError(f"{where}.options.candidate_file requires environment.type 'none'")
+    if options.get("workspace_tool_image") is not None:
+        from alphaapollo.tool_execution.tools.base import PUBLIC_TOOL_IDS
+
+        if (
+            environment_backed
+            or mode == "final_response_with_tools"
+            or not any(tool in PUBLIC_TOOL_IDS or tool == "python_execute" for tool in tool_ids)
+        ):
+            raise ConfigError(
+                f"{where}.options.workspace_tool_image requires direct workspace tools"
+            )
+    if "tool_result_feedback" in options and not tool_ids:
+        raise ConfigError(
+            f"{where}.options.tool_result_feedback requires at least one AlphaApollo tool"
+        )
+    if "max_observation_stream_bytes" in options:
+        _positive_int(
+            options["max_observation_stream_bytes"],
+            f"{where}.options.max_observation_stream_bytes",
+        )
+        if environment_backed or mode == "final_response_with_tools":
+            raise ConfigError(
+                f"{where}.options.max_observation_stream_bytes requires a direct MCP bridge; "
+                "Runtime-owned projections must configure their owning Environment or tool socket"
+            )
+        if not tool_ids:
+            raise ConfigError(
+                f"{where}.options.max_observation_stream_bytes requires AlphaApollo tool grants"
+            )
+    if options["agent"] == "served" and not (environment_backed and mode == "tool_loop"):
+        raise ConfigError(f"{where} agent 'served' requires an Environment-owned tool loop")
+    if options.get("reuse_session", False):
+        if options["agent"] not in {"codex", "pi"}:
+            raise ConfigError(
+                f"{where}.options.reuse_session is supported for agents 'codex' and 'pi'"
+            )
+        session["continuation"] = True
 
 
 def _validate_sampling_options(raw_sampling: object, *, where: str) -> dict[str, Any]:
