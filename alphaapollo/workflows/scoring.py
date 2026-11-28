@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -57,6 +58,11 @@ from alphaapollo.records.trajectory.metrics import (
 from alphaapollo.records.workflow.models import StepResult, WorkflowInput, WorkflowResult
 from alphaapollo.records.workflow.storage import _load_record, _write_result
 from alphaapollo.records.workflow.summary import RunRecord, _failure_record, _problem_fingerprint
+from alphaapollo.tool_execution.control import (
+    StopRequested,
+    process_interrupted,
+    process_stop_listener,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -154,8 +160,17 @@ def run_cell(
     )
 
     start = time.perf_counter()
+    # Sticky per-cell record of a process interrupt. The global flag is cleared
+    # once the pool has unwound (a second Ctrl-C can clear it while this worker
+    # is still finishing), but the fan-out sets this Event before any clear.
+    cell_stop = threading.Event()
     try:
-        outcomes = run_workflow(cell_config, inputs=(workflow_input,))
+        with process_stop_listener(cell_stop):
+            outcomes = run_workflow(cell_config, inputs=(workflow_input,))
+        if cell_stop.is_set() or process_interrupted():
+            # The interrupt cut this cell's agents off (they return "cancelled"
+            # rather than raising). Record a retryable error, never a finished cell.
+            raise StopRequested("process interrupted; the cell did not complete")
         if len(outcomes) != 1:
             raise RuntimeError(
                 f"canonical run_workflow returned {len(outcomes)} rows for one eval cell"
