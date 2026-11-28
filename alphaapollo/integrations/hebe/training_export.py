@@ -174,20 +174,28 @@ def _project_authorized_row(
 def _write_sft_export_bundle(*, output, permit_bytes, capture_projection, payload, manifest):
     output = Path(output)
     output.mkdir(mode=0o700, parents=False, exist_ok=False)
-    for name, data in (
-        ("authorization.json", permit_bytes),
-        ("capture.json", capture_projection),
-        ("batch.json", payload),
-        ("manifest.json", canonical(manifest)),
-    ):
-        path = output / name
-        with path.open("xb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        path.chmod(0o400)
-    sync_directory(output)
-    sync_directory(output.parent)
+    created = []
+    try:
+        for name, data in (
+            ("authorization.json", permit_bytes),
+            ("capture.json", capture_projection),
+            ("batch.json", payload),
+            ("manifest.json", canonical(manifest)),
+        ):
+            path = output / name
+            with path.open("xb") as stream:
+                created.append(path)
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            path.chmod(0o400)
+        sync_directory(output)
+        sync_directory(output.parent)
+    except BaseException:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        output.rmdir()
+        raise
 
 
 def export_authorized_sft(*, trajectories, capture, authorization, checkpoint, output):

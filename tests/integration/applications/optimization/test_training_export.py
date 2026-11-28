@@ -15,6 +15,130 @@ from alphaapollo.integrations.hebe.training_export import (
 )
 
 
+@pytest.mark.parametrize(
+    "failed_file", ["authorization.json", "capture.json", "batch.json", "manifest.json"]
+)
+@pytest.mark.parametrize("failure_type", [OSError, KeyboardInterrupt])
+def test_interrupted_bundle_write_removes_only_its_new_output(
+    tmp_path, monkeypatch, failed_file, failure_type
+):
+    from alphaapollo.integrations.hebe.training_export import _write_sft_export_bundle
+
+    output = tmp_path / "bundle"
+    original = Path.open
+
+    class BrokenWriter:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.stream.close()
+
+        def write(self, _data):
+            self.stream.write(b"partial")
+            raise failure_type("injected partial bundle write")
+
+    def open_file(path, mode="r", *args, **kwargs):
+        stream = original(path, mode, *args, **kwargs)
+        return BrokenWriter(stream) if path.name == failed_file and mode == "xb" else stream
+
+    monkeypatch.setattr(Path, "open", open_file)
+    with pytest.raises(failure_type, match="partial bundle write"):
+        _write_sft_export_bundle(
+            output=output,
+            permit_bytes=b"permit",
+            capture_projection=b"capture",
+            payload=b"batch",
+            manifest={"schema": "fixture"},
+        )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("failed_sync", range(1, 7))
+def test_failed_bundle_sync_does_not_leave_an_incomplete_reservation(
+    tmp_path, monkeypatch, failed_sync
+):
+    import alphaapollo.integrations.hebe.training_export as module
+
+    output = tmp_path / "bundle"
+    original = module.os.fsync
+    calls = 0
+
+    def sync(descriptor):
+        nonlocal calls
+        calls += 1
+        if calls == failed_sync:
+            raise OSError("injected bundle sync failure")
+        return original(descriptor)
+
+    monkeypatch.setattr(module.os, "fsync", sync)
+    with pytest.raises(OSError, match="bundle sync failure"):
+        module._write_sft_export_bundle(
+            output=output,
+            permit_bytes=b"permit",
+            capture_projection=b"capture",
+            payload=b"batch",
+            manifest={"schema": "fixture"},
+        )
+    assert not output.exists()
+
+
+def test_bundle_publication_preserves_frozen_bytes_and_occupied_output(tmp_path):
+    import stat
+
+    from alphaapollo.integrations.hebe.training_export import _write_sft_export_bundle
+
+    output = tmp_path / "bundle"
+    args = dict(
+        output=output,
+        permit_bytes=b"permit",
+        capture_projection=b"capture",
+        payload=b"batch",
+        manifest={"schema": "fixture"},
+    )
+    _write_sft_export_bundle(**args)
+    expected = {
+        "authorization.json": b"permit",
+        "capture.json": b"capture",
+        "batch.json": b"batch",
+        "manifest.json": canonical(args["manifest"]),
+    }
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == expected
+    assert all(stat.S_IMODE(p.stat().st_mode) == 0o400 for p in output.iterdir())
+    with pytest.raises(FileExistsError):
+        _write_sft_export_bundle(**args)
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == expected
+
+
+def test_bundle_cleanup_preserves_files_not_created_by_this_call(tmp_path, monkeypatch):
+    from alphaapollo.integrations.hebe.training_export import _write_sft_export_bundle
+
+    output = tmp_path / "bundle"
+    original = Path.open
+
+    def open_file(path, mode="r", *args, **kwargs):
+        if path.name == "capture.json" and mode == "xb":
+            (output / "operator-note.txt").write_bytes(b"preserve this unrelated file")
+            raise OSError("injected open failure")
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    with pytest.raises(OSError):
+        _write_sft_export_bundle(
+            output=output,
+            permit_bytes=b"permit",
+            capture_projection=b"capture",
+            payload=b"batch",
+            manifest={"schema": "fixture"},
+        )
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == {
+        "operator-note.txt": b"preserve this unrelated file"
+    }
+
+
 @pytest.fixture
 def case(tmp_path, monkeypatch):
     transformers = pytest.importorskip("transformers", reason="optional HF export profile")
