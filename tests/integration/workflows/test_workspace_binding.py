@@ -96,6 +96,43 @@ def test_hooks_seed_and_capture_actual_workspace_then_runtime_removes_it(tmp_pat
     assert durable["output"]["final_text"] == "Fixed executable Python."
 
 
+def test_public_single_problem_preserves_workspace_delivery_and_cleanup(tmp_path, session):
+    from alphaapollo.execution import EXECUTION_API_VERSION, execute_problem
+
+    result = execute_problem(
+        config(tmp_path),
+        task_id="repair",
+        problem="Repair addition.",
+        output_dir=tmp_path / "single-problem",
+        workspace_binding=WorkflowWorkspaceBinding("solver", IDENTITY, prepare),
+    )
+
+    assert EXECUTION_API_VERSION == 1
+    assert result.status == "completed"
+    assert result.final_answer == "Fixed executable Python."
+    assert result.trajectory_path.is_file()
+    assert session[-1].calls == session[-1].closed == 1
+    assert not session[-1].workspace.exists()
+
+
+def test_public_single_problem_refuses_unbound_files_before_acquisition(tmp_path, monkeypatch):
+    from alphaapollo.execution import execute_problem
+
+    monkeypatch.setattr(
+        external, "session_factory", lambda *a, **kw: pytest.fail("resource acquired")
+    )
+    output = tmp_path / "single-problem"
+    with pytest.raises(ConfigError, match="identity"):
+        execute_problem(
+            config(tmp_path),
+            task_id="repair",
+            problem="Repair addition.",
+            output_dir=output,
+            workspace_binding=WorkflowWorkspaceBinding("solver", {"kind": "wrong"}, prepare),
+        )
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     "failure",
     [

@@ -54,6 +54,12 @@ in-process Apollo harness sends the public ID and problem, and treats incomplete
 execution as an invalid attempt. Protected evaluations require an appropriate
 independent isolation boundary.
 
+Tool-capable callers can also pass `workspace_binding=WorkflowWorkspaceBinding(...)`
+to stage public files before an external agent starts. The binding must match
+the selected runtime's declared `workspace_binding_identity`; the existing
+ordinary-workspace restrictions and Runtime cleanup apply. This optional
+argument preserves execution API version 1 and existing text-only calls.
+
 `ExecutionResult` contains status, the selected solver answer, reason, wall
 time, call counts, usage when recorded, and the complete `WorkflowResult`.
 `workflow_result_record` serializes the latter using the normal workflow format.
