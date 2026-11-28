@@ -30,6 +30,7 @@ from typing import Any
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 from alphaapollo.reasoning.agents.evidence import attach_partial_external_outcome
 from alphaapollo.reasoning.agents.external.agents._pi.config import AUDIT_ENV
+from alphaapollo.reasoning.agents.external.agents._pi.failure import round_failure_detail
 from alphaapollo.reasoning.agents.external.agents._pi.observation import stage_initial_observation
 from alphaapollo.reasoning.agents.external.agents._pi.options import (
     build_pi_argv,
@@ -234,6 +235,7 @@ class PiSession:
                 raise RuntimeError(
                     f"Pi conversation round failed ({outcome.termination_reason}, "
                     f"run {outcome.provider_metadata['pi_run_id']})"
+                    f"{round_failure_detail(outcome.provider_metadata)}"
                 )
             identity = self._saved_conversation_id(resolved_workspace)
             if outcome.provider_metadata.get("session_id") != identity or (

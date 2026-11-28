@@ -468,6 +468,40 @@ class TestSessionContinuation:
         finally:
             session.close()
 
+    def test_failed_round_error_names_the_provider_failure(self, tmp_path: Path) -> None:
+        """A continued round keeps no partial result, so its error must say why."""
+
+        class _ProviderFailure(_ConversationRecorder):
+            def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+                run = super().__call__(argv, **kwargs)
+                if self.calls == 1:
+                    return run
+                header = json.loads(self.stdout.splitlines()[0])
+                self.stdout = _stream(
+                    header,
+                    _assistant_message(
+                        [],
+                        provider="openai",
+                        model="test-model",
+                        stopReason="error",
+                        errorMessage="terminated: upstream closed the stream",
+                    ),
+                )
+                return _Recorder.__call__(self, argv, **kwargs)
+
+        recorder = _ProviderFailure()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            session.run(_task(), workspace=tmp_path)
+            with pytest.raises(RuntimeError) as failure:
+                session.run(_task(), workspace=tmp_path)
+            message = str(failure.value)
+            assert "Pi conversation round failed (external_error" in message
+            assert "provider_error=terminated: upstream closed the stream" in message
+            assert "assistant_stop_reason=error" in message
+        finally:
+            session.close()
+
     @pytest.mark.parametrize("mismatch", ["workspace", "system"])
     def test_requires_the_original_workspace_and_system(
         self, tmp_path: Path, mismatch: str
