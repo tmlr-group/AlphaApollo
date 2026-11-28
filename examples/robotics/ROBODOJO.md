@@ -12,8 +12,9 @@ All recipes live under `examples/robotics/configs/runs/`. Pick one by what you w
 | `robodojo_default_toolset_gpt.yaml` | Default agent: GPT via Pi Coding Agent with the `P1` toolset | Worker launcher, Pi, workspace image, Fast-10 dataset |
 | `robodojo_default_toolset.yaml` | Same agent with a self-hosted Qwen model via Pi | As above, plus a Pi provider for your Qwen endpoint and `ALPHAAPOLLO_PI_AUDIT_DIR` |
 | `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `P1 + MoGe-2` single-view `locate` + shared π0.5 `vla_act` | As the GPT default, plus both [sidecars](#2-start-optional-sidecars) |
-| `robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml` | The single-view VLA recipe plus Skill V2: executable parametric rigid-object skills in the episode workspace | As the single-view VLA recipe |
-| `robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml`, `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` | Workflow V4.3 closed-loop orchestration on the single-view VLA recipe, without and with Skill V2 | As the single-view VLA recipe |
+| `robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml` | `P1 + MoGe-2 + VLA` plus opt-in inline `rigid_skills` (Skill V2) in the episode workspace | As the single-view VLA recipe |
+| `robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml` | `P1 + MoGe-2 + VLA` plus Workflow V4.3 capability-level closed-loop orchestration | As the single-view VLA recipe |
+| `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` | Full composed recipe: `P1 + MoGe-2` single-view `locate` + shared π0.5 `vla_act` + inline `rigid_skills` + Workflow V4.3 (GPT via Pi) | As the single-view VLA recipe |
 | `robodojo_default_toolset_v1_2_4_lean_gpt.yaml`, `robodojo_default_toolset_v1_2_4_lean.yaml` | Base `v1.2.4` controls (GPT and Qwen); the default recipes inherit from them | As the matching default |
 | `robodojo_pi05_direct.yaml` | Direct π0.5 baseline on the 60-episode diagnostic panel | Worker launcher, policy launcher and checkpoint, panel dataset |
 | `robodojo_pi05_agentic.yaml` | Agentic π0.5 baseline with the native AlphaApollo runtime | As `robodojo_pi05_direct.yaml`, plus an OpenAI-compatible endpoint |
@@ -194,13 +195,13 @@ python -m alphacore_cli.evaluation.data_robotics_prepare_robodojo \
 export ALPHAAPOLLO_ROBODOJO_DATASET=/path/to/prepared/robodojo_panel60/v1
 ```
 
-This prepares the 60-episode diagnostic panel used by `robodojo_pi05_direct.yaml` and `robodojo_pi05_agentic.yaml`. Recipes on the Fast-10 profile (the default agent recipes and `robodojo_fast10_direct.yaml`) need a dataset prepared with the Fast-10 selection on layout group 1, and `robodojo_official_harness.yaml` needs the official panel; the RoboDojo preparation provider (`alphadiana.data_preprocess.robotics.prepare_robodojo`) selects them. A dataset prepared for another panel or layout group fails before any episode starts.
+This prepares the 60-episode diagnostic panel used by `robodojo_pi05_direct.yaml` and `robodojo_pi05_agentic.yaml`. Recipes on the Fast-10 profile (the default agent recipes and `robodojo_fast10_direct.yaml`) need a dataset prepared with the Fast-10 selection on layout group 1, and `robodojo_official_harness.yaml` needs the official panel; the RoboDojo preparation provider (`alphadiana.data_preprocess.robotics.prepare_robodojo`) selects them. Larger paired evaluations on the same five Fast tasks (T3, T5, T6, T8, T10) can opt into `robodojo_fast50_v1` (layouts `0–9`) or `robodojo_fast100_v1` (`alphaapollo/configs/domains/robotics/profiles/robodojo/fast100_v1.yaml`: layout group 1, layouts `0–19` with `10–19` as an unseen confirmation split, same 50/10 decoding and 6,000 s episode clock) with a matching prepared dataset. A dataset prepared for another panel or layout group fails before any episode starts.
 
 `simulator_seed` selects layout group `0`, `1`, or `2` (physics startup always uses seed `0`). Coverage runs consecutively from layout slot `0`; reset failures advance to the next reserve layout unless `environment.options.backend.options.require_exact_layout: true` is set. For interrupted diagnostic runs, `--resume-layout-cursor N` starts at layout `N` (`last_actual_layout_id + 1`) and marks `policy_stream_restarted=true`.
 
 ### 2. Start optional sidecars
 
-Default `P1` runs need no external services. For `P1 + MoGe-2 + VLA` (`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`), start both loopback sidecars first:
+Default `P1` runs need no external services. For `P1 + MoGe-2 + VLA` (`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`) and the composed Skill V2 / Workflow V4.3 recipes built on it (including `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml`), start both loopback sidecars first:
 
 **MoGe-2 single-view `locate` (`ALPHAAPOLLO_LOCATE_SERVICE_URL`, default `http://127.0.0.1:18990`):**
 
@@ -264,13 +265,27 @@ python -m alphaapollo.workflows.robotics \
 # P1 + MoGe-2 + VLA (GPT)
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml
+
+# Full composed recipe: P1 + MoGe-2 + shared pi0.5 VLA + rigid_skills + Workflow V4.3 (GPT)
+python -m alphaapollo.workflows.robotics \
+  --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml
+
+# Optional: run the full composed recipe on the opt-in robodojo_fast100_v1 confirmation profile
+# (requires a matching group-1 Fast-100 dataset covering layouts 0..19)
+python -m alphaapollo.workflows.robotics \
+  --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml \
+  --set evaluation_profile.profile_id=robodojo_fast100_v1 \
+  --set evaluation_profile.rollouts_per_task=20
 ```
+
+You can also select `robodojo_fast100_v1` in a derived YAML config via `override /domains/robotics/profiles@evaluation_profile: robodojo/fast100_v1` (see `alphaapollo/configs/domains/robotics/profiles/robodojo/fast100_v1.yaml`).
 
 ## Run Configs
 
-- Default-toolset agent recipes (`robodojo_default_toolset*.yaml`): documented in [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md#run-configs). Primary entry points are `robodojo_default_toolset_gpt.yaml` (GPT `P1`), `robodojo_default_toolset.yaml` (Qwen `P1`), and `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` (`P1 + MoGe-2 + VLA`); the `v1_2_4_lean` recipes are their base controls.
+- Default-toolset agent recipes (`robodojo_default_toolset*.yaml`): documented in [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-toolset.md#run-configs). Primary entry points are `robodojo_default_toolset_gpt.yaml` (GPT `P1`), `robodojo_default_toolset.yaml` (Qwen `P1`), `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` (`P1 + MoGe-2 + VLA`), and `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` (the full composed `P1 + MoGe-2 + shared π0.5 VLA + rigid_skills + Workflow V4.3` recipe); the `v1_2_4_lean` recipes are their base controls.
 - Direct and agentic π0.5 baselines: `robodojo_pi05_direct.yaml`, `robodojo_pi05_agentic.yaml`, `robodojo_pi05_harness.yaml` (Direct through the pinned harness executor), `robodojo_official_harness.yaml`, `robodojo_fast10_direct.yaml`, and `robodojo_fast10_agentic.yaml` (the agentic baseline on Fast-10 with the Pi runtime).
-- Feature recipes compose opt-in layers on the defaults without changing them: Skill V2 (`*_skill_v2_*`), Workflow control (`robodojo_default_toolset_workflow_gpt.yaml`, `*_single_view_workflow_gpt.yaml`, `*_single_view_vla_workflow_gpt.yaml`) and Workflow V4.3 (`*_workflow_v4_gpt.yaml`). `robodojo_default_toolset_programs_single_view_gpt.yaml` is the single-view control they build on.
+- Feature recipes compose opt-in layers on the defaults without changing them or adding new toolset IDs: Skill V2 (`robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml`, inline `rigid_skills`), Workflow control (`robodojo_default_toolset_workflow_gpt.yaml`, `*_single_view_workflow_gpt.yaml`, `*_single_view_vla_workflow_gpt.yaml`), Workflow V4.3 (`robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml`), and their full composition (`robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml`). `robodojo_default_toolset_programs_single_view_gpt.yaml` is the single-view control they build on.
+- Evaluation profiles live under `alphaapollo/configs/domains/robotics/profiles/robodojo/`, including `fast10_v1.yaml` (default for agent recipes), `fast50_v1.yaml` (5 tasks × layouts `0–9`), and the opt-in `fast100_v1.yaml` confirmation profile (`robodojo_fast100_v1`, 5 tasks × layouts `0–19`).
 - The development branch carries further internal variants (memory panel, official-loop diagnostics, offline replay) that are not part of the public release.
 
 ## Action Contracts & Evidence
