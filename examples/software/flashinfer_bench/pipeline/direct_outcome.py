@@ -2,7 +2,7 @@
 
 import json
 
-from flashinfer_bench.tools.evaluation.failure_policy import failure_feedback  # noqa: E402
+from flashinfer_bench.pipeline.failure_policy import failure_feedback  # noqa: E402
 
 
 def classify(result):

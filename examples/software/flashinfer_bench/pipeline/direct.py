@@ -12,7 +12,7 @@ from flashinfer_bench.pipeline.direct_config import validate
 from flashinfer_bench.pipeline.direct_generate import extract_code
 from flashinfer_bench.pipeline.direct_outcome import classify
 from flashinfer_bench.pipeline.direct_prompts import history_entry, render
-from flashinfer_bench.tools.evaluation.queue_state import atomic, digest  # noqa: E402
+from flashinfer_bench.pipeline.storage import atomic, digest  # noqa: E402
 
 
 def read(path):

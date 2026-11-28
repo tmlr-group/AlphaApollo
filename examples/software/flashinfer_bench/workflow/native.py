@@ -13,7 +13,7 @@ from pathlib import Path
 
 from flashinfer_bench.pipeline.apollo import plain
 from flashinfer_bench.pipeline.loop import immutable
-from flashinfer_bench.tools.evaluation.queue_state import atomic
+from flashinfer_bench.pipeline.storage import atomic
 
 from alphaapollo.reasoning.agents import AgentResult, AgentRuntime
 from alphaapollo.reasoning.verification import VerificationResult, Verifier

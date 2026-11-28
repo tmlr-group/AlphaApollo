@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from flashinfer_bench.tools.evaluation.queue_state import atomic
+from flashinfer_bench.pipeline.storage import atomic
 
 
 def immutable(path, value):

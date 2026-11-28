@@ -17,7 +17,7 @@ from flashinfer_bench.pipeline.prompt_profile import (
     render,
     validate_history_window,
 )
-from flashinfer_bench.tools.evaluation.queue_state import atomic
+from flashinfer_bench.pipeline.storage import atomic
 
 
 def plain(value):

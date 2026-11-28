@@ -1,12 +1,10 @@
-"""Durable, serialized, fenced evaluator leases. No model retries or score changes."""
+"""Atomic pipeline evidence publication and stable payload digests."""
 
 import hashlib
 import json
 import os
 import uuid
 from pathlib import Path
-
-TARGET = "NVIDIA A100-PCIE-40GB"
 
 
 def atomic(path, data):
@@ -29,8 +27,3 @@ def digest(data):
     return hashlib.sha256(
         json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
-def eligible_gpu(gpu):
-    """Fail closed: full A100 PCIe 40 GB only, never A800/80 GB/MIG."""
-    return gpu.get("name") == TARGET and 39000 <= gpu.get("memory_total", 0) <= 42000

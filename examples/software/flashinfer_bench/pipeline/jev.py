@@ -12,7 +12,7 @@ from flashinfer_bench.pipeline.apollo import ApolloAdapter, plain
 from flashinfer_bench.pipeline.apollo_session import make_runtime
 from flashinfer_bench.pipeline.pi import evaluate
 from flashinfer_bench.pipeline.prompt_profile import render
-from flashinfer_bench.tools.evaluation.queue_state import atomic
+from flashinfer_bench.pipeline.storage import atomic
 from flashinfer_bench.workflow.round_decisions import FOCUS, best_index, choose, round_manifest
 
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
