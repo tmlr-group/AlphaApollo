@@ -136,6 +136,46 @@ def test_cgal_tool_timeout_removes_partial_outputs(tmp_path: Path, monkeypatch) 
     assert not receipt_path_for(workspace / "candidate.ply").exists()
 
 
+@pytest.mark.parametrize("failure", ["partial-write", "replace"])
+def test_cgal_receipt_publication_failure_removes_partial_candidate(
+    tmp_path: Path, monkeypatch, failure
+) -> None:
+    _install_fake_podman(tmp_path, monkeypatch)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    incumbent = workspace / "incumbent.ply"
+    incumbent.write_bytes(b"incumbent mesh")
+    candidate = workspace / "candidate.ply"
+    receipt = receipt_path_for(candidate)
+    other_staging = receipt.with_suffix(f"{receipt.suffix}.part")
+    other_staging.write_bytes(b"another attempt's staging evidence")
+    original_write = Path.write_text
+    original_replace = Path.replace
+
+    def write(path, text, *args, **kwargs):
+        if failure == "partial-write" and path.suffix == ".part" and path != other_staging:
+            original_write(path, text[:5], *args, **kwargs)
+            raise OSError("injected receipt write failure")
+        return original_write(path, text, *args, **kwargs)
+
+    def replace(path, target):
+        if failure == "replace" and path.suffix == ".part" and path != other_staging:
+            raise OSError("injected receipt replacement failure")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(Path, "replace", replace)
+    response = CgalSurfaceRemeshTool(working_directory=workspace).execute(
+        _request(), ExecutionContext(session_id="session", timeout_s=5)
+    )
+
+    assert response.exit_code == 1
+    assert "injected receipt" in response.stderr
+    assert incumbent.read_bytes() == b"incumbent mesh"
+    assert other_staging.read_bytes() == b"another attempt's staging evidence"
+    assert set(workspace.iterdir()) == {incumbent, other_staging}
+
+
 @pytest.mark.parametrize(
     ("cleanup_error", "reap_error"),
     [

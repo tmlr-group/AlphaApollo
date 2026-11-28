@@ -209,8 +209,7 @@ include-package-data = true
     "rdsim_agent/rdverify_agent.py",
     "rdsim_agent/agent_replay_v1.json",
 ]
-"alphaapollo.domains.robotics.tools.serving" = ["README.md"]
-"alphaapollo.domains.robotics.policy.serving.openpi" = ["*.sh", "README.md"]
+"alphaapollo.domains.robotics.policy.serving.openpi" = ["*.sh"]
 "alphaapollo.configs" = [
     "**/*.yaml",
     "domains/robotics/README.md",
@@ -234,6 +233,10 @@ include-package-data = true
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["alphaapollo*"]
+
+[tool.setuptools.exclude-package-data]
+"alphaapollo.domains.robotics.policy.serving.openpi" = ["README.md"]
+"alphaapollo.domains.robotics.tools.serving" = ["README.md"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"

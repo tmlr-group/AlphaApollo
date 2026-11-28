@@ -18,7 +18,8 @@ from alphaapollo.domains.robotics.planning._manifests.schema import (
     ROBOTICS_RUN_MANIFEST_SCHEMA_VERSION,
     canonical_json,
 )
-from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
+from alphaapollo.records._json import _thaw_json
 
 _MANIFEST_SECTIONS = (
     "profile",

@@ -18,6 +18,7 @@ import os
 import stat
 import threading
 import time
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -72,10 +73,13 @@ def served_directory(value: str | os.PathLike[str] | None = None) -> Path:
 
 
 def _write_json(path: Path, value: Mapping[str, Any]) -> None:
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(value, allow_nan=False), encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
+    temporary = path.with_name(f".served-endpoint-{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(value, allow_nan=False), encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class ServedExternalSession:

@@ -1494,10 +1494,13 @@ def test_fake_backend_enforces_batch_identity() -> None:
         backend.generate_batch((request_type(), request_type()))
 
 
+@pytest.mark.parametrize("prevalidate", [False, True], ids=["raw-options", "validated-options"])
 def test_build_backend_prefers_canonical_common_backend_and_closes_client(
     monkeypatch: pytest.MonkeyPatch,
+    prevalidate: bool,
 ) -> None:
     constructed: list[object] = []
+    resolved: list[type] = []
 
     class Client:
         def __init__(self) -> None:
@@ -1517,27 +1520,33 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
         def generate_batch(self, requests: object) -> object:
             return requests
 
-    monkeypatch.setattr(
-        runtime_resources,
-        "_canonical_openai_backend_type",
-        lambda: CanonicalBackend,
-    )
+    def resolve_backend() -> type[CanonicalBackend]:
+        resolved.append(CanonicalBackend)
+        return CanonicalBackend
 
-    backend = runtime_resources._build_backend(
-        {
-            "type": "openai_compatible",
-            "options": {
-                "base_url": "http://localhost:8000/v1",
-                "api_key": "test-key",
-                "max_retries": 2,
-                "timeout": 12,
-                "return_token_ids": True,
-                "max_concurrency": 7,
-            },
+    monkeypatch.setattr(runtime_resources, "_canonical_openai_backend_type", resolve_backend)
+
+    options = {
+        "type": "openai_compatible",
+        "options": {
+            "base_url": "http://localhost:8000/v1",
+            "api_key": "test-key",
+            "max_retries": 2,
+            "timeout": 12,
+            "return_token_ids": True,
+            "max_concurrency": 7,
         },
-        verifier_formats={},
+    }
+    spec = (
+        runtime_resources._validate_backend_options(options, where="backend")
+        if prevalidate
+        else options
     )
+    assert resolved == []
 
+    backend = runtime_resources._build_backend(spec, verifier_formats={})
+
+    assert resolved == [CanonicalBackend]
     assert isinstance(backend, runtime_resources._OwnedGenerationBackend)
     assert backend._backend is constructed[0]
     assert constructed[0].options == {  # type: ignore[attr-defined]

@@ -177,6 +177,37 @@ def test_compare_reversed_var_names_is_inconclusive(tmp_path):
     assert result["gene_axis_identical"] is False
 
 
+@pytest.mark.parametrize("tolerance", [False, True])
+def test_compare_empty_gene_axis_is_inconclusive(tmp_path, tolerance):
+    left, right = _write_pair(
+        tmp_path,
+        _h5ad(["c1"], [[]], genes=()),
+        _h5ad(["c1"], [[]], genes=()),
+    )
+    kwargs = {"rtol": 1e-4, "atol": 1e-5} if tolerance else {}
+    result = compare_state_outputs(left, right, **kwargs)
+    assert result["identity_one_to_one"] is True
+    assert result["gene_axis_identical"] is True
+    assert result["disposition"] == "Inconclusive"
+    assert result["exact"] is False
+    assert result["within_tolerance"] is None
+    assert "empty gene axis" in result["reason"]
+    assert "max_abs_error" not in result
+
+
+def test_compare_measured_zero_values_is_exact(tmp_path):
+    left, right = _write_pair(
+        tmp_path,
+        _h5ad(["c1"], [[0.0, 0.0]]),
+        _h5ad(["c1"], [[0.0, 0.0]]),
+    )
+    result = compare_state_outputs(left, right)
+    assert result["disposition"] == "Pass"
+    assert result["exact"] is True
+    assert result["max_abs_error"] == result["mae"] == result["rmse"] == 0.0
+    assert result["exact_element_fraction"] == 1.0
+
+
 class _MismatchBackend:
     released = False
     exec_calls = 0

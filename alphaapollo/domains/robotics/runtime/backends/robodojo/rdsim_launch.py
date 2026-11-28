@@ -32,6 +32,8 @@ matters for multi-env batches and would replace a source file the panel digests.
 
 Requires rd-sim rc1.3.2 or later (rd-sim sha256 ``b67d5837…``): its run manifest records the
 ``RD_NUM_ENVS`` this launcher passes (the worker builds one env); rc1.3.1 records 10 for every run.
+The launcher requires a Linux host with process groups, waitid/WNOWAIT and kernel parent-death
+signals. Unsupported hosts are rejected before setup or process startup.
 
 Configuration: ``RDSIM_LAUNCH_CONFIG`` names a JSON file::
 
@@ -104,6 +106,18 @@ INNER = (
 
 class LaunchError(RuntimeError):
     pass
+
+
+def _check_host_support():
+    """Reject hosts that cannot provide the launcher's Linux cleanup guarantees."""
+    if not sys.platform.startswith("linux"):
+        raise LaunchError("rd-sim worker launcher requires Linux parent-death signals")
+    missing = [name for name in ("waitid", "killpg") if not callable(getattr(os, name, None))]
+    missing += [
+        name for name in ("P_PID", "WEXITED", "WNOHANG", "WNOWAIT") if not hasattr(os, name)
+    ]
+    if missing:
+        raise LaunchError("rd-sim launcher lacks process supervision: " + ", ".join(missing))
 
 
 def tree_sha256(package):
@@ -462,6 +476,7 @@ def main(argv=None):
     try:
         with open(os.environ["RDSIM_LAUNCH_CONFIG"]) as f:
             cfg = json.load(f)
+        _check_host_support()
         command, env, rid, attestation, attest_path = build(cfg, args, os.environ)
         grace = teardown_grace(cfg)
     except (KeyError, OSError, ValueError, LaunchError, subprocess.CalledProcessError) as error:

@@ -442,12 +442,15 @@ def _sha256(path: Path) -> str:
 
 
 def _write_json(path: Path, payload: object) -> None:
-    temporary = path.with_suffix(f"{path.suffix}.part")
-    temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    temporary = path.with_name(f".cgal-receipt-{uuid.uuid4().hex}.part")
+    try:
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _response(

@@ -13,8 +13,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.verification.base import VerificationRequest
+from alphaapollo.records._json import _thaw_json
 
 WITNESS_MEDIA_TYPE = "application/vnd.alphaapollo.verification-witness+json"
 WITNESS_KIND = "deterministic_recompute"

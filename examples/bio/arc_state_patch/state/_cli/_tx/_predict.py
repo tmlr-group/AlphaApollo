@@ -25,7 +25,9 @@ def add_arguments_predict(parser: ap.ArgumentParser):
         "--output-dir",
         type=str,
         required=True,
-        help="Path to the output_dir containing the config.yaml file that was saved during training.",
+        help=(
+            "Path to the output_dir containing the config.yaml file that was saved during training."
+        ),
     )
     parser.add_argument(
         "--toml",
@@ -44,7 +46,10 @@ def add_arguments_predict(parser: ap.ArgumentParser):
         "--test-time-finetune",
         type=int,
         default=0,
-        help="If >0, run test-time fine-tuning for the specified number of epochs on only control cells.",
+        help=(
+            "If >0, run test-time fine-tuning for the specified number of epochs "
+            "on only control cells."
+        ),
     )
 
     parser.add_argument(
@@ -70,7 +75,10 @@ def add_arguments_predict(parser: ap.ArgumentParser):
     parser.add_argument(
         "--shared-only",
         action="store_true",
-        help=("If set, restrict predictions/evaluation to perturbations shared between train and test (train ∩ test)."),
+        help=(
+            "If set, restrict predictions/evaluation to perturbations shared "
+            "between train and test (train ∩ test)."
+        ),
     )
 
     parser.add_argument(
@@ -99,8 +107,6 @@ def add_arguments_predict(parser: ap.ArgumentParser):
     )
 
 
-
-
 def _write_batch_manifest(
     manifest_path,
     *,
@@ -127,9 +133,7 @@ def _write_batch_manifest(
         return digest.hexdigest()
 
     def _compact_digest(items):
-        encoded = json.dumps(
-            items, separators=(",", ":"), ensure_ascii=False
-        ).encode("utf-8")
+        encoded = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
 
     source_path = None
@@ -137,13 +141,10 @@ def _write_batch_manifest(
         with open(toml_path, "rb") as handle:
             toml_data = tomllib.load(handle)
         dataset_paths = [
-            value for value in toml_data.get("datasets", {}).values()
-            if isinstance(value, str)
+            value for value in toml_data.get("datasets", {}).values() if isinstance(value, str)
         ]
         if not dataset_paths:
-            raise ValueError(
-                "--write-batch-manifest requires a [datasets] path in the TOML config"
-            )
+            raise ValueError("--write-batch-manifest requires a [datasets] path in the TOML config")
         source_path = dataset_paths[0]
 
     gene_axis = var_dims.get("gene_names")
@@ -158,9 +159,7 @@ def _write_batch_manifest(
 
     payload = {
         "schema_version": 2,
-        "source_h5ad_sha256": (
-            _sha256_file(source_path) if source_path else None
-        ),
+        "source_h5ad_sha256": (_sha256_file(source_path) if source_path else None),
         "perturbation_axis_digest": _compact_digest(pert_axis),
         "gene_axis_digest": _compact_digest([str(g) for g in gene_axis]),
         "input_type": input_type,
@@ -199,7 +198,10 @@ def run_tx_predict(args: ap.ArgumentParser):
     torch.multiprocessing.set_sharing_strategy("file_system")
 
     if args.predict_only and args.skip_adatas:
-        logger.warning("Both --predict-only and --skip-adatas were set; no prediction artifacts will be written.")
+        logger.warning(
+            "Both --predict-only and --skip-adatas were set; "
+            "no prediction artifacts will be written."
+        )
 
     def run_test_time_finetune(model, dataloader, ft_epochs, control_pert, device):
         """
@@ -208,14 +210,18 @@ def run_tx_predict(args: ap.ArgumentParser):
         model.train()
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-5)
 
-        logger.info(f"Starting test-time fine-tuning for {ft_epochs} epoch(s) on control cells only.")
+        logger.info(
+            f"Starting test-time fine-tuning for {ft_epochs} epoch(s) on control cells only."
+        )
         for epoch in range(ft_epochs):
             epoch_losses = []
             pbar = tqdm(dataloader, desc=f"Finetune epoch {epoch + 1}/{ft_epochs}", leave=True)
             for batch in pbar:
                 # Check if this batch contains control cells
                 first_pert = (
-                    batch["pert_name"][0] if isinstance(batch["pert_name"], list) else batch["pert_name"][0].item()
+                    batch["pert_name"][0]
+                    if isinstance(batch["pert_name"], list)
+                    else batch["pert_name"][0].item()
                 )
                 if first_pert != control_pert:
                     continue
@@ -244,7 +250,9 @@ def run_tx_predict(args: ap.ArgumentParser):
             cfg = yaml.safe_load(f)
         return cfg
 
-    def clip_anndata_values(adata: anndata.AnnData, max_value: float, min_value: float = 0.0) -> None:
+    def clip_anndata_values(
+        adata: anndata.AnnData, max_value: float, min_value: float = 0.0
+    ) -> None:
         """Clip adata.X values in-place to keep cell-eval scale checks happy."""
         if sp.issparse(adata.X):
             # Clip only the stored data to keep sparsity intact.
@@ -272,10 +280,14 @@ def run_tx_predict(args: ap.ArgumentParser):
                 dataset_labels = normalize_batch_labels(batch.get(key), batch_size)
                 if dataset_labels is not None:
                     break
-        context_labels = normalize_batch_labels(fallback, batch_size) if fallback is not None else None
+        context_labels = (
+            normalize_batch_labels(fallback, batch_size) if fallback is not None else None
+        )
 
         if dataset_labels is not None and context_labels is not None:
-            combined = [f"{ds}.{ct}" for ds, ct in zip(dataset_labels, context_labels)]
+            combined = [
+                f"{ds}.{ct}" for ds, ct in zip(dataset_labels, context_labels, strict=False)
+            ]
             return combined, "dataset_name+cell_type"
         if context_labels is not None:
             return context_labels, "cell_type"
@@ -302,7 +314,10 @@ def run_tx_predict(args: ap.ArgumentParser):
     if args.toml:
         data_section = cfg.get("data")
         if data_section is None or "kwargs" not in data_section:
-            raise KeyError("The loaded config does not contain data.kwargs, unable to override toml_config_path.")
+            raise KeyError(
+                "The loaded config does not contain data.kwargs, "
+                "unable to override toml_config_path."
+            )
         cfg["data"]["kwargs"]["toml_config_path"] = args.toml
         logger.info("Overriding data.kwargs.toml_config_path to %s", args.toml)
 
@@ -336,7 +351,8 @@ def run_tx_predict(args: ap.ArgumentParser):
     checkpoint_path = os.path.join(checkpoint_dir, args.checkpoint)
     if not os.path.exists(checkpoint_path):
         raise FileNotFoundError(
-            f"Could not find checkpoint at {checkpoint_path}.\nSpecify a correct checkpoint filename with --checkpoint."
+            f"Could not find checkpoint at {checkpoint_path}.\n"
+            "Specify a correct checkpoint filename with --checkpoint."
         )
     logger.info("Loading model from %s", checkpoint_path)
 
@@ -388,7 +404,9 @@ def run_tx_predict(args: ap.ArgumentParser):
         **model_kwargs,
     }
 
-    model = ModelClass.load_from_checkpoint(checkpoint_path, weights_only=False, **model_init_kwargs)
+    model = ModelClass.load_from_checkpoint(
+        checkpoint_path, weights_only=False, **model_init_kwargs
+    )
     model.eval()
     logger.info("Model loaded successfully.")
 
@@ -403,7 +421,11 @@ def run_tx_predict(args: ap.ArgumentParser):
             test_loader = data_module.test_dataloader()
 
         run_test_time_finetune(
-            model, test_loader, args.test_time_finetune, control_pert, device=next(model.parameters()).device
+            model,
+            test_loader,
+            args.test_time_finetune,
+            control_pert,
+            device=next(model.parameters()).device,
         )
         logger.info("Test-time fine-tuning complete.")
 
@@ -441,7 +463,9 @@ def run_tx_predict(args: ap.ArgumentParser):
         logger.info("Pseudobulk enabled; aggregating running means by (context, perturbation).")
 
         if args.eval_train_data:
-            results_dir = os.path.join(args.output_dir, "eval_train_" + os.path.basename(args.checkpoint))
+            results_dir = os.path.join(
+                args.output_dir, "eval_train_" + os.path.basename(args.checkpoint)
+            )
         else:
             results_dir = os.path.join(args.output_dir, "eval_" + os.path.basename(args.checkpoint))
         os.makedirs(results_dir, exist_ok=True)
@@ -453,7 +477,10 @@ def run_tx_predict(args: ap.ArgumentParser):
             elif cfg["data"]["kwargs"]["output_space"] == "all":
                 pseudo_x_dim = gene_dim
             else:
-                raise ValueError(f"Unsupported output_space for pseudobulk: {cfg['data']['kwargs']['output_space']}")
+                raise ValueError(
+                    "Unsupported output_space for pseudobulk: "
+                    f"{cfg['data']['kwargs']['output_space']}"
+                )
 
         pb_groups: dict[tuple[str, str], dict] = {}
         context_mode = None
@@ -461,7 +488,10 @@ def run_tx_predict(args: ap.ArgumentParser):
 
         with torch.no_grad():
             for batch_idx, batch in enumerate(tqdm(test_loader, desc="Predicting", unit="batch")):
-                batch = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in batch.items()}
+                batch = {
+                    k: (v.to(device) if isinstance(v, torch.Tensor) else v)
+                    for k, v in batch.items()
+                }
                 batch_preds = model.predict_step(batch, batch_idx, padded=False)
 
                 batch_size = batch_preds["preds"].shape[0]
@@ -477,14 +507,19 @@ def run_tx_predict(args: ap.ArgumentParser):
                 )
 
                 pert_names = [str(x) for x in ensure_list(batch_preds.get("pert_name"), batch_size)]
-                celltypes = [str(x) for x in ensure_list(batch_preds.get("celltype_name"), batch_size)]
+                celltypes = [
+                    str(x) for x in ensure_list(batch_preds.get("celltype_name"), batch_size)
+                ]
                 if len(pert_names) != batch_size or len(celltypes) != batch_size:
-                    raise ValueError("Mismatch between batch size and pert/celltype metadata lengths.")
+                    raise ValueError(
+                        "Mismatch between batch size and pert/celltype metadata lengths."
+                    )
 
                 context_labels, detected_mode = resolve_context_labels(batch, batch_size, celltypes)
                 if context_labels is None:
                     raise ValueError(
-                        "pseudobulk requires dataset_name + cell_type (preferred) or cell_type alone. "
+                        "pseudobulk requires dataset_name + cell_type (preferred) "
+                        "or cell_type alone. "
                         f"Check data.kwargs.cell_type_key (current: {data_module.cell_type_key})."
                     )
                 context_labels = [str(x) for x in context_labels]
@@ -493,7 +528,8 @@ def run_tx_predict(args: ap.ArgumentParser):
                     logger.info("Pseudobulk context source: %s", context_mode)
                 elif detected_mode != context_mode:
                     raise ValueError(
-                        f"Inconsistent context source during prediction: saw '{detected_mode}' after '{context_mode}'."
+                        "Inconsistent context source during prediction: "
+                        f"saw '{detected_mode}' after '{context_mode}'."
                     )
 
                 batch_pred_np = batch_preds["preds"].cpu().numpy().astype(np.float32)
@@ -502,8 +538,12 @@ def run_tx_predict(args: ap.ArgumentParser):
                 batch_real_gene_np = None
                 batch_gene_pred_np = None
                 if store_raw_expression:
-                    batch_real_gene_np = batch_preds["pert_cell_counts"].cpu().numpy().astype(np.float32)
-                    batch_gene_pred_np = batch_preds["pert_cell_counts_preds"].cpu().numpy().astype(np.float32)
+                    batch_real_gene_np = (
+                        batch_preds["pert_cell_counts"].cpu().numpy().astype(np.float32)
+                    )
+                    batch_gene_pred_np = (
+                        batch_preds["pert_cell_counts_preds"].cpu().numpy().astype(np.float32)
+                    )
 
                 group_to_indices: dict[tuple[str, str], list[int]] = {}
                 for idx in range(batch_size):
@@ -526,15 +566,20 @@ def run_tx_predict(args: ap.ArgumentParser):
                             "count": 0,
                             "pred_sum": np.zeros(output_dim, dtype=np.float64),
                             "real_sum": np.zeros(output_dim, dtype=np.float64),
-                            "x_hvg_sum": np.zeros(pseudo_x_dim, dtype=np.float64) if store_raw_expression else None,
+                            "x_hvg_sum": np.zeros(pseudo_x_dim, dtype=np.float64)
+                            if store_raw_expression
+                            else None,
                             "counts_pred_sum": (
-                                np.zeros(pseudo_x_dim, dtype=np.float64) if store_raw_expression else None
+                                np.zeros(pseudo_x_dim, dtype=np.float64)
+                                if store_raw_expression
+                                else None
                             ),
                         }
                         pb_groups[(context_label, pert_name)] = entry
                     elif entry["celltype_name"] != current_celltype:
                         raise ValueError(
-                            f"Inconsistent cell type for context/pert pair ({context_label}, {pert_name}): "
+                            "Inconsistent cell type for context/pert pair "
+                            f"({context_label}, {pert_name}): "
                             f"saw '{current_celltype}' after '{entry['celltype_name']}'."
                         )
 
@@ -542,8 +587,12 @@ def run_tx_predict(args: ap.ArgumentParser):
                     entry["pred_sum"] += batch_pred_np[idx_arr].sum(axis=0, dtype=np.float64)
                     entry["real_sum"] += batch_real_np[idx_arr].sum(axis=0, dtype=np.float64)
                     if store_raw_expression:
-                        entry["x_hvg_sum"] += batch_real_gene_np[idx_arr].sum(axis=0, dtype=np.float64)
-                        entry["counts_pred_sum"] += batch_gene_pred_np[idx_arr].sum(axis=0, dtype=np.float64)
+                        entry["x_hvg_sum"] += batch_real_gene_np[idx_arr].sum(
+                            axis=0, dtype=np.float64
+                        )
+                        entry["counts_pred_sum"] += batch_gene_pred_np[idx_arr].sum(
+                            axis=0, dtype=np.float64
+                        )
 
         if len(pb_groups) == 0:
             logger.warning("No pseudobulk groups were generated. Exiting.")
@@ -556,13 +605,19 @@ def run_tx_predict(args: ap.ArgumentParser):
         )
 
         group_entries = list(pb_groups.values())
-        group_entries.sort(key=lambda x: (str(x["celltype_name"]), str(x["context"]), str(x["pert_name"])))
+        group_entries.sort(
+            key=lambda x: (str(x["celltype_name"]), str(x["context"]), str(x["pert_name"]))
+        )
         n_groups = len(group_entries)
 
         pred_bulk = np.empty((n_groups, output_dim), dtype=np.float32)
         real_bulk = np.empty((n_groups, output_dim), dtype=np.float32)
-        pred_x = np.empty((n_groups, pseudo_x_dim), dtype=np.float32) if store_raw_expression else None
-        real_x = np.empty((n_groups, pseudo_x_dim), dtype=np.float32) if store_raw_expression else None
+        pred_x = (
+            np.empty((n_groups, pseudo_x_dim), dtype=np.float32) if store_raw_expression else None
+        )
+        real_x = (
+            np.empty((n_groups, pseudo_x_dim), dtype=np.float32) if store_raw_expression else None
+        )
 
         reserved_obs_keys = {
             str(data_module.pert_col),
@@ -576,7 +631,10 @@ def run_tx_predict(args: ap.ArgumentParser):
         while pseudobulk_context_key in reserved_obs_keys:
             pseudobulk_context_key = f"_{pseudobulk_context_key}"
         pseudobulk_n_cells_key = "pseudobulk_n_cells"
-        while pseudobulk_n_cells_key in reserved_obs_keys or pseudobulk_n_cells_key == pseudobulk_context_key:
+        while (
+            pseudobulk_n_cells_key in reserved_obs_keys
+            or pseudobulk_n_cells_key == pseudobulk_context_key
+        ):
             pseudobulk_n_cells_key = f"_{pseudobulk_n_cells_key}"
 
         obs_dict = {
@@ -624,10 +682,13 @@ def run_tx_predict(args: ap.ArgumentParser):
             try:
                 shared_perts = data_module.get_shared_perturbations()
                 if len(shared_perts) == 0:
-                    logger.warning("No shared perturbations between train and test; skipping filtering.")
+                    logger.warning(
+                        "No shared perturbations between train and test; skipping filtering."
+                    )
                 else:
                     logger.info(
-                        "Filtering pseudobulk rows to %d shared perturbations present in train ∩ test.",
+                        "Filtering pseudobulk rows to %d shared perturbations "
+                        "present in train ∩ test.",
                         len(shared_perts),
                     )
                     mask = adata_pred.obs[data_module.pert_col].isin(shared_perts)
@@ -658,11 +719,16 @@ def run_tx_predict(args: ap.ArgumentParser):
         if not args.predict_only:
             logger.info("Computing metrics using cell-eval...")
             control_pert = data_module.get_control_pert()
-            ct_split_real = split_anndata_on_celltype(adata=adata_real, celltype_col=data_module.cell_type_key)
-            ct_split_pred = split_anndata_on_celltype(adata=adata_pred, celltype_col=data_module.cell_type_key)
+            ct_split_real = split_anndata_on_celltype(
+                adata=adata_real, celltype_col=data_module.cell_type_key
+            )
+            ct_split_pred = split_anndata_on_celltype(
+                adata=adata_pred, celltype_col=data_module.cell_type_key
+            )
 
             assert len(ct_split_real) == len(ct_split_pred), (
-                f"Number of celltypes in real and pred anndata must match: {len(ct_split_real)} != {len(ct_split_pred)}"
+                "Number of celltypes in real and pred anndata must match: "
+                f"{len(ct_split_real)} != {len(ct_split_pred)}"
             )
 
             pdex_kwargs = dict(exp_post_agg=True, is_log1p=True)
@@ -732,7 +798,9 @@ def run_tx_predict(args: ap.ArgumentParser):
     with torch.no_grad():
         for batch_idx, batch in enumerate(tqdm(test_loader, desc="Predicting", unit="batch")):
             # Move each tensor in the batch to the model's device
-            batch = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in batch.items()}
+            batch = {
+                k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in batch.items()
+            }
 
             # Get predictions
             batch_preds = model.predict_step(batch, batch_idx, padded=False)
@@ -760,12 +828,12 @@ def run_tx_predict(args: ap.ArgumentParser):
 
             batch_size = batch_preds["preds"].shape[0]
             if args.write_batch_manifest:
+
                 def _ordered_strings(key, observed_batch=batch):
                     values = observed_batch.get(key)
                     if values is None:
                         raise ValueError(
-                            f"--write-batch-manifest requires {key} in the actual "
-                            "dataloader batch"
+                            f"--write-batch-manifest requires {key} in the actual dataloader batch"
                         )
                     if torch.is_tensor(values):
                         values = values.detach().cpu().tolist()
@@ -774,8 +842,7 @@ def run_tx_predict(args: ap.ArgumentParser):
                     elif not isinstance(values, (list, tuple)):
                         values = [values]
                     return [
-                        str(value.item() if torch.is_tensor(value) else value)
-                        for value in values
+                        str(value.item() if torch.is_tensor(value) else value) for value in values
                     ]
 
                 pert_names = _ordered_strings("pert_name")
@@ -837,13 +904,19 @@ def run_tx_predict(args: ap.ArgumentParser):
 
             # Handle X_hvg for HVG space ground truth
             if final_X_hvg is not None:
-                batch_real_gene_np = batch_preds["pert_cell_counts"].cpu().numpy().astype(np.float32)
+                batch_real_gene_np = (
+                    batch_preds["pert_cell_counts"].cpu().numpy().astype(np.float32)
+                )
                 final_X_hvg[current_idx - batch_size : current_idx, :] = batch_real_gene_np
 
             # Handle decoded gene predictions if available
             if final_pert_cell_counts_preds is not None:
-                batch_gene_pred_np = batch_preds["pert_cell_counts_preds"].cpu().numpy().astype(np.float32)
-                final_pert_cell_counts_preds[current_idx - batch_size : current_idx, :] = batch_gene_pred_np
+                batch_gene_pred_np = (
+                    batch_preds["pert_cell_counts_preds"].cpu().numpy().astype(np.float32)
+                )
+                final_pert_cell_counts_preds[current_idx - batch_size : current_idx, :] = (
+                    batch_gene_pred_np
+                )
 
     if args.write_batch_manifest:
         _write_batch_manifest(
@@ -877,12 +950,6 @@ def run_tx_predict(args: ap.ArgumentParser):
     var = pd.DataFrame({"gene_names": gene_names}, index=[str(name) for name in gene_names])
 
     if final_X_hvg is not None:
-        # if len(gene_names) != final_pert_cell_counts_preds.shape[1]:
-        #     gene_names = np.load(
-        #         "/large_storage/ctc/userspace/aadduri/datasets/tahoe_19k_to_2k_names.npy", allow_pickle=True
-        #     )
-        #     var = pd.DataFrame({"gene_names": gene_names})
-
         # Create adata for predictions - using the decoded gene expression values
         adata_pred = anndata.AnnData(X=final_pert_cell_counts_preds, obs=obs, var=var)
         # Create adata for real - using the true gene expression values
@@ -893,19 +960,11 @@ def run_tx_predict(args: ap.ArgumentParser):
         adata_real.obsm[data_module.embed_key] = final_reals
         logger.info(f"Added predicted embeddings to adata.obsm['{data_module.embed_key}']")
     else:
-        # if len(gene_names) != final_preds.shape[1]:
-        #     gene_names = np.load(
-        #         "/large_storage/ctc/userspace/aadduri/datasets/tahoe_19k_to_2k_names.npy", allow_pickle=True
-        #     )
-        #     var = pd.DataFrame({"gene_names": gene_names})
-
         # Create adata for predictions - model was trained on gene expression space already
-        # adata_pred = anndata.AnnData(X=final_preds, obs=obs, var=var)
         if len(var) != final_preds.shape[1]:
             raise ValueError("ordered gene identity does not match native prediction width")
         adata_pred = anndata.AnnData(X=final_preds, obs=obs, var=var)
         # Create adata for real - using the true gene expression values
-        # adata_real = anndata.AnnData(X=final_reals, obs=obs, var=var)
         adata_real = anndata.AnnData(X=final_reals, obs=obs, var=var)
 
     # Clip extreme values to keep cell-eval log1p checks happy.
@@ -918,7 +977,9 @@ def run_tx_predict(args: ap.ArgumentParser):
         try:
             shared_perts = data_module.get_shared_perturbations()
             if len(shared_perts) == 0:
-                logger.warning("No shared perturbations between train and test; skipping filtering.")
+                logger.warning(
+                    "No shared perturbations between train and test; skipping filtering."
+                )
             else:
                 logger.info(
                     "Filtering to %d shared perturbations present in train ∩ test.",
@@ -941,7 +1002,9 @@ def run_tx_predict(args: ap.ArgumentParser):
 
     # Save the AnnData objects
     if args.eval_train_data:
-        results_dir = os.path.join(args.output_dir, "eval_train_" + os.path.basename(args.checkpoint))
+        results_dir = os.path.join(
+            args.output_dir, "eval_train_" + os.path.basename(args.checkpoint)
+        )
     else:
         results_dir = os.path.join(args.output_dir, "eval_" + os.path.basename(args.checkpoint))
     os.makedirs(results_dir, exist_ok=True)
@@ -963,11 +1026,16 @@ def run_tx_predict(args: ap.ArgumentParser):
 
         control_pert = data_module.get_control_pert()
 
-        ct_split_real = split_anndata_on_celltype(adata=adata_real, celltype_col=data_module.cell_type_key)
-        ct_split_pred = split_anndata_on_celltype(adata=adata_pred, celltype_col=data_module.cell_type_key)
+        ct_split_real = split_anndata_on_celltype(
+            adata=adata_real, celltype_col=data_module.cell_type_key
+        )
+        ct_split_pred = split_anndata_on_celltype(
+            adata=adata_pred, celltype_col=data_module.cell_type_key
+        )
 
         assert len(ct_split_real) == len(ct_split_pred), (
-            f"Number of celltypes in real and pred anndata must match: {len(ct_split_real)} != {len(ct_split_pred)}"
+            "Number of celltypes in real and pred anndata must match: "
+            f"{len(ct_split_real)} != {len(ct_split_pred)}"
         )
 
         pdex_kwargs = dict(exp_post_agg=True, is_log1p=True)

@@ -233,11 +233,14 @@ def main(argv: list[str]) -> None:
         "data": result["data"],
     }
     temporary = result_path.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False),
-        encoding="utf-8",
-    )
-    os.replace(temporary, result_path)
+    try:
+        temporary.write_text(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False),
+            encoding="utf-8",
+        )
+        os.replace(temporary, result_path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":  # pragma: no cover - container entrypoint

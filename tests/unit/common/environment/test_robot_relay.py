@@ -584,7 +584,10 @@ def _raw(relay, payload):
         connection.settimeout(10)
         connection.connect(str(relay.socket_path))
         connection.sendall(payload)
-        connection.shutdown(socket.SHUT_WR)
+        # A newline already completes the frame. The relay can reply and close
+        # before a redundant shutdown(), which raises ENOTCONN on macOS.
+        if not payload.endswith(b"\n"):
+            connection.shutdown(socket.SHUT_WR)
         data = b""
         while chunk := connection.recv(65536):
             data += chunk

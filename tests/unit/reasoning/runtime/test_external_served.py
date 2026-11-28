@@ -106,6 +106,69 @@ def _write_done(
     )
 
 
+@pytest.mark.parametrize("failure", ["partial-write", "chmod", "replace"])
+def test_failed_endpoint_publication_cleans_up_and_allows_retry(tmp_path, monkeypatch, failure):
+    directory = _served_dir(tmp_path, monkeypatch)
+    endpoint = directory / served_module.ENDPOINT_FILE
+    other_staging = directory / f".{endpoint.name}.{served_module.os.getpid()}.tmp"
+    other_staging.write_bytes(b"another attempt's staging evidence")
+    session = ServedExternalSession(model="outside-model", timeout_s=10.0, poll_s=1.0)
+    original_write = Path.write_text
+
+    def fail_write(path, text, *args, **kwargs):
+        original_write(path, text[:5], *args, **kwargs)
+        raise OSError("injected endpoint write failure")
+
+    def fail_publication(*args, **kwargs):
+        raise OSError("injected endpoint publication failure")
+
+    with monkeypatch.context() as scoped:
+        if failure == "partial-write":
+            scoped.setattr(Path, "write_text", fail_write)
+        else:
+            scoped.setattr(served_module.os, failure, fail_publication)
+        with pytest.raises(OSError, match="injected endpoint"):
+            session.run(_task(), workspace=tmp_path)
+
+    assert not endpoint.exists()
+    assert other_staging.read_bytes() == b"another attempt's staging evidence"
+    assert set(directory.iterdir()) == {other_staging}
+    monkeypatch.setattr(
+        served_module, "time", _FakeClock(on_sleep=lambda _: _write_done(directory))
+    )
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "final"
+    assert outcome.final_text == "completed"
+    assert endpoint.stat().st_mode & 0o777 == 0o600
+    assert set(directory.iterdir()) == {endpoint, directory / DONE_FILE, other_staging}
+    session.close()
+
+
+def test_endpoint_writer_preserves_wire_bytes_and_private_mode(tmp_path):
+    endpoint = tmp_path / "endpoint.json"
+    endpoint.write_bytes(b'{"previous": true}')
+    served_module._write_json(endpoint, {"prompt": "µ"})
+    assert endpoint.read_bytes() == b'{"prompt": "\\u00b5"}'
+    assert endpoint.stat().st_mode & 0o777 == 0o600
+    assert set(tmp_path.iterdir()) == {endpoint}
+
+
+def test_endpoint_replacement_failure_preserves_committed_record(tmp_path, monkeypatch):
+    endpoint = tmp_path / "endpoint.json"
+    committed = b'{"previous": true}'
+    endpoint.write_bytes(committed)
+
+    def fail_replace(*args, **kwargs):
+        raise OSError("injected replacement failure")
+
+    monkeypatch.setattr(served_module.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="injected replacement"):
+        served_module._write_json(endpoint, {"prompt": "new"})
+    assert endpoint.read_bytes() == committed
+    assert set(tmp_path.iterdir()) == {endpoint}
+
+
 def test_environment_deadline_expires_before_own_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

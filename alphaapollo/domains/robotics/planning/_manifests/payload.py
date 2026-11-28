@@ -21,7 +21,7 @@ from alphaapollo.domains.robotics.planning.controller import (
     EpisodeResult,
     EpisodeValidity,
 )
-from alphaapollo.reasoning._immutable import _thaw_json
+from alphaapollo.records._json import _thaw_json
 
 
 def build_episode_evidence_payload(

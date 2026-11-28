@@ -20,6 +20,10 @@ from alphaapollo.workflows.setup.robotics.robodojo import RoboDojoWorkerAssignme
 from tests.integration.workflows import test_robodojo_evaluation
 
 prepared = test_robodojo_evaluation.prepared
+requires_parallel_workers = pytest.mark.skipif(
+    os.name != "posix" or not hasattr(os, "WNOWAIT") or not callable(getattr(os, "waitid", None)),
+    reason="parallel workers require POSIX process groups and waitid/WNOWAIT",
+)
 
 
 def parallel_config(prepared):
@@ -82,6 +86,7 @@ def test_shared_configuration_rejects_conflicts_before_start(prepared, case):
         validate_composition_config(parse_robotics_run_config(raw))
 
 
+@requires_parallel_workers
 def test_worker_ports_do_not_change_manifest_identity_or_own_the_policy(prepared, tmp_path):
     config = parse_robotics_run_config(parallel_config(prepared))
     validate_composition_config(config)
@@ -136,6 +141,7 @@ def test_shared_session_close_cannot_stop_owned_server(tmp_path, monkeypatch):
     peer._ws.close.assert_called_once()
 
 
+@requires_parallel_workers
 @pytest.mark.parametrize("failure", ["", "worker", "model"])
 def test_real_task_processes_share_one_policy_and_persist_every_episode(
     prepared, monkeypatch, failure
@@ -217,6 +223,7 @@ def test_real_task_processes_share_one_policy_and_persist_every_episode(
     assert stats["requests"] == 4
 
 
+@requires_parallel_workers
 def test_parallel_recipe_composes(prepared):
     from pathlib import Path
 
@@ -238,7 +245,14 @@ def native_config(prepared, harness_port=18841):
 
 @pytest.mark.parametrize(
     "case",
-    ["not_shared", "no_port", "endpoint", "episode_unit", "port_clash", "legacy_port"],
+    [
+        "not_shared",
+        "no_port",
+        "endpoint",
+        "episode_unit",
+        pytest.param("port_clash", marks=requires_parallel_workers),
+        pytest.param("legacy_port", marks=requires_parallel_workers),
+    ],
 )
 def test_native_engine_requires_the_run_owned_harness_service(prepared, case):
     raw = native_config(prepared)
@@ -271,6 +285,7 @@ def test_native_engine_requires_the_run_owned_harness_service(prepared, case):
         validate_composition_config(parse_robotics_run_config(raw))
 
 
+@requires_parallel_workers
 def test_native_engine_accepts_the_shared_recipe_and_binds_its_endpoint(prepared):
     from alphaapollo.workflows.setup.robotics.jobs import (
         parallel_identity,
@@ -284,6 +299,7 @@ def test_native_engine_accepts_the_shared_recipe_and_binds_its_endpoint(prepared
     assert identity["engine"] == "vla_eval.Orchestrator" and identity["unit"] == "task"
 
 
+@requires_parallel_workers
 @pytest.mark.parametrize("prepared", ["memory60"], indirect=True)
 def test_memory60_shared_service_requires_task_stream(prepared):
     raw = native_config(prepared)
@@ -293,7 +309,7 @@ def test_memory60_shared_service_requires_task_stream(prepared):
         validate_composition_config(parse_robotics_run_config(raw))
 
 
-@pytest.mark.skipif(os.name != "posix", reason="process owner requires POSIX")
+@requires_parallel_workers
 @pytest.mark.parametrize(
     ("prepared", "failure"),
     [("panel60", ""), ("panel60", "model"), ("memory60", "")],

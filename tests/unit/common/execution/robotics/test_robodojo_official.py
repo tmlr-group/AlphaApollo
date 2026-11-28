@@ -1,6 +1,7 @@
 """Full prepared task streams use the native planner and lifecycle contracts."""
 
 import copy
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from alphadiana.data_preprocess.robotics import prepare_robodojo
 from alphadiana.data_preprocess.robotics.protocols import robodojo_official as official
 from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import ROBODOJO_REVISION
 
+from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.robotics import build_robotics_episode_plan, parse_robotics_run_config
 from alphaapollo.workflows.setup.robotics.jobs import plan_jobs
@@ -120,7 +122,11 @@ def official_config(tmp_path, monkeypatch):
 
 def test_full_producer_consumer_plan_and_ordered_variant_boundary(official_config):
     config = parse_robotics_run_config(official_config)
-    validate_composition_config(config)
+    if os.name == "posix" and callable(getattr(os, "waitid", None)) and hasattr(os, "WNOWAIT"):
+        validate_composition_config(config)
+    else:
+        with pytest.raises(ConfigError, match="require POSIX process groups and waitid/WNOWAIT"):
+            validate_composition_config(config)
     plan = build_robotics_episode_plan(
         config, load_prepared_inputs(config), driver_identity="constructed"
     )

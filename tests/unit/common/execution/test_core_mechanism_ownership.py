@@ -29,7 +29,10 @@ import pytest
 )
 def test_mechanism_module_has_core_owner_and_no_apollo_forwarder(suffix):
     module = import_module(f"alphacore.execution.{suffix}")
-    assert module.__name__ == f"alphacore.execution.{suffix}"
+    canonical_suffix = "tools.builtins.bash" if suffix == "tools.builtins._shell.bash" else suffix
+    canonical_name = f"alphacore.execution.{canonical_suffix}"
+    assert module is import_module(canonical_name)
+    assert module.__name__ == canonical_name
     with pytest.raises(ModuleNotFoundError):
         import_module(f"alphaapollo.tool_execution.{suffix}")
 
@@ -76,8 +79,10 @@ def test_workspace_and_native_facade_share_canonical_artifact_store():
 
 def test_model_media_bounds_are_defined_in_core():
     from alphacore import media
+    from alphacore.model_content import content_limits
 
-    assert media.__name__ == "alphacore.media"
-    assert "/alphacore/media.py" in media.__file__
+    assert media is content_limits
+    assert media.__name__ == "alphacore.model_content.content_limits"
+    assert "/alphacore/model_content/content_limits.py" in media.__file__
     with pytest.raises(ModuleNotFoundError):
         import_module("alphaapollo.tool_execution.environments.model_content")

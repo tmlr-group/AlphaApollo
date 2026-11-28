@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning._immutable import FrozenDict, _thaw_json
+from alphaapollo.reasoning._immutable import FrozenDict
 from alphaapollo.reasoning.agents import AgentResult, AgentTask
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
@@ -24,6 +24,7 @@ from alphaapollo.reasoning.verification import (
     WitnessRecorder,
     request_fingerprint,
 )
+from alphaapollo.records._json import _thaw_json
 
 
 def test_agent_records_recursively_freeze_metadata_and_isolate_aliases() -> None:

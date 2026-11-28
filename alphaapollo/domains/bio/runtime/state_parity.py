@@ -223,6 +223,7 @@ def compare_state_outputs(
             name
             for name, valid in (
                 ("row identity", one_to_one),
+                ("empty gene axis", native.n_vars > 0 and apollo.n_vars > 0),
                 ("ordered gene names", base["gene_axis_identical"]),
                 ("matrix shape", base["shape_identical"]),
                 ("matrix dtype", base["dtype_identical"]),
