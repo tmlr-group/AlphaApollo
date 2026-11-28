@@ -36,6 +36,42 @@ from alphaapollo.domains.robotics.runtime import (
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 
 
+def test_observation_payload_public_exports_preserve_the_projection(monkeypatch) -> None:
+    from alphaapollo.domains.robotics import environment
+    from alphaapollo.domains.robotics.environment import observation_to_payload, projection
+    from alphaapollo.domains.robotics.environment._projection import observation
+    from alphaapollo.domains.robotics.environment.projection import (
+        observation_to_payload as projection_payload,
+    )
+
+    assert observation_to_payload is projection_payload is observation.observation_to_payload
+    assert "observation_to_payload" in environment.__all__
+    assert "observation_to_payload" in projection.__all__
+    public_observation = PublicRobotObservation(
+        rgb_views=(
+            PublicRobotRGBView(
+                name="fixed_camera",
+                role="fixed_camera",
+                artifact_ref=ArtifactRef(id="a" * 64, type="image/png"),
+            ),
+        )
+    )
+    assert observation_to_payload(public_observation) == {"visible_views": ["fixed_camera"]}
+    with pytest.raises(TypeError, match="observation must be a PublicRobotObservation"):
+        observation_to_payload(object())
+
+    calls = []
+    result = {"visible_views": ["replacement"]}
+
+    def project(value):
+        calls.append(value)
+        return result
+
+    monkeypatch.setattr(observation, "agent_observation_payload", project)
+    assert observation_to_payload(public_observation) is result
+    assert calls == [public_observation]
+
+
 def _png_bytes(top_left: tuple[int, int, int] = (255, 0, 0)) -> bytes:
     """A real 2x2 PNG whose corners differ, so a rotation is detectable."""
 

@@ -99,6 +99,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "VLAActTool": ("alphaapollo.domains.robotics.tools.vla", "VLAActTool"),
     "VLAProvider": ("alphaapollo.domains.robotics.tools.vla", "VLAProvider"),
     "VLARequest": ("alphaapollo.domains.robotics.tools.vla", "VLARequest"),
+    "VLAResult": ("alphaapollo.domains.robotics.tools.vla", "VLAResult"),
     "VLA_ACT_SPEC": ("alphaapollo.domains.robotics.tools.vla", "VLA_ACT_SPEC"),
     "build_robotics_tool_executors": (
         "alphaapollo.domains.robotics.tools.executor",

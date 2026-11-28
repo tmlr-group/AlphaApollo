@@ -11,7 +11,9 @@ import json
 import math
 import time
 from dataclasses import KW_ONLY, dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
+
+from alphacore.generation.vla.result import VLAResult
 
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
@@ -40,9 +42,6 @@ from alphaapollo.tool_execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
-
-if TYPE_CHECKING:
-    from alphacore.generation.vla.result import VLAResult
 
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
 
@@ -908,6 +907,7 @@ __all__ = [
     "VLAActTool",
     "VLAProvider",
     "VLARequest",
+    "VLAResult",
     "VLAStallPolicy",
     "detect_stall",
 ]
