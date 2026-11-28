@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[5]
 RUNS = ROOT / "examples/robotics/configs/runs"
 PROFILE = ROOT / "alphaapollo/configs/domains/robotics/profiles/robodojo/fast10_v1.yaml"
 FAST50_PROFILE = ROOT / "alphaapollo/configs/domains/robotics/profiles/robodojo/fast50_v1.yaml"
+FAST100_PROFILE = ROOT / "alphaapollo/configs/domains/robotics/profiles/robodojo/fast100_v1.yaml"
 
 
 def _prepared_env(tmp_path, monkeypatch, catalog, **selection):
@@ -298,3 +299,37 @@ def test_fast50_profile_composes_via_hydra_defaults_and_caps_rollout_ten(
     robodojo.validate_config(config)
     with pytest.raises(ConfigError, match="rollouts_per_task"):
         _plan(config)
+
+
+def test_fast100_profile_pins_group1_twenty_rollouts_and_decoding():
+    profile = parse_robot_evaluation_profile(yaml.safe_load(FAST100_PROFILE.read_text()))
+    assert profile.profile_id == "robodojo_fast100_v1"
+    assert profile.simulator_seed == 1
+    assert profile.rollouts_per_task == 20
+    assert (profile.prediction_horizon, profile.replan_steps) == (50, 10)
+
+
+@pytest.mark.parametrize("layout", [10, 14, 15, 19])
+def test_fast100_profile_plans_unseen_confirmation_layouts(official_loop_env, layout):
+    base = load_configured_robotics(RUNS / "robodojo_fast10_agentic.yaml")
+    command = base.environment.options["backend"]["options"]["worker_command"]
+    config = load_configured_robotics(
+        RUNS / "robodojo_fast10_agentic.yaml",
+        overrides=[
+            "evaluation_profile.profile_id=robodojo_fast100_v1",
+            "evaluation_profile.rollouts_per_task=20",
+            "execution.coverage.tasks=[robodojo:20:cover_blocks]",
+            f"execution.coverage.rollouts=[{layout}]",
+            "environment.options.backend.options.worker_command="
+            + json.dumps([*command, "--resume-layout-cursor", str(layout)]),
+        ],
+    )
+    robodojo.validate_config(config)
+    (episode,) = _plan(config)
+    assert episode.profile_id == "robodojo_fast100_v1"
+    assert episode.episode_timeout_s == 6000
+    assert episode.rollout_index == layout
+    assert episode.initial_state_index == layout
+    assert (
+        episode.task.backend_metadata["case"]["case_id"] == f"cover_blocks__standard__g1__l{layout}"
+    )

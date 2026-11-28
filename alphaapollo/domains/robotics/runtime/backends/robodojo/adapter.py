@@ -25,6 +25,7 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import _PROTOCOL
 # Diana installs still import. Fast10 and Fast50 require each case's exact layout.
 FAST_PROTOCOL = "robodojo_fast10_v1"
 FAST50_PROTOCOL = "robodojo_fast50_v1"
+FAST100_PROTOCOL = "robodojo_fast100_v1"
 FAST_OFFICIAL_LOOP_PROTOCOL = "robodojo_fast5x50_officialloop_v1"
 
 
@@ -110,6 +111,7 @@ class RoboDojoBackend(Control, Observation):
                 OFFICIAL_PROTOCOL,
                 FAST_PROTOCOL,
                 FAST50_PROTOCOL,
+                FAST100_PROTOCOL,
                 FAST_OFFICIAL_LOOP_PROTOCOL,
             }
             if self._expected_harness_revision is not None and (
@@ -153,7 +155,8 @@ class RoboDojoBackend(Control, Observation):
                 raise ValueError("RoboDojo eval_seed/layout_id differs from the prepared task")
             # A Fast case names one exact scene; a replacement layout is a different one.
             exact = self._require_exact_layout or (
-                task.backend_metadata.get("protocol") in {FAST_PROTOCOL, FAST50_PROTOCOL}
+                task.backend_metadata.get("protocol")
+                in {FAST_PROTOCOL, FAST50_PROTOCOL, FAST100_PROTOCOL}
             )
             if exact and (
                 type(reset_meta.get("layout_id")) is not int

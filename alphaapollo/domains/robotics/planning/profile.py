@@ -288,7 +288,8 @@ class RobotEvaluationProfile:
         official_loop = self.profile_id == "robodojo_fast5x50_officialloop_v1"
         fast_robodojo = self.profile_id == "robodojo_fast10_v1"
         fast50_robodojo = self.profile_id == "robodojo_fast50_v1"
-        if (fast_robodojo or fast50_robodojo or official_loop) and (
+        fast100_robodojo = self.profile_id == "robodojo_fast100_v1"
+        if (fast_robodojo or fast50_robodojo or fast100_robodojo or official_loop) and (
             self.simulator_seed != 1
             or self.replan_steps != (50 if official_loop else 10)
             or self.episode_timeout_s not in (None, 6000)
@@ -307,6 +308,8 @@ class RobotEvaluationProfile:
             != (
                 50
                 if official_robodojo or official_loop
+                else 20
+                if fast100_robodojo
                 else 15
                 if memory_comparison
                 else 10

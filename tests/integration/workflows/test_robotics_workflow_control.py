@@ -716,3 +716,52 @@ def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prom
     assert wf_spec.physical_form_routing == PhysicalFormRoutingConfig(
         mode="advisory", publish_in_observation=False, allow_vla_fallback=True
     )
+
+
+def test_composed_skill_v2_workflow_v4_recipe_validates_and_leaves_p1_defaults_untouched(
+    prepared,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    monkeypatch.setattr(method_workspace, "PiFileTools", lambda node, package: None)
+    monkeypatch.setenv("APOLLO_ROBODOJO_CHECKPOINT_SHA256", "d" * 64)
+
+    base_raw = _compose_v1(
+        monkeypatch,
+        tmp_path,
+        "robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml",
+    )
+    composed_raw = _compose_v1(
+        monkeypatch,
+        tmp_path,
+        "robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml",
+    )
+
+    assert _changed(base_raw, composed_raw) == {
+        "execution.run_id",
+        "driver.options.workspace.skills",
+    }
+
+    composed_cfg = parse_robotics_run_config(composed_raw)
+    validate_composition_config(composed_cfg)
+    base_spec = _validate(base_raw)
+    composed_spec = _validate(composed_raw)
+
+    assert (
+        composed_spec.toolset == base_spec.toolset == dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID
+    )
+    assert composed_spec.capabilities.runtime_tool_ids == base_spec.capabilities.runtime_tool_ids
+    assert composed_spec.workspace["skills"] == {"mode": "inline", "names": ["rigid_skills"]}
+    assert "skills" not in base_spec.workspace
+    assert dt.is_system_prompt(composed_spec.toolset, composed_spec.system_prompt)
+    assert "### rigid_skills" in composed_spec.system_prompt
+    assert composed_spec.workflow_control == base_spec.workflow_control
+    assert composed_spec.workflow_control.identity()["protocol"] == "workflow_control_v4"
+    assert composed_spec.physical_form_routing == base_spec.physical_form_routing
+
+    for p1_default in ("robodojo_default_toolset.yaml", "robodojo_default_toolset_gpt.yaml"):
+        p1_raw = _compose_v1(monkeypatch, tmp_path, p1_default)
+        p1_spec = _validate(p1_raw)
+        assert p1_spec.workflow_control is None
+        assert p1_spec.physical_form_routing is None
+        assert "skills" not in p1_spec.workspace
