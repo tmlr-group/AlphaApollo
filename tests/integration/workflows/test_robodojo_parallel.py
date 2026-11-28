@@ -6,12 +6,14 @@ import os
 import socket
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.setup.robotics.config import parse_robotics_run_config
+from alphaapollo.workflows.setup.robotics.records import read_episode, read_robotics_episode_plan
 from alphaapollo.workflows.setup.robotics.resources import (
     compose_robotics_evaluation_resources,
     validate_composition_config,
@@ -24,6 +26,24 @@ requires_parallel_workers = pytest.mark.skipif(
     os.name != "posix" or not hasattr(os, "WNOWAIT") or not callable(getattr(os, "waitid", None)),
     reason="parallel workers require POSIX process groups and waitid/WNOWAIT",
 )
+
+
+RUNS = Path(__file__).resolve().parents[3] / "examples/robotics/configs/runs"
+
+
+def _records(root):
+    manifest, plan = read_robotics_episode_plan(root)
+    readbacks = [
+        read_episode(
+            root,
+            entry,
+            manifest_digest=plan["run_manifest_digest"],
+            evaluator_identity=manifest["evaluator"]["identity"],
+        )
+        for entry in plan["entries"]
+    ]
+    assert all(item.rejection is None for item in readbacks)
+    return plan, [item.record for item in readbacks]
 
 
 def parallel_config(prepared):
@@ -149,7 +169,6 @@ def test_real_task_processes_share_one_policy_and_persist_every_episode(
     pytest.importorskip("openpi_client")
     from alphaapollo.workflows.robotics import run_robotics_evaluation
     from alphaapollo.workflows.setup.robotics import parallel
-    from tests.integration.workflows.test_robotics_parallel import _records
 
     raw = parallel_config(prepared)
     raw["execution"]["coverage"]["tasks"] = ["robodojo:0:organize_table", "robodojo:6:build_tower"]
@@ -224,9 +243,11 @@ def test_real_task_processes_share_one_policy_and_persist_every_episode(
 
 
 @requires_parallel_workers
+@pytest.mark.skipif(
+    not (RUNS / "robodojo_pi05_parallel.yaml").is_file(),
+    reason="Recipe is not part of every distribution",
+)
 def test_parallel_recipe_composes(prepared):
-    from pathlib import Path
-
     from alphaapollo.workflows.config import compose_config_mapping
 
     path = Path("examples/robotics/configs/runs/robodojo_pi05_parallel.yaml")
@@ -321,7 +342,6 @@ def test_native_task_processes_run_robodojo_through_the_harness(prepared, monkey
     pytest.importorskip("vla_eval")
     from alphaapollo.workflows.robotics import run_robotics_evaluation
     from alphaapollo.workflows.setup.robotics import parallel
-    from tests.integration.workflows.test_robotics_parallel import _records
 
     raw = native_config(prepared)
     memory = raw["evaluation_profile"]["profile_id"] == "robodojo_harness_memory60_v1"

@@ -1,5 +1,6 @@
 """Native model entry points use the common service without a legacy queue."""
 
+import importlib.util
 import json
 from types import SimpleNamespace
 
@@ -30,6 +31,10 @@ def shared_service(monkeypatch):
     return calls
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("alphaapollo.domains.robotics.policy.serving.openpi") is None,
+    reason="the OpenPI LIBERO/RoboCasa entry is not part of every distribution",
+)
 @pytest.mark.parametrize("batch", [1, 4])
 @pytest.mark.parametrize("benchmark", ["libero", "robocasa"])
 def test_openpi_native_entry_uses_shared_service(monkeypatch, shared_service, batch, benchmark):

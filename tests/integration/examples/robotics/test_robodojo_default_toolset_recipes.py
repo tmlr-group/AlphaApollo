@@ -303,8 +303,13 @@ def test_qwen_default_follows_the_gpt_default(prepared, monkeypatch, tmp_path, i
 def test_p1_recipe_is_the_gpt_default_apart_from_its_run_id(
     prepared, monkeypatch, tmp_path, integrated
 ):
+    recipe = "robodojo_default_toolset_programs_gpt.yaml"
+    if not (
+        Path(__file__).resolve().parents[4] / "examples/robotics/configs/runs" / recipe
+    ).is_file():
+        pytest.skip("{}: {}".format(recipe, "Recipe is not part of every distribution"))
     default = _compose_v1(monkeypatch, tmp_path, DEFAULT_GPT)
-    p1 = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_programs_gpt.yaml")
+    p1 = _compose_v1(monkeypatch, tmp_path, recipe)
     assert _changed(default, p1) == {"execution.run_id"}
 
 

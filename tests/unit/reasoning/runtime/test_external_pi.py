@@ -19,6 +19,7 @@ was edited.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -2017,6 +2018,10 @@ def test_pi_refuses_a_run_whose_compaction_differs_from_the_declared(tmp_path):
         PiSession(compaction={"enabled": True})
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("alphaapollo.domains.robotics.tools.control_body") is None,
+    reason="needs the full robotics tool catalog, which not every distribution ships",
+)
 def test_pi_extension_records_ungranted_and_truncated_tool_refusals(tmp_path):
     """Ungranted or truncated tool calls rejected before execute() still step the Environment."""
 
