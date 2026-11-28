@@ -274,6 +274,17 @@ class TestArgv:
         assert "compute 9/3*60 + 24" not in recorder.argv
         assert recorder.kwargs["prompt"] == "compute 9/3*60 + 24"
 
+    def test_cli_startup_failure_reports_the_process_error(self, tmp_path: Path) -> None:
+        # A missing node interpreter exits before the extension acknowledges any
+        # option; the error must name that failure, not a missing acknowledgement.
+        recorder = _Recorder(
+            stderr="/usr/bin/env: 'node': No such file or directory\n", returncode=127
+        )
+        session = PiSession(context_limit=131072, sampling={"temperature": 1.0}, runner=recorder)
+        expected = "did not acknowledge context_limit; pi process exited with code 127.*node"
+        with pytest.raises(RuntimeError, match=expected):
+            session.run(_task(), workspace=tmp_path)
+
     def test_cancellation_is_forwarded_to_the_cli_runner(self, tmp_path: Path) -> None:
         recorder = _Recorder(stdout="")
         stop = threading.Event()
