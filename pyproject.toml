@@ -12,7 +12,7 @@ readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
 dependencies = [
-    "alphacore[memory]>=0.1.1,<0.2",
+    "alphacore[memory]>=0.1.2,<0.2",
     "hydra-core>=1.3",
     "numpy>=1.24",
     "omegaconf>=2.3",
@@ -28,7 +28,7 @@ cli = ["alphacore-cli>=0.2.1,<0.3"]
 evaluation = ["alphadiana[data]>=0.2.0,<0.3"]
 # The public Workflow API belongs to the base package. Commands need ``cli``;
 # ``api`` adds the optional live OpenAI-compatible transport.
-api = ["alphacore[generation]>=0.1.1,<0.2"]
+api = ["alphacore[generation]>=0.1.2,<0.2"]
 # The independent interaction package owns browser assets, transport and launcher.
 web = ["openai>=1.0", "alphacore-gui>=0.2.0,<0.3"]
 # Fast local inference development; broad CPU/domain suites keep their own extras.
@@ -36,7 +36,7 @@ dev-light = ["alphacore-cli>=0.2.1,<0.3", "openai>=1.0", "pytest>=7.0", "ruff==0
 # Subscription-backed text generation uses the official Codex App Server SDK.
 # It stays separate from ``api`` because it reuses ChatGPT login and intentionally
 # does not expose OpenAI API sampling semantics.
-codex-subscription = ["alphacore[codex-subscription]>=0.1.1,<0.2"]
+codex-subscription = ["alphacore[codex-subscription]>=0.1.2,<0.2"]
 # Only the MCP tool bridge needs this: the server process that hands
 # AlphaApollo's own tools to an external coding agent, and any MCP client work
 # built on the same official SDK. Nothing on the native path imports it.
@@ -117,12 +117,12 @@ environments = ["omegaconf>=2.3", "requests>=2.31", "pillow>=10"]
 bio = ["anndata>=0.10", "scanpy>=1.10"]
 # Standalone ordinary chemistry and numeric scenes do not need evaluation stacks.
 chemistry = ["rdkit==2025.9.6"]
-robotics-mujoco = ["alphacore[robotics-mujoco]>=0.1.1,<0.2"]
+robotics-mujoco = ["alphacore[robotics-mujoco]>=0.1.2,<0.2"]
 # Optional deterministic persistent reasoning memory. The adapter always uses
 # infer=False and accepts a caller-owned Memory.from_config document, so model
 # and vector-store choices do not leak into the base runtime.
 memory = [
-    "alphacore[mem0,memory-embeddings]>=0.1.1,<0.2",
+    "alphacore[mem0,memory-embeddings]>=0.1.2,<0.2",
     "chromadb>=1.5.9,<2",
 ]
 # Dataset preparation is optional for runtime-only installations.
