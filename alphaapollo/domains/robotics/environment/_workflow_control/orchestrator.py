@@ -20,24 +20,29 @@ uncorrupted transition.
 
 from __future__ import annotations
 
-import json
-import math
 import time
 from collections.abc import Callable, Mapping
-from copy import deepcopy
-from dataclasses import replace
 from typing import Any
 
 from alphaapollo.domains.robotics.environment._workflow_control.config import (
     V4_ESCALATION_CLOSED_OPENING_M,
     V4_ESCALATION_LOW_MOTION_M,
     V4_ESCALATION_MIN_ACTION_BUDGET,
-    V4_ESCALATION_SAFE_CLEAR_DZ_M,
-    V4_ESCALATION_SAFE_CLEAR_Z_FLOOR_M,
-    V4_RECOVERY_LIFT_DZ_M,
     handback_reserve_steps,
 )
-from alphaapollo.domains.robotics.environment.projection import format_observation
+from alphaapollo.domains.robotics.environment._workflow_control.transitions import (
+    arm_poses_from_obs,
+    build_clear_targets,
+    build_escalation_summary,
+    build_stall_recovery_target,
+    build_stall_summary,
+    classify_vla_chunk_stop,
+    merge_handback_transition,
+    merge_terminal_transition,
+    parse_json_obs,
+    tool_action,
+    total_displacement,
+)
 from alphaapollo.tool_execution.environments import (
     BaseEnvironment,
     EnvironmentContext,
@@ -45,64 +50,6 @@ from alphaapollo.tool_execution.environments import (
     EnvironmentState,
     EnvironmentTransition,
 )
-
-
-def _tool_action(call_id: str, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "content": "",
-        "tool_calls": [
-            {
-                "id": call_id,
-                "type": "function",
-                "function": {"name": name, "arguments": json.dumps(dict(arguments))},
-            }
-        ],
-    }
-
-
-def _parse_json_obs(observation_text: str) -> dict[str, Any] | None:
-    try:
-        parsed = json.loads(observation_text)
-    except (TypeError, ValueError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _arm_poses_from_obs(
-    obs_dict: Mapping[str, Any] | None,
-) -> dict[str, tuple[float, float, float]]:
-    if not isinstance(obs_dict, Mapping):
-        return {}
-    arms = obs_dict.get("arms")
-    if not isinstance(arms, Mapping):
-        return {}
-    poses: dict[str, tuple[float, float, float]] = {}
-    for arm, info in arms.items():
-        if not isinstance(info, Mapping):
-            continue
-        pose = info.get("pose")
-        if (
-            isinstance(pose, (list, tuple))
-            and len(pose) >= 3
-            and all(
-                not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
-                for v in pose[:3]
-            )
-        ):
-            poses[str(arm)] = (float(pose[0]), float(pose[1]), float(pose[2]))
-    return poses
-
-
-def _total_displacement(
-    before: Mapping[str, tuple[float, float, float]],
-    after: Mapping[str, tuple[float, float, float]],
-) -> float:
-    total = 0.0
-    for arm, p0 in before.items():
-        p1 = after.get(arm)
-        if p1 is not None:
-            total += math.sqrt((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2)
-    return total
 
 
 class WorkflowV4Environment(BaseEnvironment[str, Any]):
@@ -157,7 +104,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
         scope_origin: dict[str, Any] = {"via": "workflow_v4", "phase": phase}
         if extra_scope:
             scope_origin.update(extra_scope)
-        action = _tool_action(self._next_call_id(prefix), tool_name, arguments)
+        action = tool_action(self._next_call_id(prefix), tool_name, arguments)
         transition = self._robot.step(
             action,
             workflow_scope={"origin": scope_origin},
@@ -172,49 +119,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
         last_transition: EnvironmentTransition,
         summary: Mapping[str, Any],
     ) -> EnvironmentTransition:
-        """Attribute a terminal orchestrated outcome back to the Agent's triggering turn."""
-
-        payload = deepcopy(last_transition.metadata.get("observation") or {})
-        trigger_payload = trigger_transition.metadata.get("observation") or {}
-        if isinstance(payload, dict) and isinstance(trigger_payload, Mapping):
-            for key in ("tool", "planner_text", "agent_claim", "error"):
-                if key in trigger_payload:
-                    payload[key] = deepcopy(trigger_payload[key])
-                else:
-                    payload.pop(key, None)
-            payload.update(
-                environment_terminated=True,
-                environment_success=None,
-                next_action_required=False,
-                workflow_v4=deepcopy(dict(summary)),
-            )
-
-        obs_dict = _parse_json_obs(last_transition.observation)
-        if obs_dict is not None:
-            obs_dict["workflow_v4"] = deepcopy(dict(summary))
-            obs_text = format_observation(obs_dict)
-        else:
-            obs_text = last_transition.observation
-
-        metadata = deepcopy(dict(trigger_transition.metadata))
-        for key in ("episode_steps_used", "turns_used", "session", "internal_error"):
-            if key in last_transition.metadata:
-                metadata[key] = deepcopy(last_transition.metadata[key])
-        metadata.update(
-            observation=payload,
-            termination_reason=last_transition.termination_reason,
-            workflow_v4=deepcopy(dict(summary)),
-        )
-        return EnvironmentTransition(
-            observation=obs_text,
-            reward=last_transition.reward,
-            done=True,
-            success=last_transition.success,
-            response_format_valid=trigger_transition.response_format_valid,
-            env_action_valid=trigger_transition.env_action_valid,
-            termination_reason=last_transition.termination_reason,
-            metadata=metadata,
-        )
+        return merge_terminal_transition(trigger_transition, last_transition, summary)
 
     def _merge_handback(
         self,
@@ -223,108 +128,19 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
         orig_feedback: Any | None,
         summary: Mapping[str, Any],
     ) -> EnvironmentTransition:
-        """Hand back control to P1 with fresh post-orchestration poses, budget, and images."""
-
-        base_obs = _parse_json_obs(trigger_transition.observation)
-        latest_obs = _parse_json_obs(last_transition.observation)
-        if base_obs is not None:
-            if latest_obs is not None:
-                for key in (
-                    "arms",
-                    "steps_remaining",
-                    "seconds_remaining",
-                    "remaining_steps",
-                    "episode_steps_used",
-                    "remaining_time_s",
-                ):
-                    if key in latest_obs:
-                        base_obs[key] = deepcopy(latest_obs[key])
-            base_obs["workflow_v4"] = deepcopy(dict(summary))
-            merged_text = format_observation(base_obs)
-        elif trigger_transition.observation and trigger_transition.observation.strip():
-            # Preserve non-JSON triggering tool output (e.g. bash/programs stdout) verbatim
-            # and append fresh post-orchestration state + workflow_v4 summary.
-            footer: dict[str, Any] = {"workflow_v4": deepcopy(dict(summary))}
-            if latest_obs is not None:
-                for key in (
-                    "arms",
-                    "steps_remaining",
-                    "seconds_remaining",
-                    "remaining_steps",
-                    "episode_steps_used",
-                    "remaining_time_s",
-                ):
-                    if key in latest_obs:
-                        footer[key] = deepcopy(latest_obs[key])
-            merged_text = (
-                f"{trigger_transition.observation}\n\n[workflow_v4]\n{format_observation(footer)}"
-            )
-        elif latest_obs is not None:
-            latest_obs["workflow_v4"] = deepcopy(dict(summary))
-            merged_text = format_observation(latest_obs)
-        else:
-            merged_text = last_transition.observation
-
-        fresh_images = self._robot.last_image_blocks()
-        if orig_feedback is not None:
-            self._robot._feedback = replace(
-                orig_feedback,
-                observation_text=merged_text,
-                image_blocks=fresh_images if fresh_images else orig_feedback.image_blocks,
-            )
-
-        metadata = deepcopy(dict(trigger_transition.metadata))
-        for key in ("episode_steps_used", "turns_used", "session"):
-            if key in last_transition.metadata:
-                metadata[key] = deepcopy(last_transition.metadata[key])
-        last_meta_obs = last_transition.metadata.get("observation")
-        if isinstance(metadata.get("observation"), dict):
-            if isinstance(last_meta_obs, Mapping):
-                for key in ("remaining_steps", "episode_steps_used", "remaining_time_s"):
-                    if key in last_meta_obs:
-                        metadata["observation"][key] = deepcopy(last_meta_obs[key])
-            metadata["observation"]["workflow_v4"] = deepcopy(dict(summary))
-        metadata["workflow_v4"] = deepcopy(dict(summary))
-        return replace(
-            trigger_transition,
-            observation=merged_text,
-            metadata=metadata,
+        return merge_handback_transition(
+            self._robot, trigger_transition, last_transition, orig_feedback, summary
         )
 
-    def _run_vla_escalation(
+    def _prepare_vla_handoff(
         self,
+        ctrl: Any,
         trigger_transition: EnvironmentTransition,
-        orig_feedback: Any | None,
-        plan: Mapping[str, Any],
-    ) -> EnvironmentTransition:
-        ctrl = self._robot._workflow_control
-        vla_spec = self._vla_tool_spec()
-        if ctrl is None or vla_spec is None or self._deadline_exceeded():
-            return trigger_transition
+    ) -> tuple[EnvironmentTransition, list[str]]:
+        """Open held/closed grippers and lift low arms clear before invoking ``vla_act``."""
 
-        budget = int(plan["episode_budget"])
-        allow_completion = bool(plan.get("allow_vla_completion", False))
-        reserve_steps = (
-            0
-            if allow_completion
-            else handback_reserve_steps(
-                budget, has_step_budget=self._robot._max_episode_steps is not None
-            )
-        )
-        # Never perform destructive Phase-1 release/clear unless enough step budget
-        # remains above the handback reserve for at least one real VLA action chunk.
-        rem_before = self._robot._remaining_steps()
-        if (
-            rem_before is not None
-            and (rem_before - reserve_steps) < V4_ESCALATION_MIN_ACTION_BUDGET
-        ):
-            return trigger_transition
-
-        steps_start = int(self._robot._steps_used)
-        last: EnvironmentTransition = trigger_transition
+        last = trigger_transition
         prep_actions: list[str] = []
-
-        # Phase 1: Safe Handoff Preparation (release held/closed jaws + clear low arms).
         arms_info = ctrl.arm_handoff_state()
         arms_to_release = [
             arm
@@ -344,46 +160,9 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             )
             prep_actions.append(f"release({','.join(arms_to_release)})")
             if last.done:
-                summary = {
-                    "action": "vla_escalation",
-                    "trigger": plan["trigger"],
-                    "profile": plan["profile"],
-                    "prep": prep_actions,
-                    "chunks": 0,
-                    "vla_steps": 0,
-                    "stop_reason": "episode_ended_in_prep",
-                    "handed_back": False,
-                }
-                ctrl.record_vla_escalation(
-                    steps_used=self._robot._steps_used,
-                    trigger=str(plan["trigger"]),
-                    chunks=0,
-                    vla_steps=0,
-                    stop_reason="episode_ended_in_prep",
-                    handed_back=False,
-                )
-                return self._merge_terminal(trigger_transition, last, summary)
+                return last, prep_actions
 
-        arms_info = ctrl.arm_handoff_state()
-        clear_targets: list[dict[str, Any]] = []
-        for arm, info in arms_info.items():
-            pose = info["pose"]
-            home = info["home_xyz"]
-            if pose is None:
-                continue
-            clear_floor = (
-                home[2] - V4_ESCALATION_SAFE_CLEAR_DZ_M
-                if home is not None
-                else V4_ESCALATION_SAFE_CLEAR_Z_FLOOR_M
-            )
-            if pose[2] < clear_floor:
-                target_z = pose[2] + V4_ESCALATION_SAFE_CLEAR_DZ_M
-                if home is not None:
-                    target_z = min(target_z, home[2])
-                if target_z > pose[2] + 0.015:
-                    clear_targets.append(
-                        {"arm": arm, "pose": [pose[0], pose[1], target_z, *pose[3:]]}
-                    )
+        clear_targets = build_clear_targets(ctrl.arm_handoff_state())
         if clear_targets and not self._deadline_exceeded():
             last = self._synthetic_step(
                 prefix="clr",
@@ -392,31 +171,20 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                 phase="safe_clear",
             )
             prep_actions.append(f"clear({','.join(t['arm'] for t in clear_targets)})")
-            if last.done:
-                summary = {
-                    "action": "vla_escalation",
-                    "trigger": plan["trigger"],
-                    "profile": plan["profile"],
-                    "prep": prep_actions,
-                    "chunks": 0,
-                    "vla_steps": 0,
-                    "stop_reason": "episode_ended_in_prep",
-                    "handed_back": False,
-                }
-                ctrl.record_vla_escalation(
-                    steps_used=self._robot._steps_used,
-                    trigger=str(plan["trigger"]),
-                    chunks=0,
-                    vla_steps=0,
-                    stop_reason="episode_ended_in_prep",
-                    handed_back=False,
-                )
-                return self._merge_terminal(trigger_transition, last, summary)
+        return last, prep_actions
 
-        # Phase 2: Bounded Closed-Loop vla_act Execution + Progress Check.
-        # Bound by total VLA step budget (max_chunks * chunk_cap) with a safety call cap
-        # so DefaultToolset._vla_hold_act "holding" interrupts (10-30 steps each) do not
-        # prematurely abort a progressing multi-object carry mid-air.
+    def _execute_vla_chunks(
+        self,
+        *,
+        vla_spec: Any,
+        last: EnvironmentTransition,
+        plan: Mapping[str, Any],
+        allow_completion: bool,
+        reserve_steps: int,
+    ) -> tuple[EnvironmentTransition, int, int, str]:
+        """Run progress-gated closed-loop ``vla_act`` chunks bounded by step budget."""
+
+        budget = int(plan["episode_budget"])
         max_chunks = int(plan["max_chunks"])
         chunk_cap = int(plan["chunk_actions"])
         max_vla_steps = (
@@ -453,7 +221,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             else:
                 chunk_actions = min(chunk_cap, remaining_vla_budget)
 
-            pre_poses = _arm_poses_from_obs(_parse_json_obs(last.observation))
+            pre_poses = arm_poses_from_obs(parse_json_obs(last.observation))
             before_steps = int(self._robot._steps_used)
             last = self._synthetic_step(
                 prefix="vla",
@@ -469,32 +237,15 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                 stop_reason = "episode_ended"
                 break
 
-            obs_dict = _parse_json_obs(last.observation)
-            nested_tool = obs_dict.get("tool") if isinstance(obs_dict, Mapping) else None
-            has_error = isinstance(obs_dict, Mapping) and (
-                bool(obs_dict.get("error"))
-                or (isinstance(nested_tool, Mapping) and bool(nested_tool.get("error")))
-            )
-            if has_error:
-                stop_reason = "vla_error"
-                break
-            chunk_stop = obs_dict.get("stop_reason") if isinstance(obs_dict, Mapping) else None
-            if chunk_stop in {"timeout", "no_steps_left"}:
-                stop_reason = f"vla_{chunk_stop}"
-                break
-            actions_exec = (
-                obs_dict.get("actions_executed")
-                if isinstance(obs_dict, Mapping) and "actions_executed" in obs_dict
-                else (obs_dict.get("steps_used") if isinstance(obs_dict, Mapping) else None)
-            )
-            if chunk_stop == "no_motion" or delta_steps == 0 or actions_exec == 0:
-                stop_reason = "vla_no_motion"
+            obs_dict = parse_json_obs(last.observation)
+            early_stop = classify_vla_chunk_stop(obs_dict, delta_steps=delta_steps)
+            if early_stop is not None:
+                stop_reason = early_stop
                 break
 
-            post_poses = _arm_poses_from_obs(obs_dict)
+            post_poses = arm_poses_from_obs(obs_dict)
             if pre_poses and post_poses:
-                disp = _total_displacement(pre_poses, post_poses)
-                if disp < V4_ESCALATION_LOW_MOTION_M:
+                if total_displacement(pre_poses, post_poses) < V4_ESCALATION_LOW_MOTION_M:
                     low_motion_chunks += 1
                     if low_motion_chunks >= 2:
                         stop_reason = "vla_low_progress"
@@ -503,7 +254,65 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                     low_motion_chunks = 0
         else:
             stop_reason = "call_limit"
+        return last, chunks_ran, vla_steps, stop_reason
 
+    def _run_vla_escalation(
+        self,
+        trigger_transition: EnvironmentTransition,
+        orig_feedback: Any | None,
+        plan: Mapping[str, Any],
+    ) -> EnvironmentTransition:
+        ctrl = self._robot._workflow_control
+        vla_spec = self._vla_tool_spec()
+        if ctrl is None or vla_spec is None or self._deadline_exceeded():
+            return trigger_transition
+
+        budget = int(plan["episode_budget"])
+        allow_completion = bool(plan.get("allow_vla_completion", False))
+        reserve_steps = (
+            0
+            if allow_completion
+            else handback_reserve_steps(
+                budget, has_step_budget=self._robot._max_episode_steps is not None
+            )
+        )
+        rem_before = self._robot._remaining_steps()
+        if (
+            rem_before is not None
+            and (rem_before - reserve_steps) < V4_ESCALATION_MIN_ACTION_BUDGET
+        ):
+            return trigger_transition
+
+        steps_start = int(self._robot._steps_used)
+        last, prep_actions = self._prepare_vla_handoff(ctrl, trigger_transition)
+        if last.done:
+            summary = {
+                "action": "vla_escalation",
+                "trigger": plan["trigger"],
+                "profile": plan["profile"],
+                "prep": prep_actions,
+                "chunks": 0,
+                "vla_steps": 0,
+                "stop_reason": "episode_ended_in_prep",
+                "handed_back": False,
+            }
+            ctrl.record_vla_escalation(
+                steps_used=self._robot._steps_used,
+                trigger=str(plan["trigger"]),
+                chunks=0,
+                vla_steps=0,
+                stop_reason="episode_ended_in_prep",
+                handed_back=False,
+            )
+            return self._merge_terminal(trigger_transition, last, summary)
+
+        last, chunks_ran, vla_steps, stop_reason = self._execute_vla_chunks(
+            vla_spec=vla_spec,
+            last=last,
+            plan=plan,
+            allow_completion=allow_completion,
+            reserve_steps=reserve_steps,
+        )
         handed_back = not last.done
         ctrl.record_vla_escalation(
             steps_used=self._robot._steps_used,
@@ -513,22 +322,15 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             stop_reason=stop_reason,
             handed_back=handed_back,
         )
-        summary = {
-            "action": "vla_escalation_handback" if handed_back else "vla_escalation_completed",
-            "trigger": plan["trigger"],
-            "profile": plan["profile"],
-            "prep": prep_actions,
-            "chunks": chunks_ran,
-            "vla_steps": vla_steps,
-            "total_orchestrated_steps": max(0, int(self._robot._steps_used) - steps_start),
-            "stop_reason": stop_reason,
-            "hint": (
-                "Bounded closed-loop VLA trial paused; inspect updated images and continue "
-                "with vla_act if progressing or geometric tools otherwise."
-                if handed_back
-                else "Episode terminated during closed-loop VLA escalation."
-            ),
-        }
+        summary = build_escalation_summary(
+            plan=plan,
+            prep_actions=prep_actions,
+            chunks=chunks_ran,
+            vla_steps=vla_steps,
+            total_steps=max(0, int(self._robot._steps_used) - steps_start),
+            stop_reason=stop_reason,
+            handed_back=handed_back,
+        )
         if last.done:
             return self._merge_terminal(trigger_transition, last, summary)
         return self._merge_handback(trigger_transition, last, orig_feedback, summary)
@@ -544,22 +346,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             return trigger_transition
 
         arm = str(plan["arm"])
-        mode = str(plan["mode"])
-        pose = list(plan["current_pose"])
-        home_pose = plan.get("home_pose")
-        home = plan.get("home_xyz")
-        if mode == "home_reset" and isinstance(home_pose, list) and len(home_pose) == 6:
-            # Command full 6-DOF home orientation for an empty arm to unwind singular wrists.
-            target_pose = list(home_pose)
-        elif mode == "home_reset" and isinstance(home, list) and len(home) >= 3:
-            target_pose = [home[0], home[1], home[2], pose[3], pose[4], pose[5]]
-        else:
-            mode = "vertical_lift"
-            target_z = pose[2] + V4_RECOVERY_LIFT_DZ_M
-            if isinstance(home, list) and len(home) >= 3:
-                target_z = min(target_z, home[2] + 0.05)
-            target_pose = [pose[0], pose[1], target_z, pose[3], pose[4], pose[5]]
-
+        mode, target_pose = build_stall_recovery_target(plan)
         before_steps = int(self._robot._steps_used)
         last = self._synthetic_step(
             prefix="rec",
@@ -567,7 +354,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             arguments={"targets": [{"arm": arm, "pose": target_pose}]},
             phase=f"stall_{mode}",
         )
-        obs_dict = _parse_json_obs(last.observation)
+        obs_dict = parse_json_obs(last.observation)
         move_stop = str((obs_dict or {}).get("stop_reason") or "unknown")
         ctrl.record_stall_recovery(
             arm=arm,
@@ -575,16 +362,12 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             steps_used=self._robot._steps_used,
             stop_reason=move_stop,
         )
-        summary = {
-            "action": f"stall_{mode}",
-            "arm": arm,
-            "stop_reason": move_stop,
-            "steps_used": max(0, int(self._robot._steps_used) - before_steps),
-            "hint": (
-                f"Auto-cleared stalled {arm} arm ({mode}); inspect updated scene and "
-                "re-plan approach with adjusted pitch/yaw or alternate arm."
-            ),
-        }
+        summary = build_stall_summary(
+            arm=arm,
+            mode=mode,
+            stop_reason=move_stop,
+            steps_used=max(0, int(self._robot._steps_used) - before_steps),
+        )
         if last.done:
             return self._merge_terminal(trigger_transition, last, summary)
         return self._merge_handback(trigger_transition, last, orig_feedback, summary)
@@ -635,7 +418,9 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
     # ------------------------------------------------------------------
     @property
     def state(self) -> EnvironmentState:
-        return getattr(self._environment, "state", self._robot.state)
+        if hasattr(self._environment, "state"):
+            return self._environment.state
+        return self._robot.state
 
     @property
     def session(self) -> Any:
@@ -644,7 +429,9 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
 
     @property
     def execution_evidence(self) -> dict[str, Any]:
-        return getattr(self._environment, "execution_evidence", self._robot.execution_evidence)
+        if hasattr(self._environment, "execution_evidence"):
+            return self._environment.execution_evidence
+        return self._robot.execution_evidence
 
     def current_input(self) -> EnvironmentInitResult:
         fn = getattr(self._environment, "current_input", None)

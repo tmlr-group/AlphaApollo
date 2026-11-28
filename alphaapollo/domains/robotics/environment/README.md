@@ -41,7 +41,9 @@ it has no backend access. Tool schemas live in
 | `_workflow_control/clusters.py` | `RegionFaultTracker` time-windowed XY fault clustering, progress resets, and DEFER cooldown gating. |
 | `_workflow_control/messages.py` | Token-bounded Push payload formatters for all workflow-control anomaly events. |
 | `_workflow_control/moves.py` | Decomposed post-move evaluation pipeline (empty-carry, grip-slip, unreachable, stalled, reached progress, and empty-transit). |
-| `_workflow_control/controller.py` | `WorkflowTelemetryController` episode lifecycle, `before_tool`/`after_tool` routing, V4 orchestration planning, and non-move tool handlers. |
+| `_workflow_control/controller.py` | `WorkflowTelemetryController` episode lifecycle, `before_tool`/`after_tool` routing, and non-move tool handlers. |
+| `_workflow_control/planning.py` | V4 active orchestration planners (`plan_vla_escalation`, `plan_stall_recovery`, `plan_active_orchestration`). |
+| `_workflow_control/transitions.py` | Pure observation parsing, arm displacement, and terminal/handback transition-merging helpers for V4 orchestration. |
 | `_workflow_control/orchestrator.py` | `WorkflowV4Environment` opt-in active closed-loop wrapper for bounded VLA escalation/handback and stall/singularity safe-retreat recovery. |
 
 `step()` follows one pipeline: normalize the action, check existing budgets,

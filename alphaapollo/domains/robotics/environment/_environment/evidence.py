@@ -14,10 +14,44 @@ from dataclasses import replace
 from threading import Lock
 from typing import Any
 
+from alphaapollo.domains.robotics.environment._environment.feedback import PendingActionFeedback
 from alphaapollo.domains.robotics.environment._environment.setup import TERMINATION_INTERNAL
+from alphaapollo.domains.robotics.environment._recording import (
+    capture_tool_error,
+    capture_tool_request,
+)
+from alphaapollo.tool_execution import ToolError, ToolRequest
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
 logger = logging.getLogger(__name__)
+
+
+def record_normalization_evidence(env: Any, projected: Any, evidence: dict[str, Any]) -> None:
+    """Record first-pass action normalization into the turn ledger before dispatch gates."""
+
+    if isinstance(projected, ToolRequest):
+        env._request_sequence += 1
+        if env._action_feedback is not None:
+            from alphaapollo.domains.robotics.environment.action_feedback import ACTION_TOOL_IDS
+
+            if projected.tool_id in ACTION_TOOL_IDS:
+                env._pending_action_feedback = PendingActionFeedback(
+                    request=projected,
+                    before_observation=env._feedback_observation,
+                    before_steps=env._steps_used,
+                )
+        evidence.update(
+            normalization="request",
+            request_id=f"{env._environment_execution_id}/request/{env._request_sequence}",
+            request_sequence=env._request_sequence,
+            request=deepcopy(capture_tool_request(projected)),
+            disposition="normalized",
+        )
+    elif isinstance(projected, ToolError):
+        evidence.update(normalization="malformed", tool_error=capture_tool_error(projected))
+    else:
+        evidence["normalization"] = "prose"
+    env._execution_ledger.publish(evidence)
 
 
 def handle_workflow_control_error(env: Any, stage: str, exc: Exception) -> None:

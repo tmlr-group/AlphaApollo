@@ -20,9 +20,9 @@ from alphaapollo.domains.robotics.environment._environment.dispatch import (
 )
 from alphaapollo.domains.robotics.environment._environment.evidence import (
     handle_workflow_control_error,
+    record_normalization_evidence,
 )
 from alphaapollo.domains.robotics.environment._environment.feedback import (
-    PendingActionFeedback,
     TurnFeedback,
     build_observation_payload,
     record_action_feedback,
@@ -44,7 +44,6 @@ from alphaapollo.domains.robotics.environment._environment.transitions import (
 from alphaapollo.domains.robotics.environment._recording import (
     capture_model_action,
     capture_tool_error,
-    capture_tool_request,
 )
 from alphaapollo.domains.robotics.environment.projection import project_model_action
 from alphaapollo.domains.robotics.runtime.evidence import execution_scope
@@ -60,33 +59,6 @@ class ProgramActionResult:
     terminal: EnvironmentTransition | None
     workflow_pause: dict[str, Any] | None
     workflow_push: dict[str, Any] | None
-
-
-def _record_normalization_evidence(env: Any, projected: Any, evidence: dict[str, Any]) -> None:
-    if isinstance(projected, ToolRequest):
-        # First successful normalization, before budget/catalog/grant gates.
-        env._request_sequence += 1
-        if env._action_feedback is not None:
-            from alphaapollo.domains.robotics.environment.action_feedback import ACTION_TOOL_IDS
-
-            if projected.tool_id in ACTION_TOOL_IDS:
-                env._pending_action_feedback = PendingActionFeedback(
-                    request=projected,
-                    before_observation=env._feedback_observation,
-                    before_steps=env._steps_used,
-                )
-        evidence.update(
-            normalization="request",
-            request_id=f"{env._environment_execution_id}/request/{env._request_sequence}",
-            request_sequence=env._request_sequence,
-            request=deepcopy(capture_tool_request(projected)),
-            disposition="normalized",
-        )
-    elif isinstance(projected, ToolError):
-        evidence.update(normalization="malformed", tool_error=capture_tool_error(projected))
-    else:
-        evidence["normalization"] = "prose"
-    env._execution_ledger.publish(evidence)
 
 
 def _pre_dispatch_budget_stop(env: Any, *, consume_turn: bool = True) -> str | None:
@@ -434,7 +406,7 @@ def execute_step(
         evidence["normalization"] = "error"
         return fail_episode(env, exc, request=None, outcome=None)
 
-    _record_normalization_evidence(env, projected, evidence)
+    record_normalization_evidence(env, projected, evidence)
 
     # Check existing budgets before consuming another structured decision.
     budget_stop = _pre_dispatch_budget_stop(env, consume_turn=consume_turn)

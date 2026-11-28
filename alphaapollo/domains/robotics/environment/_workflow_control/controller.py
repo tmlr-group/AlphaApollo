@@ -12,8 +12,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from alphaapollo.domains.robotics.environment._workflow_control.capability import (
-    PROFILE_OPENING_VLA,
-    PROFILE_PRECISION_CONTACT_HYBRID,
     CapabilityProfile,
     classify_task_capability,
 )
@@ -24,21 +22,25 @@ from alphaapollo.domains.robotics.environment._workflow_control.config import (
     EMPTY_TRANSIT_COOLDOWN_STEPS,
     GRASP_HOLD_MIN_OPENING_M,
     V4_DEFAULT_EPISODE_STEP_BUDGET,
-    V4_ESCALATION_MIN_RELEASE_CYCLES,
-    V4_ESCALATION_MIN_REMAINING_STEPS,
-    V4_RECOVERY_COOLDOWN_STEPS,
-    V4_RECOVERY_HOME_RESET_WINDOW_STEPS,
-    V4_RECOVERY_MIN_REMAINING_STEPS,
-    V4_RECOVERY_SEVERE_STALL_TRIGGER,
-    V4_RECOVERY_STALL_RECENCY_STEPS,
     WORKFLOW_CONTROL_IMPLEMENTATION_SHA256,
     WorkflowControlConfig,
-    handback_reserve_steps,
 )
 from alphaapollo.domains.robotics.environment._workflow_control.messages import (
     format_defer_target_push,
 )
 from alphaapollo.domains.robotics.environment._workflow_control.moves import evaluate_after_move
+from alphaapollo.domains.robotics.environment._workflow_control.planning import (
+    arm_handoff_state as _arm_handoff_state,
+)
+from alphaapollo.domains.robotics.environment._workflow_control.planning import (
+    plan_active_orchestration as _plan_active_orchestration,
+)
+from alphaapollo.domains.robotics.environment._workflow_control.planning import (
+    record_stall_recovery as _record_stall_recovery,
+)
+from alphaapollo.domains.robotics.environment._workflow_control.planning import (
+    record_vla_escalation as _record_vla_escalation,
+)
 from alphaapollo.domains.robotics.environment._workflow_control.state import (
     ArmState,
     Point2,
@@ -240,134 +242,17 @@ class WorkflowTelemetryController:
     ) -> dict[str, Any] | None:
         """Return the next V4 closed-loop action to execute after a turn, or ``None``."""
 
-        if not self._config.active_orchestration_enabled:
-            return None
-
-        budget = self._effective_step_budget(steps_used, remaining_steps)
-        profile = self._capability_profile
-        reserve = (
-            0
-            if profile.allow_vla_completion
-            else handback_reserve_steps(budget, has_step_budget=remaining_steps is not None)
+        return _plan_active_orchestration(
+            self,
+            steps_used=steps_used,
+            remaining_steps=remaining_steps,
+            vla_available=vla_available,
         )
-        min_escalation_remaining = max(V4_ESCALATION_MIN_REMAINING_STEPS, reserve + 40)
-
-        # Priority 1: Capability-driven bounded closed-loop VLA escalation.
-        if (
-            self._config.vla_escalation
-            and vla_available
-            and profile.escalation_eligible
-            and self._escalations_used < self._config.max_escalations
-            and not self._agent_called_vla
-            and (remaining_steps is None or remaining_steps >= min_escalation_remaining)
-            and (steps_used - self._last_escalation_step) >= 120
-        ):
-            stall_threshold = max(80, int(budget * profile.stall_step_fraction_trigger))
-            trigger: str | None = None
-            if (
-                profile.profile == PROFILE_PRECISION_CONTACT_HYBRID
-                and steps_used == 0
-                and self._robot_actions == 0
-            ):
-                trigger = "precision_contact_clean_opening_vla"
-            elif (
-                profile.profile == PROFILE_OPENING_VLA
-                and self._robot_actions >= 2
-                and (
-                    self._open_loop_fault_score >= profile.fault_trigger_threshold
-                    or self._open_loop_stall_steps >= stall_threshold
-                    or (
-                        profile.budget_cycle_fraction_trigger is not None
-                        and steps_used >= int(budget * profile.budget_cycle_fraction_trigger)
-                    )
-                )
-            ):
-                trigger = "opening_vla_open_loop_fallback"
-            elif (
-                profile.profile != PROFILE_OPENING_VLA
-                and self._open_loop_fault_score >= profile.fault_trigger_threshold
-                and self._open_loop_stall_steps >= stall_threshold
-            ):
-                trigger = "open_loop_fault_and_stall_lock"
-            elif profile.profile == "precision_contact_hybrid" and (
-                self._open_loop_fault_score >= profile.fault_trigger_threshold
-                or self._open_loop_stall_steps >= stall_threshold
-            ):
-                trigger = "precision_contact_fault_burst"
-            elif (
-                profile.budget_cycle_fraction_trigger is not None
-                and steps_used >= int(budget * profile.budget_cycle_fraction_trigger)
-                and self._open_loop_release_cycles >= V4_ESCALATION_MIN_RELEASE_CYCLES
-            ):
-                trigger = "precision_contact_budget_cycle_stall"
-
-            if trigger is not None:
-                return {
-                    "kind": "vla_escalation",
-                    "trigger": trigger,
-                    "profile": profile.profile,
-                    "allow_vla_completion": profile.allow_vla_completion,
-                    "max_chunks": profile.max_escalation_chunks,
-                    "chunk_actions": self._config.vla_chunk_actions,
-                    "episode_budget": budget,
-                    "open_loop_fault_score": self._open_loop_fault_score,
-                    "open_loop_stall_steps": self._open_loop_stall_steps,
-                    "open_loop_release_cycles": self._open_loop_release_cycles,
-                }
-
-        # Priority 2: Active step-saving stall / singularity safe-retreat recovery.
-        if (
-            self._config.active_stall_recovery
-            and not self._deformable_regime
-            and self._stall_recoveries_used < self._config.max_stall_recoveries
-            and (remaining_steps is None or remaining_steps >= V4_RECOVERY_MIN_REMAINING_STEPS)
-        ):
-            for arm_name in ("left", "right"):
-                state = self._arms[arm_name]
-                # Never auto-lift an arm holding an object (e.g. tight placement or
-                # covering contact stalls); only recover empty arms stuck in singularity.
-                if state.holding or state.holding_thin:
-                    continue
-                if state.consecutive_severe_stalls < V4_RECOVERY_SEVERE_STALL_TRIGGER:
-                    continue
-                if (steps_used - state.last_severe_stall_step) > V4_RECOVERY_STALL_RECENCY_STEPS:
-                    continue
-                if state.pose is None:
-                    continue
-                if (steps_used - state.last_recovery_step) < V4_RECOVERY_COOLDOWN_STEPS:
-                    continue
-                # If a recent vertical lift already failed to free an empty arm, escalate to
-                # a singularity-free home_pose reset; otherwise perform a safe vertical clear.
-                recently_lifted = (
-                    steps_used - state.last_vertical_recovery_step
-                    <= V4_RECOVERY_HOME_RESET_WINDOW_STEPS
-                )
-                has_home = state.home_pose is not None or state.home_xyz is not None
-                mode = "home_reset" if (recently_lifted and has_home) else "vertical_lift"
-                return {
-                    "kind": "stall_recovery",
-                    "arm": arm_name,
-                    "mode": mode,
-                    "current_pose": list(state.pose),
-                    "home_pose": list(state.home_pose) if state.home_pose is not None else None,
-                    "home_xyz": list(state.home_xyz) if state.home_xyz is not None else None,
-                    "holding": False,
-                }
-
-        return None
 
     def arm_handoff_state(self) -> dict[str, dict[str, Any]]:
         """Expose current arm poses/holding/opening for V4 safe handoff preparation."""
 
-        out: dict[str, dict[str, Any]] = {}
-        for name, state in self._arms.items():
-            out[name] = {
-                "pose": list(state.pose) if state.pose is not None else None,
-                "home_xyz": list(state.home_xyz) if state.home_xyz is not None else None,
-                "opening_m": state.opening_m,
-                "holding": state.holding or state.holding_thin,
-            }
-        return out
+        return _arm_handoff_state(self)
 
     def record_vla_escalation(
         self,
@@ -379,25 +264,14 @@ class WorkflowTelemetryController:
         stop_reason: str,
         handed_back: bool,
     ) -> None:
-        self._escalations_used += 1
-        self._last_escalation_step = steps_used
-        self._open_loop_fault_score = 0
-        self._open_loop_stall_steps = 0
-        self._open_loop_release_cycles = 0
-        self._counts["v4_vla_escalations"] += 1
-        self._counts["v4_vla_chunks"] += max(0, int(chunks))
-        if handed_back:
-            self._counts["v4_vla_handbacks"] += 1
-        self._record_event(
-            "v4_vla_escalation",
-            {
-                "trigger": trigger,
-                "profile": self._capability_profile.profile,
-                "chunks": chunks,
-                "vla_steps": vla_steps,
-                "stop_reason": stop_reason,
-                "handed_back": handed_back,
-            },
+        _record_vla_escalation(
+            self,
+            steps_used=steps_used,
+            trigger=trigger,
+            chunks=chunks,
+            vla_steps=vla_steps,
+            stop_reason=stop_reason,
+            handed_back=handed_back,
         )
 
     def record_stall_recovery(
@@ -408,21 +282,8 @@ class WorkflowTelemetryController:
         steps_used: int,
         stop_reason: str,
     ) -> None:
-        self._stall_recoveries_used += 1
-        self._counts["v4_stall_recoveries"] += 1
-        if mode == "home_reset":
-            self._counts["v4_home_resets"] += 1
-        state = self._arms.get(arm)
-        if state is not None:
-            state.consecutive_severe_stalls = 0
-            state.consecutive_stalls = 0
-            state.clear_last_fault()
-            state.last_recovery_step = steps_used
-            if mode == "vertical_lift":
-                state.last_vertical_recovery_step = steps_used
-        self._record_event(
-            "v4_stall_recovery",
-            {"arm": arm, "mode": mode, "stop_reason": stop_reason},
+        _record_stall_recovery(
+            self, arm=arm, mode=mode, steps_used=steps_used, stop_reason=stop_reason
         )
 
     # ------------------------------------------------------------------
