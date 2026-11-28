@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import time
 import uuid
@@ -32,13 +33,16 @@ def digest(data):
 
 def wait_for_answer(path, timeout_s=None, poll_s=3.0):
     """Wait for an evaluator answer; with `queue_timeout_s`, fail instead of hanging."""
-    if timeout_s is not None and (type(timeout_s) not in (int, float) or timeout_s <= 0):
+    if timeout_s is not None and (
+        type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0
+    ):
         raise ValueError("queue_timeout_s must be a positive number or null")
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     path = Path(path)
     while not path.exists():
-        if deadline is not None and time.monotonic() >= deadline:
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
             raise TimeoutError(
                 f"No evaluator answer within {timeout_s} s; the request stays queued: {path.name}"
             )
-        time.sleep(poll_s)
+        time.sleep(poll_s if remaining is None else min(poll_s, remaining))

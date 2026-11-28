@@ -4,6 +4,7 @@ import fcntl
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -265,3 +266,40 @@ def test_queue_deadline_stops_waiting_for_an_unanswered_request(tmp_path):
     with pytest.raises(TimeoutError, match="No evaluator answer"):
         evaluate(config, chain_task(), SOURCE, folder, {"seconds": 1.0})
     assert list((tmp_path / "queue/inbox").glob("*.json"))
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf")])
+def test_queue_deadline_rejects_nonfinite_values_before_waiting(tmp_path, monkeypatch, timeout):
+    from flashinfer_bench.pipeline import storage
+
+    def must_not_wait(_):
+        pytest.fail("invalid deadline reached the wait loop")
+
+    monkeypatch.setattr(storage.time, "sleep", must_not_wait)
+    with pytest.raises(ValueError, match="queue_timeout_s"):
+        storage.wait_for_answer(tmp_path / "answer.json", timeout)
+
+
+def test_queue_deadline_does_not_sleep_for_the_entire_poll_interval(tmp_path):
+    from flashinfer_bench.pipeline.storage import wait_for_answer
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="No evaluator answer"):
+        wait_for_answer(tmp_path / "answer.json", timeout_s=0.02)
+    assert time.monotonic() - started < 1.0
+
+
+def test_queue_without_deadline_keeps_waiting_for_the_answer(tmp_path, monkeypatch):
+    from flashinfer_bench.pipeline import storage
+
+    answer = tmp_path / "answer.json"
+    waits = []
+
+    def publish_after_wait(delay):
+        waits.append(delay)
+        answer.write_text("{}")
+
+    monkeypatch.setattr(storage.time, "sleep", publish_after_wait)
+    storage.wait_for_answer(answer, timeout_s=None)
+    assert waits == [3.0]
+    assert answer.read_text() == "{}"
