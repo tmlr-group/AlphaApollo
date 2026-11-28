@@ -267,7 +267,9 @@ def test_queue_deadline_stops_waiting_for_an_unanswered_request(tmp_path):
     assert list((tmp_path / "queue/inbox").glob("*.json"))
 
 
-@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), 0, -1, True, "5"])
+@pytest.mark.parametrize(
+    "timeout", [float("nan"), float("inf"), 0, -1, True, "5", 10**400, -(10**400)]
+)
 def test_invalid_queue_timeouts_are_rejected_at_load(tmp_path, timeout):
     from flashinfer_bench.pipeline.storage import wait_for_answer
 
