@@ -82,6 +82,11 @@ Full multi-model sweeps for HorizonMath, AlgoTune, and AIME 2026 are not checked
 
 ## Reproducing
 
+For release integration checks, use the
+[Apollo single-task and Diana subset launcher](../../../examples/math/ale_bench/README.md#release-integration-smoke).
+It runs a bounded public-only check with Pi 1.5.0 and an explicitly supplied
+deployment; this is separate from reproducing the result tables below.
+
 The 40-task tables above describe the historical **256K / Pi 1.3.0 / native
 Apollo** campaign, with five public cases per revision. The current
 [evaluation protocol](ale.md) uses **131K / Pi 1.5.0 / Apollo + Pi**, with all

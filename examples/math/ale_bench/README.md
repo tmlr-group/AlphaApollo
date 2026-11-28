@@ -59,6 +59,48 @@ or standings cannot be reported under stale provenance.
 
 ## Native evaluation
 
+### Release integration smoke
+
+Install Apollo, Core/CLI and Diana in a fresh environment using the
+[installation guide](../../../docs/INSTALL.md), then provision the official
+inputs above. Install Pi 1.5.0 and configure its `models.json` in
+`PI_CODING_AGENT_DIR` with your provider endpoint and model. Environment-backed
+keys use Pi's `${ENVIRONMENT_VARIABLE}` syntax. Add your rootless Podman wrapper
+to `PATH`, and set `DOCKER_HOST` for the official judge when using a custom socket.
+The workspace tool image must already exist locally and contain Python and a
+C++20 compiler; it is separate from the official judge image.
+
+Copy `deployment.example.json` outside the source tree and fill in the paths,
+local image digest and Pi provider name. The launcher records resolved YAML under
+a new output directory. It does not install packages, download data, create
+model servers or set a completion-token cap.
+
+Run one task directly in Apollo:
+
+```bash
+python examples/math/ale_bench/run.py --deployment /path/to/deployment.json \
+  --route apollo --task ahc001 --rounds 1 --output /path/to/new-apollo-smoke
+```
+
+Prepare a solver-only subject, then start evaluation directly in Diana:
+
+```bash
+python examples/math/ale_bench/run.py --deployment /path/to/deployment.json \
+  --route diana --task ahc001 --output /path/to/new-diana-smoke
+alphadiana validate /path/to/new-diana-smoke/diana.yaml
+alphadiana run /path/to/new-diana-smoke/diana.yaml
+```
+
+Repeat `--task` to select a subset. Both routes use one sample and one worker.
+Apollo uses one official public case per feedback round; Diana owns its normal
+public scoring. The Diana smoke uses one proposal without Apollo's feedback
+loop. Neither command uses private scoring or reproduces the published result
+table. Inspect task status and actual tool/judge records, not just the process
+exit code. Keep caches and outputs in a disposable test directory and remove
+that directory after validation. Existing datasets and model services are reused.
+
+### Configured workflows
+
 The Apollo + Pi file-submission recipe also needs a compiler-capable workspace
 image. Set `runtimes.solver.options.workspace_tool_image` to a local pinned image
 ID before preparing the run. This grants only the task workspace to the direct
@@ -81,8 +123,9 @@ python -m alphaapollo.workflows.main --config runs/ale_bench-prepared/run.yaml \
 The example recipe uses paths relative to this directory.
 Reusable implementation: `alphadiana.data_preprocess.math` and
 `alphaapollo/domains/math/verification/`. Official scores and diagnostics
-are preserved in native result records and reports. The example directory
-contains no execution entry point or benchmark implementation.
+are preserved in native result records and reports. The launcher delegates
+execution and scoring to packaged APIs; this directory contains no benchmark
+implementation.
 
 For public-feedback iteration, prepare `config_iterative.yaml` with `--rounds N`.
 The next round's `{feedback}` includes the accepted-case count, zero-based public

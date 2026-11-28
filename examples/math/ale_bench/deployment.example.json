@@ -1,0 +1,18 @@
+{
+  "data_dir": "/absolute/path/to/official-data",
+  "upstream_root": "/absolute/path/to/pinned/ALE-Bench",
+  "workspace_tool_image": "sha256:REPLACE_WITH_LOCAL_COMPILER_IMAGE_ID",
+  "model": "qwen3.8-27b-fp8",
+  "session": {
+    "provider": "ale-local",
+    "cli": "/absolute/path/to/pi",
+    "thinking": "medium",
+    "max_turns": 128,
+    "timeout_s": 900,
+    "compaction": {
+      "enabled": true,
+      "reserveTokens": 16384,
+      "keepRecentTokens": 20000
+    }
+  }
+}
