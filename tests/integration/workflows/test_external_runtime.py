@@ -1505,6 +1505,7 @@ def test_interrupted_concurrent_cells_are_retried_on_resume(
             child.wait()
     assert subprocess.run(["pgrep", "-f", f"^sleep {tag}$"], capture_output=True).returncode == 1
     results = sorted((tmp_path / "w").glob("*/p000*/sample-000/result.json"))
+    assert len(results) == 2
     for path in results:
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["termination_reason"] == "error"

@@ -940,3 +940,37 @@ def test_signal_handler_interrupt_never_blocks_and_reaches_worker_listeners(mode
     else:
         assert child.returncode == 0, stderr
         assert stdout == "worker cancelled\n"
+
+
+def test_a_stale_fan_out_never_cancels_a_run_registered_after_the_clear() -> None:
+    from alphaapollo.tool_execution import control
+
+    try:
+        control.interrupt_process_runs()
+        control.clear_process_interrupt()
+        fresh = threading.Event()
+        with control.process_stop_listener(fresh):
+            # The fan-out thread woke for the earlier request but runs only now.
+            control._fan_out_interrupt()
+            assert not fresh.is_set()
+            assert not control.process_interrupted()
+    finally:
+        control.clear_process_interrupt()
+
+
+def test_interrupted_runs_clears_even_if_a_second_interrupt_hits_its_setup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.tool_execution import control
+
+    original = control.interrupt_process_runs
+
+    def interrupted_twice() -> None:
+        original()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(control, "interrupt_process_runs", interrupted_twice)
+    with pytest.raises(KeyboardInterrupt):
+        with control.interrupted_runs():
+            pytest.fail("the body must not run")
+    assert not control.process_interrupted()

@@ -85,14 +85,15 @@ _fanout_wakeup: int | None = None
 
 
 def _fan_out_interrupt() -> None:
-    _process_interrupt.set()
+    # Check the request and snapshot listeners under the lock that
+    # clear_process_interrupt also takes: a fan-out that lost a race with a
+    # clear must not cancel a run registered after it.
     with _stop_listeners_lock:
-        listeners = tuple(_stop_listeners)
-    for listener in listeners:
-        listener.set()
-    if not _interrupt_requested:
-        # A clear raced this fan-out: do not leave a stale process interrupt behind.
-        _process_interrupt.clear()
+        if not _interrupt_requested:
+            return
+        _process_interrupt.set()
+        for listener in tuple(_stop_listeners):
+            listener.set()
 
 
 def _fan_out_loop(read_fd: int) -> None:
@@ -149,9 +150,12 @@ def interrupt_process_runs() -> None:
 
 
 def clear_process_interrupt() -> None:
+    """Accept runs again. Takes the listener lock; never call from a signal handler."""
+
     global _interrupt_requested
-    _interrupt_requested = False
-    _process_interrupt.clear()
+    with _stop_listeners_lock:
+        _interrupt_requested = False
+        _process_interrupt.clear()
 
 
 def process_interrupted() -> bool:
@@ -178,10 +182,12 @@ def process_stop_listener(event: threading.Event) -> Iterator[None]:
 def interrupted_runs() -> Iterator[None]:
     """Interrupt registered runs while the caller waits for its workers to unwind."""
 
-    interrupt_process_runs()
-    # Outside a signal handler the fan-out can run synchronously.
-    _fan_out_interrupt()
     try:
+        # Inside the try: a second Ctrl-C here must still reach the clear,
+        # or the process would refuse every later run.
+        interrupt_process_runs()
+        # Outside a signal handler the fan-out can run synchronously.
+        _fan_out_interrupt()
         yield
     finally:
         clear_process_interrupt()
