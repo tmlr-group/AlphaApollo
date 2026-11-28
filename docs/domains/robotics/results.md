@@ -1,17 +1,10 @@
-# Robotics Results (RoboDojo)
+# Robotics results (RoboDojo)
 
-Benchmark results for AlphaApollo on a 5-task subset of RoboDojo, evaluated with **GPT-6.1 Terra (low)** and **Qwen3.8-27B-FP8 (medium)**. See [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md) for setup and [eval_setting.md](eval_setting.md) for full protocol details.
+This page reports AlphaApollo results on five RoboDojo tasks with GPT-6.1 Terra (low) and Qwen3.8-27B-FP8 (medium). Use it to compare a new method with ours. Setup is in [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md), and the full protocol is in [eval_setting.md](eval_setting.md).
 
-## Updating this record
+## Tasks and splits
 
-Append dated results using the [shared entry format](../README.md#add-or-update-a-result).
-Retain existing tables, their settings and unsuccessful outcomes. Use the same
-run ID for corresponding Diana evaluations, and link scored coverage and
-artifacts that the intended readers can access.
-
-## Tasks and Splits
-
-We evaluate five tasks from RoboDojo layout group `1` covering all four scored dimensions of the Agent Track (four rigid-object tasks plus one cloth-folding task):
+We use five tasks from RoboDojo layout group `1`. They cover all four scored dimensions of the Agent Track: four rigid-object tasks and one cloth-folding task.
 
 | Task | Dimension | Type | Step Limit |
 |---|---|---|---:|
@@ -21,24 +14,26 @@ We evaluate five tasks from RoboDojo layout group `1` covering all four scored d
 | `fold_clothes` (`T8`) | Generalization | Deformable cloth | 500 |
 | `cover_blocks` (`T10`) | Memory | Rigid objects | 800 |
 
-These results cover this 5-task subset, not the full 42-task RoboDojo benchmark. We evaluate two splits:
+These results cover this 5-task subset, not the full 42-task benchmark. We use two splits:
 
-- **`l0–9` (Fast-50)**: 5 tasks × 10 layouts = 50 episodes per method, used for side-by-side baseline comparisons on identical hardware.
-- **`l10–19` (Held-out)**: 50 unseen layouts not used during development, used for paired head-to-head generalization checks and component ablations across 5 GPU classes (exact two-sided McNemar p-values).
+- `l0–9` (Fast-50): 5 tasks × 10 layouts = 50 episodes per method. We compare all methods side by side on the same hardware.
+- `l10–19` (held-out): 50 layouts not used during development. We run paired head-to-head checks and component ablations across 5 GPU classes, with exact two-sided McNemar p-values.
 
-Metrics: **Success** (official 0/1 completion), **Score** (official tiered score in `[0, 1]`), **Turns** (mean LLM turns per episode), and **Tokens / Ep** (mean total tokens per episode).
+Metrics: Success is official 0/1 completion. Score is the official tiered score in `[0, 1]`. Turns is the mean number of LLM turns per episode. Tokens / Ep is the mean total tokens per episode.
 
 ## Methods
 
 | Method | What It Uses | Recipe |
 |---|---|---|
 | **Direct VLA** | π0.5 policy only (no LLM; predicts 50 steps, executes 10 per call) | [`robodojo_fast10_direct.yaml`](../../../examples/robotics/configs/runs/robodojo_fast10_direct.yaml) |
-| **Vanilla Model** | LLM with the 7 robot tools (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`); no code execution | AlphaDiana `general_baselines/` |
-| **Pi Coding Agent** | LLM with the 7 robot tools plus a sandboxed shell (`read`, `bash`, `edit`, `write`) | AlphaDiana `general_baselines/` |
+| **Vanilla Model** | LLM with the 7 robot tools (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`); no code execution | [AlphaDiana](https://github.com/tmlr-group/AlphaDiana) general-baseline recipe |
+| **Pi Coding Agent** | LLM with the 7 robot tools plus a sandboxed shell (`read`, `bash`, `edit`, `write`) | [AlphaDiana](https://github.com/tmlr-group/AlphaDiana) general-baseline recipe |
 | **AlphaApollo (w/o skills & workflow)** | Calibrated 7 robot tools + sandboxed Python relay + single-view depth (`MoGe-2`) + callable π0.5 policy (`vla_act`) | [`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml) |
 | **AlphaApollo** | Adds reusable rigid-object pick/place **skills** and closed-loop **workflow** control (automatic VLA handoff when stuck + object-type routing) | [`robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml) |
 
-## Main Results (`l0–9`, 50 Episodes per Method)
+The robot tools, the program relay and the two AlphaApollo layers are described in [robodojo-default-toolset.md](robodojo-default-toolset.md).
+
+## Main results (`l0–9`, 50 episodes per method)
 
 ### GPT-6.1 Terra (low, RTX 3090)
 
@@ -52,11 +47,11 @@ Metrics: **Success** (official 0/1 completion), **Score** (official tiered score
 
 \* Direct VLA uses `replan_steps=10` to match `vla_act`. The official `replan_steps=50` loop gives `20.0% (10/50)` success (`17.5%` on 4 rigid tasks) and `0.292` score.
 
-**What this shows:** On identical `l0–9` layouts and RTX 3090 hardware, **AlphaApollo** nearly doubles Pi Coding Agent's success rate (`30.0% → 58.0%`, **`+28.0 pp`**; **`+22.5 pp`** on the 4 rigid tasks) while cutting turns by **`70%`** (`85.7 → 25.9`) and tokens by **`76%`** (`1.72M → 0.42M`). Adding skills and workflow over `AlphaApollo (w/o skills & workflow)` lifts rigid-object success by **`+12.5 pp`** (`45.0% → 57.5%`) while cutting turns by `27.9%` and tokens by `36.4%`.
+On the same layouts and RTX 3090 hardware, AlphaApollo nearly doubles Pi Coding Agent's success rate: `30.0% → 58.0%`, or `+28.0 pp` (`+22.5 pp` on the 4 rigid tasks). It also cuts turns by `70%` (`85.7 → 25.9`) and tokens by `76%` (`1.72M → 0.42M`). Compared with AlphaApollo (w/o skills & workflow), skills and workflow raise rigid-object success by `+12.5 pp` (`45.0% → 57.5%`) and cut turns by `27.9%` and tokens by `36.4%`.
 
 ### Qwen3.8-27B-FP8 (medium, A100-80G / A800-80G)
 
-**Non-Zero** counts episodes that achieved at least partial tiered progress (`score > 0`).
+Non-Zero counts episodes with at least partial tiered progress (`score > 0`).
 
 | Method | Success | Score | Non-Zero | Turns | Tokens / Ep |
 |---|---:|---:|---:|---:|---:|
@@ -68,11 +63,11 @@ Metrics: **Success** (official 0/1 completion), **Score** (official tiered score
 | **AlphaApollo** | 8.0% (4/50) | 0.139 | **22/50** | **36.7** | **1.83M** |
 | Ablation: AlphaApollo (w/o VLA) | 0.0% (0/50) | 0.018 | 7/50 | 55.1 | 2.79M |
 
-**What this shows (and doesn't):** Vanilla Model and Pi Coding Agent complete `0/50` episodes on the 27B model, while `AlphaApollo (w/o skills & workflow)` reaches `18.0%` (`9/10` on `fold_clothes`). Full **AlphaApollo** raises the 4-rigid-task mean score **`3.9×`** (`0.013 → 0.049`), reaches the highest non-zero progress (`22/50`), and uses the fewest turns (`36.7`) and tokens (`1.83M`), but binary success drops (`18.0% → 8.0%`) because the smaller model stops too early on `fold_clothes`. Removing VLA drops `build_tower` and `fold_clothes` to `0.000` and increases tokens by `52%` (`1.83M → 2.79M`).
+Vanilla Model and Pi Coding Agent complete `0/50` episodes with the 27B model. AlphaApollo (w/o skills & workflow) reaches `18.0%` (`9/10` on `fold_clothes`). Compared with it, full AlphaApollo raises the mean score on the 4 rigid tasks `3.9×` (`0.013 → 0.049`). It also has the most non-zero episodes (`22/50`) and the fewest turns (`36.7`) and tokens (`1.83M`). Its binary success is lower, though (`18.0% → 8.0%`), because the smaller model stops too early on `fold_clothes`. Without VLA, `build_tower` and `fold_clothes` drop to `0.000` and tokens rise by `52%` (`1.83M → 2.79M`).
 
-## Held-Out Generalization & Ablations (`l10–19`, GPT-6.1 Terra low)
+## Held-out generalization and ablations (`l10–19`, GPT-6.1 Terra low)
 
-Because `l0–9` was used during development, we also verified **AlphaApollo** and its individual components head-to-head against **AlphaApollo (w/o skills & workflow)** on **50 unseen layouts (`l10–19`)**, paired on the exact same layouts and GPUs across 5 GPU classes (RTX 3090, RTX 4090, A100-80G, A800-80G, L40S-48G):
+`l0–9` was used during development, so we also tested on 50 unseen layouts (`l10–19`). Each variant runs against AlphaApollo (w/o skills & workflow) on the same layouts and GPUs. The runs span 5 GPU classes: RTX 3090, RTX 4090, A100-80G, A800-80G and L40S-48G.
 
 | Variant | Pairs | w/o Skills & Workflow | Variant Success | Δ Success (`p`) | Δ Turns | Δ Tokens |
 |---|---:|---:|---:|---:|---:|---:|
@@ -80,11 +75,11 @@ Because `l0–9` was used during development, we also verified **AlphaApollo** a
 | + Workflow only *(4 GPUs)* | 150 | 42.0% (63/150) | 42.0% (63/150) | 0.0 pp (`1.000`) | −17.3% | −30.6% |
 | **+ Skills + Workflow (AlphaApollo)** *(5 GPUs)* | **250** | **43.2% (108/250)** | **51.2% (128/250)** | **+8.0 pp (`0.033`)** | **−25.2%** | **−30.0%** |
 
-**What this shows:** On unseen `l10–19`, skills alone add `+4.8 pp` and workflow alone cuts turns (`−17.3%`) and tokens (`−30.6%`) without changing success. Together in **AlphaApollo**, they deliver a statistically significant **`+8.0 pp`** gain overall (`43.2% → 51.2%`, `p=0.033`; **`+11.0 pp`** on the 4 rigid tasks, `34.5% → 45.5%`, `p=0.010`), raising score (`0.548 → 0.604`) while cutting turns (`39.7 → 29.7`, `−25.2%`) and tokens (`0.62M → 0.44M`, `−30.0%` across `n=215` archived logs; `−25.3%` strictly paired).
+Skills alone add `+4.8 pp`. Workflow alone cuts turns (`−17.3%`) and tokens (`−30.6%`) without changing success. Together, in AlphaApollo, they give a significant `+8.0 pp` gain (`43.2% → 51.2%`, `p=0.033`). On the 4 rigid tasks the gain is `+11.0 pp` (`34.5% → 45.5%`, `p=0.010`). Score rises from `0.548` to `0.604`. Turns fall from `39.7` to `29.7` (`−25.2%`). Tokens fall from `0.62M` to `0.44M` (`−30.0%` over `n=215` archived logs; `−25.3%` strictly paired).
 
-## Per-Task Breakdown
+## Per-task breakdown
 
-### GPT-6.1 Terra — `l0–9` (RTX 3090, 10 Episodes per Task)
+### GPT-6.1 Terra, `l0–9` (RTX 3090, 10 episodes per task)
 
 | Method | `arrange_largest_number` | `classify_objects` | `build_tower` | `fold_clothes` | `cover_blocks` | 4 Rigid Tasks |
 |---|---:|---:|---:|---:|---:|---:|
@@ -95,7 +90,7 @@ Because `l0–9` was used during development, we also verified **AlphaApollo** a
 | AlphaApollo (w/o skills & workflow) | 4/10 | 5/10 | 0/10 | **9/10** | **9/10** | 18/40 (45.0%) |
 | **AlphaApollo** | **6/10** | **6/10** | 2/10 | 6/10 | **9/10** | **23/40 (57.5%)** |
 
-### GPT-6.1 Terra — Unseen `l10–19` Paired Comparison (50 Episodes per Task)
+### GPT-6.1 Terra, unseen `l10–19` paired comparison (50 episodes per task)
 
 | Task | w/o Skills & Workflow | **AlphaApollo** | Δ Success | Turns |
 |---|---:|---:|---:|---:|
@@ -105,7 +100,7 @@ Because `l0–9` was used during development, we also verified **AlphaApollo** a
 | `fold_clothes` | 39/50 (78%) | 37/50 (74%) | −4 pp | 5.4 → 6.0 |
 | `cover_blocks` | 36/50 (72%) | 35/50 (70%) | −2 pp | 28.4 → **25.5** |
 
-### Qwen3.8-27B-FP8 — `l0–9` Mean Score (10 Episodes per Task)
+### Qwen3.8-27B-FP8, `l0–9` mean score (10 episodes per task)
 
 | Method | `arrange_largest_number` | `classify_objects` | `build_tower` | `fold_clothes` | `cover_blocks` |
 |---|---:|---:|---:|---:|---:|
@@ -116,35 +111,52 @@ Because `l0–9` was used during development, we also verified **AlphaApollo** a
 | **AlphaApollo** | 0.050 | 0.015 | **0.130** | 0.500 *(4/10)* | 0.000 |
 | Ablation: AlphaApollo (w/o VLA) | **0.070** | 0.015 | 0.000 | 0.000 | 0.005 |
 
-*(Parentheses on `fold_clothes` show full completions out of 10; all other tasks had 0/10 full completions on Qwen 27B.)*
+Numbers in parentheses on `fold_clothes` are full completions out of 10. All other tasks had 0/10 full completions with Qwen 27B.
 
-## Limitations and Run-to-Run Variance
+## Run-to-run variance
 
-- **Rendering noise:** RoboDojo uses 1-spp ray tracing, so repeated runs of the same config vary by roughly `±6–12 pp` on a single 50-episode batch (a 200-episode identical-config check showed a `9.0 pp` gap, `p=0.108`). Compare methods in paired runs on the same layouts and the same GPU class.
-- **GPU differences:** RTX GPUs (3090/4090) and datacenter GPUs (A100/A800) differ slightly in ray-traced rendering; do not pool unpaired runs across them.
+- RoboDojo renders with 1-spp ray tracing. Repeated runs of the same config vary by roughly `±6–12 pp` on one 50-episode batch. A 200-episode check with identical configs showed a `9.0 pp` gap (`p=0.108`). Compare methods in paired runs on the same layouts and the same GPU class.
+- RTX GPUs (3090/4090) and datacenter GPUs (A100/A800) render slightly differently. Do not pool unpaired runs across them.
 
 ## Reproducing
 
-Stack: Isaac Sim `5.1.0`, IsaacLab `0.54.3`, RoboDojo `ee67a146`, OpenPI π0.5 checkpoint `59999`, Pi `1.5.0` (exact pins in `alphaapollo/domains/robotics/runtime/versions.json`).
+Stack: Isaac Sim `5.1.0`, IsaacLab `0.54.3`, RoboDojo `ee67a146`, OpenPI π0.5 checkpoint `59999`, Pi `1.5.0`.
 
-After preparing the group-1 dataset and starting the optional MoGe-2 and shared π0.5 sidecars ([ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#preparation-and-launch)):
+1. Prepare the group-1 Fast 5×50 dataset (`official_loop=True`) and point `ALPHAAPOLLO_ROBODOJO_DATASET` at it ([ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#1-prepare-the-dataset)).
+2. Start the MoGe-2 and shared π0.5 sidecars ([ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#2-start-optional-sidecars)).
+3. Run the recipes. `require_exact_layout=true` makes a replaced layout fail instead of silently changing the scene.
 
 ```bash
 # AlphaApollo (w/o skills & workflow, GPT) on l0–9
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml \
   --set evaluation_profile.profile_id=robodojo_fast50_v1 \
-  --set evaluation_profile.rollouts_per_task=10
+  --set evaluation_profile.rollouts_per_task=10 \
+  --set environment.options.backend.options.require_exact_layout=true
 
 # AlphaApollo (GPT) on l0–9
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml \
   --set evaluation_profile.profile_id=robodojo_fast50_v1 \
-  --set evaluation_profile.rollouts_per_task=10
+  --set evaluation_profile.rollouts_per_task=10 \
+  --set environment.options.backend.options.require_exact_layout=true
 
 # AlphaApollo (GPT) on l0–19
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml \
   --set evaluation_profile.profile_id=robodojo_fast100_v1 \
-  --set evaluation_profile.rollouts_per_task=20
+  --set evaluation_profile.rollouts_per_task=20 \
+  --set environment.options.backend.options.require_exact_layout=true
 ```
+
+The `l10–19` rows use layouts 10–19 of the Fast-100 run. To reproduce the paired comparison, run both methods in the same batch once per GPU class.
+
+Baselines:
+
+- Direct VLA: `robodojo_fast10_direct.yaml` with the same profile overrides.
+- Vanilla Model and Pi Coding Agent: AlphaDiana's general-baseline recipes `robodojo_general_vanilla_gpt.yaml` and `robodojo_general_pi_coding_gpt.yaml`. They inherit `robodojo_default_toolset_gpt.yaml` and switch to the `robodojo_general` toolset; Vanilla also drops the workspace. See [AlphaDiana's general baselines guide](https://github.com/tmlr-group/AlphaDiana/blob/main/extensions/robotics/docs/benchmarks/robotics-general-baselines.md).
+- Qwen rows: the same general-baseline recipes without `_gpt` use the Qwen settings of `robodojo_default_toolset_base.yaml`.
+
+## Adding results
+
+Append dated results in the [shared entry format](../README.md#add-or-update-a-result). Keep existing tables, their settings and failed outcomes. Use the same run ID for the matching Diana evaluations. Link scored coverage and artifacts that readers can open.
