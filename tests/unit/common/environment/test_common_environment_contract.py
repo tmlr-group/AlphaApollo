@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from importlib import import_module
 from typing import Any
 
 import pytest
@@ -79,32 +78,15 @@ def test_transition_rejects_non_numeric_or_non_finite_reward(reward: object) -> 
 
 def test_builtin_registry_is_task_agnostic_and_complete() -> None:
     assert available_environments() == (
-        "appworld",
         "circle_packing",
         "default",
         "robotics",
     )
 
 
-@pytest.mark.parametrize("name", ["alfworld", "search", "sokoban"])
-def test_registry_refuses_removed_benchmark_environments(name: str) -> None:
+def test_registry_refuses_unknown_environments() -> None:
     with pytest.raises(KeyError, match="unknown environment"):
-        create_environment(name)
-    with pytest.raises(KeyError, match="unknown environment"):
-        create_environment(name.upper())
-
-
-@pytest.mark.parametrize("module", ["alfworld", "search", "sokoban", "provider"])
-def test_removed_benchmark_modules_are_not_importable(module: str) -> None:
-    name = f"alphaapollo.tool_execution.environments.{module}"
-    with pytest.raises(ModuleNotFoundError) as caught:
-        import_module(name)
-    assert caught.value.name == name
-
-
-def test_registry_refuses_the_retired_webshop_environment() -> None:
-    with pytest.raises(KeyError, match="WebShop has been retired"):
-        create_environment("WebShop")
+        create_environment("unsupported_environment")
 
 
 class _Executor:

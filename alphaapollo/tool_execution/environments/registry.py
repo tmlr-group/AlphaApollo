@@ -92,10 +92,7 @@ def string_choice(value: Any, *, name: str, choices: set[str]) -> str:
 
 EnvironmentFactory = Callable[..., BaseEnvironment[Any, Any]]
 
-_WEBSHOP_RETIRED = "WebShop has been retired from AlphaApollo."
-
 _BUILTINS = {
-    "appworld": "alphaapollo.tool_execution.environments.appworld:AppWorldEnvironment",
     "circle_packing": ("alphaapollo.domains.math.circle_packing:CirclePackingEnvironment"),
     "default": "alphaapollo.tool_execution.environments.default:DefaultEnvironment",
     "robotics": "alphaapollo.domains.robotics.environment:RobotEnvironment",
@@ -119,8 +116,6 @@ def get_environment_factory(name: str) -> EnvironmentFactory:
     try:
         factory = _FACTORIES[key]
     except KeyError as exc:
-        if key == "webshop":
-            raise KeyError(_WEBSHOP_RETIRED) from None
         available = available_environments()
         raise KeyError(f"unknown environment {key!r}; available: {available}") from exc
     if isinstance(factory, str):
