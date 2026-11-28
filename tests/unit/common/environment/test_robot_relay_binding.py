@@ -8,7 +8,18 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.domains.robotics.environment import robot_relay
+from alphaapollo.domains.robotics.environment.environment import RobotEnvironment
 from alphaapollo.domains.robotics.environment.robot_relay import RobotRelay, tool_documents
+from alphaapollo.domains.robotics.runtime import (
+    BackendRobotEpisode,
+    EpisodeResetContext,
+    RobotObservation,
+    RobotTask,
+)
+from alphaapollo.domains.robotics.runtime.backends.fake import FakeBackend
+from alphaapollo.tool_execution.environments import EnvironmentContext
+from alphaapollo.tool_execution.environments.default.bridge import FakeToolBridge
+from alphaapollo.tool_execution.tools import ToolCatalog
 from alphaapollo.tool_execution.tools.base import ToolSpec
 
 SPECS = (
@@ -32,6 +43,28 @@ SPECS = (
         model_visible=False,
     ),
 )
+
+
+def _environment(**options):
+    """Construct a real Environment from shared runtime fixtures that ship in the cut."""
+
+    instruction = "pick the red cube"
+    options.setdefault("catalog", ToolCatalog(spec for spec in SPECS if spec.model_visible))
+    episode = BackendRobotEpisode(
+        backend=FakeBackend(initial_observation=RobotObservation(state=[0.0, 0.0, 0.0])),
+        task=RobotTask(
+            task_id="t1", benchmark="fake", instruction=instruction, environment_version="test-v1"
+        ),
+        reset_context=EpisodeResetContext(episode_id="s1", initial_state_index=0, simulator_seed=7),
+    )
+    return RobotEnvironment(
+        episode=episode,
+        instruction=instruction,
+        task_id="t1",
+        benchmark="fake",
+        tool_bridge=FakeToolBridge([]),
+        **options,
+    )
 
 
 @pytest.fixture
@@ -132,10 +165,16 @@ def test_publication_is_serialized_with_other_binding_and_close(relay, monkeypat
     errors, competing_errors = [], []
     environment = object()
     if operation == "program":
-        from tests.unit.common.environment.test_robot_environment import _context, _environment
-
         environment = _environment()
-        environment.init(_context())
+        environment.init(
+            EnvironmentContext(
+                session_id="s1",
+                actor="solver",
+                task_id="t1",
+                user_prompt="pick the red cube",
+                task_payload={},
+            )
+        )
     original_write = Path.write_text
     temporary = relay._tools_file.with_suffix(".tmp")
 

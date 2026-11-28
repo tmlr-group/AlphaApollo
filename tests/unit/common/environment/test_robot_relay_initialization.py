@@ -7,8 +7,7 @@ import pytest
 
 from alphaapollo.tool_execution.tools import ToolCatalog
 from alphaapollo.tool_execution.tools.episode_workspace import PodmanEpisodeWorkspaceExecutor
-from tests.unit.common.environment.test_robot_environment import _environment
-from tests.unit.common.environment.test_robot_relay_binding import SPECS
+from tests.unit.common.environment.test_robot_relay_binding import SPECS, _environment
 from tests.unit.common.environment.test_robot_relay_binding import relay as relay
 
 
