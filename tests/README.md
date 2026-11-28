@@ -1,23 +1,28 @@
 # Test taxonomy
 
-- `unit/` exercises local mechanisms and domain policy. Inner historical names keep
-  the existing test identities recognizable; imports target canonical owners.
-- `contracts/` covers public APIs, schemas, optional provider compatibility and
-  installation/resource boundaries.
-- `integration/` exercises workflows, task service, replay and runnable examples.
-- `fixtures/` contains shared immutable test inputs.
+| Directory | Covers |
+| --- | --- |
+| `unit/` | Local mechanisms and domain policy. Inner historical names keep existing test identities recognizable; imports target canonical owners. |
+| `contracts/` | Public APIs, schemas, optional provider compatibility, and installation/resource boundaries |
+| `integration/` | Workflows, task service, replay, and runnable examples |
+| `fixtures/` | Shared immutable test inputs |
 
-Apollo's generation bridge regressions are in
-`integration/applications/optimization/test_generation_sampling.py`. Hebe's
-compute-budget and metering implementation regressions are in its
-`tests/unit/search/prompt/test_metering.py`; Apollo retains the consumer checks.
-GEPA engine regressions live in Hebe's `tests/unit/text_opt_methods/gepa/test_engine.py`;
-Apollo's capability contract is in `integration/applications/optimization/test_gepa_transport.py`.
-The ComBEE consumer tests in `integration/applications/optimization/test_combee_generation_transport.py`
-cover Apollo transport capabilities, concurrent map calls and persisted budget state;
-Hebe's strategy unit tests remain in `tests/unit/text_opt_methods/gepa/reflection/test_combee.py`.
+## Running tests
 
-Run tests using the selected documented dependency profile. Optional native stacks,
-model credentials and GPU/container profiles must be reported as selected, skipped
-or deferred; fixture success is not real-provider acceptance. Installed-wheel
-qualification runs outside this checkout without editable sibling packages.
+- Run tests using the selected documented dependency profile.
+- Report optional native stacks, model credentials, and GPU/container profiles
+  as selected, skipped, or deferred; fixture success is not real-provider
+  acceptance.
+- Installed-wheel qualification runs outside this checkout without editable
+  sibling packages.
+
+## Cross-repository optimization tests
+
+Apollo keeps the consumer checks; engine and strategy regressions live in Hebe.
+
+| Area | Apollo test | Hebe test |
+| --- | --- | --- |
+| Generation bridge | `integration/applications/optimization/test_generation_sampling.py` | — |
+| Compute budget and metering | Consumer checks | `tests/unit/search/prompt/test_metering.py` |
+| GEPA | `integration/applications/optimization/test_gepa_transport.py` (capability contract) | `tests/unit/text_opt_methods/gepa/test_engine.py` |
+| ComBEE | `integration/applications/optimization/test_combee_generation_transport.py` (transport capabilities, concurrent map calls, persisted budget state) | `tests/unit/text_opt_methods/gepa/reflection/test_combee.py` |

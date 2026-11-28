@@ -47,27 +47,35 @@ print(result.final_answer, result.trajectory_path)
 ```
 
 The recipe resolves relative configuration paths from its own location.
-`execute_problem` accepts exactly one public text problem and ignores dataset
-bindings. It rejects grading, scoring, private task payloads, memory and repeated
-execution. Diana owns private answers, scoring and attempt evidence. Its
-in-process Apollo harness sends the public ID and problem, and treats incomplete
-execution as an invalid attempt. Protected evaluations require an appropriate
-independent isolation boundary.
 
-Tool-capable callers can also pass `workspace_binding=WorkflowWorkspaceBinding(...)`
-to stage public files before an external agent starts. The binding must match
-the selected runtime's declared `workspace_binding_identity`; the existing
-ordinary-workspace restrictions and Runtime cleanup apply. This optional
-argument preserves execution API version 1 and existing text-only calls.
+Inputs:
 
-`ExecutionResult` contains status, the selected solver answer, reason, wall
-time, call counts, usage when recorded, and the complete `WorkflowResult`.
-`workflow_result_record` serializes the latter using the normal workflow format.
-Apollo writes trajectories there, and the caller retains the run directory.
-Failures retain their exception types, and an incomplete workflow may return a
-partial result. Use `RunControl.cancel()` to request a cooperative stop. Provider
-work may continue until its physical completion. Existing output is retained
-for diagnosis. Another attempt needs its own absent or empty output directory.
+- `execute_problem` accepts exactly one public text problem and ignores dataset
+  bindings. It rejects grading, scoring, private task payloads, memory, and
+  repeated execution.
+- Diana owns private answers, scoring, and attempt evidence. Its in-process
+  Apollo harness sends the public ID and problem and treats incomplete execution
+  as an invalid attempt. Protected evaluations require an appropriate
+  independent isolation boundary.
+- Tool-capable callers can pass `workspace_binding=WorkflowWorkspaceBinding(...)`
+  to stage public files before an external agent starts. The binding must match
+  the selected runtime's declared `workspace_binding_identity`; ordinary
+  workspace restrictions and Runtime cleanup apply. This optional argument
+  preserves execution API version 1 and text-only calls.
+
+Results and failures:
+
+- `ExecutionResult` contains status, the selected solver answer, reason, wall
+  time, call counts, usage when recorded, and the complete `WorkflowResult`.
+  `workflow_result_record` serializes the latter in the normal workflow format.
+- Apollo writes trajectories into the output directory; the caller keeps the
+  run directory.
+- Failures keep their exception types, and an incomplete workflow may return a
+  partial result.
+- `RunControl.cancel()` requests a cooperative stop. Provider work may continue
+  until its physical completion.
+- Existing output is kept for diagnosis. Another attempt needs its own absent or
+  empty output directory.
 
 ## Configured workflows and Core resources
 
@@ -76,28 +84,32 @@ one configured workflow or a repeated matrix, and render the resulting report.
 Use [the workflow reference](../../alphaapollo/workflows/README.md) for recipe
 inputs, output records and the repeated-run resume behavior.
 
-An unbound workflow creates and closes its own runtime resources, using Core's
-shared generation, environment, storage, identity and memory mechanisms.
-For process-local admission across workflows, inject a Core
-`ResourceOwner` via `WorkflowGenerationBinding(owner, {"solver": "policy"})`.
-The [generation binding guide](execution-and-scheduling.md#explicit-generation-resource-binding) supplies the
-complete example, validation, failure and cleanup behavior. Apollo owns each
-composed backend and per-run operation scope. The caller owns the shared
-capacity and must inspect the Core settlement report after its consumers finish.
-This opt-in interface requires Core's managed-dispatch capability. Older
-unbound workflows can continue to use their supported Core versions.
+- An unbound workflow creates and closes its own runtime resources, using
+  Core's shared generation, environment, storage, identity, and memory
+  mechanisms.
+- For process-local admission across workflows, inject a Core `ResourceOwner`
+  via `WorkflowGenerationBinding(owner, {"solver": "policy"})`. The
+  [generation binding guide](execution-and-scheduling.md#explicit-generation-resource-binding)
+  has the complete example, validation, failure, and cleanup behavior.
+- Apollo owns each composed backend and per-run operation scope. The caller owns
+  the shared capacity and must inspect the Core settlement report after its
+  consumers finish.
+- This opt-in interface requires Core's managed-dispatch capability. Unbound
+  workflows can keep using their supported Core versions.
 
 ## Workbench service
 
-Core GUI owns the HTTP server, authentication and static assets. It checks
-`WORKBENCH_API_VERSION == 1` before loading Apollo's `TaskService`,
-`read_resource`, `mutate_resource`, and `validate_mutation_route`. A caller
-supplies an authorized configuration registry and state directory. The
-service owns task and conversation records, approvals, workers, and artifact
-projections. Workbench routes use `/api/v1`; successful reads and mutations
-return `ResourceResponse` with status, body and MIME type. Request failures carry
-a `RequestError` code and status. State migrations and resumptions must use the
-service's explicit recovery paths.
+| Owner | Responsibilities |
+| --- | --- |
+| Core GUI | HTTP server, authentication, static assets; checks `WORKBENCH_API_VERSION == 1` before loading Apollo's `TaskService`, `read_resource`, `mutate_resource`, and `validate_mutation_route` |
+| Caller | An authorized configuration registry and state directory |
+| Apollo task service | Task and conversation records, approvals, workers, artifact projections |
+
+- Workbench routes use `/api/v1`. Successful reads and mutations return
+  `ResourceResponse` with status, body, and MIME type; request failures carry a
+  `RequestError` code and status.
+- State migrations and resumptions must use the service's explicit recovery
+  paths.
 
 Follow the [workbench setup](../guides/environments/alpha-workbench.md) to run
 `alpha-workbench`. Its bootstrap resource, `GET /api/v1/bootstrap`, returns
@@ -118,14 +130,18 @@ Apollo owns runtime and episode cleanup, and callers supply the generation
 backend and environment provider. The [independent scheduling guide](execution-and-scheduling.md#independent-native-trajectory-scheduling)
 covers batch semantics, cancellation and unresolved cleanup.
 
-Isolated managed RoboDojo workers and policy services require an installed
-AlphaCore build with `alphacore.execution.owned_process.PROCESS_GROUP_API_VERSION >= 3`.
-Use a Core wheel with that capability in the same Python environment as Apollo.
-Apollo's supervisor owns the service group from launch through final cleanup.
-An observed launcher exit stops further readiness or reuse checks immediately.
-Closing the service or losing its Apollo controller requests bounded group
-shutdown. External services remain attach-only. When a scheduler supplies an
-owned group, the scheduler settles the group and Apollo closes its own launcher.
+Isolated managed RoboDojo workers and policy services require an AlphaCore
+build with `alphacore.execution.owned_process.PROCESS_GROUP_API_VERSION >= 3`,
+installed in the same Python environment as Apollo.
+
+- Apollo's supervisor owns the service group from launch through final cleanup.
+  An observed launcher exit stops further readiness or reuse checks
+  immediately.
+- Closing the service or losing its Apollo controller requests bounded group
+  shutdown.
+- External services remain attach-only.
+- When a scheduler supplies an owned group, the scheduler settles the group and
+  Apollo closes its own launcher.
 
 ## Optional Diana and Hebe providers
 

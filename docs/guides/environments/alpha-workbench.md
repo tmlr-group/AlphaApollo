@@ -26,12 +26,17 @@ flowchart LR
 The GUI package (`alphacore-gui`) ships browser-native JavaScript, CSS, and
 HTML assets owned by `AlphaCore/alphacore/interfaces/gui` (see
 [package ownership](../../architecture/layout.md)). Installing
-`alphaapollo[web]` requires no Node build. `http.py` owns access checks and
-routes, `task_service.api` exposes the shared business boundary, and `service.py`
-coordinates one task owner. `tasks/` owns execution, approvals, progress and
-recovery; `conversations/` owns history, context and notes; `models/` owns
-registered local model processes. `storage.py` supplies bounded reads and atomic
-writes shared by these owners.
+`alphaapollo[web]` requires no Node build.
+
+| Owner | Responsibility |
+| --- | --- |
+| `http.py` (Core GUI) | Access checks and routes |
+| `task_service.api` | The shared business boundary |
+| `service.py` | Coordinates one task owner |
+| `tasks/` | Execution, approvals, progress, and recovery |
+| `conversations/` | History, context, and notes |
+| `models/` | Registered local model processes |
+| `storage.py` | Bounded reads and atomic writes shared by these owners |
 
 Each task directory holds `task.json`, a frozen `request.json`, private
 `worker.log`, optional `failure.json`, and the canonical `run/` directory.
@@ -284,21 +289,25 @@ python -I -m alphaapollo.task_service.migrate \
   --destination "$HOME/Library/Application Support/AlphaApollo/tasks"
 ```
 
-Migration locks service ownership, rejects symlinks, checks free disk space,
-copies all chats and project memory with owner-only permissions, and verifies
-size and SHA-256 before publishing. The source remains a read-only backup with
-a relocation marker; restarting against a marked source is refused. Also move
-live `registry.json`, workspace manifests, and composed recipes out of `/tmp`,
-while keeping model weights in their existing external cache. Never rewrite
-historical request paths.
+- Migration locks service ownership, rejects symlinks, checks free disk
+  space, copies all chats and project memory with owner-only permissions, and
+  verifies size and SHA-256 before publishing.
+- The source remains a read-only backup with a relocation marker; restarting
+  against a marked source is refused.
+- Also move live `registry.json`, workspace manifests, and composed recipes out
+  of `/tmp`, while keeping model weights in their existing external cache.
+  Never rewrite historical request paths.
 
 After an app upgrade or storage move, strict chat identity refuses automatic
-continuation on older chats. For a settled chat, open **Chat details -> After
-an app upgrade or storage move -> Use current setup** to pin the previous
-trajectory, verify unchanged model artifact, workspace hashes, decoding, tools,
-and Python image, and record the current app/interpreter/manifest without
-executing code or expanding permissions. Remove any held input first; branches
-require their own explicit acceptance.
+continuation on older chats. For a settled chat:
+
+1. Remove any held input.
+2. Open **Chat details -> After an app upgrade or storage move -> Use current
+   setup**. This pins the previous trajectory, verifies the unchanged model
+   artifact, workspace hashes, decoding, tools, and Python image, and records
+   the current app/interpreter/manifest without executing code or expanding
+   permissions.
+3. Branches require their own explicit acceptance.
 
 ## Task and API v1 contracts
 

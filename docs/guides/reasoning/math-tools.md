@@ -1,9 +1,10 @@
 # Unified Apollo Math tools
 
 This document defines the shared registration and Agent-facing contract for
-Apollo's five Math tool types: Python, CGAL, MATLAB, SageMath, and Regina. It
-describes current implemented behavior. Task policy, candidate acceptance,
-incumbent selection, and mathematical scoring remain Verifier responsibilities.
+Apollo's five Math tool types: Python, CGAL, MATLAB, SageMath, and Regina. Task
+policy, candidate acceptance, incumbent selection, and mathematical scoring
+remain Verifier responsibilities. For runnable configurations, see
+[`examples/math/TOOLS.md`](../../../examples/math/TOOLS.md).
 
 ## Public surface
 
@@ -19,13 +20,14 @@ separates inspection from state mutation:
 | Regina | `regina_inspect` | Inspect a complete serialized knot state | Bounded Regina worker subprocess | `math-regina` optional extra |
 | Regina | `regina_propose_or_apply` | Enumerate or apply one explicit Reidemeister move | Bounded Regina worker subprocess | `math-regina` optional extra |
 
-`MATH_TOOL_DESCRIPTORS` in `alphaapollo.domains.math.tools` is the one
-ordered registration authority. `MATH_TOOL_SPECS` and `MATH_TOOL_IDS` are
-derived projections used for discovery. Each immutable descriptor couples a
-`ToolSpec` to composition-only metadata: execution kind, the allowlisted
-deployment variables to forward, deterministic failure guidance, and any
-bridge timeout/call-budget override. `MATH_TOOL_PRESETS` provides small
-YAML-facing named selections that expand to the same explicit IDs.
+Registration lives in `alphaapollo.domains.math.tools`:
+
+| Name | Role |
+| --- | --- |
+| `MATH_TOOL_DESCRIPTORS` | The one ordered registration authority. Each immutable descriptor couples a `ToolSpec` to composition-only metadata: execution kind, allowlisted deployment variables to forward, deterministic failure guidance, and any bridge timeout/call-budget override. |
+| `MATH_TOOL_SPECS`, `MATH_TOOL_IDS` | Derived projections used for discovery |
+| `MATH_TOOL_PRESETS` | Small YAML-facing named selections that expand to the same explicit IDs |
+
 Importing the catalog does not import MATLAB, SageMath, CGAL, or Regina vendor
 runtimes and does not start a process.
 
@@ -73,20 +75,28 @@ The common result payload retains the same top-level fields for every tool:
 }
 ```
 
-Pre-execution failures use `status=rejected` with a typed `stage`, `code`, and
-message. Attempted execution failures use `status=failed`, retain stdout,
-stderr, exit code, and artifacts, and set `attempted=true`. A missing runtime is
-not a mathematically invalid answer. For Math tools delivered through MCP, a
-failed result also carries deterministic `guidance` describing the valid usage
-or dependency correction; successful results never carry this field.
+Failures:
 
-Workflow evidence interprets this envelope only for Runtime-owned tool transitions
-or external calls in the known `alphaapollo.` / `mcp__alphaapollo__` namespace.
-Native and third-party output stays opaque content: application JSON keys such
-as `tool_id`, `ok`, or `error` do not override the provider's execution status.
-Unqualified names alone (including Pi `bash`) do not establish provenance;
-Runtime-owned Pi calls retain their canonical transition, while direct native
-calls use the normalized provider status and preserve the original content.
+- Pre-execution failures use `status=rejected` with a typed `stage`, `code`,
+  and message.
+- Attempted execution failures use `status=failed`, keep stdout, stderr, exit
+  code, and artifacts, and set `attempted=true`.
+- A missing runtime is not a mathematically invalid answer.
+- For Math tools delivered through MCP, a failed result also carries
+  deterministic `guidance` describing the valid usage or dependency correction;
+  successful results never carry this field.
+
+Provenance:
+
+- Workflow evidence interprets this envelope only for Runtime-owned tool
+  transitions or external calls in the known `alphaapollo.` /
+  `mcp__alphaapollo__` namespace.
+- Native and third-party output stays opaque content: application JSON keys
+  such as `tool_id`, `ok`, or `error` do not override the provider's execution
+  status.
+- Unqualified names alone (including Pi `bash`) do not establish provenance.
+  Runtime-owned Pi calls keep their canonical transition; direct native calls
+  use the normalized provider status and preserve the original content.
 
 ## Registration and routing
 
@@ -113,8 +123,8 @@ executors are constructed lazily with respect to heavyweight vendor resources:
 - listing Regina does not import the Regina binding;
 - listing Python does not acquire a Podman sandbox.
 
-The external MCP entry point now accepts built-in and Math tools together. One
-Agent session can therefore receive, for example:
+The external MCP entry point accepts built-in and Math tools together. One
+Agent session can receive, for example:
 
 ```yaml
 tools:
@@ -128,40 +138,42 @@ tools:
 Calls remain serialized by the MCP server because a shared execution session
 must not be mutated concurrently.
 
-Selection is an allowlist. YAML may name exact tool IDs or one of
-`preset-math-all`, `preset-math-compute`, `preset-math-geometry`, and
-`preset-math-topology`. Presets expand before schema validation, prompt
-construction, and MCP startup; unknown presets fail before an Agent starts.
-Only the expanded selected schemas enter `tools/list`. One Agent invocation
-starts one stdio MCP server, not one network port per tool, and heavyweight
-vendor resources remain lazy until their first actual call.
+Selection:
 
-External runtimes also own one presentation-only switch:
-`tool_result_feedback: guided` (the default) adds deterministic bounded guidance
-to failed MCP results, while `raw` returns only the canonical observation. Both
-modes execute the same tool and retain identical raw fields. The composition
-root rejects an explicit feedback mode when the runtime has no AlphaApollo tool,
-so a no-tool experiment cannot silently claim a feedback treatment that did
-nothing.
+- Selection is an allowlist. YAML may name exact tool IDs or one of
+  `preset-math-all`, `preset-math-compute`, `preset-math-geometry`, and
+  `preset-math-topology`.
+- Presets expand before schema validation, prompt construction, and MCP
+  startup; unknown presets fail before an Agent starts. Only the expanded
+  selected schemas enter `tools/list`.
+- One Agent invocation starts one stdio MCP server, not one network port per
+  tool. Heavyweight vendor resources stay lazy until their first actual call.
+- The same MCP server accepts multiple sequential calls. Interpreter/Engine
+  state follows the tool-specific rules below; a later Workflow round may reuse
+  the Agent workspace while starting a fresh Agent/MCP invocation.
+- A grant containing CGAL uses a 600-second timeout per tool call. Set tool
+  call budgets in the workflow or bridge configuration.
 
-The same MCP server accepts multiple sequential calls. Interpreter/Engine state
-follows the tool-specific rules below; a later Workflow round may reuse the
-Agent workspace while starting a fresh Agent/MCP invocation.
+External runtimes own one presentation-only switch, `tool_result_feedback`:
 
-A grant containing CGAL uses a 600-second timeout per tool call. Use the
-workflow or bridge configuration to set tool call budgets.
+- `guided` (default) adds deterministic bounded guidance to failed MCP results;
+  `raw` returns only the canonical observation. Both execute the same tool and
+  keep identical raw fields.
+- The composition root rejects an explicit feedback mode when the runtime has
+  no AlphaApollo tool, so a no-tool experiment cannot claim a feedback
+  treatment that did nothing.
 
 ## Tool-specific differences that remain load-bearing
 
 ### Python
 
-`python_execute` is the public structured tool. It reuses the existing v2
-pre-import and implicit-final-print behavior inside the standard isolated
+`python_execute` is the public structured tool. It keeps the pre-import and
+implicit-final-print behavior of the Python tool inside the standard isolated
 ExecutionRuntime. `timeout` may shorten but never extend the system limit.
 
-The internal `python` ID and `<python_code>...</python_code>` ingress remain
-unchanged for compatibility. They remain `model_visible=false`; new external
-Agent configurations should use `python_execute`.
+The internal `python` ID and `<python_code>...</python_code>` ingress remain for
+compatibility with `model_visible=false`; new external Agent configurations
+should use `python_execute`.
 
 ### CGAL
 
@@ -198,9 +210,8 @@ task score.
 Regina retains a complete reconstructable knot state and digest. Inspection and
 move application are separate tools. The executor only enumerates/applies
 bounded operations; a trusted Verifier replays certificates and decides
-retention. The existing native `tool_executor: regina` Environment path remains
-supported; the external MCP path can now advertise Regina beside other Math
-tools.
+retention. The native `tool_executor: regina` Environment path remains
+supported; the external MCP path can advertise Regina beside other Math tools.
 
 ## Configuration boundaries
 
@@ -229,8 +240,8 @@ tools.
   separate. Multi-professional-tool composition is provided through the
   external MCP bridge; it does not silently move host engines into the generic
   Podman sandbox.
-- No public IDs were renamed. Existing CGAL, MATLAB, SageMath, Regina, and
-  `<python_code>` configurations retain their behavior.
+- Existing CGAL, MATLAB, SageMath, Regina, and `<python_code>` configurations
+  keep their public IDs and behavior.
 
 ## Dependency and failure behavior
 
@@ -253,8 +264,8 @@ before it is retained in an Agent prompt.
 The shared Python/file sandbox is intentionally separate from the external
 Agent workspace used by host engines. A path produced by CGAL, MATLAB, or
 SageMath is therefore not automatically visible to `python_execute`. Cross-tool
-file transfer requires an explicit artifact/materialization contract; this
-change does not add a host mount to the Python sandbox.
+file transfer requires an explicit artifact/materialization contract; the
+Python sandbox has no host mount.
 
 ## Non-goals
 
@@ -265,77 +276,68 @@ change does not add a host mount to the Python sandbox.
 - claim that tool availability or a successful call improves model quality;
 - run downstream harness or evolving benchmark matrices.
 
-## Validation evidence
+## Validation
 
-In A100 validation, the mixed real MCP entry point listed
-Python, CGAL, MATLAB, SageMath, and Regina in one session. The same process then
-observed:
-
-- `python_execute`: successful networkless Podman execution, stdout `42`;
-- CGAL: explicit missing-workspace-input failure;
-- MATLAB: explicit Engine-not-installed failure;
-- SageMath: explicit executable-not-found failure;
-- Regina: explicit optional-extra installation failure;
-- zero retained MCP server process and zero retained container after close.
-
-Unit coverage includes Math catalog order/schema, public Python execution,
-RoutedToolBridge selection/budget/close behavior, mixed external-runtime
-configuration, real stdio discovery, and existing tool-specific suites.
-
-In a combined live check, one real `gpt-5.6-sol` Codex Agent received Python and
-Regina in the same direct MCP session. Across seven successful calls, it used a
-Python-computed `10 -> <=9` target, Regina inspection/enumeration/application,
-and a second Python check over Regina's returned crossing count. The existing
-trusted knot Verifier independently replayed `R3 -> R2_REMOVE`, accepted the
-candidate, and retained `10 -> 8` crossings. No Agent/MCP/Regina process or
-AlphaApollo container remained after exit. Generated experiment artifacts are
-kept outside the source tree.
+- Unit coverage includes Math catalog order/schema, public Python execution,
+  RoutedToolBridge selection/budget/close behavior, mixed external-runtime
+  configuration, real stdio discovery, and the tool-specific suites.
+- A real mixed MCP session listed all five tool types. `python_execute` ran in
+  networkless Podman; CGAL, MATLAB, SageMath, and Regina, without their
+  dependencies, each returned the explicit failure in the table above. No MCP
+  server process or container remained after close.
+- A live Codex Agent given Python and Regina in one direct MCP session combined
+  both tools to simplify a knot diagram; the trusted knot Verifier
+  independently replayed the moves and accepted the candidate, and no
+  Agent/MCP/Regina process or container remained after exit.
 
 ## Ownership and handoff
 
-`alphaapollo.domains.math.tools` owns semantic tool specifications and adapters.
-Core owns reusable execution mechanisms; Apollo tool bindings own grants and
-model-facing results. Individual examples own task prompts and Verifiers.
-Diana harness and Hebe integrations should consume `runtime.options.tools` and must not import vendor
-executors or recreate an MCP server.
+| Owner | Responsibility |
+| --- | --- |
+| `alphaapollo.domains.math.tools` | Semantic tool specifications and adapters |
+| Core | Reusable execution mechanisms |
+| Apollo tool bindings | Grants and model-facing results |
+| Individual examples | Task prompts and Verifiers |
+
+Diana harness and Hebe integrations should consume `runtime.options.tools` and
+must not import vendor executors or recreate an MCP server.
 
 See `examples/math/TOOLS.md` for runnable configurations, preset selection,
 failure handling, and the handoff contract for harness and optimization validation.
 
 ## Math Benchmark Information Flow
 
-`alphadiana.data_preprocess.math.prepare` loads official catalogs into immutable
-`MathTask` data records, selects tasks, writes public JSONL, and pins the
-mapping and digest in a manifest without importing Workflow configuration or
-execution. Official answers and private seeds remain with the evaluator; ALE
-public image files are copied into a public-only asset directory.
+1. **Prepare data.** `alphadiana.data_preprocess.math.prepare` loads official
+   catalogs into immutable `MathTask` records, selects tasks, writes public
+   JSONL, and pins the mapping and digest in a manifest without importing
+   Workflow configuration or execution. Official answers and private seeds stay
+   with the evaluator; ALE public image files are copied into a public-only
+   asset directory.
+2. **Bind a recipe.** `alphaapollo.workflows.prepare_math` owns the preparation
+   CLI and Python API. It calls the data layer and binds the generated files to
+   a native `RunConfig` (workflow graph edits, iteration counts, private-final
+   topology validation, runtime workspace paths, and `run.yaml` generation).
+   The former data-layer recipe command reports this move without forwarding
+   execution; dataset and manifest formats are unchanged.
+3. **Execute.** Run `alphaapollo.workflows.main`. The packaged Math verifier
+   factory checks the prepared digest and catalog provenance and preflights
+   selected tasks before constructing solver steps. Workflow transitions own
+   iteration; repeated-run scheduling owns task/repetition cells and
+   workspaces. The Workflow input reader builds `WorkflowInput` from the public
+   dataset, so lower-level loaders and verifiers depend only on the Math data
+   contract.
+4. **Select.** At each public evaluation, the official verifier binds its
+   judgment to a candidate reference, and the Math adapter keeps the best valid
+   finite score. The explicit terminal `finish` step selects that candidate via
+   the candidate-selection hook. Optional ALE private scoring runs once after
+   public selection; keep this step terminal so private evidence never reaches
+   a solver.
+5. **Record.** Canonical Workflow results keep every step. Native run records
+   copy selected official evidence into `verification`, and reports group
+   results by task and benchmark without combining incompatible score units.
+   Error cells keep their error status rather than fabricating zero scores.
 
-`alphaapollo.workflows.prepare_math` owns the preparation CLI and Python API,
-calling the data layer and binding the generated files to a native `RunConfig`
-(workflow graph edits, iteration counts, private-final topology validation,
-runtime workspace paths, and `run.yaml` generation). The former data-layer
-recipe command reports this migration without forwarding execution; dataset and
-manifest formats are unchanged.
-
-Execution uses `alphaapollo.workflows.main`. The packaged Math verifier factory
-checks the prepared digest and catalog provenance and preflights selected tasks
-before constructing solver steps. Existing Workflow transitions own iteration,
-and repeated-run scheduling owns task/repetition cells and workspaces. The
-Workflow input reader builds `WorkflowInput` from the public dataset, keeping
-lower-level loaders and verifiers dependent only on the Math data contract.
-
-At each public evaluation, the official verifier binds its judgment to a
-candidate reference, and the Math adapter retains the best valid finite score.
-The explicit terminal `finish` step selects that candidate via the
-candidate-selection hook. Optional ALE private scoring runs once after public
-selection; keep this step terminal so private evidence never reaches a solver.
-
-Canonical Workflow results retain every step. Native run records copy selected
-official evidence into `verification`, and reports group results by task and
-benchmark without combining incompatible score units. Error cells retain their
-error status rather than fabricating zero scores.
-
-Runtime-owned tool grants and evaluator dependencies remain separate. External
+Runtime-owned tool grants and evaluator dependencies stay separate. External
 Codex owns its native shell and filesystem tools, which role tool declarations
 do not remove. HorizonMath and AlgoTune's host execution acknowledgement
 requires external isolation and supplies none itself.
