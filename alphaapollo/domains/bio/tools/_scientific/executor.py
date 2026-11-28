@@ -22,6 +22,7 @@ from alphaapollo.domains.bio.tools._scientific.contracts import (
     STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
     ArtifactGetInput,
     BenchmarkValidator,
+    StateBudgetExhausted,
     StatePrediction,
     StatePredictor,
 )
@@ -213,6 +214,13 @@ class BioScientificToolExecutor:
                 "backend_failure",
                 exit_code=1,
                 details={"reason": str(error), **(error.details or {})},
+            )
+        except StateBudgetExhausted as error:
+            return self._error(
+                request,
+                "state_budget_exhausted",
+                exit_code=2,
+                details={"reason": str(error)},
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return self._error(request, "invalid_tool_input", exit_code=2)

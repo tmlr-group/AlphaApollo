@@ -21,6 +21,7 @@ from alphadiana.data_preprocess.bio import PERTURBHD_REVISION
 from alphaapollo.domains.bio.tools import (
     BioScientificToolExecutor,
     PathwayEnrichmentProfile,
+    StateBudgetExhausted,
     StatePrediction,
     create_analysis_sandbox_suite,
     create_response_matrix_sandbox,
@@ -148,16 +149,16 @@ class AdaptiveVCBudgetLedger:
                 raise ValueError("STATE call_id has already consumed budget")
             index = len(calls)
             if index >= self._budget.max_state_calls:
-                raise RuntimeError("STATE call budget is exhausted")
+                raise StateBudgetExhausted("STATE call budget is exhausted")
             cost = len(selected) * self._quantum
             if self._used_cells(calls) + cost > self._budget.total_candidate_cells:
-                raise RuntimeError("STATE candidate-cell budget is exhausted")
+                raise StateBudgetExhausted("STATE candidate-cell budget is exhausted")
             per_candidate = self._candidate_cells(calls)
             if any(
                 per_candidate[candidate] + self._quantum > self._budget.max_cells_per_candidate
                 for candidate in selected
             ):
-                raise RuntimeError("STATE per-candidate cell budget is exhausted")
+                raise StateBudgetExhausted("STATE per-candidate cell budget is exhausted")
             record = {
                 "call_index": index,
                 "call_id": call_id,

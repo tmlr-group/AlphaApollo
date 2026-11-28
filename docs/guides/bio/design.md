@@ -824,8 +824,11 @@ Requirements:
 Tool failures use stable public codes: malformed request → `invalid_arguments`; ungranted or
 incompatible artifact/grant/candidate → `invalid_tool_input`; timed-out backend →
 `backend_timeout`; backend exception → `backend_failure`; malformed, non-finite, or incomplete
-backend result → `invalid_tool_output`. All are nonzero `ToolResponse`s and expose no backend
-message. `tool_not_allowed` remains the bridge/catalog refusal for an ungranted tool ID.
+backend result → `invalid_tool_output`; a `state_predict` call after the episode's STATE budget
+is spent → `state_budget_exhausted` (exit code 2; `details.reason` states the spent budget so the
+agent stops requesting STATE evidence instead of retrying). All are nonzero `ToolResponse`s and,
+apart from that budget reason, expose no backend message. `tool_not_allowed` remains the
+bridge/catalog refusal for an ungranted tool ID.
 
 The sandbox contract modules (`sandbox.py`, `evidence.py`) own the sandbox request/receipt, shared
 evidence-envelope models, and their JSON Schema snapshots. Analysis, chemistry, retrieval, and

@@ -24,6 +24,14 @@ _VALIDATION_FIELDS = (
 )
 
 
+class StateBudgetExhausted(RuntimeError):
+    """An injected STATE predictor refused a call because its budget is spent.
+
+    Tool callers receive the typed ``state_budget_exhausted`` code instead of an
+    opaque backend failure, so an agent can stop requesting STATE.
+    """
+
+
 class StatePredictInput(BaseModel):
     """The basal state is composition-bound; the model selects candidates only."""
 
