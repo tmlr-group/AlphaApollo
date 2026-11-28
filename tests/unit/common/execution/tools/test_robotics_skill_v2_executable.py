@@ -586,7 +586,7 @@ def test_rigid_skills_s11_relay_stop_after_failure_partial_slip_errors_and_episo
 
 
 def test_rigid_skills_pr_review_regressions(tmp_path):
-    """Regressions from independent PR #947 review (Majors #1-#3, Minors #1-#4)."""
+    """Regressions found in the rigid-skills code review (majors 1-3, minors 1-4)."""
 
     # Major #1: exact SKILL.md signatures (positional + keyword-only park) + single-use generators.
     sig_code = (

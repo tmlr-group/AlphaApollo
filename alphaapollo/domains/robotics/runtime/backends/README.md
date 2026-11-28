@@ -3,8 +3,9 @@
 Simulator backends and harness adapters for RoboDojo and non-RoboDojo benchmarks.
 
 `__init__.py` is a lazy facade (`__getattr__`) so selecting one backend does not
-import unrelated benchmark packages. Release inclusion is tracked in
-[`scripts/release/robodojo_release_scope.yaml`](../../../../../scripts/release/robodojo_release_scope.yaml).
+import unrelated benchmark packages. Backends marked below as non-RoboDojo, and
+the dev diagnostics, are maintained on the development branch only and are absent
+from RoboDojo releases; config validation then rejects those backend types early.
 
 ## Module map
 
@@ -39,9 +40,9 @@ Included in a RoboDojo release:
 | `harness.py` | Shared pinned harness loading and single-owner simulator session lifecycle. |
 | `fake.py` | Deterministic in-memory backend for contract tests and local integration. |
 
-### Dev Diagnostics (`robodojo/` offline parity & replay)
+### Dev Diagnostics (`robodojo/` offline parity & replay, development branch only)
 
-Kept for offline host parity and deterministic trace replay checks:
+Kept on the development branch for offline host parity and deterministic trace replay checks:
 
 | Module | Owns |
 | --- | --- |

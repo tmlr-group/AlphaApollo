@@ -53,12 +53,11 @@ All configs live in `examples/robotics/configs/runs/`:
 | `robodojo_default_toolset_gpt.yaml` | `robodojo_default_v1_2_4_programs` | none | Default GPT baseline (`P1`) |
 | `robodojo_default_toolset.yaml` | `robodojo_default_v1_2_4_programs` | none | Default Qwen baseline (`P1`) |
 | `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Primary `P1 + MoGe-2 + VLA` config (GPT) |
-| `robodojo_default_toolset_programs_gpt.yaml` | `robodojo_default_v1_2_4_programs` | none | Same as `robodojo_default_toolset_gpt.yaml` with `run_id: robodojo-default-toolset-programs-gpt` |
-| `robodojo_default_toolset_programs_single_view_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view` | MoGe-2 | `P1 + MoGe-2` ablation |
-| `robodojo_default_toolset_programs_vla_gpt.yaml` | `robodojo_default_v1_2_4_programs_vla` | π0.5 | `P1 + VLA` ablation |
+| `robodojo_default_toolset_programs_single_view_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view` | MoGe-2 | `P1 + MoGe-2` single-view control for the Workflow recipes (GPT) |
 | `robodojo_default_toolset_v1_2_4_lean_gpt.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (GPT, 16-action cap) |
 | `robodojo_default_toolset_v1_2_4_lean.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (Qwen, `context_limit: 131072`, `thinking_token_budget: 1536`) |
-| `robodojo_default_toolset_workflow_gpt.yaml` | `robodojo_default_v1_2_4_programs` | none | Experimental compatibility config (not default); enables `workflow_control` and advisory `physical_form_routing` on top of `P1` |
+
+The `P1 + VLA` (`robodojo_default_v1_2_4_programs_vla`) ablation toolset has no public recipe: derive one from `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` by setting `driver.options.toolset` and keeping only the tools and sidecars that toolset uses (see the table above).
 
 ### Sidecar Services
 
@@ -86,4 +85,3 @@ python examples/robotics/services/single_view_locate.py \
 - [examples/robotics/ROBODOJO.md](../../../examples/robotics/ROBODOJO.md): setup, dataset preparation, sidecars, and launch commands
 - [eval_setting.md](eval_setting.md): evaluation tiers, metrics, and Agent Track protocol rules
 - [episode-workspace.md](episode-workspace.md): container workspace and `robot` relay details
-- [evaluation/tool-metrics/README.md](evaluation/tool-metrics/README.md): offline per-tool metrics

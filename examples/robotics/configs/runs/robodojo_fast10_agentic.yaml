@@ -11,7 +11,7 @@ defaults:
 # alphaapollo runtime has no compaction, so this method runs the robot agent in
 # Pi; tools, VLA budget and prompt are unchanged from robodojo_pi05_agentic.yaml.
 # Operator setup (Pi 1.5.0, PI_CODING_AGENT_DIR holding configs/pi/p0-settings.json
-# as settings.json, provider, audit directory) follows ROBODOJO_P0.md; a run whose
+# as settings.json, provider, audit directory) follows examples/robotics/ROBODOJO.md; a run whose
 # Pi settings differ from `compaction` below fails before the first request.
 # AlphaDiana's alphadiana.integrations.apollo.robodojo_fast10 writes one recipe
 # per Fast case on top of this file (task, rollout and layout restart).

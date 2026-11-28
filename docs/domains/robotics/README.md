@@ -13,5 +13,4 @@ Documentation for running, evaluating, and inspecting RoboDojo agents and polici
 
 | Document | Contents |
 |---|---|
-| [tool-metrics/README.md](evaluation/tool-metrics/README.md) | Offline per-tool and program-relay metrics (`tool_metrics.py`, `compare_metrics.py`) |
 | [robodojo-inspector/README.md](robodojo-inspector/README.md) | Local read-only web UI for inspecting run and batch trajectories |

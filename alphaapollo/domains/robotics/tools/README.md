@@ -4,8 +4,9 @@ Domain-specific robotics tools for RoboDojo and general manipulation episodes.
 
 `__init__.py` is a lazy facade (`__getattr__`) so importing
 `alphaapollo.domains.robotics.tools.default_toolset` does not eagerly load
-non-RoboDojo tool families. Release inclusion is tracked in
-[`scripts/release/robodojo_release_scope.yaml`](../../../../scripts/release/robodojo_release_scope.yaml).
+non-RoboDojo tool families. Families marked below as non-RoboDojo are maintained
+on the development branch only and are absent from RoboDojo releases; the facade
+then lists only the names it can import.
 
 ## Module map
 
@@ -29,8 +30,8 @@ toolset (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`, and 
 ### Shared Framework (kept in RoboDojo release)
 
 Used by RoboDojo agentic/served recipes (`robodojo_fast10_agentic.yaml`,
-`robodojo_pi05_agentic.yaml`, `robodojo_general_served.yaml`,
-`robodojo_default_toolset_programs_vla_gpt.yaml`) as well as other benchmarks:
+`robodojo_pi05_agentic.yaml`,
+`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`) as well as other benchmarks:
 
 | Module | Owns |
 | --- | --- |
@@ -42,6 +43,11 @@ Used by RoboDojo agentic/served recipes (`robodojo_fast10_agentic.yaml`,
 | `control_arm.py` | `control_arm` bounded direct end-effector pose control (`DirectPoseTool`). |
 | `inspection.py` | Read-only state/camera inspection tools (`view_env_state`, `view_camera_meta`, `back_project`). |
 | `observations.py` | Observation-history tools (`inspect_image`, `review_history`). |
+| `primitives.py` | Stable re-export facade for deterministic manipulation primitives (`move_to`, `retreat`, `rotate_wrist`, `set_gripper`) backed by `_primitives/`. |
+| `_primitives/specs.py` | Action layouts, capability requirements, and tool schemas for manipulation primitives. |
+| `_primitives/state.py` | Proprioception guards, gripper-intent preconditions, `PrimitiveFault`, and action assembly. |
+| `_primitives/kinematics.py` | Pose kinematics, target resolution, and bounded servo step synthesis. |
+| `_primitives/executor.py` | `PrimitiveTools` execution through `RobotEpisode`. |
 
 ### Non-RoboDojo Benchmarks (excluded from RoboDojo release)
 
@@ -53,11 +59,6 @@ review, but excluded when cutting a RoboDojo-only release:
 | `control_body.py` | Mobile base and torso control (`control_body`, RoboCasa365). |
 | `navigation.py` | Waypoint mobile base navigation (`navigate_to`, RoboCasa365). |
 | `perception.py` | External segmentation and detection tools (`segment`, `detect_objects`). |
-| `primitives.py` | Stable re-export facade for deterministic manipulation primitives (`move_to`, `retreat`, `rotate_wrist`, `set_gripper`) backed by `_primitives/`. |
-| `_primitives/specs.py` | Action layouts, capability requirements, and tool schemas for manipulation primitives. |
-| `_primitives/state.py` | Proprioception guards, gripper-intent preconditions, `PrimitiveFault`, and action assembly. |
-| `_primitives/kinematics.py` | Pose kinematics, target resolution, and bounded servo step synthesis. |
-| `_primitives/executor.py` | `PrimitiveTools` execution through `RobotEpisode`. |
 | `review.py` | Episode-scoped propose/review/execute VLA proposal wrapper (`vla_review`). |
 | `mcp.py` | Streamable HTTP MCP client adapters for external perception/VLA servers. |
 | `serving/` (`sam3.py`) | Packaged SAM3 perception server (`alphaapollo-sam3` / `robotics-services` extra). |

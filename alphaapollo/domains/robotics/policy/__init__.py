@@ -70,8 +70,12 @@ __all__ = [
     "VLAResult",
 ]
 
+# The literal names the full facade; the installed subset is computed on first use.
+_NAMES = tuple(__all__)
+del __all__
+
 # Keep the established facade while leaving serving independent of adapters.
-_EXPORT_MODULES = {name: ".adapters" for name in __all__}
+_EXPORT_MODULES = {name: ".adapters" for name in _NAMES}
 _EXPORT_MODULES.update(
     OpenPIClientPolicy=".openpi",
     PublicVLAAdapter="alphacore.generation.vla.base",
@@ -80,7 +84,26 @@ _EXPORT_MODULES.update(
 )
 
 
+def _public_names() -> list[str]:
+    """Exported names whose module is installed, computed on first use.
+
+    A distribution may omit benchmark adapters; ``from ... import *`` and
+    ``dir()`` then list only what can be imported.
+    """
+
+    names = globals().get("__all__")
+    if names is None:
+        adapters = set(import_module(".adapters", __name__).__all__)
+        names = [
+            name for name in _NAMES if _EXPORT_MODULES[name] != ".adapters" or name in adapters
+        ]
+        globals()["__all__"] = names
+    return names
+
+
 def __getattr__(name: str) -> Any:
+    if name == "__all__":
+        return _public_names()
     try:
         module_name = _EXPORT_MODULES[name]
     except KeyError as exc:
@@ -91,4 +114,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(_public_names()))

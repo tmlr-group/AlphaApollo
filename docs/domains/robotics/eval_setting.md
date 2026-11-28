@@ -1,6 +1,6 @@
 # Robotics Evaluation Settings
 
-RoboDojo is the primary robotics benchmark. Non-RoboDojo benchmark settings (LIBERO-Pro and RoboCasa) live separately under `docs/guides/robotics/legacy-eval-settings.md`.
+RoboDojo is the primary robotics benchmark. Settings for the other robotics benchmarks (LIBERO-Pro and RoboCasa) are maintained only on the AlphaApollo development branch and are not part of the RoboDojo release.
 
 ## Shared settings
 
@@ -111,6 +111,6 @@ Default agent runs use the `v1.2.4` default toolset (`robodojo_default_v1_2_4_pr
 - Robot tools: `observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`, plus opt-in `vla_act` in VLA variants.
 - Workspace tools (`P1`): `read`, `bash`, `edit`, `write` inside the per-episode Podman container with the `robot` relay module (`max_actions_per_call: 32`).
 
-For legacy direct-control comparisons (`robodojo_fast10_agentic.yaml`), the older 9-tool surface (`view_env_state`, `inspect_image`, `review_history`, `control_arm`, `move_to`, `retreat`, `rotate_wrist`, `set_gripper`, `vla_act`) remains available.
+For legacy direct-control comparisons (`robodojo_fast10_agentic.yaml` and `robodojo_pi05_agentic.yaml` grant `control_arm`, `vla_act`, and `finish`), the older 9-tool surface (`view_env_state`, `inspect_image`, `review_history`, `control_arm`, `move_to`, `retreat`, `rotate_wrist`, `set_gripper`, `vla_act`) remains available.
 
 VLA checkpoint: [Official RoboDojo π0.5, checkpoint 59999](https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/tree/63fcc045f2e974902eb7800d29de48004cf86016/ckpt/RoboDojo/Pi_05/RoboDojo-sim-arx_x5-joint-0/59999). In Fast profiles (`prediction_horizon: 50`, `replan_steps: 10`), the policy predicts 50 actions and executes 10 before re-observing; each `vla_act` call runs up to 50 steps by default (max 100) before returning to the planner. Note that the official Direct-VLA diagnostic loop (`robodojo_fast5x50_officialloop_v1`) executes all 50 predicted steps per call (`replan_steps: 50`) and must be reported separately from 10-step replanning.

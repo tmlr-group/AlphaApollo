@@ -8,9 +8,9 @@ Shared Agent runtimes, datasets, and cross-domain presets live under
 | Resource | Responsibility |
 | --- | --- |
 | `evaluation.yaml` | Compose the evaluation root and declare the execution mode, scoring, and required run inputs. |
-| `profiles/` | Define benchmark protocols (`robodojo/`, `libero/`, `liberopro_native_v1.yaml`, `robocasa/`, `vlabench/`): seeds, resets, camera shape, rollout counts, horizons, and success metrics. Reserved profile IDs are validated against these packaged resources. |
-| `deployment/openpi/` | Launch a managed OpenPI service or connect to an operator-owned service (`local`, `remote`, `robodojo_native`, `robodojo_shared`, `robocasa365_external`, `vlabench_external`); declare endpoints, checkpoint identity, and timeouts. |
-| `environment/` | Select the simulator backend (`robodojo`, `libero`, `robocasa`, `vlabench`) and artifact storage. Benchmark protocol values come from the profile. |
+| `profiles/` | Define benchmark protocols (`robodojo/`; the development branch also carries LIBERO, LIBERO-Pro, RoboCasa, and VLABench profiles): seeds, resets, camera shape, rollout counts, horizons, and success metrics. Reserved profile IDs are validated against these packaged resources. |
+| `deployment/openpi/` | Launch a managed OpenPI service or connect to an operator-owned service (`robodojo_native`, `robodojo_shared`, `local`, `remote`, plus benchmark-specific external deployments on the development branch); declare endpoints, checkpoint identity, and timeouts. |
+| `environment/` | Select the simulator backend (`robodojo`; the development branch also carries `libero`, `robocasa`, and `vlabench`) and artifact storage. Benchmark protocol values come from the profile. |
 | `preset/` | Define explicit multi-stage Robotics Workflow roles, prompts, stages, and transitions (`plan_execute_review`, `plan_execute_self_revise`). |
 
 A run selects these resources independently. The Agent runtime controls the
@@ -23,14 +23,18 @@ runs use the policy without an Agent runtime or Workflow.
 ```yaml
 defaults:
   - domains/robotics/evaluation
-  - domains/robotics/deployment/openpi@deployment: local
+  - domains/robotics/deployment/openpi@deployment: robodojo_native
   - /shared/runtime@runtimes.robot_agent: alphaapollo
-  - domains/robotics/environment@environment: libero
+  - domains/robotics/environment@environment: robodojo
+  - override /domains/robotics/profiles@evaluation_profile: robodojo/panel60_v1
   - _self_
 ```
 
 This is a composition fragment, not a complete run. The run must still supply
-the dataset, driver, scope, run ID, output directory, and operator inputs.
+the dataset, driver, scope, run ID, output directory, and operator inputs;
+[`robodojo_pi05_agentic.yaml`](../../../../examples/robotics/configs/runs/robodojo_pi05_agentic.yaml)
+is a complete run built this way. Always select a profile with `override`: the
+root's default profile belongs to a benchmark that RoboDojo releases do not ship.
 
 `evaluation.yaml` uses Hydra's `_global_` package and absolute group references.
 Moving resources under `domains/robotics/` does not add a `robotics` key to the resolved
@@ -61,9 +65,11 @@ not physical budget exhaustion or benchmark success.
 
 When comparing the paired presets, keep physical budgets, datasets, and
 prompt-policy limits matched across both arms and inspect the persisted stage
-and action evidence. The concrete examples are
-[`libero_openpi_pi05_workflow.yaml`](../../../../examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml)
-and [`libero_openpi_pi05_self_revise.yaml`](../../../../examples/robotics/configs/runs/libero_openpi_pi05_self_revise.yaml).
+and action evidence. The paired examples are LIBERO recipes on the development
+branch (`libero_openpi_pi05_workflow.yaml` and `libero_openpi_pi05_self_revise.yaml`);
+no RoboDojo recipe selects a preset yet. A recipe that selects one with
+`domains/robotics/preset@workflow: <preset>` must not set `driver.options.runtime`
+or `driver.options.system_prompt`, because the Workflow roles own them.
 
 ## Migrating existing defaults lists
 

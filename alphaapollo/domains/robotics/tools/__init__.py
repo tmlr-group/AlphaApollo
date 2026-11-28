@@ -10,6 +10,7 @@ primitives, or MCP clients).
 from __future__ import annotations
 
 from importlib import import_module
+from importlib.util import find_spec
 from typing import Any
 
 _EXPORTS: dict[str, tuple[str, str]] = {
@@ -127,10 +128,40 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     ),
 }
 
-__all__ = sorted(_EXPORTS)
+
+def _module_available(module_name: str) -> bool:
+    try:
+        return find_spec(module_name) is not None
+    except ImportError:
+        return False
+
+
+def _public_names() -> list[str]:
+    """Exported names whose module is installed, computed on first use.
+
+    A distribution may omit optional tool families; ``from ... import *`` and
+    ``dir()`` then list only what can be imported.
+    """
+
+    names = globals().get("__all__")
+    if names is None:
+        modules = {module_name for module_name, _attr in _EXPORTS.values()}
+        available = {module_name for module_name in modules if _module_available(module_name)}
+        names = [name for name in sorted(_EXPORTS) if _EXPORTS[name][0] in available]
+        # The full catalogs resolve every tool family, so they need all of them.
+        catalog = import_module(f"{__name__}.catalog")
+        families = {module_name for module_name, _attr in catalog._LAZY_SPEC_SOURCES.values()}
+        if not all(_module_available(module_name) for module_name in families):
+            names = [
+                n for n in names if n not in {"ROBOTICS_EXECUTABLE_SPECS", "ROBOTICS_TOOL_SPECS"}
+            ]
+        globals()["__all__"] = names
+    return names
 
 
 def __getattr__(name: str) -> Any:
+    if name == "__all__":
+        return _public_names()
     target = _EXPORTS.get(name)
     if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -141,4 +172,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(_public_names()))
