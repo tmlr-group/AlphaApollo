@@ -113,14 +113,6 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
         self._latest_synthetic = transition
         return transition
 
-    def _merge_terminal(
-        self,
-        trigger_transition: EnvironmentTransition,
-        last_transition: EnvironmentTransition,
-        summary: Mapping[str, Any],
-    ) -> EnvironmentTransition:
-        return merge_terminal_transition(trigger_transition, last_transition, summary)
-
     def _merge_handback(
         self,
         trigger_transition: EnvironmentTransition,
@@ -304,7 +296,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                 stop_reason="episode_ended_in_prep",
                 handed_back=False,
             )
-            return self._merge_terminal(trigger_transition, last, summary)
+            return merge_terminal_transition(trigger_transition, last, summary)
 
         last, chunks_ran, vla_steps, stop_reason = self._execute_vla_chunks(
             vla_spec=vla_spec,
@@ -332,7 +324,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             handed_back=handed_back,
         )
         if last.done:
-            return self._merge_terminal(trigger_transition, last, summary)
+            return merge_terminal_transition(trigger_transition, last, summary)
         return self._merge_handback(trigger_transition, last, orig_feedback, summary)
 
     def _run_stall_recovery(
@@ -369,7 +361,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             steps_used=max(0, int(self._robot._steps_used) - before_steps),
         )
         if last.done:
-            return self._merge_terminal(trigger_transition, last, summary)
+            return merge_terminal_transition(trigger_transition, last, summary)
         return self._merge_handback(trigger_transition, last, orig_feedback, summary)
 
     def _maybe_orchestrate(self, transition: EnvironmentTransition) -> EnvironmentTransition:
@@ -397,7 +389,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             self._robot.fail_open_workflow_control("v4_orchestrator", exc)
             latest = self._latest_synthetic
             if latest is not None and latest.done:
-                return self._merge_terminal(
+                return merge_terminal_transition(
                     transition,
                     latest,
                     {"action": "v4_fail_open_terminal", "error": type(exc).__name__},
@@ -407,6 +399,13 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                 and latest is not None
             ):
                 return latest
+            if latest is not None:
+                return self._merge_handback(
+                    transition,
+                    latest,
+                    orig_feedback,
+                    {"action": "v4_fail_open_handback", "error": type(exc).__name__},
+                )
             if orig_feedback is not None:
                 self._robot._feedback = orig_feedback
             return transition

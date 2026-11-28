@@ -288,6 +288,7 @@ def _make_v4_env(
     vla: Any | None = None,
     max_episode_steps: int = 400,
     max_turns: int | None = 20,
+    load_artifact: Any | None = None,
 ) -> tuple[WorkflowV4Environment, RobotEnvironment, Any]:
     _rpc, episode = _scripted(tmp_path)
     toolset = dt.DefaultToolset(
@@ -315,7 +316,7 @@ def _make_v4_env(
         max_turns=max_turns,
         deadline_monotonic=None,
         tool_timeout_s=30,
-        load_artifact=lambda _ref, _png=png: _png,
+        load_artifact=load_artifact or (lambda _ref, _png=png: _png),
         toolset=toolset,
         toolset_finish_spec=dt.FINISH_SPEC,
     )
@@ -681,9 +682,21 @@ def test_v4_active_stall_recovery_vertical_lift_and_home_reset_escalation() -> N
     )
 
 
+@pytest.mark.parametrize("fail_after_motion", [False, True])
 def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, fail_after_motion
 ) -> None:
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    def current_frame(_ref):
+        # Encode acknowledged steps so stale image feedback is detectable.
+        buffer = BytesIO()
+        Image.new("RGB", (640, 480), (robot._steps_used,) * 3).save(buffer, format="PNG")
+        return buffer.getvalue()
+
     cfg = WorkflowControlConfig(vla_escalation=False, active_stall_recovery=True)
     env, robot, episode = _make_v4_env(
         tmp_path,
@@ -693,6 +706,7 @@ def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
         vla=None,
         max_episode_steps=200,
         max_turns=10,
+        load_artifact=current_frame,
     )
     try:
         env.init(
@@ -709,6 +723,13 @@ def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
         robot._workflow_control._arms["right"].consecutive_severe_stalls = 2
         robot._workflow_control._arms["right"].last_severe_stall_step = 1
 
+        if fail_after_motion:
+
+            def fail_record(**_kwargs):
+                raise RuntimeError("post-motion recording failure")
+
+            monkeypatch.setattr(robot._workflow_control, "record_stall_recovery", fail_record)
+
         tr = env.step(
             {
                 "id": "agent-wait-1",
@@ -719,11 +740,31 @@ def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
         assert tr.done is False
         assert robot._turns_used == 1  # Recovery move did NOT consume an agent turn!
         obs = json.loads(tr.observation)
-        assert obs["workflow_v4"]["action"] == "stall_vertical_lift"
-        assert obs["workflow_v4"]["arm"] == "right"
+        assert robot._steps_used > 1
+        assert obs["steps_remaining"] == robot._remaining_steps()
+        assert tr.metadata["episode_steps_used"] == robot._steps_used
+        assert obs["arms"]["right"]["pose"][:3] == pytest.approx(
+            dt.DefaultToolset._arm_pose(episode.observe(), "right")[:3], abs=0.001
+        )
         assert robot._feedback is not None
         assert robot._feedback.call_id == "agent-wait-1"
-        assert robot.execution_evidence["workflow_control"]["counts"]["v4_stall_recoveries"] == 1
+        assert robot._feedback.observation_text == tr.observation
+        images = [b for b in robot._feedback.image_blocks if b.get("type") == "image_url"]
+        assert images
+        for block in images:
+            pixels = base64.b64decode(block["image_url"]["url"].split(",", 1)[1])
+            with Image.open(BytesIO(pixels)) as image:
+                assert image.getpixel((0, 0)) == (robot._steps_used,) * 3
+        evidence = robot.execution_evidence["workflow_control"]
+        if fail_after_motion:
+            assert obs["workflow_v4"]["action"] == "v4_fail_open_handback"
+            assert robot._workflow_control is None
+            assert evidence["disabled_after_error"] is True
+            assert evidence["errors"][0]["stage"] == "v4_orchestrator"
+        else:
+            assert obs["workflow_v4"]["action"] == "stall_vertical_lift"
+            assert obs["workflow_v4"]["arm"] == "right"
+            assert evidence["counts"]["v4_stall_recoveries"] == 1
         # Arm pose is finite & updated after lift.
         assert len(obs["arms"]["right"]["pose"]) == 6
         assert pose is not None
