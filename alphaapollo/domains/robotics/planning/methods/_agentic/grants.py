@@ -70,4 +70,9 @@ def validate_evaluation_tool_ids(tool_ids: Sequence[str]) -> tuple[str, ...]:
             f"robotics evaluation cannot grant {unsupported}; supported tools are "
             f"{list(EVALUATION_TOOL_IDS)}"
         )
+    from alphaapollo.domains.robotics.tools.catalog import unavailable_tool_ids
+
+    missing = unavailable_tool_ids(selected)
+    if missing:
+        raise ValueError(f"tools {list(missing)} are not included in this AlphaApollo distribution")
     return tuple(id_ for id_ in EVALUATION_TOOL_IDS if id_ in set(selected))

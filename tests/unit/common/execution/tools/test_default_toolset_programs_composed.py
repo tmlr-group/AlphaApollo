@@ -87,14 +87,9 @@ def test_p1_default_fingerprint_matches_origin_main_byte_for_byte():
 
 def test_composed_ids_appear_in_every_table_without_duplicates():
     assert len(dt.TOOLSET_IDS) == len(set(dt.TOOLSET_IDS))
-    assert len(dt.V1_FAMILY_TOOLSET_IDS) == len(set(dt.V1_FAMILY_TOOLSET_IDS))
-    assert len(dt.PROGRAM_STOP_TOOLSET_IDS) == len(set(dt.PROGRAM_STOP_TOOLSET_IDS))
     for toolset in COMPOSED:
         assert toolset in dt.TOOLSET_IDS
-        assert toolset in dt.V1_FAMILY_TOOLSET_IDS
-        assert toolset in dt.V1_2_1_TOOLSET_IDS
         assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
-        assert toolset in dt.PROGRAM_STOP_TOOLSET_IDS
         assert toolset in dt.TOOL_IDS_BY_TOOLSET
         assert toolset in dt.REQUIRED_TOOL_IDS_BY_TOOLSET
         assert dt.V1_2_1_VERSION_BY_TOOLSET[toolset] == "v1.2.4"

@@ -235,10 +235,3 @@ The tests use constructed RGB fixtures and a deterministic backend to check
 orientation, crop coordinates, history retention, grants, errors, cleanup and
 actual continuation images. These checks do not measure policy success-rate
 improvements or certify a live GPU/model rollout.
-
-A live `qwen3-vl-plus` API smoke test also exercised the real Environment tool
-and continuation path with constructed frames: the model called `inspect_image`
-and `review_history`, received one crop and two historical images, and correctly
-reported the object's color and displacement. The tools left the environment's
-step count unchanged. This is a multimodal integration check, not a simulator
-policy rollout or a benchmark result.

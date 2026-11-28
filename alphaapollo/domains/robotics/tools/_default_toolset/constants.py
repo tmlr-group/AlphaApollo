@@ -15,7 +15,7 @@ PROVENANCE_PROVIDER = "robodojo_default_v1"
 
 # v1.2.4 control toolset (used by robodojo_default_toolset_v1_2_4_lean{,_gpt}.yaml).
 TOOLSET_V1_2_4_ID = "robodojo_default_v1_2_4"
-# P1 (programs on v1.2.4): canonical default toolset since 2026-11-26.
+# Programs on v1.2.4 ("P1"): the default toolset.
 TOOLSET_V1_2_4_PROGRAMS_ID = "robodojo_default_v1_2_4_programs"
 # Composed toolsets on P1: opt-in gated VLA policy and/or single-view MoGe-2 locate.
 TOOLSET_V1_2_4_PROGRAMS_VLA_ID = "robodojo_default_v1_2_4_programs_vla"
@@ -34,14 +34,14 @@ VLA_TOOLSET_IDS = (
     TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
     TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
 )
-# General baselines on P1 (AlphaDiana's Vanilla model and Pi coding agent arms), never a
-# default: P1's seven robot tools, descriptions and execution, and with the general tools
+# General baselines on P1 (the Vanilla model and Pi coding agent recipes in AlphaDiana),
+# never a default: P1's seven robot tools, descriptions and execution, and with the general tools
 # P1's workspace and relay. The prompt keeps the sections any agent needs and leaves out
 # the method's workflow: no "Pick, carry, place" procedure, and a "Workspace and programs"
 # section that only says how the workspace, programs and the robot module work. No skills.
 TOOLSET_GENERAL_V1_2_4_ID = "robodojo_general_v1_2_4"
 # Canonical default RoboDojo toolset ID: P1 (programs on v1.2.4), the toolset of both default
-# recipes (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml) since 11-26.
+# recipes (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml).
 DEFAULT_TOOLSET_ID = TOOLSET_V1_2_4_PROGRAMS_ID
 SINGLE_VIEW_TOOLSET_IDS = (
     TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
@@ -52,10 +52,6 @@ TOOLSET_IDS = (
     *V1_2_4_PROGRAMS_TOOLSET_IDS,
     TOOLSET_GENERAL_V1_2_4_ID,
 )
-V1_2_1_TOOLSET_IDS = TOOLSET_IDS
-# All active toolsets enforce the relay's stop-after-failure rule and build prompts from grants.
-PROGRAM_STOP_TOOLSET_IDS = TOOLSET_IDS
-V1_FAMILY_TOOLSET_IDS = TOOLSET_IDS
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 VLA_TOOL_ID = "vla_act"
 # General tools served by the episode workspace (which owns their descriptions and execution).
@@ -90,7 +86,6 @@ CAMERAS = {
     "left_wrist": "left_wrist_camera",
     "right_wrist": "right_wrist_camera",
 }
-_VIEW_TO_CAMERA = {view: name for name, view in CAMERAS.items()}
 ARMS = ("left", "right")
 IMAGE_WIDTH = 640
 IMAGE_HEIGHT = 480
@@ -139,8 +134,8 @@ LOCATE_MAX_REPROJECTION_PX = 3.0
 MOVE_SLOW_ZONE_STEPS = 3
 # M1: without max_steps the budget is MOVE_BUDGET_FACTOR times the steps the profile
 # needs for the distance and the turn, plus STALL_WINDOW. The arm covers about half of
-# a commanded 0.04 m step (r001/r002, 408 reached approach moves: median 2.0 times the
-# nominal steps, 90th percentile 3.0); precision steps track closely (1.25 times).
+# a commanded 0.04 m step (two development runs, 408 reached approach moves: median 2.0
+# times the nominal steps, 90th percentile 3.0); precision steps track closely (1.25 times).
 MOVE_BUDGET_FACTOR = 3
 # M1: largest move budget, four times v1's fixed MOVE_MAX_STEPS. It covers a 1.2 m
 # straight motion in approach steps (30 nominal steps) at the factor above and bounds the

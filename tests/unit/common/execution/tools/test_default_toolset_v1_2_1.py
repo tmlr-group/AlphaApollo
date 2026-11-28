@@ -57,7 +57,7 @@ def rig(request, tmp_path):
 
 
 def test_v1_2_4_ids_grants_and_behaviour():
-    assert dt.V1_2_1_TOOLSET_IDS == (
+    assert dt.TOOLSET_IDS == (
         "robodojo_default_v1_2_4",
         "robodojo_default_v1_2_4_programs",
         "robodojo_default_v1_2_4_programs_vla",
@@ -66,8 +66,6 @@ def test_v1_2_4_ids_grants_and_behaviour():
         "robodojo_general_v1_2_4",
     )
     assert V1_2_4 in dt.TOOLSET_IDS
-    assert V1_2_4 in dt.V1_FAMILY_TOOLSET_IDS
-    assert V1_2_4 in dt.PROGRAM_STOP_TOOLSET_IDS
     assert V1_2_4 not in dt.SINGLE_VIEW_TOOLSET_IDS
     assert dt.TOOL_IDS_BY_TOOLSET[V1_2_4] == dt.TOOL_IDS
     assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[V1_2_4] == ()
@@ -879,9 +877,8 @@ def test_v1_2_4_prompt_and_identity_are_unchanged():
 
 def test_programs_changes_only_the_prompt():
     toolset = V1_2_4_PROGRAMS
-    assert toolset in dt.V1_2_1_TOOLSET_IDS and toolset in dt.TOOLSET_IDS
+    assert toolset in dt.TOOLSET_IDS
     assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
-    assert toolset in dt.V1_FAMILY_TOOLSET_IDS and toolset in dt.PROGRAM_STOP_TOOLSET_IDS
     assert toolset not in dt.SINGLE_VIEW_TOOLSET_IDS
     assert dt.DEFAULT_TOOLSET_ID == V1_2_4_PROGRAMS
     assert dt.TOOL_IDS_BY_TOOLSET[toolset] == dt.TOOL_IDS_BY_TOOLSET[V1_2_4]
@@ -955,8 +952,7 @@ def _sections(prompt):
 
 
 def test_general_toolset_is_p1_apart_from_the_prompt():
-    assert GENERAL in dt.V1_2_1_TOOLSET_IDS and GENERAL in dt.TOOLSET_IDS
-    assert GENERAL in dt.V1_FAMILY_TOOLSET_IDS and GENERAL in dt.PROGRAM_STOP_TOOLSET_IDS
+    assert GENERAL in dt.TOOLSET_IDS
     assert GENERAL not in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
     assert GENERAL not in dt.SINGLE_VIEW_TOOLSET_IDS and GENERAL not in dt.VLA_TOOLSET_IDS
     assert dt.DEFAULT_TOOLSET_ID == V1_2_4_PROGRAMS

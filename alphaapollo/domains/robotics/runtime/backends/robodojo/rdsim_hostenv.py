@@ -10,8 +10,9 @@ alphaapollo bridge with ``sys.executable`` and ``PYTHONPATH`` set to the source 
     rdsim_hostenv.py build --base PY --out DIR [--site-dir DIR ...] [--pip PY] [--source SRC]
     rdsim_hostenv.py check --python PY --source SRC
 
-``build`` creates a venv over a base Python 3.11 env (for example the XPolicyLab Pi_05 openpi
-venv), installs the pinned ``rdsim_hostenv.requirements.txt`` into ``DIR/deps-pip`` and writes
+``build`` creates a venv over a base Python 3.11 env (for example the Pi_05 OpenPI venv under
+RoboDojo's ``XPolicyLab``), installs the pinned ``rdsim_hostenv.requirements.txt`` into
+``DIR/deps-pip`` and writes
 one ``.pth`` that adds the ``--site-dir`` directories (alphacore, alphadiana, alphacore_cli),
 ``deps-pip`` and the base env's site-packages. ``--pip`` names another Python to run pip with
 when the base env has none; it then installs Python 3.11 wheels (sdists only if none exist).

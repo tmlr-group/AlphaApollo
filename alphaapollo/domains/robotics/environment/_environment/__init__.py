@@ -20,9 +20,6 @@ Responsibilities are split along the environment lifecycle and step pipeline:
   image inspection requests.
 - ``workspace``: optional rootless Podman workspace routing and lifecycle bridge.
 - ``core``: :class:`RobotEnvironment` public class surface and orchestration.
+
+Callers should import from ``alphaapollo.domains.robotics.environment``.
 """
-
-from alphaapollo.domains.robotics.environment._environment.core import RobotEnvironment
-from alphaapollo.domains.robotics.environment._environment.setup import ArtifactLoader
-
-__all__ = ["ArtifactLoader", "RobotEnvironment"]

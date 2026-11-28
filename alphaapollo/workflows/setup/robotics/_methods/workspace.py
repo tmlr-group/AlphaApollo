@@ -306,7 +306,7 @@ def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[Any, ...] | No
         except ImportError as exc:
             raise ConfigError(
                 "driver.options.workspace.skills mode='inline' requires "
-                "alphaapollo.domains.robotics.skills.inline_skills"
+                "alphaapollo.domains.robotics.skills (inline_skills)"
             ) from exc
         try:
             entries = inline_skills(names=names)

@@ -643,7 +643,7 @@ class TestModelVisibleImageOrientation:
         from alphaapollo.domains.robotics.environment import projection
 
         stored = self._high_entropy_jpeg()
-        corrected = projection._upright_png(stored, "raw")
+        corrected = projection.upright_png(stored, "raw")
         assert corrected is not None
         stored_chars = len(base64.b64encode(stored))
         corrected_chars = len(base64.b64encode(corrected))
@@ -684,7 +684,7 @@ class TestModelVisibleImageOrientation:
         from alphaapollo.domains.robotics.environment import projection
 
         stored = self._high_entropy_jpeg()
-        corrected = projection._upright_png(stored, "raw")
+        corrected = projection.upright_png(stored, "raw")
         assert corrected is not None
         encoded_chars = len(base64.b64encode(corrected))
         names = ("fixed_camera", "wrist_camera")

@@ -26,6 +26,11 @@ from importlib.util import find_spec
 from typing import Any
 
 _EXPORTS: dict[str, str] = {
+    "ROBODOJO_OWNED_IMPLEMENTATION": "robodojo_openpi",
+    "ROBODOJO_POLICY_CONFIG": "robodojo_openpi",
+    "ROBODOJO_SHARED_IMPLEMENTATION": "robodojo_openpi",
+    "RoboDojoOpenPIAdapter": "robodojo_openpi",
+    "connect_robodojo_policy": "robodojo_openpi",
     "VLABENCH_OPENPI_ADAPTER_IDENTITY": "vlabench_openpi",
     "VLABenchOpenPIAdapter": "vlabench_openpi",
     "LIBERO_OPENPI_ADAPTER_IDENTITY": "libero_openpi",

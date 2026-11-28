@@ -25,10 +25,10 @@ from alphaapollo.tool_execution.environments.default.projection import (
 # Public fields are defined beside the tool-specific projections that use them.
 _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
-# Ten fully grounded SAM3 instances from the captured RoboCasa probe require
-# about 6 KiB. Keep their per-instance contract intact within a bounded 8 KiB
-# result. Camera calibration and proposal review have separate budgets below;
-# errors and ordinary tool results retain the shared 1 KiB stream limit.
+# Ten fully grounded segmentation instances take about 6 KiB. Keep their
+# per-instance contract intact within a bounded 8 KiB result. Camera calibration
+# and proposal review have separate budgets below; errors and ordinary tool
+# results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
 # Episode-workspace pages are at most 8 KiB of UTF-8 text, or 50 KB with Pi's own
 # file tools (pi_file_tools.py); the bound is measured on that text.

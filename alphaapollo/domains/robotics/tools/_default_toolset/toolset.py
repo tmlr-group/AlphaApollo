@@ -274,12 +274,12 @@ class DefaultToolset:
         self._load_artifact = load_artifact
 
     def _load_view(self, view: Any) -> bytes:
-        from alphaapollo.domains.robotics.environment.projection import _upright_png
+        from alphaapollo.domains.robotics.environment.projection import upright_png
 
         if self._load_artifact is None:
             raise RuntimeError("locate needs the episode artifact loader")
         data = self._load_artifact(view.artifact_ref)
-        corrected = _upright_png(data, view.orientation)
+        corrected = upright_png(data, view.orientation)
         return corrected if corrected is not None else data
 
     # -- vla_act -----------------------------------------------------------------
@@ -561,7 +561,7 @@ class DefaultToolset:
         load_artifact: Callable[[Any], bytes],
         step: int | None = None,
     ) -> tuple:
-        from alphaapollo.domains.robotics.environment.projection import _upright_png
+        from alphaapollo.domains.robotics.environment.projection import upright_png
 
         if step is None:
             step = self._steps_used()
@@ -572,7 +572,7 @@ class DefaultToolset:
             if view is None:
                 continue
             data = load_artifact(view.artifact_ref)
-            corrected = _upright_png(data, view.orientation)
+            corrected = upright_png(data, view.orientation)
             blocks.extend(
                 _blocks(
                     camera.upper(),

@@ -21,8 +21,8 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Contr
 from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import Observation
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import _PROTOCOL_SHA256
 
-# Diana's robodojo_fast10 and robodojo_fast5x50 PROTOCOLs, named here so older
-# Diana installs still import. Fast10 and Fast50 require each case's exact layout.
+# AlphaDiana's RoboDojo Fast protocol names, defined here so this module does not
+# import AlphaDiana. Fast10, Fast50 and Fast100 require each case's exact layout.
 FAST_PROTOCOL = "robodojo_fast10_v1"
 FAST50_PROTOCOL = "robodojo_fast50_v1"
 FAST100_PROTOCOL = "robodojo_fast100_v1"

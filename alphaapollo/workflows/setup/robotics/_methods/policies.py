@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from importlib.util import find_spec
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT, VLAStallPolicy
@@ -145,6 +146,10 @@ def _resolve_review_policy(
     enabled = _require_bool(resolved.pop("vla_review", False), "driver.options.vla_review")
     if not enabled:
         return resolved, runtime, False
+    if find_spec("alphaapollo.domains.robotics.tools.review") is None:
+        raise ConfigError(
+            "driver.options.vla_review is not included in this AlphaApollo distribution"
+        )
     if set(tools) not in ({"control_arm", "vla_act"}, {"control_arm", "control_body", "vla_act"}):
         raise ConfigError("VLA review grants control_arm and vla_act, optionally control_body")
     if runtime.type == "external" and runtime.options.get("agent") not in {
