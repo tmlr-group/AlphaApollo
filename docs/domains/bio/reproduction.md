@@ -1,5 +1,8 @@
 # Four-cell PerturbHD launch and evaluation commands
 
+For the tested release entry points, start with [four-cell zero-shot startup](release-startup.md).
+The historical commands below identify the eight-method archives; they are not the current release startup commands.
+
 Use this guide for the eight-method four-cell comparison in [Biology results](results.md). It lists the original STATE capture, Qwen/Pi baseline, dynamic DB-on, scoring, and aggregation entry points.
 
 ## Environment and inputs
@@ -104,6 +107,6 @@ Archives are retained outside Git. Their IDs identify the original source trees,
 
 The checked-in [summary CSV](assets/matched-summary.csv) contains all 32 cell/method rows used in the main table. The four-cell archive also contains `protocol-audit.json`, `protocol-audit.log`, and `apollo-before-after-by-split.csv` for the ranking reconstruction and append-stage audit.
 
-## Verification scope
+## Historical verification scope
 
 The command inventory was checked against the retained experiment records on November 28, 2026. This document records the original completed four-cell evaluation. The experiment was not rerun against the latest source for this update.

@@ -276,7 +276,7 @@ class BioToolSandbox:
                     "run",
                 ],
                 "lifecycle": "run-owned-container",
-                "artifact_transfer": "fixed-worker-argv-stdio",
+                "artifact_transfer": "upload-stdio/download-podman-cp",
                 "workspace": "cleared-before-and-after-request",
             }
         return _sha256_bytes(_canonical_json(payload))

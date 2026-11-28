@@ -55,11 +55,9 @@ class _StateLease:
         )
 
     def copy_out(self, source, destination):
-        self.backend.exec_file_argv(
-            [_PYTHON, _WORKER, "download", "--path", source],
-            stdout_path=destination,
-            timeout_seconds=self.timeout,
-        )
+        # Podman exec may report exit zero before draining a large stdout stream.
+        # Use the existing file-copy transport; BioToolSandbox still verifies bytes.
+        self.backend.copy_out(source, destination, timeout_seconds=self.timeout)
 
     def release(self):
         pass  # ResidentStateRuntime owns teardown, including timeout descendants.
