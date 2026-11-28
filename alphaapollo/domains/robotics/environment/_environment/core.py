@@ -141,6 +141,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             load_artifact=load_artifact,
             catalog=catalog,
         )
+        max_turns, max_episode_steps = validate_budget_options(
+            max_turns=max_turns,
+            deadline_monotonic=deadline_monotonic,
+            max_episode_steps=max_episode_steps,
+            publish_remaining_time=publish_remaining_time,
+        )
         catalogs = build_catalog_setup(
             catalog=catalog,
             benchmark=benchmark,
@@ -185,12 +191,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_ledger = ExecutionTurnLedger()
         self._request_sequence = 0
-        self._max_turns, self._max_episode_steps = validate_budget_options(
-            max_turns=max_turns,
-            deadline_monotonic=deadline_monotonic,
-            max_episode_steps=max_episode_steps,
-            publish_remaining_time=publish_remaining_time,
-        )
+        self._max_turns = max_turns
+        self._max_episode_steps = max_episode_steps
         self._deadline_monotonic = deadline_monotonic
         # The deadline always reaches internal initialization metadata; only
         # this flag decides whether the model sees remaining_time_s.
