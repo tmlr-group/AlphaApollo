@@ -87,6 +87,12 @@ def build_tool_bridge(
             )
             cleanup.callback(gateway.close)
             routes.update({tool_id: gateway for tool_id in gateway_ids})
+            if workspace_tool_image is not None and "read" in gateway_ids:
+                from alphaapollo.reasoning.agents.external.bridge.workspace_images import (
+                    WorkspaceImageReadBridge,
+                )
+
+                routes["read"] = WorkspaceImageReadBridge(workspace, gateway)
         elif workspace_tool_image is not None:
             raise ValueError("workspace_tool_image requires a built-in workspace tool")
 
