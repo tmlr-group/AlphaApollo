@@ -1445,10 +1445,15 @@ print(json.dumps([[r.termination_reason, r.correct] for r in records]), flush=Tr
 
 
 def _claude_stream_agent(path: Path, *, sleep: str) -> Path:
+    import shlex
+
     # The answer is already on stdout when the agent hangs, so a cut-off cell
     # would otherwise look correct.
+    pid_directory = path.with_suffix(".pids")
+    pid_directory.mkdir()
     path.write_text(
         "#!/bin/sh\n"
+        f"echo $$ > {shlex.quote(str(pid_directory))}/agent-$$.pid\n"
         "cat >/dev/null\n"
         'echo \'{"type":"system","subtype":"init","session_id":"s1","model":"m"}\'\n'
         'echo \'{"type":"assistant","message":{"role":"assistant","content":'
@@ -1471,12 +1476,15 @@ def test_interrupted_concurrent_cells_are_retried_on_resume(
     clears the process-wide flag early; the per-cell decision must not depend on it.
     """
 
+    import re
     import signal
     import subprocess
     import sys
     import time
+    from uuid import uuid4
 
-    tag = "96.3"
+    tag = f"96.{uuid4().int}"
+    pattern = f"^sleep {re.escape(tag)}$"
     slow = _claude_stream_agent(tmp_path / "slow.sh", sleep=f"sleep {tag}")
     fast = _claude_stream_agent(tmp_path / "fast.sh", sleep="true")
     run = [sys.executable, "-c", _INTERRUPTED_CELLS_SCRIPT, str(tmp_path)]
@@ -1488,7 +1496,7 @@ def test_interrupted_concurrent_cells_are_retried_on_resume(
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             running = subprocess.run(
-                ["pgrep", "-f", f"^sleep {tag}$"], capture_output=True, text=True
+                ["pgrep", "-f", pattern], capture_output=True, text=True
             ).stdout.split()
             if len(running) == 2:
                 break
@@ -1499,11 +1507,23 @@ def test_interrupted_concurrent_cells_are_retried_on_resume(
             time.sleep(0.02)
             child.send_signal(signal.SIGINT)
         child.communicate(timeout=30)
+        survivor_status = subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode
     finally:
         if child.poll() is None:
             child.kill()
             child.wait()
-    assert subprocess.run(["pgrep", "-f", f"^sleep {tag}$"], capture_output=True).returncode == 1
+        for path in slow.with_suffix(".pids").glob("agent-*.pid"):
+            pid = int(path.read_text())
+            try:
+                command = subprocess.run(
+                    ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True
+                ).stdout
+                if os.getpgid(pid) == pid and str(slow) in command:
+                    os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    # Capture the original check before fallback cleanup; surviving agents still fail.
+    assert survivor_status == 1
     results = sorted((tmp_path / "w").glob("*/p000*/sample-000/result.json"))
     for path in results:
         saved = json.loads(path.read_text(encoding="utf-8"))

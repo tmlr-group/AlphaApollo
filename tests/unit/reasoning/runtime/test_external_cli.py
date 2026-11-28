@@ -817,6 +817,7 @@ def test_interrupted_process_refuses_to_launch_a_new_agent(tmp_path: Path) -> No
 
 
 _INTERRUPT_SCRIPT = r"""
+import shlex
 import sys
 from pathlib import Path
 
@@ -833,7 +834,9 @@ tag, root = sys.argv[1], Path(sys.argv[2])
 class SleepingSession:
     def run(self, task, *, workspace, cancel=None):
         print("started", flush=True)
-        host_cli_runner(["sh", "-c", f"sleep {tag} & sleep {tag}; wait"], prompt="",
+        pid_file = shlex.quote(str(root / f"{task.task_id}-agent.pid"))
+        shell = f"echo $$ > {pid_file}; sleep {tag} & sleep {tag}; wait"
+        host_cli_runner(["sh", "-c", shell], prompt="",
                         workspace=workspace, timeout_s=None, env=None, cancel=cancel)
         return ExternalRunOutcome(final_text="")
 
@@ -852,7 +855,11 @@ finally:
 
 
 def test_ctrl_c_during_a_concurrent_external_batch_stops_every_agent(tmp_path: Path) -> None:
-    tag = "93.7"
+    import re
+    from uuid import uuid4
+
+    tag = f"93.{uuid4().int}"
+    pattern = f"^sleep {re.escape(tag)}$"
     process = subprocess.Popen(
         [sys.executable, "-c", _INTERRUPT_SCRIPT, tag, str(tmp_path)],
         stdout=subprocess.PIPE,
@@ -866,14 +873,25 @@ def test_ctrl_c_during_a_concurrent_external_batch_stops_every_agent(tmp_path: P
         time.sleep(0.5)
         process.send_signal(signal.SIGINT)
         _, stderr = process.communicate(timeout=20)
+        survivors = subprocess.run(
+            ["pgrep", "-f", pattern], capture_output=True, text=True
+        ).stdout.split()
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+        for path in tmp_path.glob("*-agent.pid"):
+            pid = int(path.read_text())
+            try:
+                command = subprocess.run(
+                    ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True
+                ).stdout
+                if os.getpgid(pid) == pid and f"sleep {tag}" in command:
+                    os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     assert "KeyboardInterrupt" in stderr
-    survivors = subprocess.run(
-        ["pgrep", "-f", f"^sleep {tag}$"], capture_output=True, text=True
-    ).stdout.split()
+    # Observe survivors before fallback cleanup so cleanup cannot hide a product failure.
     assert survivors == []
 
 
