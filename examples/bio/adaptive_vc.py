@@ -31,6 +31,7 @@ from alphaapollo.domains.bio.tools.database_retrieval import (
     DatabaseRetriever,
 )
 from alphaapollo.domains.bio.tools.research_protocol import ResearchJournal, RoundBinding
+from alphaapollo.domains.bio.tools.sandbox_diagnostics import BioSandboxFailure
 from alphaapollo.domains.bio.tools.vc import SandboxedVCPredictor
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
@@ -200,11 +201,14 @@ class AdaptiveVCBudgetLedger:
             self._write(state)
             return self._snapshot(state)
 
-    def fail(self, call_id: str) -> None:
+    def fail(self, call_id: str, *, error: Mapping[str, str] | None = None) -> None:
+        """Mark a reservation failed; ``error`` is an already bounded sandbox diagnostic."""
         with self._locked():
             state = self._read()
             record = self._reserved_call(state, call_id)
             record["status"] = "failed"
+            if error:
+                record["error"] = dict(error)
             self._write(state)
 
     def snapshot(self) -> dict[str, Any]:
@@ -415,8 +419,11 @@ class AdaptiveVCPredictor:
                 evidence_artifact_id=evidence.id,
                 elapsed_ms=receipt.get("duration_ms"),
             )
-        except Exception:
-            self._ledger.fail(reservation_id)
+        except Exception as error:
+            self._ledger.fail(
+                reservation_id,
+                error=error.details if isinstance(error, BioSandboxFailure) else None,
+            )
             raise
         data["cumulative_evidence"] = snapshot["evidence"]
         data["allocation"] = {

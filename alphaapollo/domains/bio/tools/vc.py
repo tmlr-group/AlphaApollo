@@ -21,6 +21,7 @@ from alphaapollo.domains.bio.tools.sandbox import (
     BioToolSandbox,
     StagedInput,
 )
+from alphaapollo.domains.bio.tools.sandbox_diagnostics import BioSandboxFailure
 from alphaapollo.domains.bio.tools.scientific import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     StatePrediction,
@@ -269,7 +270,8 @@ class SandboxedVCPredictor:
             input_artifacts={"basal": self._basal_ref, "candidates": candidate_ref},
         )
         if response.exit_code != 0:
-            raise RuntimeError("STATE sandbox inference failed")
+            # Carries the sandbox code and its bounded, redacted diagnostic to the executor.
+            raise BioSandboxFailure.from_stderr("STATE sandbox inference failed", response.stderr)
         body = json.loads(response.stdout)
         result = StateOperationResult.model_validate(body.get("result"))
         if result.model_spec_digest != self._model_spec_digest:

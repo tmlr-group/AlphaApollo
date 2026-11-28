@@ -37,20 +37,36 @@ The workflow gets one public input. Its configured response is the string
 Under the row's response, check `backend_metadata.backend: fake`.
 These observations verify the deterministic workflow and evidence.
 
-Each `--set a.b=value` takes a YAML value and sets it after the recipe is
-composed: it replaces the value at that path (a mapping value replaces the whole
-mapping) and is taken literally, so `${...}` in it is not interpolated. Other
-recipe values keep what they resolved to. If the recipe cannot resolve, for
-example because a `${oc.env:...}` without a default names an unset variable,
-composition is retried with the `--set` values in place, so a `--set` can
-replace the value that failed and interpolations of that key see it.
-
 | Output | What to inspect |
 | --- | --- |
 | `apollo/workflow_results.jsonl` | One completed result for `arithmetic-001` with final text `5` and a trajectory reference. |
 | `apollo/trajectories.jsonl` | The linked runtime task and its generation request/response. |
 | `apollo/workflow-step-000001.json` | Persisted output from the completed solver step. |
 | `inspection.json` | Links the input, result and trajectory, and reports the fixture comparison. |
+
+### How `--set` applies
+
+Each `--set a.b=value` takes a YAML value and sets it after the recipe is
+composed. It replaces the value at that path (a mapping value replaces the
+whole mapping) and is taken literally: `${...}` in it is not interpolated.
+
+- **Normal path.** When the recipe resolves on its own, every other value keeps
+  what it resolved to. A value that refers to the overridden key does not
+  follow the override: with `url: h:${port}`, `--set port=7` leaves `url` at
+  the recipe's port.
+- **Retry path.** When the recipe cannot resolve, for example because a
+  `${oc.env:...}` without a default names an unset variable, composition is
+  retried with the `--set` values in place, so a `--set` can replace the value
+  that failed. On this path values that refer to an overridden key do see the
+  override (`url` becomes `h:7`). Which path runs therefore depends on whether
+  every interpolation resolves: an unrelated unset environment variable can
+  change what such values resolve to.
+- During the retry, a `--set` value containing `${` or a backslash, a value of
+  exactly `???`, or one YAML reads as a date cannot be put in place; its key is
+  removed instead and the literal value is set afterwards (values that refer to
+  that key then fail to resolve on the retry).
+- If the retry fails too, the error reports the original failure first,
+  followed by the retry's error when it differs from the original.
 
 ## Choose a live workload
 

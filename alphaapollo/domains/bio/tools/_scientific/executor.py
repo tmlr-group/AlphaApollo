@@ -74,6 +74,7 @@ from alphaapollo.domains.bio.tools.retrieval_sandbox import (
     BioRetrievalSandbox,
 )
 from alphaapollo.domains.bio.tools.sandbox import BioToolSandbox
+from alphaapollo.domains.bio.tools.sandbox_diagnostics import BioSandboxFailure
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.tools import ToolCatalog
 
@@ -224,6 +225,8 @@ class BioScientificToolExecutor:
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return self._error(request, "invalid_tool_input", exit_code=2)
+        except BioSandboxFailure as error:  # diagnostic already bounded and redacted
+            return self._error(request, "backend_failure", exit_code=1, details=error.details)
         except Exception:  # injected scientific backends fail as typed responses
             return self._error(request, "backend_failure", exit_code=1)
 

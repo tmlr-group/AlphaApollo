@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
 
 import pytest
 
@@ -106,3 +107,45 @@ def test_refuses_unknown_or_wrong_sized_gene_axis(tmp_path, names):
     matrix.write_h5ad(path)
     with pytest.raises(ValueError, match="gene axis"):
         state_operation._restore_gene_axis(path, ["A", "B"])
+
+
+def test_a_failed_state_cli_raises_with_its_bounded_stderr_tail(tmp_path, monkeypatch) -> None:
+    arguments = _request()["arguments"]
+    monkeypatch.setattr(state_operation, "_verify_baked_checkpoint", lambda _digest: None)
+    monkeypatch.setattr(
+        state_operation,
+        "verify_state_image_identity",
+        lambda **_: {
+            "model_spec_digest": arguments["expected_model_spec_digest"],
+            "tool_contract_version": "1",
+        },
+    )
+    monkeypatch.setattr(state_operation, "_OUTPUT", tmp_path / "outputs" / "predicted.h5ad")
+    stderr = b"progress\n" * 2000 + (
+        b"StrictDataclassClassValidationError: hidden size (328) is not a multiple of "
+        b"the number of attention heads (12)\n"
+    )
+    monkeypatch.setattr(
+        state_operation.subprocess,
+        "run",
+        lambda command, **_: subprocess.CompletedProcess(command, 1, b"", stderr),
+    )
+    request = _request(
+        inputs=[
+            {"logical_name": "basal", "relative_path": "inputs/basal.h5ad"},
+            {"logical_name": "candidates", "relative_path": "inputs/candidates.tsv"},
+        ]
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        state_operation.run_state(request)
+
+    message = str(raised.value)
+    assert message.startswith("STATE backend failed (exit 1): [truncated] ")
+    assert message.endswith("the number of attention heads (12)")
+    assert len(message.encode()) < state_operation._STDERR_TAIL_BYTES + 100
+
+
+def test_a_silent_state_cli_failure_says_so() -> None:
+    assert state_operation._stderr_tail(b"") == "no stderr output"
+    assert state_operation._stderr_tail(b"  boom \n") == "boom"

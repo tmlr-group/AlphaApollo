@@ -30,6 +30,7 @@ uses the GitHub copies instead of searching a package index for them.
 | Scored AIME workflow | `alphacore`, `alphacore-cli`, `alphadiana[data]` | `api,cli,data` | Dataset access, a compatible endpoint, and a fresh run directory. |
 | Browser Workbench | `alphacore`, `alphacore-gui` | `web` | A project/profile registry, state directory, and model binding. |
 | Harness search | `alphacore`, `alphacore-cli`, `alphahebe` | `cli,optimization` (or an `alphahebe-*` extra) | The recipe's evaluation inputs. |
+| FlashInfer kernel recipes | `alphacore`, `alphacore-cli`, `alphadiana[flashinfer-bench]` | `api,cli,mcp` | Linux, one CUDA GPU, Node.js, the pinned Pi runtime. See [Software](#software-flashinfer). |
 | RoboDojo client | `alphacore`, `alphadiana-robotics`, `alphadiana[robotics]` | `robodojo-client` | A separately provisioned simulator and policy service. See [Robotics](#robotics). |
 | CPU development | all of the above | `dev,bio` | See [CPU development and tests](#cpu-development-and-tests). |
 | Learning | `alphacore`, `alphacore-cli`, `alphahebe` | `learning` | A separate Linux Python 3.12 environment. See [Learning](#learning). |
@@ -195,6 +196,27 @@ the saved tensors (AlphaHebe does this at its export boundary).
 The CPU Learning checks cover the AlphaHebe contracts for offline DPO and the
 generic HF rollout worker. They do not exercise GPU kernels, distributed
 training, or checkpoints.
+
+## Software (FlashInfer)
+
+The [FlashInfer recipes](../examples/software/flashinfer_bench/README.md) need a
+Linux CUDA environment. Install the sibling packages first, then AlphaApollo:
+
+```bash
+python -m pip install \
+  "alphacore[memory] @ git+https://github.com/tmlr-group/AlphaCore.git" \
+  "alphacore-cli[evaluation] @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/cli" \
+  "alphadiana[flashinfer-bench] @ git+https://github.com/tmlr-group/AlphaDiana.git"
+python -m pip install -e ".[api,cli,mcp]"
+npm ci --prefix alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime
+python examples/software/flashinfer_bench/skills/registry.py /absolute/path/to/skills
+python -m pip check
+```
+
+The `flashinfer-bench` extra installs Torch, Triton and FlashInfer and pins
+upstream FlashInfer-Bench by Git commit (keep that VCS metadata; Diana checks it).
+Nsight Compute (`ncu`) is needed only for Apollo's profiling tools and requires
+GPU performance-counter access. Then follow the recipe's operator inputs.
 
 ## Robotics
 

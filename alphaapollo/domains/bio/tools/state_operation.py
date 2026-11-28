@@ -20,6 +20,9 @@ _PUBLIC_MAPPING = "/opt/alphaapollo-bio/state-public-mapping.json"
 _OUTPUT = Path("/workspace/outputs/state-predicted.h5ad")
 _OUTPUT_RELATIVE = "outputs/state-predicted.h5ad"
 _OUTPUT_MEDIA_TYPE = "application/x-anndata+h5ad"
+# Tail of the STATE CLI stderr kept in the failure. The host keeps a larger, redacted
+# tail of the container stderr, so this whole line survives in its diagnostic.
+_STDERR_TAIL_BYTES = 2048
 
 
 def _input_path(request: Mapping[str, Any], logical_name: str) -> str:
@@ -210,10 +213,21 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
     ]
     completed = subprocess.run(command, check=False, capture_output=True, text=False)
     if completed.returncode != 0:
-        raise RuntimeError("STATE backend failed")
+        raise RuntimeError(
+            f"STATE backend failed (exit {completed.returncode}): {_stderr_tail(completed.stderr)}"
+        )
     return _summarize_output(
         pert_col, control, candidate_ids, expected_model_spec_digest, tool_contract_version
     )
+
+
+def _stderr_tail(stderr: bytes | None) -> str:
+    """The last bytes of a CLI stderr stream, decoded for an error message."""
+
+    tail = (stderr or b"")[-_STDERR_TAIL_BYTES:].decode("utf-8", errors="replace").strip()
+    if len(stderr or b"") > _STDERR_TAIL_BYTES:
+        tail = f"[truncated] {tail}"
+    return tail or "no stderr output"
 
 
 def _summarize_output(pert_col, control, candidate_ids, model_spec_digest, contract):

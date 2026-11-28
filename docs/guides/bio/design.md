@@ -826,7 +826,10 @@ incompatible artifact/grant/candidate → `invalid_tool_input`; timed-out backen
 `backend_timeout`; backend exception → `backend_failure`; malformed, non-finite, or incomplete
 backend result → `invalid_tool_output`; a `state_predict` call after the episode's STATE budget
 is spent → `state_budget_exhausted` (exit code 2; `details.reason` states the spent budget so the
-agent stops requesting STATE evidence instead of retrying). All are nonzero `ToolResponse`s and,
+agent stops requesting STATE evidence instead of retrying). Apollo's Pi bridge then withdraws
+`state_predict` and keeps the other tools; calling it again withdraws every tool, so the next reply
+is the final answer. A bridge `budget_exhausted` or `tool_budget_exhausted` refusal withdraws every
+tool at once. All are nonzero `ToolResponse`s and,
 apart from that budget reason, expose no backend message. `tool_not_allowed` remains the
 bridge/catalog refusal for an ungranted tool ID.
 
@@ -835,6 +838,18 @@ evidence-envelope models, and their JSON Schema snapshots. Analysis, chemistry, 
 planned specialist tools consume those models and execute through the same `BioToolSandbox` runner
 without copying or weakening validation. A tool supplies only its strict request/result models and
 fixed container entrypoint operation; it cannot supply an alternate launcher or sandbox policy.
+
+A sandbox failure diagnostic is the other exception to "no backend message". When Podman cannot
+start the container, the fixed operation exits nonzero, or cleanup fails, `BioToolSandbox` keeps
+the stable code and adds `error.details.diagnostic`: the last 4096 characters
+(`DIAGNOSTIC_MAX_CHARS` in `sandbox_diagnostics.py`) of the exception text or container stderr,
+with host paths outside the fixed container roots, credential-looking values, the host name and
+IPv4 addresses redacted. The in-container STATE operation puts the last 2 KiB of the `state` CLI
+stderr in its error, so that tail reaches the diagnostic. `SandboxedVCPredictor` re-raises such a
+failure as `BioSandboxFailure`; the executor then returns `backend_failure` with
+`details.sandbox_code` and `details.diagnostic`, and the adaptive VC budget ledger records the same
+details on the failed call. Any other exception from an injected backend still yields a bare
+`backend_failure` without its message.
 
 #### 4.6.4 Analysis tools
 

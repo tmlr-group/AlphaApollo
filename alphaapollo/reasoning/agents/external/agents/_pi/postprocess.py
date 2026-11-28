@@ -116,6 +116,15 @@ def check_initial_content_startup_failure(consumed_initial_content: bool | None,
     )
 
 
+def _unacknowledged(message: str, run: Any) -> RuntimeError:
+    """Name a CLI that failed before writing any event (e.g. a missing node)."""
+    if run.returncode != 0 and not run.stdout.strip():
+        stderr = run.stderr[-_STARTUP_STDERR_LIMIT:].strip()
+        message += f"; pi process exited with code {run.returncode} before any output"
+        message += f": {stderr}" if stderr else ""
+    return RuntimeError(message)
+
+
 def attach_conversation_header_metadata(
     outcome: ExternalRunOutcome, stderr: str, routing_id: str
 ) -> ExternalRunOutcome:
@@ -195,7 +204,7 @@ def apply_context_budget_metadata(
     if context_limit is None:
         return outcome
     if not budgets and not (run.timed_out or run.cancelled):
-        raise RuntimeError("pi extension did not acknowledge context_limit")
+        raise _unacknowledged("pi extension did not acknowledge context_limit", run)
     # Requests whose prompt was estimated because /tokenize kept failing
     # (each budget says so); recorded only when there were any.
     fallbacks = sum(1 for budget in budgets if budget.get("tokenize_fallback") is True)
@@ -316,7 +325,7 @@ def apply_sampling_metadata(
             applied += 1
     # Interruption can stop Pi before its first request reaches the extension.
     if not applied and not (run.timed_out or run.cancelled):
-        raise RuntimeError("pi extension did not acknowledge explicit sampling")
+        raise _unacknowledged("pi extension did not acknowledge explicit sampling", run)
     if any(
         error.get("event") == "before_provider_request"
         for error in outcome.provider_metadata.get("extension_errors", ())

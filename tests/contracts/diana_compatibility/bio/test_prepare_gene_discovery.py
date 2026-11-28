@@ -55,7 +55,24 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
     monkeypatch.setattr(
         prepare_module,
         "load_state_public_mapping",
-        lambda _: SimpleNamespace(perturbation_axis=("A", "B", "non-targeting")),
+        lambda _: SimpleNamespace(
+            perturbation_axis=("A", "B", "non-targeting"), gene_axis=("G1", "G2")
+        ),
+    )
+
+    def file_sha256(name: str) -> str:
+        return hashlib.sha256((evaluation_dir / name).read_bytes()).hexdigest()
+
+    # Diana builds that verify the released evaluation files against reviewed pins
+    # look them up per binding; older builds have no such lookup.
+    monkeypatch.setattr(
+        prepare_module,
+        "load_state_release_pins",
+        lambda _: SimpleNamespace(
+            adata_pred_sha256=file_sha256("adata_pred.h5ad"),
+            adata_real_sha256=file_sha256("adata_real.h5ad"),
+        ),
+        raising=False,
     )
 
     prepared = prepare_module.prepare_gene_discovery_inputs(

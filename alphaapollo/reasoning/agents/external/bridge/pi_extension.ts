@@ -277,6 +277,39 @@ function isMcpErrorDetails(value: unknown): boolean {
   );
 }
 
+// Error codes of a bridged tool result that refuse a call because a budget is spent,
+// so no retry can succeed. The server's tool-call budget covers every tool it offers:
+// tool_execution's ToolBridge refuses with a policy error code. A tool budget covers
+// only the tool that reported it: the tool's typed error in its stderr JSON
+// (Apollo-Bio's STATE call budget).
+const SERVER_BUDGET_CODES = new Set(["budget_exhausted", "tool_budget_exhausted"]);
+const TOOL_BUDGET_CODES = new Set(["state_budget_exhausted"]);
+const TOOLS_WITHDRAWN_PREFIX = "ALPHAAPOLLO_PI_TOOLS_WITHDRAWN:";
+
+function errorCode(value: unknown): unknown {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return undefined; }
+  }
+  return value !== null && typeof value === "object"
+    ? (value as { error?: { code?: unknown } }).error?.code : undefined;
+}
+
+/** Which budget a failed tool payload (Apollo's MCP projection) reports spent, if any. */
+export function budgetRefusal(content: unknown): "server" | "tool" | undefined {
+  if (!Array.isArray(content)) return undefined;
+  for (const block of content) {
+    const text = (block as { type?: unknown; text?: unknown })?.type === "text"
+      ? (block as { text?: unknown }).text : undefined;
+    if (typeof text !== "string") continue;
+    let payload: unknown;
+    try { payload = JSON.parse(text); } catch { continue; }
+    if (payload === null || typeof payload !== "object" || (payload as { ok?: unknown }).ok !== false) continue;
+    if (SERVER_BUDGET_CODES.has(errorCode(payload) as string)) return "server";
+    if (TOOL_BUDGET_CODES.has(errorCode((payload as { stderr?: unknown }).stderr) as string)) return "tool";
+  }
+  return undefined;
+}
+
 function isPiContent(block: McpContentBlock): block is PiContent {
   if (block.type === "text") return typeof block.text === "string";
   if (block.type === "image") {
@@ -577,6 +610,46 @@ export default async function (pi: ExtensionAPI) {
       recordTiming("tool_result", context, { toolCallId: (event as { toolCallId?: unknown }).toolCallId });
     });
   }
+  // Budget refusals. A model can keep calling a tool whose budget is spent until a
+  // wall-clock limit ends the session unanswered (observed: 263 refused STATE calls).
+  // The bridge withdraws what is spent instead: the one tool for a tool budget, every
+  // tool for the server's tool-call budget, whose refusal already says to answer now.
+  // Calling a withdrawn tool again withdraws every tool. With none left the model's
+  // next reply is its final answer.
+  const withdrawnTools = new Set<string>();
+  let allToolsWithdrawn = false;
+  const withdrawTools = (
+    scope: "all" | "tool", tool: string | undefined, reason: string, context: { abort(): void },
+  ): string | undefined => {
+    if (allToolsWithdrawn) return undefined;
+    const active = pi.getActiveTools();
+    if (scope === "tool" && (tool === undefined || !active.includes(tool))) return undefined;
+    const remaining = scope === "tool" ? active.filter((name) => name !== tool) : [];
+    const withdrawn = active.filter((name) => !remaining.includes(name));
+    for (const name of withdrawn) withdrawnTools.add(name);
+    pi.setActiveTools(remaining);
+    allToolsWithdrawn = remaining.length === 0;
+    const record = { type: "alphaapollo_tools_withdrawn", reason, tool, withdrawn, remaining };
+    process.stderr.write(`${TOOLS_WITHDRAWN_PREFIX}${JSON.stringify(record)}\n`);
+    recordAudit(record, context);
+    return allToolsWithdrawn
+      ? "No tools remain: the tool budget is spent. Reply now with your final answer as text, " +
+        "using the results you already have."
+      : `The tool ${tool} is withdrawn: its budget is spent, and calling it again withdraws every ` +
+        "tool. Continue with the remaining tools, or give your final answer.";
+  };
+  // With no active tool Pi still sends `tools: []` once the transcript has tool
+  // calls, and OpenAI-compatible servers reject an empty array (HTTP 400). Omit it.
+  // Registered before the request-option hook below, so the audit records what is sent.
+  if (Object.keys(declared).length > 0) {
+    pi.on("before_provider_request", (event, context) => {
+      const payload = event.payload as Record<string, unknown> | null;
+      if (!allToolsWithdrawn || context.model?.api !== "openai-completions" || payload === null ||
+          typeof payload !== "object" || !Array.isArray(payload.tools) || payload.tools.length > 0) return undefined;
+      const { tools: _tools, tool_choice: _choice, ...rest } = payload;
+      return rest;
+    });
+  }
   // A print-mode invocation is one Workflow round, even when its transcript is resumed.
   const maxTurnsRaw = process.env.ALPHAAPOLLO_PI_MAX_TURNS;
   const maxTurns = maxTurnsRaw === undefined ? undefined : Number(maxTurnsRaw);
@@ -606,7 +679,7 @@ export default async function (pi: ExtensionAPI) {
     });
   }
   pi.on("agent_end", (event, context) => {
-    if (maxTurns !== undefined && turns >= maxTurns) return;
+    if ((maxTurns !== undefined && turns >= maxTurns) || allToolsWithdrawn) return;
     const last = [...event.messages].reverse().find((message) => message.role === "assistant");
     const feedback = lifecycle.feedback(last?.role === "assistant" ? last.stopReason : undefined);
     if (feedback === undefined) return;
@@ -824,6 +897,22 @@ export default async function (pi: ExtensionAPI) {
       recordAudit(event, context);
     }
     if (message.role === "assistant") {
+      const called = message.content.flatMap((block) =>
+        block.type === "toolCall" && typeof block.name === "string" ? [block.name.trim()] : []);
+      if (allToolsWithdrawn && called.length > 0) {
+        // The request offered no tools, so the provider ignored that: end the run
+        // rather than refuse calls until a wall-clock limit.
+        const record = { type: "alphaapollo_tools_withdrawn", reason: "tool_call_without_tools", called };
+        process.stderr.write(`${TOOLS_WITHDRAWN_PREFIX}${JSON.stringify(record)}\n`);
+        recordAudit(record, context);
+        context.abort();
+      } else {
+        const repeated = called.find((name) => withdrawnTools.has(name));
+        // Pi refuses the call before any tool hook, so tell the model in the next request.
+        const notice = repeated === undefined
+          ? undefined : withdrawTools("all", repeated, "withdrawn_tool_called", context);
+        if (notice !== undefined) pi.sendUserMessage(notice, { deliverAs: "steer" });
+      }
       for (const block of message.content) {
         if (block.type !== "toolCall") continue;
         const rawName = typeof block.name === "string" ? block.name : "";
@@ -1198,6 +1287,7 @@ export default async function (pi: ExtensionAPI) {
       if (episodeState.terminated === true) record.skipped = "environment_terminated";
       else if (exhausted) record.skipped = "step_budget_exhausted";
       else if (idleLimitReached) record.skipped = "idle_limit";
+      else if (allToolsWithdrawn) record.skipped = "tools_withdrawn";
       else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
       else {
         consecutiveContinuations += 1;
@@ -1250,6 +1340,7 @@ export default async function (pi: ExtensionAPI) {
       else if (episodeState.terminated === true) record.skipped = "environment_terminated";
       else if (exhausted) record.skipped = "step_budget_exhausted";
       else if (idleLimitReached) record.skipped = "idle_limit";
+      else if (allToolsWithdrawn) record.skipped = "tools_withdrawn";
       else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
       else {
         consecutiveContinuations += 1;
@@ -1316,6 +1407,14 @@ export default async function (pi: ExtensionAPI) {
       if (isMcpErrorDetails(event.details)) {
         replacement.isError = true;
         replacement.details ??= {};
+        const spent = budgetRefusal(event.content);
+        const notice = spent === undefined ? undefined : withdrawTools(
+          spent === "server" ? "all" : "tool", (event as { toolName?: string }).toolName,
+          spent === "server" ? "server_budget_spent" : "tool_budget_spent", context,
+        );
+        if (notice !== undefined) {
+          replacement.content = [...(replacement.content ?? event.content), { type: "text", text: notice }];
+        }
       }
       return Object.keys(replacement).length > 0 ? replacement : undefined;
     } catch {
