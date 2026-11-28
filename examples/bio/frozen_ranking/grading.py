@@ -30,6 +30,7 @@ class SplitPredictions:
     ids: list[str]
     hallmarks: list[str]
     scores: dict[str, np.ndarray]
+    axis: list[str]
 
 
 def _load_effects(path: Path, parquet_member: str | None) -> pd.DataFrame:
@@ -40,12 +41,15 @@ def _load_effects(path: Path, parquet_member: str | None) -> pd.DataFrame:
     return pd.read_parquet(source, columns=["pert", "pheno", "mean_diff", *SPLITS])
 
 
-def _truth(effects, split: str, ids: list[str], hallmarks: list[str], hit_fraction: float):
+def _truth(
+    effects, split: str, ids: list[str], axis: list[str], hallmarks: list[str], hit_fraction: float
+):
+    """Label hits per Hallmark on the full official axis, then keep the scored Hallmarks."""
     test = effects.loc[effects[split] == "test"]
     if (
-        len(test) != len(ids) * len(hallmarks)
+        len(test) != len(ids) * len(axis)
         or set(test["pert"]) != set(ids)
-        or set(test["pheno"]) != set(hallmarks)
+        or set(test["pheno"]) != set(axis)
         or not np.isfinite(test["mean_diff"].to_numpy()).all()
     ):
         raise ValueError(f"{split} ranking does not match the official test axis")
@@ -65,12 +69,15 @@ def _load_predictions(
 ) -> dict[str, SplitPredictions]:
     predictions = {}
     expected_method = METHOD if seal["schema_version"] == 2 else LEGACY_METHOD
-    for split in SPLITS:
+    for split in config.selected_splits:
         settings = config.splits[split]
         candidate_digest = resolved["splits"][split]["candidate_index"]["sha256"]
         if candidate_digest != settings.candidate_index.sha256:
             raise ValueError(f"{split} candidate index differs from the sealed binding")
-        ids, hallmarks = load_candidate_axes(settings, root, split)
+        ids, axis = load_candidate_axes(settings, root, split)
+        hallmarks = config.select_hallmarks(split, axis)
+        if config.subset is not None and seal["subset"]["hallmarks"][split] != list(hallmarks):
+            raise ValueError(f"{split} Hallmark subset differs from the sealed selection")
         entry = seal["splits"][split]
         path = output / f"{split}-predictions.npz"
         methods = [expected_method, "state_refit"]
@@ -93,7 +100,7 @@ def _load_predictions(
                 ):
                     raise ValueError(f"{split} {method} has invalid prediction scores")
                 scores[method] = matrix
-        predictions[split] = SplitPredictions(list(ids), list(hallmarks), scores)
+        predictions[split] = SplitPredictions(list(ids), list(hallmarks), scores, list(axis))
     return predictions
 
 
@@ -103,7 +110,7 @@ def _grade_splits(
     results = []
     for split, prediction in predictions.items():
         ids, hallmarks = prediction.ids, prediction.hallmarks
-        labels = _truth(effects, split, ids, hallmarks, settings.hit_fraction)
+        labels = _truth(effects, split, ids, prediction.axis, hallmarks, settings.hit_fraction)
         for method, scores in prediction.scores.items():
             rows = [
                 RankingRow(gene, h, float(scores[i, j]))
@@ -135,7 +142,7 @@ def _grade_splits(
 def _publish(output: Path, destination: Path, seal: dict, results: list[dict], pi: dict) -> Path:
     def records(artifacts):
         directory = seal["audit_directory"]
-        pi_method = seal["splits"][SPLITS[0]]["methods"][0]
+        pi_method = next(iter(seal["splits"].values()))["methods"][0]
         audit_by_task = {}
         if directory is not None:
             for session in sorted((output / directory).glob("pi-*")):
@@ -193,13 +200,18 @@ def grade(config: FrozenRankingConfig, root: Path, output: Path) -> tuple[Path, 
     seal = json.loads(seal_path.read_text())
     resolved_path = output / "resolved-config.json"
     schema = seal["schema_version"]
-    if (
-        schema not in (1, 2)
-        or set(seal["splits"]) != set(SPLITS)
-        or seal["config_sha256"] != sha256(resolved_path)
-    ):
-        raise ValueError("scoring requires a complete seal and its original resolved configuration")
+    complete = "scoring requires a complete seal and its original resolved configuration"
+    if schema not in (1, 2) or seal["config_sha256"] != sha256(resolved_path):
+        raise ValueError(complete)
     resolved = json.loads(resolved_path.read_text())
+    subset = None if config.subset is None else config.subset.model_dump(mode="json")
+    if resolved.get("subset") != subset or ("subset" in seal) != (subset is not None):
+        raise ValueError(
+            "grading requires the same subset as the sealed predictions; copy the subset "
+            "block from resolved-config.json into the grading configuration"
+        )
+    if set(seal["splits"]) != set(config.selected_splits):
+        raise ValueError(complete)
     protocol = config.scoring_protocol.model_dump(mode="json")
     sealed_protocol = (
         resolved["scoring_protocol"]
@@ -249,9 +261,9 @@ def grade(config: FrozenRankingConfig, root: Path, output: Path) -> tuple[Path, 
     effects = _load_effects(settings.effects.resolve(root), settings.parquet_member)
     results = _grade_splits(settings, predictions, effects)
     summary = {}
-    for group in (*SPLITS, "all"):
+    for group in (*predictions, "all"):
         summary[group] = {}
-        for method in seal["splits"][SPLITS[0]]["methods"]:
+        for method in seal["splits"][config.selected_splits[0]]["methods"]:
             rows = [r for r in results if r["method"] == method and group in ("all", r["split"])]
             summary[group][method] = {
                 "tasks": len(rows),
@@ -259,6 +271,7 @@ def grade(config: FrozenRankingConfig, root: Path, output: Path) -> tuple[Path, 
             }
     content = {
         "seal_sha256": sha256(seal_path),
+        **({} if subset is None else {"subset": seal["subset"]}),
         "protocol": protocol,
         "effects": effects_binding,
         "pi": pi,

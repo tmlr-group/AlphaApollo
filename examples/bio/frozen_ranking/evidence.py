@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -15,7 +14,7 @@ from alphadiana.data_preprocess.bio.perturbhd.contracts import (
 )
 from pydantic import StrictBool
 
-from .config import SPLITS, Digest, FrozenRankingConfig, PinnedArtifact, Settings, Split
+from .config import HALLMARK, Digest, FrozenRankingConfig, PinnedArtifact, Settings, Split
 
 SOURCE_FIELDS = {
     "state": ("state_features", "state_available"),
@@ -75,7 +74,7 @@ def load_candidate_axes(
         raise ValueError(f"{split} candidate index belongs to a different split")
     ids = _ids(packet["candidate_ids"], "candidate_ids", 502)
     hallmarks = tuple(sorted(_ids(packet["hallmarks"], "hallmarks", 50)))
-    if not all(re.fullmatch(r"HALLMARK_[A-Z0-9_]+", item) for item in hallmarks):
+    if not all(HALLMARK.fullmatch(item) for item in hallmarks):
         raise ValueError(f"{split} contains an invalid Hallmark identifier")
     return ids, hallmarks
 
@@ -126,20 +125,26 @@ def _readout(
 
 
 def prepare(config: FrozenRankingConfig, root: Path) -> dict[str, SplitEvidence]:
-    """Bind verified features and TRAIN-only fits to all three prediction tasks."""
+    """Bind verified features and TRAIN-only fits to the selected prediction tasks.
+
+    Without `subset` this covers all three splits and 50 Hallmarks. A subset keeps the full
+    readout and only drops unselected Hallmark columns, which are ranked independently.
+    """
     manifest_path = config.training_manifest.resolve(root)
     manifest = _TrainingManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
     if manifest.test_outcomes_read:
         raise ValueError("training manifest must declare a TRAIN-only fit")
-    if set(manifest.splits) != {split[-1] for split in SPLITS}:
-        raise ValueError("training manifest must bind exactly splits 1, 2 and 3")
+    if set(manifest.splits) != {split[-1] for split in config.splits}:
+        if config.subset is None:
+            raise ValueError("training manifest must bind exactly splits 1, 2 and 3")
+        raise ValueError("training manifest must bind exactly the configured splits")
     source = config.evidence.resolve(root, manifest_digest=manifest.source_sha256)
     splits = {}
     with np.load(source, allow_pickle=False) as archive:
         genes = {
             gene: i for i, gene in enumerate(_ids(archive["genes"].tolist(), "evidence bank genes"))
         }
-        for split in SPLITS:
+        for split in config.selected_splits:
             settings = config.splits[split]
             binding = manifest.splits[split[-1]]
             if binding.split != int(split[-1]) or settings.mapper.sha256 not in (
@@ -189,7 +194,12 @@ def prepare(config: FrozenRankingConfig, root: Path) -> dict[str, SplitEvidence]
                     if settings.database_weight
                     else None
                 )
+            selected = config.select_hallmarks(split, hallmarks)
+            if selected != hallmarks:
+                columns = [hallmarks.index(item) for item in selected]
+                state = state[:, columns]
+                database = None if database is None else database[:, columns]
             splits[split] = SplitEvidence(
-                split, ids, hallmarks, state, database, settings.database_weight
+                split, ids, selected, state, database, settings.database_weight
             )
     return splits

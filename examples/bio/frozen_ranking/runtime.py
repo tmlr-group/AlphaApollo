@@ -161,16 +161,10 @@ def run(
     output.mkdir(parents=True, mode=0o700)
     profile_directory = profile.stage(output / "pi")
     environment = {**environment, "PI_CODING_AGENT_DIR": str(profile_directory)}
-    run_id = f"bio-k562-{uuid4().hex}"
+    run_id = f"bio-k562-{'' if config.subset is None else 'subset-'}{uuid4().hex}"
     audit = GeneDiscoveryPiAuditConfig(enabled=config.runtime.audit).start(output)
     (output / "episodes").mkdir(mode=0o700)
-    write_json(
-        output / "resolved-config.json",
-        {
-            **config.model_dump(mode="json", exclude={"evaluation"}),
-            "scoring_protocol": config.scoring_protocol.model_dump(mode="json"),
-        },
-    )
+    write_json(output / "resolved-config.json", config.sealed())
     index = {}
     with ThreadPoolExecutor(max_workers=config.runtime.concurrency) as pool:
         futures = {
@@ -188,16 +182,24 @@ def run(
                 np.savez_compressed(stream, ids=bank.ids, hallmarks=bank.hallmarks, **matrices)
             index[split] = {"sha256": sha256(path), "methods": list(matrices)}
     seal = output / "prediction-seal.json"
-    write_json(
-        seal,
-        {
-            "schema_version": 2,
-            "run_id": run_id,
-            "pi_version": version,
-            "pi_profile": profile.provenance,
-            "config_sha256": sha256(output / "resolved-config.json"),
-            "audit_directory": str(audit.relative_to(output)) if audit else None,
-            "splits": index,
-        },
-    )
+    content = {
+        "schema_version": 2,
+        "run_id": run_id,
+        "pi_version": version,
+        "pi_profile": profile.provenance,
+        "config_sha256": sha256(output / "resolved-config.json"),
+        "audit_directory": str(audit.relative_to(output)) if audit else None,
+        "splits": index,
+    }
+    if config.subset is not None:
+        content["subset"] = sealed_subset(evidence)
+    write_json(seal, content)
     return seal
+
+
+def sealed_subset(evidence: Mapping[str, SplitEvidence]) -> dict:
+    """Name the exact tasks of a smoke-test run so it cannot pass for the full benchmark."""
+    return {
+        "hallmarks": {split: list(bank.hallmarks) for split, bank in evidence.items()},
+        "episodes": sum(len(bank.hallmarks) for bank in evidence.values()),
+    }

@@ -20,7 +20,17 @@ from pydantic import AliasChoices, Field, StrictBool, model_validator
 
 from examples.bio.pi_profile import load_pi_profile
 
-from .config import SPLITS, FrozenRankingConfig, MembershipSource, PinnedArtifact, Settings, sha256
+from .config import (
+    SPLITS,
+    FrozenRankingConfig,
+    MembershipSource,
+    PinnedArtifact,
+    Settings,
+    Subset,
+    add_subset_arguments,
+    sha256,
+    subset_from_args,
+)
 from .evidence import SOURCE_FIELDS, _ids, prepare
 
 _DEFAULT_TEMPLATE = Path(__file__).resolve().parents[1] / "configs" / "frozen_ranking_k562.yaml"
@@ -49,7 +59,7 @@ class _BundleInputs(Settings):
     def check_inputs(self) -> _BundleInputs:
         if self.test_outcomes_read:
             raise ValueError("source fits must declare that TEST outcomes were not read")
-        if set(self.splits) != set(SPLITS):
+        if not self.splits or not set(self.splits) <= set(SPLITS):
             raise ValueError("source inputs must bind split-1, split-2 and split-3")
         return self
 
@@ -215,20 +225,32 @@ def _project_head(
     }
 
 
-def _write_bundle(staging: Path, inputs: _BundleInputs, root: Path, template: Path) -> None:
+def _write_bundle(
+    staging: Path, inputs: _BundleInputs, root: Path, template: Path, subset: Subset | None
+) -> None:
     settings = yaml.safe_load(template.read_text(encoding="utf-8"))
     if set(settings["splits"]) != set(SPLITS):
         raise ValueError("launcher template must bind split-1, split-2 and split-3")
+    selected = SPLITS if subset is None else subset.splits
+    if subset is None and set(inputs.splits) != set(SPLITS):
+        raise ValueError("source inputs must bind split-1, split-2 and split-3")
+    if not set(selected) <= set(inputs.splits):
+        raise ValueError(f"source inputs must bind the subset splits {', '.join(selected)}")
+    if subset is not None:
+        # A subset bundle binds only the selected splits, so it cannot pass for a full one.
+        settings["splits"] = {split: settings["splits"][split] for split in selected}
+        settings["subset"] = subset.model_dump(mode="json", exclude_none=True)
     features = {"state": _load_features(_resolve(root, inputs.state_features))}
     if inputs.database_features is not None:
         features["database"] = _load_features(_resolve(root, inputs.database_features))
     state_axes = {
-        split: _load_fit_axes(_resolve(root, binding.state.axes))
-        for split, binding in inputs.splits.items()
+        split: _load_fit_axes(_resolve(root, inputs.splits[split].state.axes)) for split in selected
     }
     candidates = {
-        split: _candidate_axes(root, binding, state_axes[split], inputs.membership_source)
-        for split, binding in inputs.splits.items()
+        split: _candidate_axes(
+            root, inputs.splits[split], state_axes[split], inputs.membership_source
+        )
+        for split in selected
     }
     settings["membership_source"] = inputs.membership_source
     source_bank = staging / "feature-bank.npz"
@@ -236,7 +258,7 @@ def _write_bundle(staging: Path, inputs: _BundleInputs, root: Path, template: Pa
     settings["evidence"] = _pinned(source_bank)
     manifest_splits = {}
 
-    for split in SPLITS:
+    for split in selected:
         binding, axes = inputs.splits[split], candidates[split]
         number = int(split.rsplit("-", 1)[-1])
         split_settings = settings["splits"][split]
@@ -311,7 +333,12 @@ def _write_bundle(staging: Path, inputs: _BundleInputs, root: Path, template: Pa
     )
 
 
-def build_bundle(inputs_path: Path, output: Path, template: Path = _DEFAULT_TEMPLATE) -> Path:
+def build_bundle(
+    inputs_path: Path,
+    output: Path,
+    template: Path = _DEFAULT_TEMPLATE,
+    subset: Subset | None = None,
+) -> Path:
     inputs_path = inputs_path.expanduser().resolve()
     output = output.expanduser()
     template = template.expanduser().resolve()
@@ -322,7 +349,7 @@ def build_bundle(inputs_path: Path, output: Path, template: Path = _DEFAULT_TEMP
     with TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
         staging = Path(temporary) / "bundle"
         staging.mkdir()
-        _write_bundle(staging, inputs, inputs_path.parent, template)
+        _write_bundle(staging, inputs, inputs_path.parent, template, subset)
         staging.rename(output)
     return output / "frozen-ranking.yaml"
 
@@ -332,9 +359,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--inputs", required=True, type=Path, help="YAML binding existing sources")
     parser.add_argument("--out", required=True, type=Path, help="new bundle directory")
     parser.add_argument("--template", default=_DEFAULT_TEMPLATE, type=Path, help="launcher YAML")
+    add_subset_arguments(parser)
     args = parser.parse_args(argv)
     try:
-        print(build_bundle(args.inputs, args.out, args.template))
+        print(build_bundle(args.inputs, args.out, args.template, subset_from_args(args)))
     except (KeyError, OSError, ValueError, yaml.YAMLError) as error:
         parser.exit(2, f"error: {error}\n")
 

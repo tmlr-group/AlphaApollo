@@ -58,7 +58,7 @@ python -m examples.bio.run_agent_only \
   --config examples/bio/configs/agent_only_qwen.yaml --validate-config
 ```
 
-Run the synthetic 150-task frozen-ranking Pi smoke test (local simulated endpoint, no credentials required):
+Run the synthetic frozen-ranking Pi smoke tests (local simulated endpoint, no credentials required). The `all-150` case runs every task; `one-episode` runs a single split-2 task through the subset path:
 
 ```bash
 ALPHAAPOLLO_FROZEN_SMOKE=1 python -m pytest -q -s \
@@ -123,6 +123,35 @@ If `capture_database` is interrupted, rerun it with `--resume` and the same outp
 ```bash
 python -m examples.bio.frozen_ranking --config frozen-ranking-grader.yaml --grade-only
 ```
+
+### One-episode smoke run
+
+The default run is 3 splits x 50 Hallmarks = 150 Pi episodes. To run one episode, fit split-1 only and keep its first Hallmark. Split-1 has `database_weight: 0`, so it needs no `capture_database` run. STATE features are still required: every K562 split partitions the same 2,006 genes, and fitting reads TRAIN features, so `capture_state` has no smaller split-level input.
+
+```bash
+python -m examples.bio.frozen_ranking.fit_public \
+  --archive "$BIO_ARCHIVE" --split-dir "$BIO_SPLIT_DIR" \
+  --state-features "$BIO_WORK/state-features.npz" \
+  --splits split-1 --max-hallmarks 1 \
+  --out "$BIO_WORK/frozen-k562-smoke"
+python -m examples.bio.frozen_ranking \
+  --config "$BIO_WORK/frozen-k562-smoke/frozen-ranking.yaml" --validate-config
+python -m examples.bio.frozen_ranking \
+  --config "$BIO_WORK/frozen-k562-smoke/frozen-ranking.yaml" --predict-only
+```
+
+The generated launcher binds only the selected splits and records the selection in a `subset` block:
+
+```yaml
+subset:
+  splits: [split-1]        # any of split-1, split-2, split-3
+  max_hallmarks: 1         # first N of each split's sorted Hallmark axis, or:
+  # hallmarks: [HALLMARK_APOPTOSIS]
+```
+
+To run a smoke episode from an existing full bundle, add the same `subset` block to its launcher. Prediction then runs only the selected tasks. Use `--splits split-2` or `split-3` with `--database-features` when the database path must be exercised. `build_bundle` accepts the same `--splits`, `--max-hallmarks` and `--hallmarks` flags.
+
+A subset run writes `subset` to `resolved-config.json`, adds a `subset` block that lists the sealed Hallmarks and episode count to `prediction-seal.json`, and uses a `bio-k562-subset-` run ID. `--grade-only` grades only the sealed tasks. It refuses a grading configuration whose `subset` block differs from the sealed one. Hit labels are still built on the full official axis per Hallmark. The scorer shares one tie-breaking random stream across a split's Hallmarks in sorted order. A `max_hallmarks` prefix therefore scores as in the full run, but named `hallmarks` can change `recall_at_fdr` when scores tie. Treat subset results as smoke checks, not benchmark numbers.
 
 ## Evaluate through AlphaDiana
 
