@@ -36,7 +36,22 @@ _SECRET_NAME = (
     r"access[_ -]?token|client[_ -]?secret|credential|password|private[_ -]?key|"
     r"refresh[_ -]?token|session[_ -]?key|secret|token))"
 )
-_KEYED_SECRET = re.compile(r"(?i)\b(" + _SECRET_NAME + r")(['\"]?\s*[:=]\s*['\"]?)([^\s'\",;&]+)")
+_QUOTED_VALUE = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+_KEYED_SECRET = re.compile(
+    r"(?i)\b(" + _SECRET_NAME + r")(['\"]?\s*[:=]\s*)(" + _QUOTED_VALUE + r"|[^\s'\",;&]+)"
+)
+_DIGEST_PARAMETER = r"[a-z0-9_-]+\s*=\s*(?:" + _QUOTED_VALUE + r"|[^\s,;]+)"
+_AUTHORIZATION = re.compile(
+    r"(?i)\b(authorization)(['\"]?[ \t]*[:=][ \t]*)("
+    + _QUOTED_VALUE
+    + r"|(?:bearer|basic|token)\s+[^\s'\"]+"
+    + r"|digest\s+"
+    + _DIGEST_PARAMETER
+    + r"(?:\s*,\s*"
+    + _DIGEST_PARAMETER
+    + r")*"
+    + r"|[^\r\n]+)"
+)
 _QUERY_SECRET = re.compile(
     r"(?i)([?&](?:key|api_?key|token|access_token|sig|signature)=)[^&\s'\"]+"
 )
@@ -46,12 +61,19 @@ _HOME_PATH = re.compile(r"(?<![\w.~])(?:/home/[^/\s:\"']+|/Users/[^/\s:\"']+|/ro
 _SECRET_KEY = re.compile(r"(?i)^" + _SECRET_NAME + r"$")
 
 
+def _redact_assignment(match: re.Match[str]) -> str:
+    value = match[3]
+    quote = value[0] if value[0] in "\"'" and value.endswith(value[0]) else ""
+    return f"{match[1]}{match[2]}{quote}{_REDACTED}{quote}"
+
+
 def redact_diagnostic(text: str) -> str:
     """Remove credential-shaped values and user home directories from free text."""
 
     text = _URL_USERINFO.sub(rf"\1{_REDACTED}@", text)
+    text = _AUTHORIZATION.sub(_redact_assignment, text)
     text = _AUTH_SCHEME.sub(lambda match: f"{match[1]} {_REDACTED}", text)
-    text = _KEYED_SECRET.sub(lambda match: f"{match[1]}{match[2]}{_REDACTED}", text)
+    text = _KEYED_SECRET.sub(_redact_assignment, text)
     text = _QUERY_SECRET.sub(rf"\1{_REDACTED}", text)
     text = _KEY_LITERAL.sub(_REDACTED, text)
     return _HOME_PATH.sub("~", text)

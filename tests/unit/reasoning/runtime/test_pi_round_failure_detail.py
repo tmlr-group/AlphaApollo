@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from alphaapollo.reasoning.agents.external.agents._pi.failure import (
     ROUND_FAILURE_DETAIL_LIMIT,
     round_failure_detail,
@@ -107,3 +109,30 @@ def test_other_common_credential_shapes_are_redacted() -> None:
     ):
         assert secret not in detail
     assert "x=1" in detail
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Authorization: Digest username="fixture-user", response="private phrase with spaces"',
+        '{"api_key": "private phrase with spaces"}',
+        "password='private phrase with spaces'",
+        '{"client_secret": "private phrase \\"with escaped quotes\\""}',
+        "Authorization: CustomScheme private phrase with spaces",
+    ],
+)
+def test_complete_credential_values_are_redacted(text):
+    detail = round_failure_detail({"stderr": text + "\nRuntimeError: hook failed"})
+    for private in ("fixture-user", "private", "phrase", "spaces", "escaped quotes"):
+        assert private not in detail
+    assert "[REDACTED]" in detail
+    assert detail.endswith("RuntimeError: hook failed")
+
+
+def test_quoted_authorization_preserves_other_fields_and_is_idempotent():
+    from alphaapollo.reasoning.agents.external.agents._pi.failure import redact_diagnostic
+
+    text = '{"Authorization": "Basic private phrase", "error": "hook failed"}'
+    expected = '{"Authorization": "[REDACTED]", "error": "hook failed"}'
+    assert redact_diagnostic(text) == expected
+    assert redact_diagnostic(expected) == expected
