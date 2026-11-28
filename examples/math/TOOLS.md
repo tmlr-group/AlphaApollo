@@ -1,32 +1,57 @@
 # Using Apollo Math tools from Agent harnesses
 
-This guide covers harness and evolutionary-search integrations. Use the shared
-Workflow configuration and public tool IDs; do not construct CGAL, MATLAB,
-SageMath, Regina, or Python executors inside a harness.
+This guide shows how to grant the Apollo Math tools (Python, CGAL, MATLAB,
+SageMath, Regina) to Agent harnesses and evolutionary-search workflows. Use the
+shared Workflow configuration and the public tool IDs below; do not construct
+CGAL, MATLAB, SageMath, Regina, or Python executors inside a harness.
 
 Architecture and capability boundaries are documented in
 [`docs/guides/reasoning/math-tools.md`](../../docs/guides/reasoning/math-tools.md).
 
 ## Public tool IDs
 
-```text
-python_execute
-cgal_surface_remesh
-matlab_execute
-sage_execute
-regina_inspect
-regina_propose_or_apply
-```
+| Tool ID | Tool type | Runs in |
+| --- | --- | --- |
+| `python_execute` | Python | Networkless shared execution sandbox |
+| `cgal_surface_remesh` | CGAL | Pinned CGAL container image |
+| `matlab_execute` | MATLAB | Persistent MATLAB Engine for Python (licensed MATLAB) |
+| `sage_execute` | SageMath | Host `sage` subprocess |
+| `regina_inspect` | Regina | Host subprocess with the Regina binding (`math-regina` extra) |
+| `regina_propose_or_apply` | Regina | Host subprocess with the Regina binding (`math-regina` extra) |
 
-These six IDs represent five tool types. Regina deliberately exposes inspection
-and mutation separately.
+These six IDs cover five tool types; Regina deliberately exposes inspection and
+mutation separately.
 
 Code that needs discovery or deployment metadata should consume
-`MATH_TOOL_SPECS` / `MATH_TOOL_DESCRIPTORS`; it should not duplicate public IDs,
+`MATH_TOOL_SPECS` / `MATH_TOOL_DESCRIPTORS` rather than duplicating public IDs,
 environment-variable names, or bridge limits. Tool-specific executor creation
-remains inside the shared MCP bridge.
+stays inside the shared MCP bridge.
 
-## Exact names and YAML presets
+## Setup
+
+```bash
+# Shared MCP bridge and tests
+python -m pip install -e ".[mcp,test]"
+
+# Python
+podman pull docker.io/library/python:3.11-slim
+
+# CGAL
+podman build --tag alphaapollo-cgal-remesh:6.1.1 \
+  examples/math/cgal_remeshing/tool
+
+# Regina
+python -m pip install -e ".[math-regina]"
+```
+
+- **SageMath:** install through its supported distribution, then put `sage` on
+  `PATH` or set `ALPHAAPOLLO_SAGE_COMMAND` before the Workflow starts.
+- **MATLAB:** install the MATLAB Engine package matching the licensed MATLAB
+  release in the bridge environment. MATLAB Runtime alone is insufficient.
+
+Neither SageMath nor MATLAB is installed by the base package.
+
+## Selecting tools
 
 `tools` is an allowlist: omitted tools are disabled and their schemas are not
 sent to the Agent. Select exact IDs when a task needs a narrow surface:
@@ -53,15 +78,11 @@ tools:
 | `preset-math-geometry` | `cgal_surface_remesh` |
 | `preset-math-topology` | `regina_inspect`, `regina_propose_or_apply` |
 
-Presets work in role-level and runtime-level `tools`. Expansion is stable,
-overlap is de-duplicated, and an unknown `preset-math-*` name fails before an
-Agent process starts. The expanded explicit IDs are what configuration labels,
-schema validation, MCP startup, and trajectories consume.
-
-One Agent invocation uses one stdio MCP server; individual tools do not reserve
-network ports. Only selected ToolSpecs appear in `tools/list`, and MATLAB,
-CGAL, SageMath, Regina, and the Python sandbox do not start merely because a
-schema is listed. Their heavyweight resource is acquired on first invocation.
+- Presets work in role-level and runtime-level `tools`.
+- Expansion is stable and overlap is de-duplicated.
+- An unknown `preset-math-*` name fails before an Agent process starts.
+- Configuration labels, schema validation, MCP startup, and trajectories all
+  consume the expanded explicit IDs.
 
 ## External-Agent configuration
 
@@ -92,56 +113,75 @@ environment:
 
 The composition root creates one AlphaApollo MCP server, advertises only the
 granted tools, and configures the harness-specific client. For native Codex it
-also auto-approves only these IDs. Claude Code and pi retain their existing
-strict/no-built-in requirements.
+also auto-approves only these IDs. Claude Code and Pi keep their strict
+(no built-in tools) requirements.
 
-Use `environment.type: none` for a mixed direct-MCP grant containing CGAL,
-MATLAB, SageMath, or generic Regina tools. In `tool_loop` mode, when an external
-Agent is backed by an Environment, all calls must be executable by that
-Environment; unsupported host-engine grants now fail configuration before a paid Agent invocation. The
-existing explicit Regina Environment remains a separate supported path.
+Rules and limits:
 
-Codex, Claude Code, and Pi Math evolution also support these grants with
-`environment_mode: final_response_with_tools`: a separate parent-owned tool
-bridge executes calls while the Circle Packing Environment scores final
-candidates. See the [Circle Packing recipe](circle_packing/EXTERNAL_AGENTS.md).
+- **Mixed host-engine grants.** Use `environment.type: none` for a direct-MCP
+  grant containing CGAL, MATLAB, SageMath, or generic Regina tools.
+- **Environment-backed `tool_loop` mode.** When an external Agent is backed by
+  an Environment, every granted tool must be executable by that Environment;
+  unsupported host-engine grants fail configuration before a paid Agent
+  invocation. The Regina Environment (`environment.options.tool_executor:
+  regina`) is a separate supported path that accepts only the two Regina tools.
+- **Math evolution with tools.** Codex, Claude Code, and Pi Math evolution also
+  accept these grants with `environment_mode: final_response_with_tools`: a
+  separate parent-owned tool bridge executes calls while the Circle Packing
+  Environment scores final candidates. See the
+  [Circle Packing recipe](circle_packing/EXTERNAL_AGENTS.md#apollo-tools-during-evolution).
+- **CGAL timeout.** A grant containing `cgal_surface_remesh` uses a 600-second
+  timeout per tool call.
+- **One bridge authority.** Do not add a second
+  `session.mcp_servers.alphaapollo` declaration. A runtime grant plus a manually
+  declared server would create two authorities and is rejected.
 
-A grant containing `cgal_surface_remesh` uses a 600-second timeout per tool call.
+### Native AlphaApollo runtimes
 
-For a native AlphaApollo runtime, `python_execute` can be granted with the
-ordinary built-in tools under `environment.type: default`. Host professional
-engines require the external-Agent MCP path above (or Regina's existing explicit
-legacy Environment); invalid native configurations fail before a model call.
-
-Do not add a second `session.mcp_servers.alphaapollo` declaration. A runtime
-grant and a manually declared server would create two authorities and is
-rejected.
+A native runtime can grant `python_execute` alongside the ordinary built-in
+tools under `environment.type: default`. Host professional engines require the
+external-Agent MCP path above or the Regina Environment; invalid native
+configurations fail before a model call.
 
 ### Raw versus guided result feedback
 
-External runtimes may set `options.tool_result_feedback` to one of two modes:
+External runtimes may set `options.tool_result_feedback`:
 
 | Mode | Agent observation |
 | --- | --- |
 | `raw` | Canonical result fields only: stdout/stderr, exit code, artifacts, and the typed error |
 | `guided` | The same canonical result plus bounded deterministic `guidance` on failures (default) |
 
-This switch changes presentation after execution. It does not rerun the tool,
-change scoring, hide raw fields, or turn guidance into Verifier feedback. An
-explicit feedback mode requires at least one AlphaApollo tool; omit the option
-when `tools: []` is the no-Apollo-tool arm.
+- The switch changes presentation after execution only. It does not rerun the
+  tool, change scoring, hide raw fields, or turn guidance into Verifier
+  feedback.
+- An explicit feedback mode requires at least one AlphaApollo tool; omit the
+  option when `tools: []` is the no-Apollo-tool arm.
 
 For a controlled feedback comparison, freeze the descriptions, tool selection,
 model, tasks, harness, repeats, and budgets, and vary only this key. For a tool
 availability comparison, freeze the feedback mode and vary only `tools`. Record
-any native tools that the harness still exposes; `tools: []` means no
-AlphaApollo tools, not necessarily no tools of any kind.
+any native tools the harness still exposes: `tools: []` means no AlphaApollo
+tools, not necessarily no tools of any kind.
 
-## Discovery
+## Discovery and lifecycle
 
-At session start the harness receives each selected canonical `ToolSpec` through
-MCP `tools/list`. Discovery is lazy: listing MATLAB does not start an Engine and
-listing Regina does not import its optional binding.
+- **One server per invocation.** One Agent invocation uses one stdio MCP
+  server; individual tools do not reserve network ports.
+- **Lazy discovery.** At session start the harness receives each selected
+  canonical `ToolSpec` through MCP `tools/list`. Only selected ToolSpecs are
+  listed, and listing does not start anything: MATLAB, CGAL, SageMath, Regina,
+  and the Python sandbox acquire their heavyweight resource on first
+  invocation (listing MATLAB does not start an Engine; listing Regina does not
+  import its optional binding).
+- **Repeated calls.** An Agent may call different selected tools repeatedly
+  within one MCP session; the server serializes calls so shared resources
+  cannot race.
+- **Across Workflow rounds.** `reuse_workspace: true` may preserve task files,
+  but each new external Agent invocation starts a fresh MCP process. Do not
+  assume Python/Sage interpreter variables or a MATLAB Engine survive across
+  separate Agent invocations; persist only task-approved files or explicit
+  serialized states.
 
 Example expected names for a mixed grant:
 
@@ -170,11 +210,10 @@ regina_propose_or_apply
 ```
 
 Python runs in the networkless shared execution sandbox. Use it for general
-calculation or bounded search, not as an authoritative Verifier.
-
-This sandbox is not the external Agent workspace. Files produced by host-engine
-tools are not implicitly mounted into Python; pass bounded textual results or
-use an explicit artifact/materialization step instead.
+calculation or bounded search, not as an authoritative Verifier. This sandbox
+is not the external Agent workspace: files produced by host-engine tools are not
+mounted into Python. Pass bounded textual results or use an explicit
+artifact/materialization step instead.
 
 ### CGAL
 
@@ -194,9 +233,10 @@ use an explicit artifact/materialization step instead.
 }
 ```
 
-Build the pinned image first. Input and output paths must stay in the Agent
-workspace and be distinct. The adapter returns preview metrics plus an adjacent
-digest-bound receipt; only the task Verifier may accept or score the candidate.
+Build the pinned image first (see [Setup](#setup)). Input and output paths must
+stay in the Agent workspace and be distinct. The adapter returns preview
+metrics plus an adjacent digest-bound receipt; only the task Verifier may
+accept or score the candidate.
 
 ### MATLAB
 
@@ -210,9 +250,6 @@ digest-bound receipt; only the task Verifier may accept or score the candidate.
 }
 ```
 
-The bridge environment needs the matching MATLAB Engine package and license.
-MATLAB Runtime alone is insufficient.
-
 ### SageMath
 
 ```json
@@ -225,14 +262,13 @@ MATLAB Runtime alone is insufficient.
 }
 ```
 
-Put `sage` on PATH or set `ALPHAAPOLLO_SAGE_COMMAND` before the Workflow starts.
-
 ### Regina
 
-First call `regina_inspect` with a complete state, then use the exact returned
-state-local locator with `regina_propose_or_apply`. Do not invent crossing or
-arc indices and do not treat a tool move as accepted until the task Verifier
-replays it.
+1. Call `regina_inspect` with a complete state.
+2. Pass the exact returned state-local locator to `regina_propose_or_apply`.
+
+Do not invent crossing or arc indices, and do not treat a tool move as accepted
+until the task Verifier replays it.
 
 ## Result handling
 
@@ -270,49 +306,29 @@ Attempted failure:
 }
 ```
 
-A rejected schema, allowlist, policy, or sandbox-acquisition request has
-`attempted=false` and no `ToolCallRecord`. Harness code must preserve this
-distinction in trajectories and must not convert missing dependencies into
-mathematically invalid candidates.
+- **Not attempted.** A rejected schema, allowlist, policy, or
+  sandbox-acquisition request has `attempted=false` and no `ToolCallRecord`.
+  Harness code must preserve this distinction in trajectories and must not
+  convert missing dependencies into mathematically invalid candidates.
+- **Guidance.** In the default `guided` mode, failed Math tool results also
+  include a deterministic `guidance` field:
+  - budget, timeout, and cancellation codes select a shared retry rule;
+  - other failures get tool-specific advice on arguments or runtime setup (for
+    example, use a complete Regina state/digest, set `ALPHAAPOLLO_SAGE_COMMAND`,
+    install the matching MATLAB Engine, build the CGAL image, or verify rootless
+    Podman).
 
-For new runs, direct external-Agent calls are also projected into the durable
-evaluation ledger as one `ToolCalled` or `ToolFailed` event per normalized call.
-Reports therefore count namespaced AlphaApollo MCP calls, public
-`python_execute` failures/repairs, and external-provider token aliases. Earlier
-trajectory ledgers that omitted these events cannot be repaired retroactively;
-rerun an experiment before comparing its tool-cost fields with this contract.
+  Guidance is added only on failure and does not hide the original stage, code,
+  stderr, exit code, or attempted flag. In `raw` mode the same failure omits
+  only `guidance`.
+- **Evaluation ledger.** Direct external-Agent calls are projected into the
+  durable evaluation ledger as one `ToolCalled` or `ToolFailed` event per
+  normalized call. Reports therefore count namespaced AlphaApollo MCP calls,
+  public `python_execute` failures/repairs, and external-provider token aliases.
+  Ledgers written before these events existed cannot be repaired retroactively;
+  rerun an experiment before comparing its tool-cost fields with this contract.
 
-In the default `guided` mode, failed MCP results for the Math tools also include
-a deterministic `guidance` field. Budget, timeout, and cancellation codes first
-select a shared retry rule; other failures use tool-specific guidance explaining
-arguments or runtime setup—for example, use a complete Regina state/digest, set
-`ALPHAAPOLLO_SAGE_COMMAND`, install the matching MATLAB Engine, build the CGAL
-image, or verify rootless Podman. This field is added only on failure and does
-not hide the original stage, code, stderr, exit code, or attempted flag. In
-`raw` mode the same failure omits only `guidance`.
-
-## Tool-specific setup
-
-```bash
-# Shared MCP bridge and tests
-python -m pip install -e ".[mcp,test]"
-
-# Python
-podman pull docker.io/library/python:3.11-slim
-
-# CGAL
-podman build --tag alphaapollo-cgal-remesh:6.1.1 \
-  examples/math/cgal_remeshing/tool
-
-# Regina
-python -m pip install -e ".[math-regina]"
-```
-
-Install SageMath through its supported distribution and MATLAB Engine using the
-instructions matching the licensed MATLAB release; they are intentionally not
-installed by the base package.
-
-## Validation commands
+## Validation
 
 Offline contract and composition tests:
 
@@ -329,25 +345,14 @@ pytest -q \
   tests/integration/workflows/memory/test_math_external_tools.py
 ```
 
-Checks requiring an installed CGAL image, licensed MATLAB, SageMath, or Regina
+Checks that need an installed CGAL image, licensed MATLAB, SageMath, or Regina
 must state the missing runtime and remain skipped or report the canonical
-unavailable result. Do not replace them with fake success claims.
+unavailable result. Do not replace them with fake success claims. Keep
+generated run directories and long experiment records outside the source tree.
 
-Generated run directories and long experiment records are intentionally kept
-outside the source tree.
+### Harness and evolution acceptance
 
-## Repeated calls and Workflow rounds
-
-An Agent may call different selected tools repeatedly within one MCP session;
-the server serializes calls so shared resources cannot race. Across Workflow
-rounds, `reuse_workspace: true` may preserve task files, but each new external
-Agent invocation starts a fresh MCP process. Do not assume Python/Sage
-interpreter variables or a MATLAB Engine survive across separate Agent
-invocations; persist only task-approved files or explicit serialized states.
-
-## Harness/evolving acceptance
-
-For each advertised harness and evolving combination, retain evidence that:
+For each advertised harness and evolution combination, retain evidence that:
 
 1. `tools/list` exposed only the configured IDs and schemas;
 2. the Agent issued the recorded call rather than a wrapper fabricating it;

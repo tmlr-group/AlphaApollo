@@ -29,16 +29,18 @@ hf download oripress/AlgoTune --repo-type dataset \
   --include 'data/<task_id>/**' --local-dir examples/math/algotune
 ```
 
-Download only the task being evaluated; the complete generated dataset is very
-large. Use the same data revision, Python environment, and hardware when
-comparing timing results. The verifier records hashes of the local files it
-actually evaluates; it does not attest that they came from the recommended
-remote revision.
+- Download only the task being evaluated; the complete generated dataset is very
+  large.
+- Use the same data revision, Python environment and hardware when comparing
+  timing results.
+- The verifier records hashes of the local files it actually evaluates; it does
+  not attest that they came from the recommended remote revision.
 
 ## Native evaluation
 
-See the [shared evaluation guide](../README.md#native-evaluation-ale-bench-horizonmath-algotune). Prepare selected public
-inputs, then run the generated configuration with the native Workflow CLI:
+See the
+[shared evaluation guide](../README.md#native-evaluation-ale-bench-horizonmath-algotune).
+Prepare selected public inputs, then run the generated configuration with the native Workflow CLI:
 
 ```bash
 python -m alphaapollo.workflows.prepare_math \
@@ -48,11 +50,12 @@ python -m alphaapollo.workflows.main --config runs/algotune-prepared/run.yaml \
   --set execution.samples=3
 ```
 
-The example recipe uses paths relative to this directory.
-Reusable implementation: `alphadiana.data_preprocess.math` and
-`alphaapollo/domains/math/verification/`. Official scores and diagnostics
-are preserved in native result records and reports. The example directory
-contains no execution entry point or benchmark implementation.
-
-The default verifier refuses unsafe host execution. Enable the acknowledgement
-only inside a disposable external sandbox; it does not create a sandbox.
+- The example recipe uses paths relative to this directory.
+- Reusable implementation: `alphadiana.data_preprocess.math` (AlphaDiana) and
+  `alphaapollo/domains/math/verification/`. This directory contains no execution
+  entry point or benchmark implementation.
+- Official scores and diagnostics are preserved in native result records and
+  reports.
+- The default verifier refuses unsafe host execution
+  (`allow_unsafe_host_execution: false`). Enable the acknowledgement only inside a
+  disposable external sandbox; it does not create a sandbox.
