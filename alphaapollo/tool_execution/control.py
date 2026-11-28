@@ -76,23 +76,24 @@ class RunControl(CancellationToken):
 # thread holds one of these locks, so it takes none: it sets a plain flag and
 # writes one byte to a self-pipe. A daemon thread, started outside handlers by
 # the first registered listener, performs the fan-out with ordinary locks.
-_process_interrupt = threading.Event()
 _interrupt_requested = False
-_stop_listeners: set[threading.Event] = set()
+# A pending fan-out must retain old listeners without cancelling runs registered
+# after clear. The signal handler advances this generation without taking locks.
+_interrupt_generation = 0
+_stop_listeners: dict[threading.Event, int] = {}
 _stop_listeners_lock = threading.Lock()
 _fanout_lock = threading.Lock()
 _fanout_wakeup: int | None = None
 
 
 def _fan_out_interrupt() -> None:
-    _process_interrupt.set()
+    generation = _interrupt_generation
     with _stop_listeners_lock:
-        listeners = tuple(_stop_listeners)
+        listeners = tuple(
+            event for event, registered in _stop_listeners.items() if registered < generation
+        )
     for listener in listeners:
         listener.set()
-    if not _interrupt_requested:
-        # A clear raced this fan-out: do not leave a stale process interrupt behind.
-        _process_interrupt.clear()
 
 
 def _fan_out_loop(read_fd: int) -> None:
@@ -104,8 +105,9 @@ def _fan_out_loop(read_fd: int) -> None:
             continue
         except OSError:
             return
-        if _interrupt_requested:
-            _fan_out_interrupt()
+        # Clear permits new runs, but must not discard already queued delivery
+        # to older listeners. Generations keep that delivery away from new ones.
+        _fan_out_interrupt()
 
 
 def _ensure_fan_out_thread() -> None:
@@ -137,8 +139,9 @@ def interrupt_process_runs() -> None:
     fan-out thread shortly afterwards.
     """
 
-    global _interrupt_requested
+    global _interrupt_requested, _interrupt_generation
     _interrupt_requested = True
+    _interrupt_generation += 1
     wakeup = _fanout_wakeup
     if wakeup is not None:
         try:
@@ -151,11 +154,11 @@ def interrupt_process_runs() -> None:
 def clear_process_interrupt() -> None:
     global _interrupt_requested
     _interrupt_requested = False
-    _process_interrupt.clear()
 
 
 def process_interrupted() -> bool:
-    return _interrupt_requested or _process_interrupt.is_set()
+    # Fan-out delivery cannot reassert a process flag after the caller clears it.
+    return _interrupt_requested
 
 
 @contextlib.contextmanager
@@ -164,14 +167,14 @@ def process_stop_listener(event: threading.Event) -> Iterator[None]:
 
     _ensure_fan_out_thread()
     with _stop_listeners_lock:
-        _stop_listeners.add(event)
+        _stop_listeners[event] = _interrupt_generation
     try:
         if process_interrupted():
             event.set()
         yield
     finally:
         with _stop_listeners_lock:
-            _stop_listeners.discard(event)
+            _stop_listeners.pop(event, None)
 
 
 @contextlib.contextmanager
