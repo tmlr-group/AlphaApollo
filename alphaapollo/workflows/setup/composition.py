@@ -29,7 +29,6 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
 )
 from alphaapollo.records._json import _thaw_json
-from alphaapollo.tool_execution.environments.registry import _WEBSHOP_RETIRED
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig
 from alphaapollo.workflows.environment_binding import (
     WorkflowEnvironmentBinding,
@@ -235,16 +234,6 @@ def _validate_environment_requirement(
     alphaapollo_runtimes = sorted(
         name for name in needed if config.runtimes[name].type == "alphaapollo"
     )
-    if config.environment.type == "appworld":
-        max_steps = config.environment.options.get("max_steps", 40)
-        for name in alphaapollo_runtimes:
-            max_turns = config.runtimes[name].options.get("max_turns", 6)
-            if max_turns < max_steps:
-                raise ConfigError(
-                    f"runtimes.{name}.options.max_turns ({max_turns}) must be >= "
-                    f"environment.options.max_steps ({max_steps}) for AppWorld "
-                    "to evaluate the final task state before the runtime stops"
-                )
     if config.environment.type == "none":
         if alphaapollo_runtimes:
             raise ConfigError(
@@ -477,15 +466,12 @@ def compose_resources(
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
-    if resource.type == "webshop":
-        raise ConfigError(_WEBSHOP_RETIRED)
     if resource.type == "provided":
         # Full admission requires the actual binding, checked by composition.
         if set(resource.options) != {"identity"}:
             raise ConfigError("provided environment options must contain only identity")
         return
     if resource.type not in {
-        "appworld",
         "circle_packing",
         "default",
         "text_only",
@@ -495,7 +481,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         "local_python",
     }:
         raise ConfigError(
-            "environment.type must be 'appworld', 'circle_packing', 'default', "
+            "environment.type must be 'circle_packing', 'default', "
             "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
