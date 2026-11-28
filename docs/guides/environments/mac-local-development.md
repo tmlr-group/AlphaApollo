@@ -17,9 +17,9 @@ be replaced with same-named index packages.
 ```bash
 PYTHON="$(command -v python3)"  # inspect this choice; override if it is too old
 "$PYTHON" -c 'import sys,platform; print(sys.executable,sys.version,platform.machine())'
-CORE_WHEEL=/absolute/approved/wheels/alphacore-0.1.1-py3-none-any.whl
-CLI_WHEEL=/absolute/approved/wheels/alphacore_cli-0.2.0-py3-none-any.whl
-GUI_WHEEL=/absolute/approved/wheels/alphacore_gui-0.2.0-py3-none-any.whl
+CORE_WHEEL=/absolute/approved/wheels/alphacore-0.1.4-py3-none-any.whl
+CLI_WHEEL=/absolute/approved/wheels/alphacore_cli-0.2.2-py3-none-any.whl
+GUI_WHEEL=/absolute/approved/wheels/alphacore_gui-0.2.4-py3-none-any.whl
 shasum -a 256 "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL"
 # Compare every printed hash with the approved manifest before continuing.
 bash install/setup.sh --python "$PYTHON" --venv .venv --extras dev-light --verify-fast \
