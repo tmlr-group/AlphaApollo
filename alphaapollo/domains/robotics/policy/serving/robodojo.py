@@ -129,11 +129,18 @@ class RoboDojoPolicy:
         self._require_running()
         self._connect()
 
-    def _connect(self):
+    def _connect(self, alive=None):
+        if alive is None and self._process is not None:
+            process = self._process
+
+            def alive():
+                return service_is_running(process)
+
         self._client = connect_robodojo_policy(
             host="127.0.0.1",
             port=self.options["port"],
             startup_timeout_s=self.options["startup_timeout_s"],
+            alive=alive,
         )
         self._require_running()
         self.metadata = self._client.get_server_metadata()
@@ -359,7 +366,8 @@ class SharedRoboDojoPolicyServer:
                 server_id=self.server_id,
             )
             try:
-                probe._connect()
+                process = self.process
+                probe._connect(alive=lambda: service_is_running(process))
                 self.require_running()
                 expected = {
                     "max_batch": self.options["max_batch"],

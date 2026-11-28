@@ -1,33 +1,58 @@
 # Apollo-Bio Tool and Connector Catalog
 
-The optional [`bio_kg_query`](#12-task-bound-knowledge-graph-queries) tool provides task-bound KG
-retrieval, and the optional [drug perturbation tools](#13-drug-perturbation-task-and-chemistry-tools)
-(`compound_profile`, `compound_similarity`) run sandboxed RDKit chemistry over frozen Tahoe conditions.
-Both require explicit candidate bindings and are disabled by default.
+This catalog defines the model-visible Apollo-Bio tools: what each tool accepts and returns, how
+it runs, which ones are ready, and which upstream frameworks, packages, and databases are
+candidates for future tools. An entry for an upstream system records a candidate, not approval or
+implementation.
 
-The six-tool first-release bundle (`response_matrix_inspect`,
-`feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich`,
-and `bio_retrieve`) is ready for opt-in use. Runtime source access and
-configured KEGG permission checks remain enforced.
+## Quick start
 
-This catalog binds Apollo's model-tool contract to a survey of agent frameworks, software, and data connectors. It names each system's surface, call path, and data. It then states which parts Apollo can use. An entry records a candidate, not approval or implementation.
+| Tool set | Tools | Default | How to enable |
+| --- | --- | --- | --- |
+| Core | `state_predict`, `artifact_get`, `response_analyze`, `effect_to_hit_rank`, `benchmark_validate` | On (`CORE_BIO_TOOL_IDS`) | Nothing to do |
+| First-release analysis bundle | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich`, `bio_retrieve` | Off | Bind inputs in a bundle YAML; see below |
+| Online database retrieval | `bio_database_retrieve` | Off | Research opt-in; see [Capability readiness](#capability-readiness) |
+| Knowledge graph | `bio_kg_query` | Off | [Section 12](#12-task-bound-knowledge-graph-queries) |
+| Drug chemistry | `compound_profile`, `compound_similarity` | Off | [Section 13](#13-drug-perturbation-task-and-chemistry-tools) |
+| Research rounds | `record_experiment_plan`, `record_experiment_interpretation` | Off | [Research rounds](perturbhd-and-state.md#evidence-checked-state-research-rounds) |
 
-The runtime path remains:
+Every task-bound tool needs explicit candidate or input bindings and is absent from the Agent
+allowlist until configured. Runtime source-access checks and configured KEGG permission checks
+always apply.
 
-`ToolSpec → RuntimeEnvironmentSocket → Bio Environment.step → ToolBridge → BioToolSandbox`.
+To try the six-tool bundle, start from `examples/bio/configs/tool_bundle_smoke.yaml`
+(relative artifact paths resolve against the YAML file):
 
-Apollo runs upstream libraries as fixed, task-bound backends. It does not expose them as MCP servers, artifact stores, launchers, or model-visible Python APIs.
+```bash
+# 1. Check bytes and grants only; no tool runs.
+python -m examples.bio.tool_bundle_smoke --check-config bundle.yaml
+# 2. Scripted two-run replay of every tool, without a model.
+python -m examples.bio.tool_bundle_smoke --check-tools bundle.yaml --run-dir RUN_DIR
+# 3. Launch one external agent episode (requires all four options).
+python -m examples.bio.tool_bundle_smoke --run-model bundle.yaml --run-dir RUN_DIR \
+  --agent pi --model MODEL --prompt-file prompt.txt
+```
 
-Public tool IDs name biological tasks, not packages. The catalog keeps four decisions apart: task, backend, execution class, and replay profile. A package may add or replace a backend without changing the model request.
+Image builders and per-image smoke checks are listed in
+[examples/bio/README.md](../../../examples/bio/README.md).
+
+### Runtime path and design rules
+
+Every call follows one path:
+
+`ToolSpec → RuntimeEnvironmentSocket → Bio Environment.step → ToolBridge → BioToolSandbox`
+
+- Apollo runs upstream libraries as fixed, task-bound backends. It does not expose them as MCP
+  servers, artifact stores, launchers, or model-visible Python APIs.
+- Public tool IDs name biological tasks, not packages. The catalog keeps four decisions apart:
+  task, backend, execution class, and replay profile. A package may add or replace a backend
+  without changing the model request.
 
 ## Tool validation results
 
-These results cover the opt-in six-tool bundle, not registered evaluation
-grants. `Passed (constructed)` is execution evidence, not admission of a
-biological task or proof of scientific understanding.
-
-A subsequent registered Pi session using DeepSeek completed all six tools on
-constructed inputs. The captured-task release gate remains separate from model
+These results cover the opt-in six-tool bundle. Passing does not add a tool to any registered
+evaluation profile. `Passed (constructed)` is execution evidence, not admission of a biological
+task or proof of scientific understanding. The captured-task release gate is separate from model
 execution.
 
 | Tool execution evidence | Native reference | Actual image | Two-run scientific replay | Captured task | Registered-session model gate |
@@ -39,27 +64,27 @@ execution.
 | `pathway_enrich` | Passed (constructed and captured, same-run DE) | Passed | Passed | Passed (K562; bound Hallmark profile) | Passed (GPT-5.6 Sol/Pi; captured, same-run DE) |
 | `bio_retrieve` | Passed (constructed and captured) | Passed | Passed | Passed (prepared PubMed snapshot) | Passed (GPT-5.6 Sol/Pi; captured) |
 
-The 2026-10-03 captured-input check passed all six tools, native comparisons and
-two-run replay in 125.88 seconds with DE `top_n=20`; a subsequent default-parameter
-check (`top_n=100`, 12,500 DE rows) passed in 138.93 seconds after aligning the
-analysis result bound with the configured observation budget.
-Its retained K562 matrix has 125 candidates,
-1,008 cells and 2,000 named genes; the original manifest and matrix hashes match.
-The bundle preserves its 49-set Hallmark profile and uses two prepared PubMed
-records for PPIA.
-The registered GPT-5.6 Sol/medium captured model check passed all six tools in
-170.81 seconds, including the default DE request and its pathway artifact handoff.
+Evidence behind the table:
 
-### Earlier constructed-input checks
-
-A registered DeepSeek/Pi run passed on constructed inputs.
-At that checkpoint, matching capture inputs had not been established. The
-2026-10-03 check above supplies captured-input execution evidence through
-`BIO_TOOL_BUNDLE_CONFIG`.
+- **Captured-input check (2026-10-03).** All six tools passed native comparisons and two-run replay in
+  125.88 seconds with DE `top_n=20`. A default-parameter check (`top_n=100`, 12,500 DE rows)
+  passed in 138.93 seconds, with the analysis result bound aligned to the configured observation
+  budget.
+- **Captured inputs.** The retained K562 matrix has 125 candidates, 1,008 cells, and 2,000 named
+  genes; the original manifest and matrix hashes match. The bundle keeps its 49-set Hallmark
+  profile and uses two prepared PubMed records for PPIA. The real-tool integration test
+  (`tests/integration/examples/bio/test_tool_bundle_real.py`) uses constructed inputs unless
+  `BIO_TOOL_BUNDLE_CONFIG` names an approved capture.
+- **Model checks.** A registered GPT-5.6 Sol/medium session on captured inputs passed all six
+  tools in 170.81 seconds, including the default DE request and its pathway artifact handoff. A
+  registered Pi session using DeepSeek also completed all six tools on constructed inputs.
 
 ### Capability readiness
 
-| Phase / capability | Designation | Implementation / evidence | Release disposition |
+Groups: **A** first-release bundle, **B** data sources, **C** state structure, **D** biological
+interpretation, **E** probabilistic models, **F** other third-party methods.
+
+| Group / capability | Designation | Implementation / evidence | Release disposition |
 | --- | --- | --- | --- |
 | A: response_matrix_inspect | Required | `response_matrix.py`; captured/native/replay/model checks above | Ready |
 | A: feature_lookup | Required | `analysis.py`; captured/native/replay/model checks above | Ready |
@@ -67,7 +92,7 @@ At that checkpoint, matching capture inputs had not been established. The
 | A: differential_expression | Required | `analysis.py`; captured/native/replay/model checks above | Ready |
 | A: pathway_enrich | Required | `analysis.py`; captured/native/replay/model and same-run DE lineage checks above | Ready |
 | A: bio_retrieve | Required | `retrieval.py`; captured/native/replay/model checks above | Ready |
-| B: PubMed snapshot acquisition | Required by A retrieval | `build_evidence_snapshot.py`; captured two-record snapshot verified | Ready |
+| B: PubMed snapshot acquisition | Required by A retrieval | AlphaDiana `alphadiana.data_preprocess.bio.build_evidence_snapshot`; captured two-record snapshot verified | Ready |
 | B: UniProt, STRING, Open Targets, Reactome, GO, HPA, KEGG online evidence | Optional research source expansion | `database_retrieval.py`, `database_sources.py`, `functional_sources.py`; startup checks, cache/rate/retry tests | Research opt-in only; source and captured-task admission pending; KEGG also requires configured permission |
 | B: Identifiers.org, Ensembl/GENCODE, Europe PMC | Deferred | Source-specific task and snapshot contracts required | Ungrantable |
 | B: GEO, SRA/ENA, CELLxGENE Census/HCA, OmicsPred, PGS Catalog | Deferred | Metadata/manifest contracts and bounded bulk worker required | Ungrantable |
@@ -81,24 +106,41 @@ At that checkpoint, matching capture inputs had not been established. The
 | Chemistry: compound_profile, compound_similarity | Optional; outside required A bundle | Existing chemistry adapters and isolated image | Separate task-specific admission |
 | Research: hypothesis_loop_v1 | Independent delivery; outside the six-tool gate | Locked journal, round identity, exact claims and configurable attempts implemented; live scout + two allocations passed | Required boundary-review approvals pending |
 
-Online research evidence uses `bio_database_retrieve`. The first-release
-`bio_retrieve` contract remains offline and snapshot-bound. Both require explicit
-task bindings and neither belongs to `CORE_BIO_TOOL_IDS`. Registered
-evaluation grants remain unchanged.
+Online research evidence uses `bio_database_retrieve`; the first-release `bio_retrieve` contract
+stays offline and snapshot-bound. Both need explicit task bindings, neither belongs to
+`CORE_BIO_TOOL_IDS`, and registered evaluation grants do not include them.
 
 ## 1. Upstream capability review
 
-- [Scanpy](https://github.com/scverse/scanpy) exposes APIs for preprocessing, QC, dimensionality reduction, neighborhood graphs, Leiden clustering, marker discovery, gene-set scoring, label ingestion, PAGA, and diffusion pseudotime. Its official [tool API](https://scanpy.readthedocs.io/en/latest/api/tools.html) defines the main deterministic backend reference.
-- [scvi-tools](https://github.com/scverse/scvi-tools) implements probabilistic models for normalized expression, latent representations, batch-aware integration, differential expression, label transfer, and multimodal analysis. Its [model guide](https://docs.scvi-tools.org/en/stable/user_guide/index.html) and [downstream-analysis guide](https://docs.scvi-tools.org/en/stable/user_guide/use_case/downstream_analysis_tasks.html) define the supported methods.
-- [OmicVerse](https://github.com/omicverse/omicverse) spans single-cell, bulk, spatial, and multi-omics workflows. Apollo-Bio can draw on its AnnData inspection, marker discovery, AUCell pathway scoring, cell annotation, metacells, differential cell composition, trajectory inference, cell-cell communication, regulatory networks, and topic/gene-program analysis. Its official [MCP tool catalog](https://omicverse.readthedocs.io/en/latest/Tutorials-llm/t_mcp_tools.html) informs Apollo's interface design. Apollo keeps its own handle and lifecycle contract.
+- [Scanpy](https://github.com/scverse/scanpy) exposes APIs for preprocessing, QC, dimensionality
+  reduction, neighborhood graphs, Leiden clustering, marker discovery, gene-set scoring, label
+  ingestion, PAGA, and diffusion pseudotime. Its official
+  [tool API](https://scanpy.readthedocs.io/en/latest/api/tools.html) is the main deterministic
+  backend reference.
+- [scvi-tools](https://github.com/scverse/scvi-tools) implements probabilistic models for
+  normalized expression, latent representations, batch-aware integration, differential
+  expression, label transfer, and multimodal analysis. Its
+  [model guide](https://docs.scvi-tools.org/en/stable/user_guide/index.html) and
+  [downstream-analysis guide](https://docs.scvi-tools.org/en/stable/user_guide/use_case/downstream_analysis_tasks.html)
+  define the supported methods.
+- [OmicVerse](https://github.com/omicverse/omicverse) spans single-cell, bulk, spatial, and
+  multi-omics workflows. Apollo-Bio can draw on its AnnData inspection, marker discovery, AUCell
+  pathway scoring, cell annotation, metacells, differential cell composition, trajectory
+  inference, cell-cell communication, regulatory networks, and topic/gene-program analysis. Its
+  official [MCP tool catalog](https://omicverse.readthedocs.io/en/latest/Tutorials-llm/t_mcp_tools.html)
+  informs Apollo's interface design; Apollo keeps its own handle and lifecycle contract.
 
-Scanpy and scvi-tools use BSD-3-Clause. OmicVerse uses GPL-3.0. Any algorithm reuse or optional dependency must pass a pinned-version compatibility and license review. This catalog authorizes no dependency change.
+Licenses: Scanpy and scvi-tools use BSD-3-Clause; OmicVerse uses GPL-3.0. Any algorithm reuse or
+optional dependency must pass a pinned-version compatibility and license review. This catalog
+authorizes no dependency change.
 
-Section 2 records agent frameworks. They inform candidate adapters. They do not control Apollo at runtime.
+Section 2 records agent frameworks. They inform candidate adapters; they do not control Apollo at
+runtime.
 
 ## 2. Framework and connector survey
 
-For each framework, this survey records its surface, returned data, and call path. Section 3 sets Apollo's admission rules.
+For each framework, this survey records its surface, returned data, and call path. Section 3 sets
+Apollo's admission rules.
 
 ### 2.1 Evidence labels
 
@@ -114,7 +156,8 @@ Framework counts mix databases, software, models, and files. These labels separa
 | `GENERATED` | A system generates an MCP adapter from a paper or repository | Quarantine the code. Run license, schema, fixture, sandbox, and replay gates. |
 | `ADVERTISED` | A product page names a resource but omits a stable implementation or version | Treat the claim as a lead until runtime enumeration and a trace confirm it. |
 
-Search and analysis are distinct tasks. A GEO metadata query, an SRA transfer, and a Scanpy cluster run each require a contract.
+Search and analysis are distinct tasks. A GEO metadata query, an SRA transfer, and a Scanpy
+cluster run each require a contract.
 
 ### 2.2 Framework comparison
 
@@ -130,7 +173,8 @@ Search and analysis are distinct tasks. A GEO metadata query, an SRA transfer, a
 
 ### 2.3 Biomni
 
-Biomni requires the E1 environment and data lake before package installation. Build them outside the Agent run.
+Biomni requires the E1 environment and data lake before package installation. Build them outside
+the Agent run.
 
 ```python
 from biomni.agent import A1
@@ -139,7 +183,9 @@ agent = A1()
 result = agent.go("Find evidence linking BRAF V600E to melanoma therapy response")
 ```
 
-Database functions live in `biomni.tool.database`. Many `query_*` functions accept a prompt or endpoint. In prompt mode, an LLM writes REST or GraphQL. Apollo does not treat this path as a deterministic connector.
+Database functions live in `biomni.tool.database`. Many `query_*` functions accept a prompt or an
+endpoint. In prompt mode, an LLM writes the REST or GraphQL request, so Apollo does not treat
+this path as a deterministic connector.
 
 Biomni supports both MCP directions:
 
@@ -151,9 +197,12 @@ agent.add_mcp(config_path="./mcp_config.yaml")
 mcp = agent.create_mcp_server(tool_modules=["biomni.tool.database"])
 ```
 
-The [MCP guide](https://github.com/snap-stanford/Biomni/blob/main/docs/mcp_integration.md) documents both paths. Pass keys through environment variables. Run the Agent in a sandbox. Deny host and private-data access by default.
+The [MCP guide](https://github.com/snap-stanford/Biomni/blob/main/docs/mcp_integration.md)
+documents both paths. Pass keys through environment variables, run the Agent in a sandbox, and
+deny host and private-data access by default.
 
-The next table groups adapters from the open-source [`database.py`](https://github.com/snap-stanford/Biomni/blob/main/biomni/tool/database.py).
+The next table groups adapters from the open-source
+[`database.py`](https://github.com/snap-stanford/Biomni/blob/main/biomni/tool/database.py).
 
 | Domain | Functions and sources | Data |
 | --- | --- | --- |
@@ -166,7 +215,9 @@ The next table groups adapters from the open-source [`database.py`](https://gith
 | Drugs and trials | `query_pubchem`, `query_chembl`, `query_unichem`, `query_openfda`, `query_dailymed`, `query_clinicaltrials` | compounds, bioactivity, cross-references, labels, adverse events, recalls, and trial records |
 | Species and ecology | `query_iucn`, `query_paleobiology`, `query_worms` | threat status, fossils, taxa, and marine species records |
 
-Biomni-E1 ships a local data lake. Its [`env_desc.py`](https://github.com/snap-stanford/Biomni/blob/main/biomni/env_desc.py) lists these groups:
+Biomni-E1 ships a local data lake. Its
+[`env_desc.py`](https://github.com/snap-stanford/Biomni/blob/main/biomni/env_desc.py) lists these
+groups:
 
 | Group | Sources | Data |
 | --- | --- | --- |
@@ -177,9 +228,18 @@ Biomni-E1 ships a local data lake. Its [`env_desc.py`](https://github.com/snap-s
 | Tissue, cell, and immunity | CZI Census index, GTEx, HPA, cell markers, McPAS-TCR | dataset metadata, tissue expression, cell markers, TCRs, and antigen specificity |
 | Regulation and gene sets | GO Plus, miRDB, miRTarBase, MouseMine, MSigDB, GTRD | ontologies, miRNA targets, and gene-set collections |
 
-A valid snapshot records the source URL, release, preprocessing script, row count, schema, license, and SHA-256. A `data_lake_path` does not meet this contract.
+A valid snapshot records the source URL, release, preprocessing script, row count, schema,
+license, and SHA-256. A `data_lake_path` does not meet this contract.
 
-Product pages report different counts. The [Biomni site](https://biomni.stanford.edu/) cites 150 tools, 59 databases, and 105 software packages for E1. The [Biomni Lab resource page](https://docs.biomni.phylo.bio/features/resources) cites more than 60 databases and names controlled or licensed sources. Each record must name its surface: `open_source_e1`, `biomni_lab`, or a deployment. Without runtime enumeration and a trace, mark it `ADVERTISED`.
+Product pages report different counts:
+
+- The [Biomni site](https://biomni.stanford.edu/) cites 150 tools, 59 databases, and 105 software
+  packages for E1.
+- The [Biomni Lab resource page](https://docs.biomni.phylo.bio/features/resources) cites more
+  than 60 databases and names controlled or licensed sources.
+
+Each record must name its surface: `open_source_e1`, `biomni_lab`, or a deployment. Without
+runtime enumeration and a trace, mark it `ADVERTISED`.
 
 ### 2.4 BioMCP
 
@@ -194,7 +254,13 @@ biomcp get gene BRAF pathways hpa --json
 biomcp search all --gene BRAF --disease melanoma --json
 ```
 
-Start stdio MCP with `biomcp serve`. Build a client config with `biomcp mcp-config --client codex --absolute-path`. Start a container with `docker run --rm -i ghcr.io/genomoncology/biomcp serve`. See the [install guide](https://biomcp.org/getting-started/installation/), [CLI reference](https://biomcp.org/user-guide/cli-reference/), and [source matrix](https://biomcp.org/reference/data-sources/).
+- Start stdio MCP with `biomcp serve`.
+- Build a client config with `biomcp mcp-config --client codex --absolute-path`.
+- Start a container with `docker run --rm -i ghcr.io/genomoncology/biomcp serve`.
+
+See the [install guide](https://biomcp.org/getting-started/installation/),
+[CLI reference](https://biomcp.org/user-guide/cli-reference/), and
+[source matrix](https://biomcp.org/reference/data-sources/).
 
 | Entity | Main sources | Data |
 | --- | --- | --- |
@@ -210,7 +276,9 @@ Start stdio MCP with `biomcp serve`. Build a client config with `biomcp mcp-conf
 | Safety | openFDA, FAERS, MAUDE, CDC WONDER VAERS | adverse events, recalls, labels, approvals, and vaccine summaries |
 | Local cancer study | cBioPortal DataHub and API | study, sample, clinical, mutation, frequency, survival, co-occurrence, and plots |
 
-Common keys include `ONCOKB_TOKEN`, `ALPHAGENOME_API_KEY`, `DISGENET_API_KEY`, and `NCI_API_KEY`. `NCBI_API_KEY`, `OPENFDA_API_KEY`, and `S2_API_KEY` raise quotas. Apollo can adopt the entity and section model. Apollo's snapshot and artifact contracts govern execution.
+Common keys include `ONCOKB_TOKEN`, `ALPHAGENOME_API_KEY`, `DISGENET_API_KEY`, and
+`NCI_API_KEY`; `NCBI_API_KEY`, `OPENFDA_API_KEY`, and `S2_API_KEY` raise quotas. Apollo can adopt
+the entity and section model, while Apollo's snapshot and artifact contracts govern execution.
 
 ### 2.5 ToolUniverse
 
@@ -225,7 +293,8 @@ result = tu.run({
 })
 ```
 
-The [quick start](https://zitniklab.hms.harvard.edu/bioagent/quickstart.html) permits a full catalog load. Apollo loads a task allowlist instead. MCP clients use this config:
+The [quick start](https://zitniklab.hms.harvard.edu/bioagent/quickstart.html) permits a full
+catalog load; Apollo loads a task allowlist instead. MCP clients use this config:
 
 ```json
 {
@@ -239,7 +308,9 @@ The [quick start](https://zitniklab.hms.harvard.edu/bioagent/quickstart.html) pe
 }
 ```
 
-Remote HTTP or MCP workers host large models. The [HTTP guide](https://zitniklab.hms.harvard.edu/ToolUniverse/en/guide/http_api.html) notes that the service can run a Python executor. Protect every non-loopback endpoint with a bearer token.
+Remote HTTP or MCP workers host large models. The
+[HTTP guide](https://zitniklab.hms.harvard.edu/ToolUniverse/en/guide/http_api.html) notes that
+the service can run a Python executor, so protect every non-loopback endpoint with a bearer token.
 
 | Domain | Sources and tools | Data or computation |
 | --- | --- | --- |
@@ -252,7 +323,8 @@ Remote HTTP or MCP workers host large models. The [HTTP guide](https://zitniklab
 | Perturbation | DepMap | CRISPR dependency, gene effect, expression, and model metadata |
 | Models | Boltz, AlphaFold, COMPASS, and peers | structure and state predictions; these are model outputs, not observations |
 
-Adopt `list/search/describe → load selected tools → typed run`. Do not send the full catalog into a scored run.
+Adopt `list/search/describe → load selected tools → typed run`. Do not send the full catalog into
+a scored run.
 
 ### 2.6 OmicVerse MCP
 
@@ -261,7 +333,13 @@ pip install 'omicverse[mcp]'
 python -m omicverse.mcp --phase P0+P0.5
 ```
 
-Use stdio for the base setup. Local streamable HTTP separates the process and logs. The [start guide](https://omicverse.readthedocs.io/en/latest/Tutorials-llm/t_mcp_full_start.html) documents both modes. AnnData stays on the server. Clients pass `adata_id`. Plots and files use `artifact_id`. Class-backed P2 tools use `instance_id`.
+Use stdio for the base setup; local streamable HTTP separates the process and logs. The
+[start guide](https://omicverse.readthedocs.io/en/latest/Tutorials-llm/t_mcp_full_start.html)
+documents both modes. Handles:
+
+- AnnData stays on the server; clients pass `adata_id`.
+- Plots and files use `artifact_id`.
+- Class-backed P2 tools use `instance_id`.
 
 | Phase | Tool group | Input | Output |
 | --- | --- | --- | --- |
@@ -270,7 +348,8 @@ Use stdio for the base setup. Local streamable HTTP separates the process and lo
 | P2 (5) | PyDEG, pySCSA, metacell, differential composition, LDA topics | matrices, groups, parameters, and instance state | DE, annotation, metacells, composition, and topics |
 | Meta (25) | list, search, describe, inspect, session, persist, metrics, trace, manifest, health, limits, cleanup | tool, session, artifact, or handle IDs | availability, summaries, traces, references, and limits |
 
-A listed P2 tool returns `tool_unavailable` when its optional dependency is absent. This result captures the installation state; a static installed flag does not.
+A listed P2 tool returns `tool_unavailable` when its optional dependency is absent. That result
+captures the installation state; a static installed flag does not.
 
 OmicVerse exports package helpers outside the MCP catalog:
 
@@ -295,7 +374,8 @@ Paper2Agent turns a paper repository or tutorial into an isolated project. It wr
 - executed notebooks, tests, coverage, and quality reports;
 - benchmark questions and results when requested.
 
-Examples target AlphaGenome, Scanpy, and TISSUE. Each project owns its input and output contract. Paper2Agent has no shared database catalog.
+Examples target AlphaGenome, Scanpy, and TISSUE. Each project owns its input and output contract;
+Paper2Agent has no shared database catalog.
 
 ```bash
 fastmcp install claude-code <project_dir>/src/<repo_name>_mcp.py \
@@ -307,11 +387,19 @@ bash launch_remote_mcp.sh \
   --mcp_url https://Paper2Agent-alphagenome-mcp.hf.space
 ```
 
-Apollo subjects each result to `GENERATED → quarantine → code/license/schema gates → captured fixtures → sandbox/replay gates → allowlist`.
+Apollo subjects each result to
+`GENERATED → quarantine → code/license/schema gates → captured fixtures → sandbox/replay gates → allowlist`.
 
 ### 2.8 ChromSkills
 
-The [Genome Biology paper](https://doi.org/10.1186/s13059-026-04263-z) and [repository](https://github.com/TongjiZhanglab/ChromSkills) define one flow. A coding agent reads Skill metadata, loads a matching `SKILL.md`, follows its Decision Tree, and calls Python/FastMCP tools. One Docker image holds the agent and 24 bioinformatics packages.
+The [Genome Biology paper](https://doi.org/10.1186/s13059-026-04263-z) and
+[repository](https://github.com/TongjiZhanglab/ChromSkills) define one flow:
+
+1. A coding agent reads Skill metadata and loads a matching `SKILL.md`.
+2. It follows that Skill's Decision Tree.
+3. It calls Python/FastMCP tools.
+
+One Docker image holds the agent and 24 bioinformatics packages.
 
 | Job | Software | Input and output |
 | --- | --- | --- |
@@ -320,21 +408,35 @@ The [Genome Biology paper](https://doi.org/10.1186/s13059-026-04263-z) and [repo
 | ATAC and WGBS | ataqv, TOBIAS, methylKit, metilene | ATAC QC, footprints, methylation profiles, DMCs, and DMRs |
 | Hi-C | cooler, cooltools, HiCExplorer, OnTAD | matrices, normalization, compartments, TADs, loops, and nested domains |
 
-The repository pins `yuxuan2001/chromskills:0429`. Install the coding-agent script inside the container, then register its MCP servers. Apollo excludes this image because VCC uses a different data plane. The tag omits the digest and reference bindings that Apollo needs for exact replay.
+The repository pins `yuxuan2001/chromskills:0429`. Install the coding-agent script inside the
+container, then register its MCP servers. Apollo excludes this image: VCC uses a different data
+plane, and the tag omits the digest and reference bindings that Apollo needs for exact replay.
 
 Apollo adopts five parts:
 
 - Each Skill contains `Overview`, `Inputs & Outputs`, and `Decision Tree`.
 - The Skill states the scientific choice. A typed tool executes the bound command.
 - Shared steps form units for workflow composition.
-- Reports bind steps, tools, parameters, hashes, image/checkpoint/data digests, branches, failures, retries, seeds, and evaluator receipts.
-- Each scored Decision Tree has a machine policy and contract fixtures. Both carry the same revision. Ambiguity or contract mismatch stops the run.
+- Reports bind steps, tools, parameters, hashes, image/checkpoint/data digests, branches,
+  failures, retries, seeds, and evaluator receipts.
+- Each scored Decision Tree has a machine policy and contract fixtures. Both carry the same
+  revision. Ambiguity or contract mismatch stops the run.
 
-The paper runs each of three tasks three times without chat history. It tests three difficulty levels in five runs with and without MCP. It compares model backends and trainees. It recovers the main qualitative patterns of GSE173676 from BAM inputs. These tests measure the stability of domain rules and typed execution. They do not validate every scientific choice in each Skill. Apollo tests VCC with the official `cell-eval` score and separates Skill stability from STATE prediction quality.
+What the paper validates:
+
+- It runs each of three tasks three times without chat history.
+- It tests three difficulty levels in five runs with and without MCP.
+- It compares model backends and trainees.
+- It recovers the main qualitative patterns of GSE173676 from BAM inputs.
+
+These tests measure the stability of domain rules and typed execution; they do not validate every
+scientific choice in each Skill. Apollo tests VCC with the official `cell-eval` score and
+separates Skill stability from STATE prediction quality.
 
 ## 3. Capability intake and execution classes
 
-Before implementation, the task binding assigns each candidate package to one of four execution classes. The sandbox receipt records that class.
+Before implementation, the task binding assigns each candidate package to one of four execution
+classes. The sandbox receipt records that class.
 
 | Class | Appropriate upstreams | Runtime rule |
 | --- | --- | --- |
@@ -343,7 +445,9 @@ Before implementation, the task binding assigns each candidate package to one of
 | Snapshot-backed knowledge connector | CELLxGENE Census, UniProt, Reactome, ClinVar, gnomAD, GWAS Catalog, Open Targets, ChEMBL, PubChem, AlphaFold DB | Query a task-approved snapshot or retain the bounded response and query digest; do not call live response drift exact replay |
 | Workflow/adapter factory | Paper2Agent, nf-core, Snakemake-generated workflows | May propose an adapter and tests, but is not itself model-callable and cannot self-approve the generated tool |
 
-Connector source lists, official access methods, license boundaries, and minimum provenance fields are governed per reviewed connector. Section 2 owns the framework inventory, data coverage, and call examples. This document governs model-visible contracts and execution acceptance.
+Each reviewed connector governs its own source list, official access methods, license
+boundaries, and minimum provenance fields. Section 2 owns the framework inventory, data coverage,
+and call examples. This document governs model-visible contracts and execution acceptance.
 
 The intake queue plans capabilities. It grants no acceptance or dependency authorization:
 
@@ -359,26 +463,48 @@ The intake queue plans capabilities. It grants no acceptance or dependency autho
 | P2 | genomics and association | samtools/BCFtools/BEDTools, MACS2, HOMER, PLINK2, GCTA, cooler | pinned reference build; validated CLI image; coordinate-system and sample-identity checks |
 | P2 | protein and compound analysis | Biotite, RDKit, OpenMM, AutoDock Vina, DiffDock | fixed structure/protonation policy; calibrated interpretation; asynchronous resource and timeout bounds |
 
-Popularity, installation, and paper benchmarks do not earn admission. Intake requires a task need, a bounded request, a native reference that another tool can check, a legal deployment mode, resource bounds measured on representative input, and a declared replay profile.
+Popularity, installation, and paper benchmarks do not earn admission. Intake requires all of:
+
+- a task need and a bounded request;
+- a native reference that another tool can check;
+- a legal deployment mode;
+- resource bounds measured on representative input;
+- a declared replay profile.
 
 ## 4. Interface invariants
 
 Every accepted tool obeys all of these rules:
 
-1. Model-visible arguments are task-visible candidate/feature IDs, bounded semantic options, or artifact IDs returned by earlier visible tools.
-2. The task binding, not the model, supplies matrix paths, reference cells, gene sets, databases, preprocessing recipes, random seeds, backend names, model/checkpoint paths, device IDs, and dependency environments.
-3. Large matrices, embeddings, graphs, and per-cell tables remain content-addressed artifacts. Model-visible `data` contains bounded summaries plus new artifact references.
-4. Each result records input digests, backend package/version, method/profile revision, random seed, coverage/dispositions, duration/cost, captured/constructed status, and the sandbox receipt.
-5. Return `tool_unavailable` for a missing optional dependency, `invalid_arguments` for malformed input, and `invalid_tool_input` for incompatible artifacts or task bindings. Keep backend failure and malformed output distinct. Do not report any of these states as a biological `no_match`.
-6. The global catalog may contain all accepted tools, but a run grants the task's small bundle. An unconfigured optional tool is absent from the Agent allowlist.
-7. Every tool declares one execution class from section 3, an `exact` or `numerical` execution replay class, and whether the scientific-stability gate from section 5 applies. A backend with undeclared nondeterminism, mutable external data, or an unresolved reference is not grantable.
-8. Reject a result that lacks a required disposition, digest, receipt, lineage edge, or replay record. Do not render, rank, or export it as an ordinary biological result.
+1. Model-visible arguments are task-visible candidate/feature IDs, bounded semantic options, or
+   artifact IDs returned by earlier visible tools.
+2. The task binding, not the model, supplies matrix paths, reference cells, gene sets, databases,
+   preprocessing recipes, random seeds, backend names, model/checkpoint paths, device IDs, and
+   dependency environments.
+3. Large matrices, embeddings, graphs, and per-cell tables remain content-addressed artifacts.
+   Model-visible `data` contains bounded summaries plus new artifact references.
+4. Each result records input digests, backend package/version, method/profile revision, random
+   seed, coverage/dispositions, duration/cost, captured/constructed status, and the sandbox
+   receipt.
+5. Return `tool_unavailable` for a missing optional dependency, `invalid_arguments` for malformed
+   input, and `invalid_tool_input` for incompatible artifacts or task bindings. Keep backend
+   failure and malformed output distinct. Never report any of these states as a biological
+   `no_match`.
+6. The global catalog may contain all accepted tools, but a run grants only the task's small
+   bundle. An unconfigured optional tool is absent from the Agent allowlist.
+7. Every tool declares one execution class from section 3, an `exact` or `numerical` execution
+   replay class, and whether the scientific-stability gate from section 5 applies. A backend with
+   undeclared nondeterminism, mutable external data, or an unresolved reference is not grantable.
+8. Reject a result that lacks a required disposition, digest, receipt, lineage edge, or replay
+   record. Do not render, rank, or export it as an ordinary biological result.
 
-The model receives and submits none of these values: `path`, `adata_id`, `model_id`, `checkpoint_path`, `gene_set_path`, `reference_path`, arbitrary Python kwargs, or executable code.
+The model never receives or submits `path`, `adata_id`, `model_id`, `checkpoint_path`,
+`gene_set_path`, `reference_path`, arbitrary Python kwargs, or executable code.
 
 ## 5. Reproducible workflow and replay contract
 
-Agent plans may change across runs. Recorded inputs must reconstruct each accepted tool execution. Apollo does not create a second Bio-specific run manifest. It derives the run-level reproducibility view from existing canonical authorities:
+Agent plans may change across runs, but recorded inputs must reconstruct each accepted tool
+execution. Apollo does not create a second Bio-specific run manifest. It derives the run-level
+reproducibility view from existing canonical authorities:
 
 | Evidence | Canonical producer | Consumer and guarantee |
 | --- | --- | --- |
@@ -389,9 +515,12 @@ Agent plans may change across runs. Recorded inputs must reconstruct each accept
 | exported workspace, trajectory, referenced artifacts and warnings | canonical workspace export metadata | a reader distinguishes a complete captured run from a partial or constructed export |
 | external knowledge response, query, source revision, timestamp and license disposition | retrieval adapter and task-approved snapshot binding | audit/replay identifies knowledge drift; label a live result as mutable evidence, not frozen evidence |
 
-The projection preserves source digests and schema revisions. It does not copy mutable values into a second configuration authority. It excludes secrets, protected outcomes, host paths, and evaluator artifacts, even when those values would ease local replay.
+The projection preserves source digests and schema revisions. It does not copy mutable values
+into a second configuration authority. It excludes secrets, protected outcomes, host paths, and
+evaluator artifacts, even when those values would ease local replay.
 
-Each accepted binding names one execution replay class. Interpretation and discovery tools also state whether the scientific-stability gate applies:
+Each accepted binding names one execution replay class. Interpretation and discovery tools also
+state whether the scientific-stability gate applies:
 
 | Replay profile element | Acceptance rule | Typical tools |
 | --- | --- | --- |
@@ -399,15 +528,25 @@ Each accepted binding names one execution replay class. Interpretation and disco
 | `numerical` | a preregistered tolerance and comparison statistic pass across the required seeds/hardware class; raw artifact hashes may differ | GPU inference, latent embeddings, probabilistic models |
 | scientific-stability gate | in addition to `exact` or `numerical`, preregistered task-level conclusions remain stable: direction, coverage, ranking agreement, pathway/cell-state calls, and baseline relation | stochastic clustering, trajectory, learned annotation and discovery workflows |
 
-A failed exact replay cannot switch to `numerical`. Scientific stability cannot replace execution replay. The task binding fixes tolerances, seeds, summary statistics, minimum coverage, and failure policy before it opens the protected result. A scientific-stability check retains the execution evidence. It cannot turn association, pseudotime, docking, or database retrieval into a causal claim.
+Replay rules:
 
-A publishable tool call lets replay reconstruct the visible request, bound profile, input lineage, execution receipt, typed output, retries, and failures without Agent memory or live mutable state. A run raises an error when no accepted tool completes, required candidates are missing, or replay cannot resolve an artifact. It does not produce an empty report.
+- A failed exact replay cannot switch to `numerical`.
+- Scientific stability cannot replace execution replay.
+- The task binding fixes tolerances, seeds, summary statistics, minimum coverage, and failure
+  policy before it opens the protected result.
+- A scientific-stability check retains the execution evidence. It cannot turn association,
+  pseudotime, docking, or database retrieval into a causal claim.
+
+A publishable tool call lets replay reconstruct the visible request, bound profile, input
+lineage, execution receipt, typed output, retries, and failures without Agent memory or live
+mutable state. A run raises an error, rather than producing an empty report, when no accepted
+tool completes, required candidates are missing, or replay cannot resolve an artifact.
 
 ## 6. Tool bundles and implementation priority
 
 | Bundle | Purpose | Tools | Delivery |
 | --- | --- | --- | --- |
-| Foundation | prove a VC response is readable and obtain first biological evidence | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich` | Implemented (canonical sandbox) |
+| Foundation | prove a virtual-cell (VC) response is readable and obtain first biological evidence | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich` | Implemented (canonical sandbox) |
 | Drug chemistry | inspect task-visible structures without response labels | `compound_profile`, `compound_similarity` | Implemented (canonical sandbox) |
 | Public retrieval | obtain cited published evidence for task-visible candidates | `bio_retrieve` | Implemented (canonical sandbox) |
 | State structure | reveal response substructure and perturbation similarity | `cell_state_embed`, `cell_state_cluster`, `marker_genes`, `gene_set_score`, `response_similarity` | Planned (post-foundation) |
@@ -416,7 +555,19 @@ A publishable tool call lets replay reconstruct the visible request, bound profi
 
 ### 6.1 VCC 2025 frozen-analog task binding
 
-The frozen-VC analog task binding described in this section does not process raw reads. It accepts the official AnnData/count manifest and emits a prediction H5AD. FASTQ preparation and nf-core pipelines sit outside the execution graph. H5AD holds arrays; it does not define the experiment. The binding freezes layer semantics, H1 context and control, the perturbation split, the identity and order of 18,080 genes, required cells per perturbation, sparse/dense representation, and the protected-outcome boundary.
+This binding targets the Virtual Cell Challenge (VCC) 2025 data. It does not process raw reads:
+it accepts the official AnnData/count manifest and emits a prediction H5AD. FASTQ preparation and
+nf-core pipelines sit outside the execution graph.
+
+H5AD holds arrays; it does not define the experiment. The binding therefore freezes:
+
+- layer semantics;
+- H1 context and control;
+- the perturbation split;
+- the identity and order of 18,080 genes;
+- required cells per perturbation;
+- sparse/dense representation;
+- the protected-outcome boundary.
 
 ```text
 official H1 AnnData + count manifest
@@ -429,13 +580,27 @@ official H1 AnnData + count manifest
   -> lock ledger and generate the report from raw artifacts
 ```
 
-The workflow owns every node above. Mapping, STATE inference, mixture construction, metric selection, and test-once enforcement are not model tools. The primary experiment grants no free-form Scanpy, Python, shell, filtering, normalization, clustering, annotation, or nf-core access. An Agent that reviews a frozen prediction receives `response_matrix_inspect`, `feature_lookup`, and `anndata_qc`. The workflow may grant `differential_expression` and `pathway_enrich` as preregistered secondary diagnostics after it fixes the official score path. These tools cannot select analogs, tune the method, alter the prediction H5AD, or read protected test responses outside the evaluator.
+The workflow owns every node above. Mapping, STATE inference, mixture construction, metric
+selection, and test-once enforcement are not model tools. Tool access in this experiment:
 
-Plotting, raw data loading, filtering, normalization, scaling, PCA, neighbor construction, and model training remain recipe steps, not model tools. The task binding owns them because they change results. This rule keeps artifacts comparable and blocks model-driven preprocessing changes.
+- **Not granted:** free-form Scanpy, Python, shell, filtering, normalization, clustering,
+  annotation, or nf-core access.
+- **Reviewing a frozen prediction:** the Agent receives `response_matrix_inspect`,
+  `feature_lookup`, and `anndata_qc`.
+- **Secondary diagnostics:** after the official score path is fixed, the workflow may grant
+  `differential_expression` and `pathway_enrich` as preregistered diagnostics. They cannot select
+  analogs, tune the method, alter the prediction H5AD, or read protected test responses outside
+  the evaluator.
+
+Plotting, raw data loading, filtering, normalization, scaling, PCA, neighbor construction, and
+model training remain recipe steps, not model tools. The task binding owns them because they
+change results; this keeps artifacts comparable and blocks model-driven preprocessing changes.
 
 ### 6.2 ChromSkills pattern adapted to the VCC task
 
-ChromSkills joins domain decisions, constrained execution, provenance, and empirical validation. A set of `SKILL.md` files cannot make the same claim. Each VCC workflow Skill uses the same three sections under a stricter runtime contract:
+ChromSkills joins domain decisions, constrained execution, provenance, and empirical validation;
+a set of `SKILL.md` files alone cannot make the same claim. Each VCC workflow Skill uses the same
+three sections under a stricter runtime contract:
 
 | Skill section | VCC content | Enforcement |
 | --- | --- | --- |
@@ -474,19 +639,32 @@ yes -> assemble prediction, validate H5AD, score, and seal the ledger
 
 Validation measures evidence, not command completion:
 
-- Run expert-labeled branch fixtures and stateless trials. Measure decision consistency across near-miss and stop cases.
-- Exercise each structured executor against success, incompatibility, timeout, partial artifact, retry, and replay paths. Compare it with direct command generation when the research claim requires that test.
-- Record backend-model portability and token cost as Agent-interface evidence. Do not present them as gains in biological prediction.
-- Reproduce the public VCC task with the pinned official scorer and numeric acceptance criteria. Pathway agreement cannot rescue a failed primary metric.
-- Publish the Skill revision, policy revision, image/checkpoint/data digests, visible request, selected and rejected branches, parameters, seeds, retries, raw artifacts, runtime, and cost. A rerunnable script without these bindings offers convenience, not exact replay.
+- Run expert-labeled branch fixtures and stateless trials. Measure decision consistency across
+  near-miss and stop cases.
+- Exercise each structured executor against success, incompatibility, timeout, partial artifact,
+  retry, and replay paths. Compare it with direct command generation when the research claim
+  requires that test.
+- Record backend-model portability and token cost as Agent-interface evidence. Do not present
+  them as gains in biological prediction.
+- Reproduce the public VCC task with the pinned official scorer and numeric acceptance criteria.
+  Pathway agreement cannot rescue a failed primary metric.
+- Publish the Skill revision, policy revision, image/checkpoint/data digests, visible request,
+  selected and rejected branches, parameters, seeds, retries, raw artifacts, runtime, and cost. A
+  rerunnable script without these bindings offers convenience, not exact replay.
 
-Apollo keeps ChromSkills' inspectable expertise and removes free-form execution from the scored path. The initial VCC phase offers no manual approval state. The policy labels ambiguous scientific interpretation `inconclusive` and contract incompatibility `blocked`. It does not guess or wait for review.
+Apollo keeps ChromSkills' inspectable expertise and removes free-form execution from the scored
+path. The initial VCC phase has no manual approval state: the policy labels ambiguous scientific
+interpretation `inconclusive` and contract incompatibility `blocked`. It does not guess or wait
+for review.
 
 ## 7. Exact model-visible contracts
 
-All request objects reject unknown fields. The `ToolSpec` owns the defaults shown below. Task-bound configuration stays outside the request.
+All request objects reject unknown fields. The `ToolSpec` owns the defaults shown below.
+Task-bound configuration stays outside the request.
 
 ### 7.1 Foundation bundle
+
+This table covers every implemented analysis, chemistry, and retrieval tool.
 
 | Tool | Use | Exact model-visible input | Bounded typed output |
 | --- | --- | --- | --- |
@@ -499,9 +677,18 @@ All request objects reject unknown fields. The `ToolSpec` owns the defaults show
 | `compound_similarity` | compare a query compound with frozen references | `query_candidate_id: str`; unique `reference_candidate_ids: list[str]` of length 1–100 | ordered dispositions and Morgan radius-2, 2,048-bit Tanimoto similarities |
 | `bio_retrieve` | obtain bounded, cited public context before choosing or revising perturbations | unique task-visible `candidate_ids: list[str]`; unique `evidence_kinds: list[str]`; `max_records_per_candidate: int = 5` in 1–20 | deterministically ordered cited records plus a `matched|no_match` disposition for every candidate/kind pair, retrieval scores, and bound snapshot/query digests |
 
-Each run binds `differential_expression` to one backend. The first production backend is `scanpy_wilcoxon`. Constructed DE fixtures serve as test inputs, not as another backend. A future `scvi_bayes` binding will use a pinned scvi-tools model. The output records the backend name; the model cannot choose it. `pathway_enrich` binds its measured-gene universe and gene-set snapshot. It cannot derive the universe from returned top-DE rows.
+Backend binding:
+
+- Each run binds `differential_expression` to one backend; the first production backend is
+  `scanpy_wilcoxon`. The output records the backend name; the model cannot choose it.
+- Constructed DE fixtures serve as test inputs, not as another backend.
+- A future `scvi_bayes` binding will use a pinned scvi-tools model.
+- `pathway_enrich` binds its measured-gene universe and gene-set snapshot. It cannot derive the
+  universe from returned top-DE rows.
 
 ### 7.2 State-structure bundle
+
+Planned; see [section 6](#6-tool-bundles-and-implementation-priority).
 
 | Tool | Use | Exact model-visible input | Bounded typed output |
 | --- | --- | --- | --- |
@@ -511,9 +698,16 @@ Each run binds `differential_expression` to one backend. The first production ba
 | `gene_set_score` | measure pathway activity per cell/candidate beyond DE-list overlap | `response_manifest_artifact_id: str`; `pathway_evidence_artifact_id: str`; `top_n: int = 20` in 1–100 | pathway-score matrix artifact ref and bounded candidate/pathway mean, dispersion, effect and coverage rows |
 | `response_similarity` | find perturbations producing similar or opposing cell states | `embedding_artifact_id: str`; optional unique task-visible `candidate_ids: list[str]`; `top_k: int = 10` in 1–50 | ordered candidate pairs with finite similarity/distance, direction, uncertainty/coverage and embedding revision |
 
-A frozen Scanpy PCA/neighbors recipe backs `cell_state_embed`. A task can bind `latent_state_encode` output as another embedding source. `gene_set_score` uses a fixed Scanpy `score_genes` or OmicVerse AUCell recipe. The preceding pathway artifact selects gene sets; the task binding supplies their contents.
+Backends:
+
+- A frozen Scanpy PCA/neighbors recipe backs `cell_state_embed`. A task can bind
+  `latent_state_encode` output as another embedding source.
+- `gene_set_score` uses a fixed Scanpy `score_genes` or OmicVerse AUCell recipe. The preceding
+  pathway artifact selects gene sets; the task binding supplies their contents.
 
 ### 7.3 Biological-interpretation bundle
+
+Planned; see [section 6](#6-tool-bundles-and-implementation-priority).
 
 | Tool | Use | Exact model-visible input | Bounded typed output |
 | --- | --- | --- | --- |
@@ -524,15 +718,24 @@ A frozen Scanpy PCA/neighbors recipe backs `cell_state_embed`. A task can bind `
 | `cell_cell_communication` | identify altered ligand-receptor signaling between predicted cell states | `response_manifest_artifact_id: str`; `annotation_artifact_id: str`; `top_n: int = 50` in 1–200 | ordered sender/receiver/ligand/receptor/pathway rows, score, adjusted p-value, coverage and database revision |
 | `regulatory_network_infer` | identify candidate regulators explaining the VC response | `response_manifest_artifact_id: str`; optional `differential_expression_artifact_id: str`; `top_n: int = 50` in 1–200 | network artifact ref and ordered regulator/target/sign/weight/confidence rows with regulon activity and coverage |
 
-Composition binds references, ontologies, ligand-receptor databases, roots, topology methods, program counts, and network priors. A tool accepts an optional artifact ID when a visible tool produced it in the same run and the binding accepts its artifact kind.
+Composition binds references, ontologies, ligand-receptor databases, roots, topology methods,
+program counts, and network priors. A tool accepts an optional artifact ID only when a visible
+tool produced it in the same run and the binding accepts its artifact kind.
 
 ### 7.4 Probabilistic scvi-tools adapter
+
+Planned; see [section 6](#6-tool-bundles-and-implementation-priority).
 
 | Tool | Use | Exact model-visible input | Bounded typed output |
 | --- | --- | --- | --- |
 | `latent_state_encode` | encode predicted cells with one pinned, task-compatible scvi-tools model | `response_manifest_artifact_id: str` | latent and normalized-expression artifact refs, latent dimensions, reconstruction/coverage diagnostics, per-candidate centroids and model/checkpoint/data-registry revisions |
 
-The binding pins the model class (`SCVI`, `SCANVI`, or another accepted adapter), checkpoint, AnnData registry, gene mapping, covariates, accelerator grant, and inference parameters. Gene-space or context incompatibility stops execution. An Agent call cannot train or fine-tune the model. A `SCANVI` label-transfer adapter can back `cell_type_annotate`; it does not create a second public tool ID.
+- The binding pins the model class (`SCVI`, `SCANVI`, or another accepted adapter), checkpoint,
+  AnnData registry, gene mapping, covariates, accelerator grant, and inference parameters.
+- Gene-space or context incompatibility stops execution.
+- An Agent call cannot train or fine-tune the model.
+- A `SCANVI` label-transfer adapter can back `cell_type_annotate`; it does not create a second
+  public tool ID.
 
 ## 8. Artifact dependency graph
 
@@ -568,21 +771,51 @@ flowchart LR
   DE --> GRN
 ```
 
-This graph defines model-view closure. A visible upstream tool must produce each required artifact ID. The initial prompt can expose the frozen task/candidate vocabulary and the first response-manifest ID. It cannot inject later artifact IDs.
+This graph defines model-view closure: a visible upstream tool must produce each required
+artifact ID. The initial prompt can expose the frozen task/candidate vocabulary and the first
+response-manifest ID. It cannot inject later artifact IDs.
 
 ## 9. Implementation boundaries and acceptance
 
-- The shared sandbox layer owns the sandbox contract, sandboxed `state_predict`, response manifest/matrix handling, and the reference `response_matrix_inspect` binding.
-- Domain adapters and strict schemas live in `inspection.py`, `analysis.py`, `structure.py`, `annotation.py`, `dynamics.py`, and the concrete scvi-tools adapter in `specialist.py`. These modules invoke the fixed sandbox binding runner; process and container launch stay outside these modules.
-- `scientific.py` remains the catalog, allowlist, and dispatch authority. The new modules do not own MCP registration, artifact grants, candidate resolution, or ranking acceptance.
+Code ownership (paths under `alphaapollo/domains/bio/tools/`; see its
+[module map](../../../alphaapollo/domains/bio/tools/README.md)):
 
-Each tool must pass strict-schema, model-view closure, artifact-kind/grant, candidate coverage, determinism, non-finite/duplicate output, missing dependency, timeout, provenance, sandbox receipt, and MCP round-trip tests. At least one external-model trace must call the tool from the initial context and prior visible results. A constructed fixture tests shape. Production acceptance requires a captured VC-derived artifact and a statement of the biological claims it cannot support.
+- The shared sandbox layer (`sandbox.py`, `vc.py`, `state_operation.py`) owns the sandbox
+  contract, sandboxed `state_predict`, and response manifest/matrix handling. `response_matrix.py`
+  holds the reference `response_matrix_inspect` operation.
+- Implemented domain adapters and strict schemas live in `analysis.py` (backed by `_analysis/`),
+  `retrieval.py`, and the chemistry, analysis, and retrieval `*_operation.py` / `*_sandbox.py`
+  modules. Planned bundles (state structure, interpretation, the scvi-tools specialist) will add
+  their own adapter modules. Adapters invoke the fixed sandbox binding runner; process and
+  container launch stay outside them.
+- `scientific.py` remains the catalog, allowlist, and dispatch authority. Adapter modules do not
+  own MCP registration, artifact grants, candidate resolution, or ranking acceptance.
 
-Before Apollo admits an adapter, two runs must test its replay class. An `exact` tool compares canonical bytes and artifact digests. A `numerical` tool exercises the frozen tolerance and required seeds. A scientific-stability gate checks preregistered conclusions against the fixed baseline. Snapshot-backed connectors test source revision and query digests. They fail closed when the approved snapshot is absent. Acceptance evidence records measured runtime and resource bounds plus the license decision. An unrun check remains a risk, not a checked item.
+Per-tool acceptance:
+
+- **Tests:** strict schema, model-view closure, artifact kind/grant, candidate coverage,
+  determinism, non-finite/duplicate output, missing dependency, timeout, provenance, sandbox
+  receipt, and MCP round trip.
+- **External-model trace:** at least one trace must call the tool from the initial context and
+  prior visible results.
+- **Production evidence:** a constructed fixture tests shape only. Production acceptance requires
+  a captured VC-derived artifact and a statement of the biological claims it cannot support.
+
+Before Apollo admits an adapter, two runs must test its replay class:
+
+- An `exact` tool compares canonical bytes and artifact digests.
+- A `numerical` tool exercises the frozen tolerance and required seeds.
+- A scientific-stability gate checks preregistered conclusions against the fixed baseline.
+- Snapshot-backed connectors test source revision and query digests, and fail closed when the
+  approved snapshot is absent.
+
+Acceptance evidence records measured runtime and resource bounds plus the license decision. An
+unrun check remains a risk, not a checked item.
 
 ## 10. Coverage gaps and intake order
 
-Legend: `A` = API, `S` = snapshot, `M` = stable MCP, `H` = package helper, `G` = generated adapter, and `—` = no public integration found on the review date.
+Legend: `A` = API, `S` = snapshot, `M` = stable MCP, `H` = package helper, `G` = generated
+adapter, and `—` = no public integration found at review time.
 
 | Capability or source | Biomni | BioMCP | ToolUniverse | OmicVerse | Paper2Agent | Apollo action |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -601,15 +834,20 @@ Legend: `A` = API, `S` = snapshot, `M` = stable MCP, `H` = package helper, `G` =
 | Single-cell QC, clusters, markers | software | — | some tools | M | G for Scanpy | Use server-side objects and fixed Apollo recipes. |
 | Long-tail paper methods | manual environment | — | remote tool | — | G | Treat Paper2Agent as an adapter factory, not an authority. |
 
-No reviewed framework exposes an OmicsPred connector. Biomni reaches GEO metadata. No reviewed framework binds GEO → SRA/ENA → file checksum into one replayable contract.
+Gaps: no reviewed framework exposes an OmicsPred connector. Biomni reaches GEO metadata, but no
+reviewed framework binds GEO → SRA/ENA → file checksum into one replayable contract.
 
 Apollo admits connectors in this order:
 
-1. **P0 identifiers and literature:** Identifiers.org, Ensembl/GENCODE, UniProt, PubMed/Europe PMC, GO, and Reactome.
-2. **P0 data discovery and snapshots:** GEO with SRA/ENA, CELLxGENE Census/HCA, OmicsPred, and PGS Catalog.
-3. **P1 variants, targets, and drugs:** ClinVar, gnomAD, GWAS Catalog, Open Targets, ChEMBL, and PubChem.
+1. **P0 identifiers and literature:** Identifiers.org, Ensembl/GENCODE, UniProt, PubMed/Europe
+   PMC, GO, and Reactome.
+2. **P0 data discovery and snapshots:** GEO with SRA/ENA, CELLxGENE Census/HCA, OmicsPred, and PGS
+   Catalog.
+3. **P1 variants, targets, and drugs:** ClinVar, gnomAD, GWAS Catalog, Open Targets, ChEMBL, and
+   PubChem.
 4. **P1/P2 study databases:** ENCODE, DepMap, GDC/cBioPortal, PRIDE, and MetaboLights.
-5. **P2 long-tail methods:** Paper2Agent or a ToolUniverse worker can propose an adapter. Apollo gates it before use.
+5. **P2 long-tail methods:** Paper2Agent or a ToolUniverse worker can propose an adapter. Apollo
+   gates it before use.
 
 Apollo borrows one part from each framework:
 
@@ -618,7 +856,8 @@ Apollo borrows one part from each framework:
 - OmicVerse: server-side objects, inspection, manifests, and health checks.
 - Paper2Agent: adapter and test generation.
 - Biomni: broad intake without open host-code execution.
-- ChromSkills: three-part Skills and visible Decision Trees, backed by machine policy for scored runs.
+- ChromSkills: three-part Skills and visible Decision Trees, backed by machine policy for scored
+  runs.
 
 ## 11. Connector record and maintenance
 
@@ -654,7 +893,8 @@ validation:
   last_live_check: "YYYY-MM-DD"
 ```
 
-Admission must answer these questions:
+Admission must answer these questions. Any unanswered question keeps the connector out of scored
+runs.
 
 - Does the runtime enumerate the tool?
 - Does it return metadata, observation, association, or prediction?
@@ -663,21 +903,40 @@ Admission must answer these questions:
 - Does the license permit this deployment?
 - Can the artifact replay without live mutable state?
 
-Any unanswered question keeps the connector out of scored runs.
+Maintenance rules:
 
-Use runtime enumeration, source code, and traces before product counts. Date every count. Do not add counts from different versions. Do not label a package helper as an MCP tool. Keep keys, controlled data rights, and sample paths out of prompts, generated code, traces, and checked-in config. Treat clinical, drug-safety, and diagnostic output as research evidence, not medical advice.
+- Prefer runtime enumeration, source code, and traces over product counts.
+- Date every count, and do not add counts from different versions.
+- Do not label a package helper as an MCP tool.
+- Keep keys, controlled data rights, and sample paths out of prompts, generated code, traces, and
+  checked-in config.
+- Treat clinical, drug-safety, and diagnostic output as research evidence, not medical advice.
 
-This catalog grants no permission to install dependencies, download controlled data, mirror licensed databases, or connect an unreviewed remote MCP server.
+This catalog grants no permission to install dependencies, download controlled data, mirror
+licensed databases, or connect an unreviewed remote MCP server.
 
 ## 12. Task-bound knowledge graph queries
 
-`bio_kg_query` reads Diana-curated VCWorld, PrimeKG, Hetionet, PertKGE, and BioKG snapshots. It is optional and disabled in the core tool set. Install a Diana build providing `alphadiana.bio.knowledge_graph.KGFileReference`, then prepare local publisher files with `prepare_knowledge_graph`. The tool returns supporting graph evidence without cellular-response inference or a perturbation score.
+`bio_kg_query` returns supporting evidence from AlphaDiana-curated VCWorld, PrimeKG, Hetionet,
+PertKGE, and BioKG snapshots. It does not infer cellular responses or produce a perturbation
+score. The tool is optional and absent from the core tool set.
 
-The operator binds every frozen candidate to explicit curated `node_id` values after inspecting Diana's exact `lookup()` matches. Resolve aliases before the run; empty lists declare unmapped candidates. Similar gene/protein/drug names are never silently equated, and missing bound nodes fail during composition.
+Setup:
+
+1. Install an AlphaDiana build that provides
+   `alphadiana.bio.knowledge_graph.KGFileReference`.
+2. Prepare local publisher files with AlphaDiana's `prepare_knowledge_graph`.
+3. Bind every frozen candidate to explicit curated `node_id` values after inspecting AlphaDiana's
+   exact `lookup()` matches. Resolve aliases before the run; an empty list declares an unmapped
+   candidate.
+
+Similar gene, protein, or drug names are never silently equated, and missing bound nodes fail
+during composition.
 
 ### 12.1 Function calls and MCP
 
-Save the provider configuration as `provider.json` with absolute paths and curated node IDs from your snapshot:
+Save the provider configuration as `provider.json`, with absolute paths and curated node IDs from
+your snapshot:
 
 ```json
 {
@@ -693,7 +952,10 @@ Save the provider configuration as `provider.json` with absolute paths and curat
 }
 ```
 
-In the stdio server interpreter, install Core, `alphacore-cli`, `alphaapollo[cli,mcp]` and a compatible AlphaDiana as described in the [installation guide](../../INSTALL.md). Run the following client (`python query_kg.py /path/to/provider.json`) to launch Apollo's stdio server and query bound candidates:
+In the stdio server interpreter, install Core, `alphacore-cli`, `alphaapollo[cli,mcp]`, and a
+compatible AlphaDiana as described in the [installation guide](../../INSTALL.md). The following
+client (`python query_kg.py /path/to/provider.json`) launches Apollo's stdio server and queries
+bound candidates:
 
 ```python
 import asyncio
@@ -732,16 +994,46 @@ async def main(config_path):
 asyncio.run(main(Path(sys.argv[1])))
 ```
 
-In the example above, `TASK_GENE_B` returns `unmapped` because its node list is empty; mapped candidates with matching edges return `subject`, `relation`, `object`, and source locators. For larger scientific compositions, pass a `KnowledgeGraphQuery` backend as `knowledge_graph=` to `BioScientificToolExecutor` and add `bio_kg_query` to allowed tools; binding keys must match frozen task candidates exactly, and bridge closure closes the backend (close an unused backend if later composition fails).
+In this example, `TASK_GENE_B` returns `unmapped` because its node list is empty. Mapped
+candidates with matching edges return `subject`, `relation`, `object`, and source locators.
 
-Large snapshots may set operator-only `max_database_bytes` in the factory config (default 8 GiB). Because startup verifies and copies the full database against approved references, provision scratch space and startup timeout for the admitted copy plus each active reader's private copy.
+**Function-call composition.** For larger scientific compositions, pass a `KnowledgeGraphQuery`
+backend as `knowledge_graph=` to `BioScientificToolExecutor` and add `bio_kg_query` to the allowed
+tools. Binding keys must match frozen task candidates exactly. Bridge closure closes the backend;
+close an unused backend yourself if later composition fails.
 
-- **Query bounds**: up to 50 distinct candidates, 50 starting nodes, 50 relation filters, 2 hops, and 100 edges per request; up to 10 bound nodes per candidate. The model cannot choose files, SQL, releases, mappings, or experimental outcome access. Function calls and MCP share one validated executor and result artifact.
-- **Result semantics**: outputs retain source relations, directions, row locators, citations, source revisions, and mapped node IDs. Candidate statuses are `evidence`, `unmapped`, `no_match` (applies only to the snapshot/filters, never a zero biological effect), or `coverage_limited` (truncation prevents an absence claim). Traversal explores either endpoint while preserving edge direction; a neighborhood is not a causal path, and experimental/test or unclassified edges are always excluded.
+**Large snapshots.** The factory config accepts the operator-only `max_database_bytes`
+(default 8 GiB). Startup verifies and copies the full database against approved references, so
+provision scratch space and startup timeout for the admitted copy plus each active reader's
+private copy.
+
+**Query bounds.**
+
+- Up to 50 distinct candidates, 50 starting nodes, 50 relation filters, 2 hops, and 100 edges per
+  request; up to 10 bound nodes per candidate.
+- The model cannot choose files, SQL, releases, mappings, or experimental outcome access.
+- Function calls and MCP share one validated executor and result artifact.
+
+**Result semantics.**
+
+- Outputs retain source relations, directions, row locators, citations, source revisions, and
+  mapped node IDs.
+- Candidate statuses:
+
+  | Status | Meaning |
+  | --- | --- |
+  | `evidence` | Matching edges were found |
+  | `unmapped` | The candidate has no bound nodes |
+  | `no_match` | No edge matched this snapshot and these filters; never a zero biological effect |
+  | `coverage_limited` | Truncation prevents an absence claim |
+
+- Traversal explores either endpoint while preserving edge direction. A neighborhood is not a
+  causal path.
+- Experimental/test and unclassified edges are always excluded.
 
 ### 12.2 Pi integration
 
-On a task granted `bio_kg_query`, configure the operator-side bridge as follows:
+On a task granted `bio_kg_query`, configure the operator-side bridge for the Pi agent harness:
 
 ```python
 from alphaapollo.domains.bio.tools.mcp import bio_external_bridge
@@ -753,79 +1045,128 @@ server = bio_external_bridge(
 server["args"] += ["--session-id", "{task_session_id}"]
 ```
 
-Set this as `tool_session.server`, allow `tool_session.tool_ids=["bio_kg_query"]`, and grant `metadata.mcp_tool_grants=["bio_kg_query"]` on the public task. Follow AlphaDiana's `docs/harnesses/pi-mcp-tools.md` for session budgets and provider-file bindings. To combine STATE/analysis tools, use a trusted scientific executor factory rather than the KG-only factory.
+Then, on the public task:
+
+1. Set this declaration as `tool_session.server`.
+2. Allow `tool_session.tool_ids=["bio_kg_query"]`.
+3. Grant `metadata.mcp_tool_grants=["bio_kg_query"]`.
+
+Follow AlphaDiana's `docs/harnesses/pi-mcp-tools.md` for session budgets and provider-file
+bindings. To combine STATE or analysis tools with the KG, use a trusted scientific executor
+factory rather than the KG-only factory.
 
 ### 12.3 GraphRAG question retrieval
 
-On Python 3.11–3.13, install Apollo's `bio-graphrag` extra alongside the Bio/MCP dependencies and add `graphrag` to `provider.json`:
+GraphRAG lets `bio_kg_query` rank KG relationships against a natural-language `question`.
 
-```json
-{
-  "graphrag": {
-    "profile": "graphrag_local_v1",
-    "index_path": "/data/kg/task-index.json",
-    "base_url": "https://embeddings.example.org/v1",
-    "api_key_env": "KG_EMBEDDING_API_KEY",
-    "embedding_model": "your-pinned-embedding-model",
-    "dimension": 768
-  }
-}
-```
+1. On Python 3.11–3.13, install Apollo's `bio-graphrag` extra (pins `graphrag==3.3.0`) alongside
+   the Bio/MCP dependencies.
+2. Add a `graphrag` block to `provider.json`:
 
-The endpoint must support OpenAI-compatible `POST /embeddings` and return the configured model ID, with credentials passed via `api_key_env`. Build the index once at a new path in a trusted directory:
+   ```json
+   {
+     "graphrag": {
+       "profile": "graphrag_local_v1",
+       "index_path": "/data/kg/task-index.json",
+       "base_url": "https://embeddings.example.org/v1",
+       "api_key_env": "KG_EMBEDDING_API_KEY",
+       "embedding_model": "your-pinned-embedding-model",
+       "dimension": 768
+     }
+   }
+   ```
 
-```bash
-python -m alphaapollo.domains.bio.tools.graphrag --config /data/kg/provider.json
-```
+   The endpoint must support OpenAI-compatible `POST /embeddings` and return the configured model
+   ID. Pass credentials only through `api_key_env`.
+3. Build the index once, at a new path in a trusted directory:
 
-With the KG server started on that config, `bio_kg_query` accepts a `question`:
+   ```bash
+   python -m alphaapollo.domains.bio.tools.graphrag --config /data/kg/provider.json
+   ```
 
-```python
-reply = await client.call_tool("bio_kg_query", {
-    "candidate_ids": ["TASK_GENE_A"],
-    "question": "Which records connect this candidate to Pathway P?",
-    "max_hops": 2, "max_edges": 3,
-})
-```
+4. Start the KG server on that config and pass a `question`:
 
-Preparation embeds public relationship descriptions (endpoint names/types and relation label) from up to 100 background edges within two hops of each bound root (index capped at 64 MiB for task subsets). Startup verifies source revisions, bindings, projected rows, vector keys, dimensions, and finite values; rebuild at a new path if the task, projection, or embedding model changes. At query time, the question embedding ranks relationships in the permitted pool (up to 100 edges after hop/relation filtering), seeding Microsoft GraphRAG 3.3.0's local relationship-context builder and projecting selected IDs back to original source rows with connecting paths within `max_edges`. `retrieval` records profile, pool size, indexed count, and selected edge IDs. Calls without `question` retain neighborhood semantics; an unavailable embedding service fails the question call.
+   ```python
+   reply = await client.call_tool("bio_kg_query", {
+       "candidate_ids": ["TASK_GENE_A"],
+       "question": "Which records connect this candidate to Pathway P?",
+       "max_hops": 2, "max_edges": 3,
+   })
+   ```
 
-### 12.4 Open-search path ranking for the Diana/RRS verifier
+How it works:
 
-AlphaDiana's VCWorld verifier (`scripts/vcworld_kg/full_graph.py`) owns free-text parsing, entity linking, directed SQLite search, and proof checks. For its `bio_kg_verify` workflow, Apollo ranks only complete paths returned by SQLite inside the RRS process while Pi continues sending `text` and `context`.
+- **Preparation** embeds public relationship descriptions (endpoint names/types and relation
+  label) from up to 100 background edges within two hops of each bound root. The index is capped
+  at 64 MiB for task subsets.
+- **Startup** verifies source revisions, bindings, projected rows, vector keys, dimensions, and
+  finite values. Rebuild at a new path if the task, projection, or embedding model changes.
+- **Query time:** the question embedding ranks relationships in the permitted pool (up to 100
+  edges after hop/relation filtering). The ranking seeds Microsoft GraphRAG 3.3.0's local
+  relationship-context builder, and selected IDs are projected back to original source rows with
+  connecting paths within `max_edges`.
+- `retrieval` in the result records the profile, pool size, indexed count, and selected edge IDs.
+- Calls without `question` keep neighborhood semantics. An unavailable embedding service fails the
+  question call.
 
-Install the `bio-graphrag` extra in the RRS environment and build the relationship index offline on a read-only connection using the admitted `FullSQLite` store, entity labels, and a local encoder (e.g., RRS's SapBERT `semantic` instance):
+### 12.4 Open-search path ranking for the AlphaDiana RRS verifier
 
-```python
-from alphaapollo.domains.bio.tools.rrs_graphrag import (
-    RRSPathRanker, build_rrs_index, iter_rrs_sqlite_edges,
-)
+AlphaDiana's VCWorld verifier (`scripts/vcworld_kg/full_graph.py`, served by its RRS process)
+owns free-text parsing, entity linking, directed SQLite search, and proof checks. For its
+`bio_kg_verify` workflow, Apollo only ranks complete paths returned by SQLite, inside the RRS
+process. Pi continues to send `text` and `context`.
 
-options = dict(snapshot=sqlite.snapshot(), model_revision=semantic.revision,
-               dimension=semantic.model.config.hidden_size, encode=semantic.encode)
-build_rrs_index(index_path, iter_rrs_sqlite_edges(sqlite), names=entities.labels, **options)
-```
+1. Install the `bio-graphrag` extra in the RRS environment.
+2. Build the relationship index offline on a read-only connection, using the admitted
+   `FullSQLite` store, entity labels, and a local encoder (for example, RRS's SapBERT `semantic`
+   instance):
 
-Size disk for one `float32` vector per distinct source/edge ID plus SQLite storage (or pass a bounded stream of RRS path records). The builder uses RRS's `path_record` conversion for proof IDs, fallback IDs, and `infores:` sources; rebuild at a new path when the snapshot, labels, or encoder changes. Bind the existing verification callable once during RRS service composition:
+   ```python
+   from alphaapollo.domains.bio.tools.rrs_graphrag import (
+       RRSPathRanker, build_rrs_index, iter_rrs_sqlite_edges,
+   )
 
-```python
-from functools import partial
+   options = dict(snapshot=sqlite.snapshot(), model_revision=semantic.revision,
+                  dimension=semantic.model.config.hidden_size, encode=semantic.encode)
+   build_rrs_index(index_path, iter_rrs_sqlite_edges(sqlite), names=entities.labels, **options)
+   ```
 
-ranker = RRSPathRanker(index_path, **options)
-verify = partial(verify_text, store=sqlite, snapshot=sqlite.digest, entities=entities,
-                 extract=extract, select=select, semantic=semantic, prefer_exact=True,
-                 positional_extract=positional_extract)
-verify_input_text = ranker.bind_verifier(verify, path_search=sqlite.paths)
-# Pass verify_input_text to the existing serve(..., verify_input_text=...) call.
-```
+   Size disk for one `float32` vector per distinct source/edge ID plus SQLite storage, or pass a
+   bounded stream of RRS path records. The builder uses RRS's `path_record` conversion for proof
+   IDs, fallback IDs, and `infores:` sources. Rebuild at a new path when the snapshot, labels, or
+   encoder changes.
+3. Bind the existing verification callable once during RRS service composition:
 
-Open-search requests rank local relationship vectors against the query text by worst-ranked hop, breaking ties by average hop rank then original SQLite order; unindexed paths keep their original slots. Hop order, evidence IDs, source, and search-limit flags are preserved, RRS attaches evidence checks after reordering, and supplied mechanisms follow the original claim-verification path without computing a query embedding.
+   ```python
+   from functools import partial
+
+   ranker = RRSPathRanker(index_path, **options)
+   verify = partial(verify_text, store=sqlite, snapshot=sqlite.digest, entities=entities,
+                    extract=extract, select=select, semantic=semantic, prefer_exact=True,
+                    positional_extract=positional_extract)
+   verify_input_text = ranker.bind_verifier(verify, path_search=sqlite.paths)
+   # Pass verify_input_text to the existing serve(..., verify_input_text=...) call.
+   ```
+
+Ranking behaviour:
+
+- Open-search requests rank local relationship vectors against the query text by worst-ranked
+  hop, breaking ties by average hop rank and then original SQLite order.
+- Unindexed paths keep their original slots.
+- Hop order, evidence IDs, source, and search-limit flags are preserved. RRS attaches evidence
+  checks after reordering.
+- Supplied mechanisms follow the original claim-verification path without computing a query
+  embedding.
 
 ## 13. Drug perturbation task and chemistry tools
 
 ### 13.1 Task contract and data
 
-Given one cell context and a frozen library of Tahoe-100M compound-dose conditions, rank every condition by how urgently its virtual-cell prediction requires verification. A hidden positive is a condition where released `ST-HVG-Tahoe` predictions are no better than the no-change baseline on measured differential expression (budgeted model-failure retrieval):
+Given one cell context and a frozen library of Tahoe-100M compound-dose conditions, the Agent
+ranks every condition by how urgently its virtual-cell prediction needs experimental
+verification. A hidden positive is a condition where released `ST-HVG-Tahoe` predictions are no
+better than the no-change baseline on measured differential expression (budgeted model-failure
+retrieval):
 
 | Biology | ML contract |
 | --- | --- |
@@ -836,28 +1177,69 @@ Given one cell context and a frozen library of Tahoe-100M compound-dose conditio
 | STATE MSE ≥ no-change MSE | hidden positive |
 | verification budget | top-k retrieval budget |
 
-This workflow prioritizes experimental triage where the virtual cell is most likely to mislead without exposing measured response labels to the Agent. It evaluates perturbation-model reliability rather than therapeutic activity and is distinct from the formal D1 drug-hit benchmark in [design.md](design.md).
+The workflow prioritizes experimental triage where the virtual cell is most likely to mislead,
+without exposing measured response labels to the Agent. It evaluates perturbation-model
+reliability, not therapeutic activity, and is distinct from the formal D1 drug-hit benchmark in
+[design.md](design.md).
 
-- **Data and model**: public Tahoe-100M drug metadata plus released per-condition measured/predicted DE summaries from Arc Institute `ST-HVG-Tahoe`. Task preparation pins model revision and model-artifact, result-table, and metadata digests.
-- **Public vs. protected split**: `DrugPerturbationTask` exposes candidate ID, compound, dose, canonical SMILES/PubChem ID, and STATE prediction summaries; candidate coverage and order are frozen before attaching labels. STATE loss, no-change loss, and the derived failure label remain evaluator-only.
+- **Data and model:** public Tahoe-100M drug metadata plus released per-condition
+  measured/predicted DE summaries from Arc Institute `ST-HVG-Tahoe`. Task preparation pins the
+  model revision and the model-artifact, result-table, and metadata digests.
+- **Public vs. protected split:** `DrugPerturbationTask` exposes candidate ID, compound, dose,
+  canonical SMILES/PubChem ID, and STATE prediction summaries. Candidate coverage and order are
+  frozen before labels are attached. STATE loss, no-change loss, and the derived failure label
+  remain evaluator-only.
 
 ### 13.2 Sandboxed RDKit chemistry tools
 
-Two label-free chemistry tools run through the canonical `BioToolSandbox` with a composition-bound chemical catalog and digest-pinned RDKit image:
+Two label-free chemistry tools run through the canonical `BioToolSandbox` with a
+composition-bound chemical catalog and a digest-pinned RDKit image:
 
-- `compound_profile`: returns canonical SMILES, molecular formula, bounded RDKit 2D SVG, molecular weight, LogP, TPSA, H-bond counts, rotatable bonds, rings, fraction Csp3, and Morgan fingerprint bit count.
-- `compound_similarity`: computes Morgan radius-2, 2,048-bit Tanimoto similarity between task-visible candidates.
+| Tool | Returns |
+| --- | --- |
+| `compound_profile` | canonical SMILES, molecular formula, bounded RDKit 2D SVG, molecular weight, LogP, TPSA, H-bond counts, rotatable bonds, rings, fraction Csp3, and Morgan fingerprint bit count |
+| `compound_similarity` | Morgan radius-2, 2,048-bit Tanimoto similarity between task-visible candidates |
 
-The Agent passes only frozen candidate IDs—never SMILES, paths, code, images, RDKit options, or labels. Missing and invalid structures produce explicit dispositions, and every successful call returns a standard Bio sandbox receipt and evidence artifact.
+The Agent passes only frozen candidate IDs, never SMILES, paths, code, images, RDKit options, or
+labels. Missing and invalid structures produce explicit dispositions. Every successful call
+returns a standard Bio sandbox receipt and evidence artifact.
 
 ### 13.3 Real smoke test, recorded evolution run, and acceptance
 
-1. **Smoke test**: Build the fixed RDKit image with `examples/bio/build_chemistry_image.sh`, then run `examples/bio/drug_perturbation_smoke.py` with the public STATE summary, Tahoe drug metadata, released model artifact, and the printed `@sha256:` image digest. The smoke test fails unless task preparation and both sandboxed RDKit operations pass.
-2. **Recorded evolution run**: `examples/bio/drug_evolution.py` runs the frozen task through the external-Agent ranking loop. The recorded `apollo-bio-drug-gpt56-high-15r-20260822` bundle (`gpt-5.6-sol`, high reasoning, 15 proposal rounds, public STATE summaries + RDKit tools + aggregate Recall@5% feedback inside a digest-pinned, network-disabled evaluator) recovered 6 of 11 hidden failures under top-37 budget (Recall@5% `0.545`) vs. 3 of 11 (`0.273`) for the VC-only effect-RMS baseline (+0.273 absolute, +100% relative), with rejected rounds rolled back.
-3. **Acceptance criteria**:
+1. **Smoke test.** Build the fixed RDKit image, then run the smoke test with the public STATE
+   summary, Tahoe drug metadata, released model artifact, and the printed `@sha256:` image
+   digest. It fails unless task preparation and both sandboxed RDKit operations pass.
+
+   ```bash
+   examples/bio/build_chemistry_image.sh
+   python -m examples.bio.drug_perturbation_smoke \
+     --state-results STATE_SUMMARY --drug-metadata DRUG_METADATA \
+     --model-artifact MODEL_ARTIFACT --image 'IMAGE@sha256:DIGEST'
+   ```
+
+   `--context` selects the cell context (default `C32`).
+2. **Recorded evolution run.** `python -m examples.bio.drug_evolution` runs the frozen task
+   through the external-Agent ranking loop (required options: `--state-results`,
+   `--drug-metadata`, `--model-artifact`, `--chemistry-image`, `--base-manifest`, `--run-dir`;
+   see `--help`). The recorded `apollo-bio-drug-gpt56-high-15r-20260822` bundle used
+   `gpt-5.6-sol` with high reasoning, 15 proposal rounds, public STATE summaries, RDKit tools,
+   and aggregate Recall@5% feedback inside a digest-pinned, network-disabled evaluator. Rejected
+   rounds were rolled back.
+
+   | Method | Hidden failures recovered (top-37 budget) | Recall@5% |
+   | --- | --- | --- |
+   | Recorded evolution run | 6 of 11 | `0.545` |
+   | VC-only effect-RMS baseline | 3 of 11 | `0.273` |
+
+   The difference is +0.273 absolute (+100% relative).
+3. **Acceptance criteria:**
    - Complete selected context in the public task with zero measured losses or labels.
    - Stable, recorded model/data/artifact digests.
-   - Explicit failures or dispositions for unknown, duplicate, malformed, missing-structure, and non-finite inputs.
-   - RDKit executes in a network-disabled, read-only, non-root canonical sandbox returning receipts.
-   - Real-data smoke reports candidate, compound, and failure counts plus a reproducible baseline.
-   - Any claimed AlphaApollo lift requires a complete recorded trajectory whose accepted score strictly exceeds the matched VC-only baseline.
+   - Explicit failures or dispositions for unknown, duplicate, malformed, missing-structure, and
+     non-finite inputs.
+   - RDKit executes in a network-disabled, read-only, non-root canonical sandbox returning
+     receipts.
+   - Real-data smoke reports candidate, compound, and failure counts plus a reproducible
+     baseline.
+   - Any claimed AlphaApollo lift requires a complete recorded trajectory whose accepted score
+     strictly exceeds the matched VC-only baseline.

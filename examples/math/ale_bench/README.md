@@ -116,8 +116,11 @@ that directory after validation. Existing datasets and model services are reused
 ### Configured workflows
 
 The Apollo + Pi file-submission recipe also needs a compiler-capable workspace
-image. Set `runtimes.solver.options.workspace_tool_image` to a local pinned image
-ID before preparing the run. This grants only the task workspace to the direct
+image. `config_apollo_pi.yaml` reads `runtimes.solver.options.workspace_tool_image`
+from `ALE_WORKSPACE_TOOL_IMAGE`; export a local pinned image ID (`sha256:...`, with
+Python and a C++20 compiler) before preparing the run. Without it the run stops at
+startup instead of spending a solver call that cannot save `solution.cpp`.
+The image runs with rootless Podman. This grants only the task workspace to the direct
 MCP tools; public files and the generated `solution.cpp` then reach the same
 workspace used for candidate capture. The default independent Python sandbox is
 not a C++ development image and does not share the host candidate file. See the

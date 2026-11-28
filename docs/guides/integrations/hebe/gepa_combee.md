@@ -32,14 +32,17 @@ plateau where the fitted slope reaches 1.6% of its peak magnitude.
 | Controller persistence/resume | AlphaApollo addition | Source, config, backend identity, successful timing observations, failed attempts, fit, and decision must match |
 | Evaluator concurrency | Optional configuration | Serial by default; independent from ComBEE Map concurrency |
 
-The OpenAI SDK and injected verl client do not expose a stable count of their own
-internal retries. AlphaApollo records those physical-attempt counts as `UNKNOWN`
-instead of claiming one request. The audit field
-`calls_with_unknown_physical_attempts` counts affected logical calls, not an
-invented number of HTTP attempts. Logical dispatches and hard call caps remain exact.
-Resume identity binds a hash of the endpoint and provider options plus SDK retry,
-timeout, model, sampling, tokenizer, and concurrency settings without persisting
-API keys or raw endpoint URLs.
+Accounting and resume identity:
+
+- The OpenAI SDK and injected verl client do not expose a stable count of their
+  own internal retries. AlphaApollo records those physical-attempt counts as
+  `UNKNOWN` instead of claiming one request.
+- The audit field `calls_with_unknown_physical_attempts` counts affected
+  logical calls, not an invented number of HTTP attempts. Logical dispatches
+  and hard call caps remain exact.
+- Resume identity binds a hash of the endpoint and provider options plus SDK
+  retry, timeout, model, sampling, tokenizer, and concurrency settings, without
+  persisting API keys or raw endpoint URLs.
 
 ## Python integration
 
@@ -112,32 +115,32 @@ optimizer_config:
       fixed_size: 16
 ```
 
-Unknown fields and bool-as-int values are rejected. Adaptive mode requires a
-durable `run_dir` and fails closed before execution if the declared backend is
-not concurrent or batch reflection is disabled. During execution it also fails if
-the backend is sequential, Map requests do not actually overlap, timing fields are
-unavailable, independent examples are insufficient, hard call caps cannot afford
-a candidate size, or resume identity changes. Failed profiling attempts are
-persisted with unavailable timing fields recorded as `UNKNOWN`.
+Validation:
 
-The run manifest is schema version 2 because it now binds full call budgets and
-transport/controller identity. Schema-1 optimizer state from earlier
-implementations is intentionally not resumable; start a fresh run directory.
-
-Parallel evaluation additionally requires both the supplied task sampler and score
-function to explicitly declare `thread_safe = True`; otherwise configuration fails
-before GEPA starts. This declaration is separate from reflection transport
-concurrency and is not needed for concurrent ComBEE Map calls.
+- Unknown fields and bool-as-int values are rejected.
+- Adaptive mode requires a durable `run_dir` and fails closed before execution
+  if the declared backend is not concurrent or batch reflection is disabled.
+- During execution, adaptive mode also fails if the backend is sequential, Map
+  requests do not actually overlap, timing fields are unavailable, independent
+  examples are insufficient, hard call caps cannot afford a candidate size, or
+  resume identity changes. Failed profiling attempts are persisted with
+  unavailable timing fields recorded as `UNKNOWN`.
+- The run manifest is schema version 2; it binds full call budgets and
+  transport/controller identity. Schema-1 optimizer state is not resumable;
+  start a fresh run directory.
+- Parallel evaluation requires both the supplied task sampler and score function
+  to declare `thread_safe = True`; otherwise configuration fails before GEPA
+  starts. This declaration is separate from reflection transport concurrency
+  and is not needed for concurrent ComBEE Map calls.
 
 ## Evidence boundary
 
-The earlier Circle Packing GEPA versus GEPA+ComBEE run used fixed `N=4`, physical
-request concurrency 1, and the pre-full-integration implementation. It remains a
-valid baseline for that commit only. It is not evidence for the concurrent
-transport, retry transaction, adaptive sampler, or dynamic controller described
-here. Its matched configuration, launch sequence, and independent reevaluation
-procedure are documented below under
-[Circle Packing Protocol](#circle-packing-protocol).
+The published Circle Packing GEPA versus GEPA+ComBEE baseline used fixed
+`N=4`, physical request concurrency 1, and an implementation that predates the
+concurrent transport, retry transaction, adaptive sampler, and dynamic
+controller described here. It is not evidence for those features. Its matched
+configuration, launch sequence, and independent reevaluation procedure are in
+the [Circle Packing Protocol](#circle-packing-protocol) below.
 
 ## Circle Packing Protocol
 
@@ -146,15 +149,15 @@ across 16 matched search arms executed in frozen AB/BA order, followed by
 independent reevaluation of three checkpoints five times per arm (240 total
 evaluations).
 
-Earlier baseline numbers came from an earlier algorithm revision plus
-experiment-only observability changes that are not part of this repository.
-Running the protocol below replicates the scientific design on the current
-checkout rather than reproducing those files byte-for-byte; report
-outputs as a new experiment and never pool them with earlier results. The helper
-accepts any OpenAI-compatible `/v1/chat/completions` endpoint exposing
-`gpt-5.6-luna` and `gpt-5.6-terra` (historical runs used a loopback Codex CLI
-adapter; record any alternative endpoint and model identity as a protocol
-deviation).
+- The baseline numbers came from an earlier algorithm revision plus
+  experiment-only observability changes that are not part of this repository.
+  Running the protocol replicates the scientific design on the current
+  checkout, not those files byte-for-byte; report outputs as a new experiment
+  and never pool them with earlier results.
+- The helper accepts any OpenAI-compatible `/v1/chat/completions` endpoint
+  exposing `gpt-5.6-luna` and `gpt-5.6-terra`. The baseline used a loopback
+  Codex CLI adapter; record any alternative endpoint and model identity as a
+  protocol deviation.
 
 ### Frozen design
 
@@ -301,14 +304,20 @@ separately proven.
 
 ### 4. Analysis contract and adaptive follow-up
 
-Evaluate direct evaluator `sum_radii`, not normalized in-search reward. For each
-experiment and checkpoint, report all-attempt GEPA and ComBEE means,
-`ComBEE − GEPA` over four matched-pair mean differences with paired bootstrap
-CI, valid-only quality and valid/exception/zero-score rates, completed/partial
-rounds, Luna/Terra calls and tokens, reflection and total time, and
-byte-identical prompt comparisons. The five repeats are repeated measurements
-within each pair, not 20 independent units; a CI crossing zero indicates an
-unresolved direction rather than equivalence.
+Evaluate direct evaluator `sum_radii`, not normalized in-search reward. For
+each experiment and checkpoint, report:
+
+- all-attempt GEPA and ComBEE means;
+- `ComBEE − GEPA` over four matched-pair mean differences with paired bootstrap
+  CI;
+- valid-only quality and valid/exception/zero-score rates;
+- completed/partial rounds, Luna/Terra calls and tokens, reflection and total
+  time;
+- byte-identical prompt comparisons.
+
+The five repeats are repeated measurements within each pair, not 20 independent
+units; a CI crossing zero indicates an unresolved direction rather than
+equivalence.
 
 Treat adaptive/concurrent ComBEE as a separate preregistered experiment rather
 than modifying the fixed-`N=4` baseline in place:

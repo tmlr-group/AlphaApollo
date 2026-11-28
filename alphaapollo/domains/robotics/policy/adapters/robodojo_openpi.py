@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import math
 import time
+from collections.abc import Callable
 from io import BytesIO
 
 import numpy as np
@@ -33,12 +34,16 @@ _CAMERAS = {
 }
 
 
-def connect_robodojo_policy(*, host: str, port: int, startup_timeout_s: float):
+def connect_robodojo_policy(
+    *, host: str, port: int, startup_timeout_s: float, alive: Callable[[], bool] | None = None
+):
     """Bound the native client's connection and metadata handshake together.
 
     Override only startup: inference and serialization remain native OpenPI.
     The upstream constructor otherwise retries forever and receives metadata
     without a timeout. No background constructor or late socket outlives failure.
+    ``alive`` reports whether the process expected to serve the port still runs;
+    when it has exited, waiting for the rest of the startup budget is pointless.
     """
     if (
         type(startup_timeout_s) not in (int, float)
@@ -74,6 +79,10 @@ def connect_robodojo_policy(*, host: str, port: int, startup_timeout_s: float):
                         ping_timeout=None,
                     )
                 except ConnectionRefusedError:
+                    if alive is not None and not alive():
+                        raise RuntimeError(
+                            "RoboDojo policy process exited before it accepted connections"
+                        ) from None
                     time.sleep(min(0.1, remaining()))
                     continue
                 except TimeoutError as exc:

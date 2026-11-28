@@ -136,9 +136,11 @@ model-serving lock and complete raw submissions/results are not bundled here,
 so this checkout does not yet provide an end-to-end reproduction of those numbers.
 
 After [installing the official inputs and judge](../../../examples/math/ale_bench/README.md#repository-local-official-inputs)
-and configuring Pi for the current protocol, prepare and run all 40 tasks:
+and configuring Pi and the [workspace tool image](../../../examples/math/ale_bench/README.md#configured-workflows)
+for the current protocol, prepare and run all 40 tasks:
 
 ```bash
+export ALE_WORKSPACE_TOOL_IMAGE=sha256:<local image ID with Python and a C++20 compiler>
 python -m alphaapollo.workflows.prepare_math \
   --config examples/math/ale_bench/config_apollo_pi.yaml \
   --all-tasks --rounds 5 --output runs/ale-apollo-pi

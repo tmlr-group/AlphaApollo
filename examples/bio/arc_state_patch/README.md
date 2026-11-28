@@ -22,14 +22,14 @@ control sampler, predictor stack, or sandbox profile.
 
 ## How it is applied
 
-`examples/bio/Containerfile.vc.a100` copies `arc_state_patch/state/` over the
-pinned `arc-state` site-packages directory during the per-checkpoint image
-build, so the two patched files replace the upstream 0.11.1 originals:
+Both VC image builds stage `arc_state_patch/state/` into the build context and copy
+it over the pinned `arc-state` site-packages directory, so the two patched files
+replace the upstream 0.11.1 originals:
 
-```text
-COPY arc_state_patch/state/ \
-  /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/
-```
+| Builder | Containerfile | Patched site-packages path |
+| --- | --- | --- |
+| `examples/bio/build_vc_image.sh` | `examples/bio/Containerfile.vc` | `/opt/arc-state/lib/python3.12/site-packages/state/` |
+| `examples/bio/build_vc_image_a100.sh` | `examples/bio/Containerfile.vc.a100` | `/root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/` |
 
 ## Validation evidence
 

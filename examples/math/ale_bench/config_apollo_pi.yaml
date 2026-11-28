@@ -25,6 +25,9 @@ runtimes:
       agent: pi
       model: qwen3.8-27b-fp8
       candidate_file: solution.cpp
+      # Required: a local pinned (sha256) image with Python and a C++20 compiler.
+      # The granted file/shell tools run in it with only the task workspace mounted.
+      workspace_tool_image: ${oc.env:ALE_WORKSPACE_TOOL_IMAGE,null}
       concurrency: 1
       reuse_workspace: true
       reuse_session: true

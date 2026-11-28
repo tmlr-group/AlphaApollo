@@ -23,8 +23,9 @@ uses a different Python, set `python_executable` in `config.yaml`. Set
 
 ## Native evaluation
 
-See the [shared evaluation guide](../README.md#native-evaluation-ale-bench-horizonmath-algotune). Prepare selected public
-inputs, then run the generated configuration with the native Workflow CLI:
+See the
+[shared evaluation guide](../README.md#native-evaluation-ale-bench-horizonmath-algotune).
+Prepare selected public inputs, then run the generated configuration with the native Workflow CLI:
 
 ```bash
 python -m alphaapollo.workflows.prepare_math \
@@ -34,13 +35,14 @@ python -m alphaapollo.workflows.main --config runs/horizon_math-prepared/run.yam
   --set execution.samples=3
 ```
 
-The example recipe uses paths relative to this directory.
-Reusable implementation: `alphadiana.data_preprocess.math` and
-`alphaapollo/domains/math/verification/`. Official scores and diagnostics
-are preserved in native result records and reports. The example directory
-contains no execution entry point or benchmark implementation.
-
 For public-feedback iteration, prepare `config_iterative.yaml` with `--rounds N`.
 
-The default verifier refuses unsafe host execution. Enable the acknowledgement
-only inside a disposable external sandbox; it does not create a sandbox.
+- The example recipe uses paths relative to this directory.
+- Reusable implementation: `alphadiana.data_preprocess.math` (AlphaDiana) and
+  `alphaapollo/domains/math/verification/`. This directory contains no execution
+  entry point or benchmark implementation.
+- Official scores and diagnostics are preserved in native result records and
+  reports.
+- The default verifier refuses unsafe host execution
+  (`allow_unsafe_host_execution: false`). Enable the acknowledgement only inside a
+  disposable external sandbox; it does not create a sandbox.

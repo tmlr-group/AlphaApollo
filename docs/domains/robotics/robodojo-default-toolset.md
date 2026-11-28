@@ -30,7 +30,12 @@ Action tools return the `head` image and the wrist images of the arms that moved
 
 ## Programs
 
-All released recipes add four tools, `read`, `bash`, `edit` and `write`, that run in the per-episode [workspace](episode-workspace.md) container. A Python script started with `bash` can call every robot tool except `finish` through the `robot` module. Each action counts the same as a direct tool call. One `bash` call may run at most 32 actions in the default recipes and 16 in the base recipes. With `stop_after_failure: true`, which all released recipes set, a script stops after its first failed grasp or move.
+All released recipes add four tools, `read`, `bash`, `edit` and `write`, that run in the per-episode [workspace](episode-workspace.md) container.
+
+- A Python script started with `bash` can call every robot tool except `finish` through the `robot` module.
+- Each action counts the same as a direct tool call.
+- One `bash` call may run at most 32 actions in the default recipes and 16 in the base recipes.
+- With `stop_after_failure: true`, which all released recipes set, a script stops after its first failed grasp or move.
 
 ## Toolset IDs
 

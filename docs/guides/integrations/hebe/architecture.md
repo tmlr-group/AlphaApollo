@@ -45,31 +45,29 @@ evidence-collector protocols.
 
 ## Vocabulary
 
-`evidence` replaces the old `evaluation` package name. The records here describe what
-an external run observed; they neither own an evaluator nor define a benchmark.
-`assessment` would imply that AlphaHebe itself judges candidates, while `scoring`
-would exclude status, cost, provenance, and trajectory references. Legitimate
-provider concepts such as an `evaluator_id` keep their precise names.
+| Package | Formerly | Why this name |
+| --- | --- | --- |
+| `evidence` | `evaluation` | Records describe what an external run observed; they neither own an evaluator nor define a benchmark. `assessment` would imply AlphaHebe judges candidates, and `scoring` would exclude status, cost, provenance, and trajectory references. Provider concepts such as `evaluator_id` keep their precise names. |
+| `control` | `optimization` | Owns the fixed candidate lifecycle rather than an optimization algorithm |
+| `text_opt_methods` | `methods`, `optimizers`, part of `text_opt` | Concrete algorithms (GEPA, TextGrad, SkillOpt, OptimizeAnything, AFlow), so `control` and algorithms cannot be mistaken for parallel implementations of one responsibility |
+| `search` | part of `text_opt` | Artifact-neutral budgets and trial contracts |
+| `search.prompt` | part of `text_opt` | Facilities whose signatures or persisted identity refer to prompts |
 
-`control` replaces the old `optimization` package because it owns the fixed candidate
-lifecycle rather than an optimization algorithm. `text_opt_methods` replaces the removed `methods` and `optimizers` names so
-`control` and concrete algorithms cannot be mistaken for parallel implementations of
-the same responsibility.
+Workflow and future tool search can reuse `artifacts`, `search`, `control`,
+`evidence`, and compatible `text_opt_methods` without depending on a
+prompt-specific runtime.
 
-The old `text_opt` bucket is split by responsibility. GEPA, TextGrad, SkillOpt,
-OptimizeAnything, and AFlow live under `text_opt_methods`. Artifact-neutral budgets and trial
-contracts live under `search`; facilities whose signatures or persisted identity refer
-to prompts live under `search.prompt`. Workflow and future tool search can reuse
-`artifacts`, `search`, `control`, `evidence`, and compatible `text_opt_methods` without depending
-on a prompt-specific runtime.
+Artifact kinds group records by the question they answer:
 
-Artifact kinds group records by the question they answer: `model.py` defines what
-identifies a target, `proposal.py` defines what a method wants to change, and
-`materialize.py` defines how a provider validates and commits that proposal. Workflow
-has no AlphaHebe-owned model because its executable representation remains provider-owned;
-an empty model module would imply authority AlphaHebe does not have. Tool artifacts remain
-represented only by a documented namespace until the repository defines an independently
-versioned tool artifact and its materialization semantics.
+- `model.py` defines what identifies a target;
+- `proposal.py` defines what a method wants to change;
+- `materialize.py` defines how a provider validates and commits that proposal.
+
+Workflow has no AlphaHebe-owned model because its executable representation
+remains provider-owned; an empty model module would imply authority AlphaHebe
+does not have. Tool artifacts remain represented only by a documented namespace
+until the repository defines an independently versioned tool artifact and its
+materialization semantics.
 
 ## Authority boundary
 

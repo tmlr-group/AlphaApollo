@@ -2,6 +2,8 @@
 
 import json
 import socket
+import sys
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -206,3 +208,47 @@ def test_episode_sampling_requires_consistent_robodojo_handshake():
         RoboDojoOpenPIAdapter(
             policy=peer, load_artifact=Mock(), checkpoint_sha256="a" * 64, server_id="owned"
         )
+
+
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_policy_connect_stops_waiting_once_its_server_process_exited():
+    pytest.importorskip("openpi_client")
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
+        connect_robodojo_policy,
+    )
+
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="exited before it accepted connections"):
+        connect_robodojo_policy(
+            host="127.0.0.1", port=_free_port(), startup_timeout_s=60, alive=lambda: False
+        )
+    assert time.monotonic() - started < 10
+
+
+def test_shared_policy_launcher_that_exits_fails_without_the_startup_budget(tmp_path):
+    pytest.importorskip("openpi_client")
+    server = robodojo.SharedRoboDojoPolicyServer(
+        dict(
+            port=_free_port(),
+            command=[sys.executable, "-c", "raise SystemExit(3)"],
+            checkpoint="unused",
+            checkpoint_sha256="a" * 64,
+            startup_timeout_s=120,
+            shutdown_timeout_s=1,
+            infer_timeout_s=1,
+            max_batch=2,
+            window_ms=10,
+            max_pending=4,
+        ),
+        tmp_path / "shared_policy",
+    )
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="exited"):
+        server.start()
+    assert time.monotonic() - started < 30
+    assert server.process is None

@@ -1,8 +1,10 @@
 # Mini_Cell baseline operators
 
-These operators publish the code behind the completed independent Mini_Cell baselines.
-They reuse the Mini_Cell axes and evaluator identity from [the frozen experiment](../README.md).
-Importing a module or opening its help does not start training.
+These operators publish the code behind the completed independent Mini_Cell
+baselines: Random, Mean, GenePT Linear and PRESAGE (the last three with RidgeCV and
+TabPFN branches). They reuse the Mini_Cell axes and evaluator identity from
+[the frozen experiment](../README.md). Importing a module or opening its help does
+not start training.
 
 ## Entry points
 
@@ -15,12 +17,16 @@ Importing a module or opening its help does not start training.
 | `presage_mapper` | Fit RidgeCV and PCA + TabPFN on predicted TRAIN gene effects |
 | `grade` | Re-score 106 pinned historical prediction files into seven method rows |
 
-The first five entry points perform computation only when explicitly invoked.
-They require Linux. GPU operators require a physical GPU index and a shared lock
-path; they refuse a device using 1 GiB or more and never stop other processes.
-All cooperating jobs must use the same lock for that GPU. The occupancy check does
-not reserve a device against jobs that ignore the lock. No download or credential
-relay is included. TabPFN uses a supplied, hash-checked v2.5 checkpoint offline.
+The first five entry points perform computation only when explicitly invoked and
+require Linux.
+
+- GPU operators (`linear_tabpfn`, `presage_train`, `presage_mapper`) require a
+  physical GPU index (`--gpu`) and a shared lock path (`--gpu-lock`).
+- They refuse a device using 1 GiB or more and never stop other processes.
+- All cooperating jobs must use the same lock for that GPU. The occupancy check does
+  not reserve a device against jobs that ignore the lock.
+- No download or credential relay is included. TabPFN uses a supplied, hash-checked
+  v2.5 checkpoint offline.
 
 ## Assets
 
@@ -30,29 +36,23 @@ are committed here. `identities.json` pins the input packet, upstream code, raw
 PRESAGE data/cache and TabPFN checkpoint. Source revision:
 `snap-stanford/perturb-hd@36620ca45f18fb088dd894cea5336744524dff0a`.
 
-`$CPU` contains `protocol.json`, `input-receipt.json`, `gene-train.pq`,
-`hallmark-train.pq`, `embeddings.pq`, `official-axis.json`, `official_linear.py`
-and `official_conversion.py`. The code files are retained upstream sources;
-the operator extracts their named numerical functions after checking their hashes.
-Unrelated upstream cache imports are not executed.
+| Root | Contents | Written by operators |
+| --- | --- | --- |
+| `$CPU` | `protocol.json`, `input-receipt.json`, `gene-train.pq`, `hallmark-train.pq`, `embeddings.pq`, `official-axis.json`, `official_linear.py`, `official_conversion.py` | `fresh-predictions/` (including `GenePT-Linear-RidgeCV.pq`) |
+| `$PRESAGE` | Pinned `PRESAGE/` source tree, `protocol.json`, `official_preprocess.py`, `official_conversion.py`, `official-splits.json`, `reference-metadata.json`, `gene-val-reference.pq`, raw `K562_essential_raw_singlecell_01.h5ad` and `cache.tar.gz` with their two `.receipt.json` files, and the TabPFN checkpoint | Preparation: `prepared/`, `knowledge-inputs.json`; training: `training/`; mapping: `mapped-predictions/` |
+| `$LINEAR` | Separate output directory containing the TabPFN checkpoint | GenePT Linear + TabPFN outputs; reads `$CPU/fresh-predictions/GenePT-Linear-RidgeCV.pq` for its parity check |
 
-`$PRESAGE` contains the pinned `PRESAGE/` source tree, `protocol.json`,
-`official_preprocess.py`, `official_conversion.py`, `official-splits.json`,
-`reference-metadata.json`, `gene-val-reference.pq`, the raw
-`K562_essential_raw_singlecell_01.h5ad` and `cache.tar.gz`, and the two corresponding
-`.receipt.json` files. Preparation writes `prepared/` and `knowledge-inputs.json`.
-Training writes `training/`; mapping writes `mapped-predictions/`.
-The TabPFN checkpoint belongs in each GPU mapper's `--root` directory.
-
-`$LINEAR` is a separate output directory containing the TabPFN checkpoint.
-It reads `$CPU/fresh-predictions/GenePT-Linear-RidgeCV.pq` for its parity check.
-Use fresh working copies of input bundles: completed outputs are not overwritten.
-PRESAGE training can resume an incomplete run from its own `last.ckpt`.
+- The `$CPU` code files are retained upstream sources; the operator extracts their
+  named numerical functions after checking their hashes. Unrelated upstream cache
+  imports are not executed.
+- The TabPFN checkpoint belongs in each GPU mapper's `--root` directory.
+- Use fresh working copies of input bundles: completed outputs are not overwritten.
+- PRESAGE training can resume an incomplete run from its own `last.ckpt`.
 
 ## Commands
 
-Run from the repository root. These are reproduction instructions, not commands
-executed as part of publishing the PR. Set the paths and GPU index explicitly.
+Run from the repository root. These are reproduction instructions; they were not
+run as part of this publication. Set the paths and GPU index explicitly.
 
 ```bash
 python -m examples.bio.minicell.baselines.cpu --root "$CPU"
@@ -68,12 +68,17 @@ python -m examples.bio.minicell.baselines.presage_mapper \
   --root "$PRESAGE" --prior "$CPU" --gpu "$GPU" --gpu-lock "$GPU_LOCK"
 ```
 
-Use the recorded scientific environment. The original CPU run used NumPy 2.5.1
-and sklearn 1.9.0; PRESAGE and the later TabPFN run used NumPy 1.26.4, sklearn
-1.6.1 and torch 2.7.1. TabPFN was 6.4.1. PRESAGE also requires its pinned
-environment's Scanpy, PyG and PyTorch Lightning dependencies. Runtime versions
-are recorded by each operator. This publication does not install or resolve those
-GPU environments and does not claim bitwise training parity across versions.
+Use the recorded scientific environment:
+
+| Run | Versions |
+| --- | --- |
+| CPU | NumPy 2.5.1, sklearn 1.9.0 |
+| PRESAGE and TabPFN | NumPy 1.26.4, sklearn 1.6.1, torch 2.7.1, TabPFN 6.4.1 |
+
+PRESAGE also requires its pinned environment's Scanpy, PyG and PyTorch Lightning
+dependencies. Each operator records its runtime versions. This publication does not
+install or resolve those GPU environments and does not claim bitwise training parity
+across versions.
 
 For **historical re-scoring**, place the files listed in `predictions.json` into
 `$PREDICTIONS`: 100 Random files, Mean-RidgeCV, Mean-constant, both GenePT branches

@@ -81,7 +81,12 @@ Pi diagnostic. Host process cancellation and Environment cleanup remain active.
 
 ### Direct tool workspaces
 
-Direct coding workflows can opt into `runtime.options.workspace_tool_image`.
+Direct coding workflows bind their tools to the task workspace with
+`runtime.options.workspace_tool_image`. It is required when a runtime submits a
+`candidate_file` with `session.tool_mode: no_builtin` and grants a file-writing
+AlphaApollo tool (`write`, `edit`, `bash` or `python_execute`). Without it those
+tools could never write the candidate, so validation rejects the runtime before
+any model call. Other runtimes may still omit it.
 With this explicit task-directory grant, `read` also returns PNG, JPEG, GIF and
 WebP files as MCP image blocks (at most 6 MiB per file). Image reads traverse
 only the task directory without following symlinks; ordinary text reads still
@@ -96,8 +101,8 @@ No other host directory, network or GPU is granted; the image root is read-only
 and images are never pulled implicitly. Runtime-owned tool/environment sockets
 reject this option because their environment owns the workspace.
 
-Without this explicit image binding, the existing separate container workspace
-behavior below is unchanged:
+Without the image binding (allowed only outside that file-submission case), tools
+use the separate container workspace described below:
 
 - **It is not the agent's working directory.** Calls run in the podman
   workspace at `/workspace` and persist for the bridge process, so a `write`
