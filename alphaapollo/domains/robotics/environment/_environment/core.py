@@ -222,6 +222,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
         return build_execution_evidence(self)
 
+    def fail_open_workflow_control(self, stage: str, exc: Exception) -> None:
+        """Fail open on a workflow-control exception and disable control for this episode."""
+
+        from alphaapollo.domains.robotics.environment._environment.evidence import (
+            handle_workflow_control_error,
+        )
+
+        handle_workflow_control_error(self, stage, exc)
+
     def configure_workflow_control(self, config: Any) -> None:
         """Attach an opt-in deterministic workflow controller before ``init()``."""
 
@@ -284,12 +293,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         *,
         allowed_tool_ids: frozenset[str] | None = None,
         workflow_scope: Mapping[str, Any] | None = None,
+        consume_turn: bool = True,
     ) -> EnvironmentTransition:
         return record_step(
             self,
             action,
             allowed_tool_ids=allowed_tool_ids,
             workflow_scope=workflow_scope,
+            consume_turn=consume_turn,
         )
 
     def reject_tool_call(self, action: Any) -> EnvironmentTransition:
@@ -304,6 +315,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         allowed_tool_ids: frozenset[str] | None,
         evidence: dict[str, Any],
         external_rejection: bool = False,
+        consume_turn: bool = True,
     ) -> EnvironmentTransition:
         return execute_step(
             self,
@@ -311,6 +323,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             allowed_tool_ids=allowed_tool_ids,
             evidence=evidence,
             external_rejection=external_rejection,
+            consume_turn=consume_turn,
         )
 
     def record_program_actions(

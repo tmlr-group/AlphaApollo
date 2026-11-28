@@ -1,0 +1,30 @@
+# Composed P1 + single-view locate (MoGe-2) + pluggable VLA + Workflow V4.3 (GPT via Pi).
+# Inherits robodojo_default_toolset_programs_single_view_vla_gpt unchanged (its single-factor
+# control) and enables opt-in Workflow V4.3 capability-level closed-loop orchestration:
+# - capability-driven 2-axis profiling (symbolic reasoning load vs contact precision/continuity)
+# - clean-opening & bounded closed-loop vla_act escalation + progress-gated safe handback on
+#   contact-rich / continuous tasks (precision_contact_hybrid, opening_vla, severe fallback)
+# - ZERO passive receipt text nagging and ZERO unrequested stall moves on symbolic tasks
+#   (T3/T5/T10 remain byte-for-byte identical to P1+MoGe-2+VLA with 0x vla_act & 0x push_hints)
+# - W7 fail-open circuit breaker; passive advisory physical_form_routing telemetry.
+defaults:
+  - robodojo_default_toolset_programs_single_view_vla_gpt
+  - _self_
+
+driver:
+  options:
+    workflow_control:
+      enabled: true
+      empty_carry_guard: false
+      motion_fault_guard: false
+      defer_guard: false
+      empty_transit_guard: false
+      vla_escalation: true
+      active_stall_recovery: false
+      vla_chunk_actions: 100
+      max_escalations: 1
+    physical_form_routing:
+      enabled: true
+      mode: advisory
+execution:
+  run_id: robodojo-default-toolset-programs-single-view-vla-workflow-v4-gpt

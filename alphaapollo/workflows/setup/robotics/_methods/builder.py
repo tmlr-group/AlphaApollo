@@ -217,6 +217,12 @@ def _wrap_environment_factory(
                 robot.configure_workflow_control(wf_control_cfg)
             if pf_routing_cfg is not None:
                 robot.configure_physical_form_routing(pf_routing_cfg, vla_available=vla_available)
+            if wf_control_cfg is not None and wf_control_cfg.active_orchestration_enabled:
+                from alphaapollo.domains.robotics.environment.workflow_control import (
+                    WorkflowV4Environment,
+                )
+
+                env = WorkflowV4Environment(env, robot=robot)
         return env
 
     return _configured_environment_factory

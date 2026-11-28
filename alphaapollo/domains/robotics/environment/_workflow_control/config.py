@@ -16,6 +16,7 @@ from typing import Any
 from alphaapollo.domains.robotics.environment.robot_relay import STALL_TOLERANCE_M
 
 WORKFLOW_CONTROL_VERSION = "workflow_control_v3_2"
+WORKFLOW_CONTROL_V4_VERSION = "workflow_control_v4"
 
 
 def _compute_implementation_sha256() -> str:
@@ -33,8 +34,9 @@ def _compute_implementation_sha256() -> str:
 
 WORKFLOW_CONTROL_IMPLEMENTATION_SHA256 = _compute_implementation_sha256()
 
-# Threshold provenance: tuned iteratively on RoboDojo layout 0-1 episodes
-# (default 400-1000 step budgets) across V1-V3.2.
+# Threshold provenance: V1-V3.2 thresholds tuned iteratively on RoboDojo layout 0-1
+# episodes (400-1000 step budgets); V4 step thresholds scale proportionally with
+# max_episode_steps when available.
 GRASP_HOLD_MIN_OPENING_M = 0.008
 GRIP_SLIP_MAX_OPENING_M = 0.003
 GRIP_SLIP_MIN_DROP_M = 0.006
@@ -71,32 +73,101 @@ EMPTY_TRANSIT_COOLDOWN_STEPS = 100
 EMPTY_TRANSIT_MAX_HINTS = 3
 HOME_PROXIMITY_M = 0.06
 
+# V4 active closed-loop orchestration bounds.
+V4_DEFAULT_EPISODE_STEP_BUDGET = 1000
+V4_ESCALATION_MIN_REMAINING_STEPS = 120
+V4_ESCALATION_MIN_RELEASE_CYCLES = 4
+V4_ESCALATION_HANDBACK_RESERVE_FRACTION = 0.15
+V4_ESCALATION_HANDBACK_RESERVE_MIN = 80
+V4_ESCALATION_HANDBACK_RESERVE_MAX = 150
+V4_ESCALATION_MIN_ACTION_BUDGET = 20
+V4_ESCALATION_LOW_MOTION_M = 0.025
+V4_ESCALATION_SAFE_CLEAR_DZ_M = 0.08
+V4_ESCALATION_SAFE_CLEAR_Z_FLOOR_M = 0.22
+V4_ESCALATION_CLOSED_OPENING_M = 0.015
+V4_RECOVERY_SEVERE_STALL_TRIGGER = 2
+V4_RECOVERY_STALL_RECENCY_STEPS = 10
+V4_RECOVERY_LIFT_DZ_M = 0.10
+V4_RECOVERY_COOLDOWN_STEPS = 45
+V4_RECOVERY_HOME_RESET_WINDOW_STEPS = 70
+V4_RECOVERY_MIN_REMAINING_STEPS = 40
+
+
+def handback_reserve_steps(budget: int, *, has_step_budget: bool = True) -> int:
+    """Compute steps reserved for P1 after a bounded V4 VLA escalation."""
+
+    if not has_step_budget:
+        return 0
+    return max(
+        V4_ESCALATION_HANDBACK_RESERVE_MIN,
+        min(
+            V4_ESCALATION_HANDBACK_RESERVE_MAX,
+            int(budget * V4_ESCALATION_HANDBACK_RESERVE_FRACTION),
+        ),
+    )
+
+
 _GUARD_KEYS = (
     "empty_carry_guard",
     "motion_fault_guard",
     "defer_guard",
     "empty_transit_guard",
 )
+_V4_BOOL_KEYS = (
+    "vla_escalation",
+    "active_stall_recovery",
+)
+_V4_INT_BOUNDS: dict[str, tuple[int, int, int]] = {
+    "vla_chunk_actions": (100, 10, 100),
+    "max_escalations": (1, 1, 3),
+    "max_stall_recoveries": (4, 1, 8),
+}
 
 
 @dataclass(frozen=True, slots=True)
 class WorkflowControlConfig:
-    """Validated opt-in configuration for deterministic telemetry workflow controls."""
+    """Validated opt-in configuration for deterministic workflow control (V3.2 / V4)."""
 
     empty_carry_guard: bool = True
     motion_fault_guard: bool = True
     defer_guard: bool = True
     empty_transit_guard: bool = True
+    vla_escalation: bool = False
+    active_stall_recovery: bool = False
+    vla_chunk_actions: int = 100
+    max_escalations: int = 1
+    max_stall_recoveries: int = 4
+
+    @property
+    def active_orchestration_enabled(self) -> bool:
+        return self.vla_escalation or self.active_stall_recovery
+
+    @property
+    def protocol_version(self) -> str:
+        return (
+            WORKFLOW_CONTROL_V4_VERSION
+            if self.active_orchestration_enabled
+            else WORKFLOW_CONTROL_VERSION
+        )
 
     def identity(self) -> dict[str, Any]:
-        return {
-            "protocol": WORKFLOW_CONTROL_VERSION,
+        base: dict[str, Any] = {
+            "protocol": self.protocol_version,
             "implementation_sha256": WORKFLOW_CONTROL_IMPLEMENTATION_SHA256,
             "empty_carry_guard": self.empty_carry_guard,
             "motion_fault_guard": self.motion_fault_guard,
             "defer_guard": self.defer_guard,
             "empty_transit_guard": self.empty_transit_guard,
         }
+        if self.active_orchestration_enabled:
+            base.update(
+                vla_escalation=self.vla_escalation,
+                active_stall_recovery=self.active_stall_recovery,
+                vla_chunk_actions=self.vla_chunk_actions,
+                max_escalations=self.max_escalations,
+                max_stall_recoveries=self.max_stall_recoveries,
+            )
+        return base
 
 
 def parse_workflow_control_config(
@@ -110,7 +181,7 @@ def parse_workflow_control_config(
         return WorkflowControlConfig()
     if not isinstance(raw, Mapping):
         raise ValueError(f"{where} must be a boolean or mapping")
-    allowed = {"enabled", *_GUARD_KEYS}
+    allowed = {"enabled", *_GUARD_KEYS, *_V4_BOOL_KEYS, *_V4_INT_BOUNDS}
     unknown = sorted(set(raw) - allowed)
     if unknown:
         raise ValueError(f"{where} has unsupported option(s): {', '.join(unknown)}")
@@ -119,12 +190,23 @@ def parse_workflow_control_config(
         raise ValueError(f"{where}.enabled must be a boolean")
     if not enabled:
         return None
-    flags: dict[str, bool] = {}
+    bool_flags: dict[str, bool] = {}
     for key in _GUARD_KEYS:
         value = raw.get(key, True)
         if type(value) is not bool:
             raise ValueError(f"{where}.{key} must be a boolean")
-        flags[key] = value
-    if not any(flags.values()):
+        bool_flags[key] = value
+    for key in _V4_BOOL_KEYS:
+        value = raw.get(key, False)
+        if type(value) is not bool:
+            raise ValueError(f"{where}.{key} must be a boolean")
+        bool_flags[key] = value
+    int_opts: dict[str, int] = {}
+    for key, (default, lo, hi) in _V4_INT_BOUNDS.items():
+        value = raw.get(key, default)
+        if type(value) is not int or not (lo <= value <= hi):
+            raise ValueError(f"{where}.{key} must be an integer in [{lo}, {hi}]")
+        int_opts[key] = value
+    if not any(bool_flags.values()):
         return None
-    return WorkflowControlConfig(**flags)
+    return WorkflowControlConfig(**bool_flags, **int_opts)
