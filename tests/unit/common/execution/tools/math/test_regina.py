@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -542,16 +543,10 @@ def test_process_timeout_kills_and_reaps_the_worker_subtree(
 ) -> None:
     pid_path = tmp_path / "grandchild.pid"
     wrapper = tmp_path / "regina-python-wrapper"
+    # The POSIX subtree fixture needs no Python imports or site initialization;
+    # only its live process group is part of the timeout/cleanup contract.
     wrapper.write_text(
-        "#!/usr/bin/env python3\n"
-        "import subprocess\n"
-        "import sys\n"
-        "import time\n"
-        "from pathlib import Path\n"
-        "child = subprocess.Popen([sys.executable, '-c', "
-        "'import time; time.sleep(60)'])\n"
-        f"Path({str(pid_path)!r}).write_text(str(child.pid), encoding='utf-8')\n"
-        "time.sleep(60)\n",
+        f"#!/bin/sh\n/bin/sleep 60 &\nprintf '%s\\n' \"$!\" > {shlex.quote(str(pid_path))}\nwait\n",
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
