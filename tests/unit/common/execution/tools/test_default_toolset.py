@@ -1317,3 +1317,117 @@ def test_former_toolset_ids_are_refused_with_their_new_names():
         dt.is_system_prompt("unknown_toolset", "")
     with pytest.raises(ValueError, match=unknown):
         dt.toolset_identity("unknown_toolset")
+
+
+def test_default_toolset_actions_have_a_handler_parent_for_accounting(tmp_path):
+    from alphaapollo.domains.robotics.planning.accounting import (
+        _ALLOWED_PARENT_KINDS,
+        _validate_occurrence_parents,
+    )
+    from alphaapollo.domains.robotics.runtime.evidence import ExecutionJournal, execution_scope
+
+    _, episode = _scripted(tmp_path)
+    episode.reset()
+    tools = dt.DefaultToolset(episode)
+    request = "environment/request/1"
+    journal = ExecutionJournal("environment")
+    try:
+        _, start = call(tools, "observe")
+        pose = start["arms"]["left"]["pose"]
+        target = [pose[0], pose[1], pose[2] - 0.02, *pose[3:]]
+        with execution_scope(journal, request):
+            response, _ = call(tools, "move", targets=[{"arm": "left", "pose": target}])
+        assert response.exit_code == 0
+    finally:
+        tools.close()
+    rows = {row["id"]: row for row in journal.snapshot()["occurrences"]}
+    kinds = [row["kind"] for row in rows.values()]
+    assert kinds[0] == "handler" and "public_action" in kinds
+    assert rows[next(iter(rows))]["parent_id"] == request
+    for row in rows.values():
+        parent = rows[row["parent_id"]]["kind"] if row["parent_id"] in rows else "root"
+        assert parent in _ALLOWED_PARENT_KINDS[row["kind"]], row
+    _validate_occurrence_parents(rows, {request})
+
+
+class _RoboDojoJointVLA:
+    """A pi0.5-shaped provider: 14-value joint_position rows in RoboDojo's action layout."""
+
+    def __init__(self, *, declares_layout):
+        from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import ACTION_LAYOUT
+
+        if declares_layout:
+            self.action_layout = ACTION_LAYOUT
+        self.requests = []
+
+    def predict(self, request):
+        from alphacore.generation.vla.result import VLAResult
+
+        from alphaapollo.domains.robotics.runtime import RobotAction
+
+        self.requests.append(request)
+        row = [0.0] * 6 + [1.0] + [0.0] * 6 + [1.0]
+        actions = tuple(RobotAction("joint_position", {"values": list(row)}) for _ in range(2))
+        return VLAResult(
+            actions=actions[: request.max_actions],
+            provider="fake-pi05",
+            model="fake",
+            metadata={"inference_index": len(self.requests)},
+        )
+
+    def close(self):
+        return None
+
+
+@pytest.mark.parametrize("declares_layout", [True, False])
+def test_default_toolset_vla_act_keeps_the_direct_vla_accounting_parents(tmp_path, declares_layout):
+    """vla_act through the default toolset, wired as agent sessions wire it."""
+    from alphaapollo.domains.robotics.planning.accounting import (
+        _ALLOWED_PARENT_KINDS,
+        _validate_occurrence_parents,
+    )
+    from alphaapollo.domains.robotics.runtime.evidence import ExecutionJournal, execution_scope
+    from alphaapollo.domains.robotics.tools import (
+        RoboticsToolExecutor,
+        build_robotics_tool_executors,
+    )
+
+    _, episode = _scripted(tmp_path)
+    episode.reset()
+    provider = _RoboDojoJointVLA(declares_layout=declares_layout)
+    vla = RoboticsToolExecutor(
+        build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("vla_act",),
+            vla_provider=provider,
+            vla_default_max_actions=dt.VLA_DEFAULT_ACTIONS,
+            vla_max_actions_limit=dt.VLA_MAX_ACTIONS,
+            vla_action_receipts=True,
+        ),
+        enforce_action_capabilities=True,
+    )
+    tools = dt.DefaultToolset(episode, vla=vla, vla_task_instruction="fold the clothes")
+    request = "environment/request/1"
+    journal = ExecutionJournal("environment")
+    try:
+        with execution_scope(journal, request):
+            response, _ = call(tools, "vla_act", max_actions=2)
+    finally:
+        tools.close()
+    rows = {row["id"]: row for row in journal.snapshot()["occurrences"]}
+    kinds = [row["kind"] for row in rows.values()]
+    check = next(row for row in rows.values() if row["kind"] == "capability_check")
+    assert check["parent_id"] == request and check["boundary"] == "pre_handler"
+    if check["compatible"]:
+        assert response.exit_code == 0, response.stdout
+        handler = next(row for row in rows.values() if row["kind"] == "handler")
+        assert handler["parent_id"] == request and "public_action" in kinds
+        assert provider.requests
+    else:
+        assert "handler" not in kinds and "public_action" not in kinds
+        assert not provider.requests
+    assert check["compatible"] is declares_layout
+    for row in rows.values():
+        parent = rows[row["parent_id"]]["kind"] if row["parent_id"] in rows else "root"
+        assert parent in _ALLOWED_PARENT_KINDS[row["kind"]], row
+    _validate_occurrence_parents(rows, {request})
