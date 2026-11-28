@@ -2,6 +2,8 @@
 
 Documentation for running, evaluating, and inspecting RoboDojo agents and policies in AlphaApollo.
 
+**Start here:** install the robotics extras ([INSTALL.md](../../INSTALL.md)) → set up RoboDojo, the launchers and a dataset ([ROBODOJO.md](../../../examples/robotics/ROBODOJO.md)) → smoke-test with `robodojo_fast10_direct.yaml` → run the default agent `robodojo_default_toolset_gpt.yaml` → compare with [results.md](results.md).
+
 | Document | Contents |
 |---|---|
 | [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md) | Setup, dataset preparation, sidecar servers (MoGe-2 and shared π0.5), launch commands, and run configs |

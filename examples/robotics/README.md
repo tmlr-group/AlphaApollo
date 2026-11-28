@@ -10,18 +10,12 @@ Run configs and guides for RoboDojo evaluation in AlphaApollo.
 
 ## Start Here
 
-Run configs live under `examples/robotics/configs/runs/`:
+Run configs live under `examples/robotics/configs/runs/`. [ROBODOJO.md](ROBODOJO.md#start-here) lists each recipe with what it needs; the main ones are:
 
-| Config | Description |
-| --- | --- |
-| `robodojo_default_toolset_gpt.yaml` | Default agent: GPT via Pi with the default program toolset (`robodojo_default_v1_2_4_programs`, lean JPEG context, up to 32 robot actions per `bash` call) |
-| `robodojo_default_toolset.yaml` | Same default program toolset with a self-hosted Qwen model via Pi |
-| `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | Default program toolset + MoGe-2 single-view `locate` + shared π0.5 `vla_act` (needs both sidecars) |
-| `robodojo_default_toolset_v1_2_4_lean_gpt.yaml`, `robodojo_default_toolset_v1_2_4_lean.yaml` | Base `v1.2.4` controls (16-action relay cap, base `v1.2.4` prompt); the default recipes inherit from them |
-| `robodojo_pi05_direct.yaml` | Direct π0.5 VLA baseline on the 60-episode panel (no LLM) |
-| `robodojo_pi05_agentic.yaml` | Agentic π0.5 baseline with the native AlphaApollo runtime and an OpenAI-compatible endpoint |
-| `robodojo_official_harness.yaml` | Direct π0.5 under the official RoboDojo protocol, through the pinned harness executor (`robodojo_pi05_harness.yaml`) |
-| `robodojo_fast10_direct.yaml` | Quick smoke: Direct π0.5 on the 10-episode Fast subset (no LLM, no workspace container) |
+- `robodojo_fast10_direct.yaml`: smoke test, Direct π0.5 on the 10 Fast-10 scenes (no LLM).
+- `robodojo_default_toolset_gpt.yaml` / `robodojo_default_toolset.yaml`: the default agent (GPT or self-hosted Qwen via Pi Coding Agent).
+- `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`: AlphaApollo without skills and workflow (adds MoGe-2 single-view `locate` and π0.5 `vla_act`).
+- `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml`: full AlphaApollo (adds `rigid_skills` and the closed-loop workflow).
 
 Launch any config with:
 

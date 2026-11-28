@@ -1,4 +1,4 @@
-# Composed P1 (programs on v1.2.4) + single-view locate (MoGe-2) recipe (GPT via Pi).
+# Program toolset + single-view locate (MoGe-2), GPT via Pi.
 # Explicitly pins the toolset and robot_cli.max_actions_per_call: 32 on top of
 # robodojo_default_toolset_v1_2_4_lean_gpt.yaml (does not rely on inheriting the default).
 defaults:

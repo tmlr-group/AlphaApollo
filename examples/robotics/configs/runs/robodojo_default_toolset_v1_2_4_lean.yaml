@@ -1,4 +1,4 @@
-# RoboDojo default toolset v1.2.4 with lean image context, Qwen (the pool model) via Pi.
+# RoboDojo default toolset v1.2.4 with lean image context, Qwen via Pi.
 # Robot tools: observe, locate, move, grasp, release, wait, finish. General tools: Pi's own
 # read, bash, edit, write, executed in this episode's container; grep, find and ls are not
 # granted (bash runs them). Programs the model writes call the same robot operations through
@@ -7,8 +7,8 @@
 # the official Detail Description is the only task text. RGB and camera calibration only:
 # simulator depth is off and no VLA is started.
 #
-# This was the Qwen default from 11-25 until 11-26, when the default moved to P1
-# (programs) with the GPT default; it stays as the control and base recipe for the defaults:
+# Base recipe and control for the Qwen default (robodojo_default_toolset.yaml), which adds
+# the program toolset. Lean image context:
 # - images sent to the model as JPEG (driver.options.model_image_format);
 # - an image window that keeps the 2 newest image-bearing tool results and may grow to
 #   8 before it drops back to 2 (session.image_history_messages / image_history_slack),

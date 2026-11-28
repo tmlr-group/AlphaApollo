@@ -17,7 +17,7 @@ We evaluate five tasks from RoboDojo layout group `1` covering all four scored d
 These results cover this 5-task subset, not the full 42-task RoboDojo benchmark. We evaluate two splits:
 
 - **`l0–9` (Fast-50)**: 5 tasks × 10 layouts = 50 episodes per method, used for baseline comparisons.
-- **`l10–19` (Held-out)**: 50 unseen layouts not used during development. On GPT-6.1 Terra, **AlphaApollo** was evaluated head-to-head against **AlphaApollo (w/o skills & workflow)** on `l10–19` (250 paired episodes across 5 GPU classes) so skills and workflow were never tuned on the test layouts.
+- **`l10–19` (Held-out)**: 50 unseen layouts not used during development. On GPT-6.1 Terra, **AlphaApollo** was evaluated head-to-head against **AlphaApollo (w/o skills & workflow)** on `l10–19`, so skills and workflow were never tuned on the test layouts. Each GPU class ran the same 50 episodes (5 tasks × layouts `10–19`), giving 250 paired episodes per method.
 
 Metrics: **Success** (official 0/1 completion), **Score** (official tiered score in `[0, 1]`), **Turns** (mean LLM turns per episode), and **Tokens / Ep** (mean total tokens per episode).
 
@@ -26,8 +26,8 @@ Metrics: **Success** (official 0/1 completion), **Score** (official tiered score
 | Method | What It Uses | Recipe |
 |---|---|---|
 | **Direct VLA** | π0.5 policy only (no LLM; predicts 50 steps, executes 10 per call) | [`robodojo_fast10_direct.yaml`](../../../examples/robotics/configs/runs/robodojo_fast10_direct.yaml) |
-| **Vanilla Model** | LLM with the 7 robot tools (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`); no code execution | AlphaDiana `general_baselines/` |
-| **Pi Coding Agent** | LLM with the 7 robot tools plus a sandboxed shell (`read`, `bash`, `edit`, `write`) | AlphaDiana `general_baselines/` |
+| **Vanilla Model** | LLM with the 7 robot tools (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`); no code execution | AlphaDiana `robodojo_general_vanilla_gpt.yaml` ([baselines](#baselines)) |
+| **Pi Coding Agent** | LLM with the 7 robot tools plus a sandboxed shell (`read`, `bash`, `edit`, `write`) | AlphaDiana `robodojo_general_pi_coding_gpt.yaml` ([baselines](#baselines)) |
 | **AlphaApollo (w/o skills & workflow)** | Calibrated 7 robot tools + sandboxed Python relay + single-view depth (`MoGe-2`) + callable π0.5 policy (`vla_act`) | [`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml) |
 | **AlphaApollo** | Adds reusable rigid-object pick/place **skills** and closed-loop **workflow** control (automatic VLA handoff when stuck + object-type routing) | [`robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml) |
 
@@ -47,7 +47,7 @@ Metrics: **Success** (official 0/1 completion), **Score** (official tiered score
 | **AlphaApollo** | `l10–19` (250 ep, paired) | **51.2% (128/250)** | **0.604** | **29.7** | **0.44M** † |
 
 - \* Direct VLA uses `replan_steps=10` to match `vla_act`. The official `replan_steps=50` loop gives `20.0% (10/50)` success and `0.292` score.
-- † From `n=215` archived token logs (`-30.0%`; `-25.3%` on strictly paired logs).
+- † Token means use the 215 of 250 episodes with complete token logs (`-30.0%`; `-25.3%` on the strictly paired subset).
 
 **What this shows:** On `l0–9`, AlphaApollo (w/o skills & workflow) improves over Pi Coding Agent by **`+24.0 pp`** (`30.0% → 54.0%`) while cutting turns by `58%` (`85.7 → 35.9`) and tokens by `62%` (`1.72M → 0.66M`). On unseen `l10–19`, adding skills and workflow in **AlphaApollo** adds another **`+8.0 pp`** (`43.2% → 51.2%`, exact McNemar `p=0.033`; **`+11.0 pp`** on the 4 rigid tasks, `34.5% → 45.5%`, `p=0.010`) and cuts turns by `25.2%` (`39.7 → 29.7`) and tokens by `30.0%` (`0.62M → 0.44M`).
 
@@ -121,20 +121,30 @@ Each row compares adding a component head-to-head against **AlphaApollo (w/o ski
 
 ## Reproducing
 
-Stack: Isaac Sim `5.1.0`, IsaacLab `0.54.3`, RoboDojo `ee67a146`, OpenPI π0.5 checkpoint `59999`, Pi `1.5.0` (exact pins in `alphaapollo/domains/robotics/runtime/versions.json`).
+Stack: Isaac Sim `5.1.0`, IsaacLab `0.54.3` (RoboDojo's own install pins, see [eval_setting.md](eval_setting.md#simulator-version-and-hardware-variation)), RoboDojo `ee67a146`, OpenPI π0.5 checkpoint `59999`, Pi Coding Agent `1.5.0`. AlphaCore pins the upstream revisions ([ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#prerequisites)).
 
-After preparing the group-1 dataset and starting the optional MoGe-2 and shared π0.5 sidecars ([ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#preparation-and-launch)):
+Prepare the group-1 Fast 5×50 dataset (`official_loop=True`, see [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#1-prepare-the-dataset)), point `ALPHAAPOLLO_ROBODOJO_DATASET` at it, and start the MoGe-2 and shared π0.5 sidecars:
 
 ```bash
 # AlphaApollo (w/o skills & workflow, GPT) on l0–9
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml \
   --set evaluation_profile.profile_id=robodojo_fast50_v1 \
-  --set evaluation_profile.rollouts_per_task=10
+  --set evaluation_profile.rollouts_per_task=10 \
+  --set environment.options.backend.options.require_exact_layout=true
 
 # AlphaApollo (GPT) on l0–19
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml \
   --set evaluation_profile.profile_id=robodojo_fast100_v1 \
-  --set evaluation_profile.rollouts_per_task=20
+  --set evaluation_profile.rollouts_per_task=20 \
+  --set environment.options.backend.options.require_exact_layout=true
 ```
+
+The `l10–19` rows report layouts `10–19` of the Fast-100 run; repeat it once per GPU class, with both methods in the same batch, to reproduce the paired comparison.
+
+### Baselines
+
+- **Direct VLA**: `robodojo_fast10_direct.yaml` with the same `--set` profile overrides; the official `replan_steps=50` loop is the separate `robodojo_fast5x50_officialloop_v1` diagnostic.
+- **Vanilla Model** and **Pi Coding Agent**: AlphaDiana's general-baseline recipes (`robodojo_general_vanilla_gpt.yaml`, `robodojo_general_pi_coding_gpt.yaml`) inherit `robodojo_default_toolset_gpt.yaml` and change only the toolset (`robodojo_general_v1_2_4`, no pick/carry/place procedure) and, for Vanilla, drop the workspace. See [AlphaDiana's general baselines guide](https://github.com/tmlr-group/AlphaDiana/blob/main/extensions/robotics/docs/benchmarks/robotics-general-baselines.md) for the recipes and the campaign launcher.
+- **Qwen rows**: the general-baseline recipes without `_gpt` select the Qwen model side of `robodojo_default_toolset_v1_2_4_lean.yaml` (thinking `medium`, `thinking_token_budget` 1536, 131,072-token context).

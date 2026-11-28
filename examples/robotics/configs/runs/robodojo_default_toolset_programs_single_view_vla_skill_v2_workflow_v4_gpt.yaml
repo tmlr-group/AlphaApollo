@@ -1,7 +1,7 @@
-# Composed P1 + single-view locate (MoGe-2) + pluggable VLA + Skill V2 (rigid_skills)
-# + Workflow V4.3 (capability-level closed-loop orchestration, GPT via Pi).
-# Pure opt-in composition: inherits robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt
-# and enables inline rigid_skills without modifying any base recipe or default P1 config.
+# Full AlphaApollo recipe: program toolset + single-view locate (MoGe-2) + pi0.5 VLA
+# + Skill V2 (rigid_skills) + Workflow V4.3 (capability-level closed-loop orchestration),
+# GPT via Pi. Inherits robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt
+# and enables inline rigid_skills without modifying any base recipe.
 defaults:
   - robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt
   - _self_
