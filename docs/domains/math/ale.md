@@ -109,6 +109,8 @@ runtimes:
       agent: pi
       model: qwen3.8-27b-fp8
       candidate_file: solution.cpp
+      # Required with tool_mode no_builtin; read from ALE_WORKSPACE_TOOL_IMAGE.
+      workspace_tool_image: sha256:<local image ID with Python and a C++20 compiler>
       reuse_workspace: true
       reuse_session: true
       max_observation_stream_bytes: 8192
@@ -131,6 +133,10 @@ runtimes:
         timeout_s: null
 ```
 
+The file/shell tools run in rootless Podman from `workspace_tool_image`, with
+only the task workspace mounted at `/workspace`, so `solution.cpp` reaches the
+candidate snapshot. Export `ALE_WORKSPACE_TOOL_IMAGE` before `prepare_math`;
+without it the run stops at startup.
 The MCP bridge uses a 600-second timeout per tool call for this grant.
 [Math tool configuration](../../../examples/math/TOOLS.md#external-agent-configuration)
 

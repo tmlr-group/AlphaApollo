@@ -29,6 +29,7 @@ from alphaapollo.workflows.setup._runtime.specs import (
     _external_agents,
     _uses_pi_configured_default,
 )
+from alphaapollo.workflows.setup._runtime.validation import _validate_workspace_tool_grant
 
 
 def _probe_external_session(agent: str, options: Mapping[str, Any], *, where: str) -> None:
@@ -52,17 +53,14 @@ def _validate_common_external_session_options(
 ) -> None:
     if options.get("candidate_file") is not None and environment_backed:
         raise ConfigError(f"{where}.options.candidate_file requires environment.type 'none'")
-    if options.get("workspace_tool_image") is not None:
-        from alphaapollo.tool_execution.tools.base import PUBLIC_TOOL_IDS
-
-        if (
-            environment_backed
-            or mode == "final_response_with_tools"
-            or not any(tool in PUBLIC_TOOL_IDS or tool == "python_execute" for tool in tool_ids)
-        ):
-            raise ConfigError(
-                f"{where}.options.workspace_tool_image requires direct workspace tools"
-            )
+    _validate_workspace_tool_grant(
+        options,
+        session,
+        tool_ids,
+        where=where,
+        environment_backed=environment_backed,
+        mode=mode,
+    )
     if "tool_result_feedback" in options and not tool_ids:
         raise ConfigError(
             f"{where}.options.tool_result_feedback requires at least one AlphaApollo tool"

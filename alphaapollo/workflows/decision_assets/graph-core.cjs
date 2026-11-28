@@ -354,7 +354,7 @@ const graphCore = (() => {
         if(supplied(r.options.max_turns))integer(r.options.max_turns,1,Number.MAX_SAFE_INTEGER,'options.max_turns');
         if(supplied(r.options.sampling))schema(r.options.sampling,'sampling',[],['temperature','max_tokens','top_p','seed','tool_choice','provider_options']);
       }else{
-        schema(r.options,'runtimes.'+key+'.options',['agent','model'],['concurrency','workspace_root','workspace_binding_identity','keep_workspaces','candidate_file','reuse_workspace','post_termination_grace_s','session','tools','reuse_session','tool_result_feedback','max_observation_stream_bytes','environment_mode']);
+        schema(r.options,'runtimes.'+key+'.options',['agent','model'],['concurrency','workspace_root','workspace_binding_identity','keep_workspaces','candidate_file','reuse_workspace','post_termination_grace_s','session','tools','reuse_session','tool_result_feedback','max_observation_stream_bytes','environment_mode','workspace_tool_image']);
         string(r.options.agent,'runtimes.'+key+'.options.agent');
         if(supplied(r.options.session))object(r.options.session,'runtimes.'+key+'.options.session');
         for(const flag of ['reuse_session','reuse_workspace','keep_workspaces'])

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -278,3 +278,48 @@ def _validate_external_runtime_resource(
         tool_result_feedback=tool_result_feedback,
     )
     return _ResolvedRuntime(resource, _freeze_json_mapping(options, f"{where}.options"))
+
+
+#: AlphaApollo workspace tools that can create or change a file.
+_CANDIDATE_WRITING_TOOLS = frozenset({"write", "edit", "bash", "python_execute"})
+
+
+def _validate_workspace_tool_grant(
+    options: Mapping[str, Any],
+    session: Mapping[str, Any],
+    tool_ids: Sequence[str],
+    *,
+    where: str,
+    environment_backed: bool,
+    mode: str,
+) -> None:
+    """Check that granted workspace tools can reach the task workspace they need."""
+
+    direct = not environment_backed and mode != "final_response_with_tools"
+    image = options.get("workspace_tool_image")
+    if (
+        image is None
+        and direct
+        and options.get("candidate_file") is not None
+        and session.get("tool_mode") == "no_builtin"
+        and any(tool in _CANDIDATE_WRITING_TOOLS for tool in tool_ids)
+    ):
+        # Without built-in tools the agent writes only through the granted tools,
+        # whose default sandbox does not share the task workspace: the candidate
+        # file could never appear where it is read.
+        raise ConfigError(
+            f"{where}.options.candidate_file with tool_mode 'no_builtin' requires "
+            f"{where}.options.workspace_tool_image: the granted file/shell tools otherwise "
+            "run in a sandbox that does not share the task workspace. For the ALE recipe, "
+            "export ALE_WORKSPACE_TOOL_IMAGE=sha256:<local image ID> and re-run "
+            "prepare_math (the value is resolved when the run is prepared)"
+        )
+    if image is not None:
+        from alphaapollo.tool_execution.tools.base import PUBLIC_TOOL_IDS
+
+        if not direct or not any(
+            tool in PUBLIC_TOOL_IDS or tool == "python_execute" for tool in tool_ids
+        ):
+            raise ConfigError(
+                f"{where}.options.workspace_tool_image requires direct workspace tools"
+            )

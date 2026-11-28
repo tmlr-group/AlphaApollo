@@ -43,7 +43,8 @@ def ale_menu(recipe):
     [(RECIPE, True), (RECIPE, False), (RECIPE.with_name("config_iterative.yaml"), True)],
     ids=["pi-continued", "pi-fresh", "codex-continued"],
 )
-def test_select_ale_workflow(tmp_path, recipe, reuse_session):
+def test_select_ale_workflow(tmp_path, monkeypatch, recipe, reuse_session):
+    monkeypatch.setenv("ALE_WORKSPACE_TOOL_IMAGE", "sha256:" + "a" * 64)
     manifest = ale_menu(recipe)
     manifest["host"]["scoring"] = None
     options = manifest["host"]["runtimes"]["solver"]["options"]

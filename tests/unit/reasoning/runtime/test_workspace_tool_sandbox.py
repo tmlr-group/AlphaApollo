@@ -149,3 +149,34 @@ def test_local_gateway_uses_the_declared_workspace_grant_without_acquisition(wor
         assert gateway.runtime.sandbox_manager.image == IMAGE
     finally:
         bridge.close()
+
+
+def _ale_pi_solver(monkeypatch, image):
+    from pathlib import Path
+
+    from alphaapollo.workflows.config import load_run_config
+
+    if image is None:
+        monkeypatch.delenv("ALE_WORKSPACE_TOOL_IMAGE", raising=False)
+    else:
+        monkeypatch.setenv("ALE_WORKSPACE_TOOL_IMAGE", image)
+    recipe = Path(__file__).resolve().parents[4] / "examples/math/ale_bench/config_apollo_pi.yaml"
+    resource = load_run_config(recipe).runtimes["solver"]
+    return resource, tuple(resource.options["tools"])
+
+
+def test_ale_pi_file_submission_requires_a_workspace_tool_image(monkeypatch):
+    """With no built-in tools, only the workspace image can produce solution.cpp."""
+
+    resource, tools = _ale_pi_solver(monkeypatch, None)
+    with pytest.raises(ConfigError, match="requires solver.options.workspace_tool_image") as error:
+        _external_session_options(resource, tools, where="solver", environment_backed=False)
+    assert "ALE_WORKSPACE_TOOL_IMAGE" in str(error.value)
+    assert "re-run prepare_math" in str(error.value)
+
+    resource, tools = _ale_pi_solver(monkeypatch, IMAGE)
+    options = _external_session_options(resource, tools, where="solver", environment_backed=False)
+    assert options["mcp_servers"]["alphaapollo"]["args"][-2:] == [
+        "--workspace-tool-image",
+        IMAGE,
+    ]
