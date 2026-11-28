@@ -115,6 +115,7 @@ def _unwind_on_sigterm() -> Iterator[None]:
     previous = signal.getsignal(signal.SIGTERM)
 
     def interrupt(signum: int, _frame: object) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise KeyboardInterrupt(f"signal {signum}")
 
     signal.signal(signal.SIGTERM, interrupt)
