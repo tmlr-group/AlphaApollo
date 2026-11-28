@@ -1,5 +1,5 @@
-# 此 schema 由现有 AnalysisToolConfig 消费。
-# 每个细胞系单独填入已验证的分析镜像和适用的命名基因 universe。
+# This schema is consumed by the existing AnalysisToolConfig.
+# Fill in the verified analysis image and the applicable named gene universe for each cell line.
 image: localhost/alphaapollo-bio-analysis@sha256:REPLACE_WITH_64_HEX_DIGEST
 candidate_column: gene
 cell_context_column: cell_line
@@ -12,5 +12,5 @@ pathway_profile:
     REPLACE_WITH_REAL_PATHWAY_ID: [REPLACE_WITH_REAL_MEMBERS]
   genes_per_direction: 50
   min_overlap: 1
-# pathway_enrich 的 gene sets 用于解释模型结果。
-# 正式 hit 标签和 AUCell/mean_diff 仍由原 benchmark freeze/grader 决定。
+# pathway_enrich gene sets are used to interpret model results.
+# Official hit labels and AUCell/mean_diff are still decided by the original benchmark freeze/grader.

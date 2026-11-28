@@ -1,5 +1,5 @@
-# 复制成 runtime.yaml，填入真实资产。路径相对于 runtime.yaml 所在目录解析。
-# 此文件是资产绑定模板，不宣称以下路径已存在。
+# Copy to runtime.yaml and fill in real assets. Paths resolve relative to the directory of runtime.yaml.
+# This file is an asset-binding template; it does not claim that the paths below exist.
 freeze_root: /replace/with/ready-perturbhd-freeze
 bindings_root: /replace/with/eight-reviewed-state-bindings
 review_inventory: /replace/with/state-eligibility-review.json
@@ -7,14 +7,14 @@ unit_assets: unit_assets.yaml
 database_snapshot:
   path: database_snapshot.yaml
   sha256: REPLACE_WITH_REAL_FILE_SHA256
-# 所有试验共享持久 ledger；不能为重跑而更换或删除已消耗的 TEST scope。
+# All trials share a persistent ledger; never replace or delete a consumed TEST scope to rerun.
 evaluator_ledger_root: /replace/with/persistent-protected-test-ledger
-# 供应商或兼容网关的 API base；保留 /v1 等前缀，脚本追加 /chat/completions。
+# API base of the provider or a compatible gateway; keep prefixes such as /v1, the script appends /chat/completions.
 api_base: https://your-provider.example/v1
-api_key_env: LLM_API_KEY # 只读环境变量；YAML 不含密钥。
-# 执行方式独立于科学预算；省略时也使用 native。
-# resident/resident_graph 需要重新构建、审查并绑定包含 state_worker.py 的镜像 digest。
-# 多个细胞系可以共用 GPU；每个模型保留独立 worker，同一卡的 STATE 调用串行执行。
+api_key_env: LLM_API_KEY # Read from the environment; the YAML holds no secret.
+# Execution mode is independent of the scientific budget; native is used when omitted.
+# resident/resident_graph require rebuilding, reviewing, and binding an image digest that includes state_worker.py.
+# Cell lines may share a GPU; each model keeps its own worker, and STATE calls on one GPU run serially.
 state_execution:
   mode: native # native | resident | resident_graph
   gpu_memory_limit_gib: 12

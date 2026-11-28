@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 用法：bash run.sh {summary|preflight|infer|grade} CONFIG [RUNTIME RUN_ROOT [GRADE_ROOT]]
-# infer 只推理并封存预测；grade 单独运行，读取持久化的 test-once ledger。
-# 如果在 DAAI 运行，必须先确认登录节点，只在 Slurm compute node 执行本脚本。
+# Usage: bash run.sh {summary|preflight|infer|grade} CONFIG [RUNTIME RUN_ROOT [GRADE_ROOT]]
+# infer only runs inference and seals predictions; grade runs separately and reads the persistent test-once ledger.
+# On a Slurm cluster, run this script only on a compute node, never on the login node.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ $# -lt 2 ]]; then
