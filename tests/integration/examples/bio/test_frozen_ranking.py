@@ -307,3 +307,167 @@ with patch('examples.bio.pi_profile.load_pi_profile', return_value=SimpleNamespa
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_full_run_seals_the_unchanged_resolved_configuration(settings):
+    config = FrozenRankingConfig.model_validate(settings)
+    assert config.subset is None
+    assert config.selected_splits == SPLITS
+    assert list(config.sealed()) == [
+        "version",
+        "workflow",
+        "dataset",
+        "membership_source",
+        "evidence",
+        "training_manifest",
+        "evo2_enabled",
+        "splits",
+        "runtime",
+        "output_directory",
+        "scoring_protocol",
+    ]
+
+
+@pytest.mark.parametrize(
+    "subset",
+    [
+        {"splits": ["split-4"]},
+        {"splits": []},
+        {"splits": ["split-1", "split-1"]},
+        {"max_hallmarks": 0},
+        {"max_hallmarks": 51},
+        {"hallmarks": []},
+        {"hallmarks": ["HALLMARK_01", "HALLMARK_01"]},
+        {"hallmarks": ["apoptosis"]},
+        {"hallmarks": ["HALLMARK_01"], "max_hallmarks": 1},
+        {"episodes": 1},
+    ],
+)
+def test_invalid_subset_is_rejected(settings, subset):
+    with pytest.raises(ValueError, match="subset"):
+        FrozenRankingConfig.model_validate({**settings, "subset": subset})
+
+
+def test_subset_must_name_bound_splits_and_hallmarks(tmp_path, settings):
+    with pytest.raises(ValueError, match="splits must bind split-1, split-2 and split-3"):
+        FrozenRankingConfig.model_validate(
+            {**settings, "splits": {"split-1": settings["splits"]["split-1"]}}
+        )
+    with pytest.raises(ValueError, match="must bind every subset split"):
+        FrozenRankingConfig.model_validate(
+            {
+                **settings,
+                "splits": {"split-1": settings["splits"]["split-1"]},
+                "subset": {"splits": ["split-2"]},
+            }
+        )
+    # The fixture's TRAIN manifest binds all three splits, not only the configured one.
+    with pytest.raises(ValueError, match="exactly the configured splits"):
+        prepare(
+            FrozenRankingConfig.model_validate(
+                {
+                    **settings,
+                    "splits": {"split-1": settings["splits"]["split-1"]},
+                    "subset": {"splits": ["split-1"]},
+                }
+            ),
+            tmp_path,
+        )
+    unknown = FrozenRankingConfig.model_validate(
+        {**settings, "subset": {"hallmarks": ["HALLMARK_99"]}}
+    )
+    with pytest.raises(ValueError, match="split-1 has no Hallmark named HALLMARK_99"):
+        prepare(unknown, tmp_path)
+
+
+def _run_with_stub_episodes(tmp_path, config, monkeypatch):
+    from types import SimpleNamespace
+
+    from alphaapollo.reasoning.agents.external.agents import pi
+    from examples.bio.frozen_ranking import runtime
+
+    episodes = []
+
+    def episode(_config, _output, bank, column, *_):
+        episodes.append(runtime.task_id(bank.split, bank.hallmarks[column]))
+        return bank.ranking(column)
+
+    monkeypatch.setattr(pi, "probe_pi_cli_version", lambda: "1.5.0")
+    monkeypatch.setattr(runtime, "run_episode", episode)
+    profile = SimpleNamespace(
+        stage=lambda path: path,
+        provenance={"provider": "test-provider", "model_id": "test-model"},
+    )
+    seal = runtime.run(config, tmp_path / "out", prepare(config, tmp_path), profile, {})
+    return sorted(episodes), json.loads(seal.read_text())
+
+
+def test_full_run_still_schedules_every_task(tmp_path, settings, monkeypatch):
+    settings["runtime"]["audit"] = False
+    config = FrozenRankingConfig.model_validate(settings)
+    episodes, seal = _run_with_stub_episodes(tmp_path, config, monkeypatch)
+    assert len(episodes) == 150
+    assert set(seal["splits"]) == set(SPLITS)
+    assert "subset" not in seal
+    assert not seal["run_id"].startswith("bio-k562-subset-")
+    assert "subset" not in json.loads((tmp_path / "out" / "resolved-config.json").read_text())
+
+
+def test_subset_runs_seals_and_grades_only_the_selected_episodes(tmp_path, settings, monkeypatch):
+    settings["runtime"]["audit"] = False
+    full = prepare(FrozenRankingConfig.model_validate(settings), tmp_path)
+    subset = {"splits": ["split-2"], "hallmarks": ["HALLMARK_07", "HALLMARK_03"]}
+    config = FrozenRankingConfig.model_validate({**settings, "subset": subset})
+    (bank,) = prepare(config, tmp_path).values()
+    assert bank.split == "split-2"
+    assert bank.hallmarks == ("HALLMARK_03", "HALLMARK_07")
+    np.testing.assert_array_equal(bank.state, full["split-2"].state[:, [3, 7]])
+    np.testing.assert_array_equal(bank.database, full["split-2"].database[:, [3, 7]])
+    np.testing.assert_array_equal(bank.ranking(1), full["split-2"].ranking(7))
+
+    episodes, seal = _run_with_stub_episodes(tmp_path, config, monkeypatch)
+    assert episodes == ["k562-split-2-HALLMARK_03", "k562-split-2-HALLMARK_07"]
+    assert seal["run_id"].startswith("bio-k562-subset-")
+    assert set(seal["splits"]) == {"split-2"}
+    assert seal["subset"] == {
+        "hallmarks": {"split-2": ["HALLMARK_03", "HALLMARK_07"]},
+        "episodes": 2,
+    }
+    out = tmp_path / "out"
+    resolved = json.loads((out / "resolved-config.json").read_text())
+    assert resolved["subset"] == {**subset, "max_hallmarks": None}
+    assert not (out / "split-1-predictions.npz").exists()
+    with np.load(out / "split-2-predictions.npz") as predictions:
+        assert predictions["hallmarks"].tolist() == ["HALLMARK_03", "HALLMARK_07"]
+        assert predictions[METHOD].shape == (502, 2)
+
+    ids, hallmarks, scores = _score_fixture(tmp_path)
+    effects = tmp_path / "effects.parquet"
+    pd.DataFrame(
+        {
+            "pert": np.repeat(ids, len(hallmarks)),
+            "pheno": np.tile(hallmarks, len(ids)),
+            "mean_diff": scores.ravel(),
+            **dict.fromkeys(SPLITS, "test"),
+        }
+    ).to_parquet(effects)
+    settings["evaluation"]["effects"] = _artifact(effects)
+    for mismatch in (None, {"splits": ["split-2"], "max_hallmarks": 2}):
+        with pytest.raises(ValueError, match="same subset as the sealed predictions"):
+            grading.grade(
+                FrozenRankingConfig.model_validate({**settings, "subset": mismatch}), tmp_path, out
+            )
+    assert not (out / "diana-results.json").exists()
+
+    report, _ = grading.grade(
+        FrozenRankingConfig.model_validate({**settings, "subset": subset}), tmp_path, out
+    )
+    data = json.loads(report.read_text())
+    assert data["subset"] == seal["subset"]
+    assert list(data["summary"]) == ["split-2", "all"]
+    assert {(task["task_id"], task["method"]) for task in data["tasks"]} == {
+        (f"k562-split-2-{hallmark}", method)
+        for hallmark in ("HALLMARK_03", "HALLMARK_07")
+        for method in (METHOD, "state_refit")
+    }
+    assert data["summary"]["all"]["state_refit"]["tasks"] == 2

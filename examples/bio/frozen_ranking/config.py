@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import re
 from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from examples.bio.pi_backend import pi_model_provider
 
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 SPLITS = ("split-1", "split-2", "split-3")
+SplitName = Literal["split-1", "split-2", "split-3"]
+HALLMARK = re.compile(r"HALLMARK_[A-Z0-9_]+")
+HALLMARKS_PER_SPLIT = 50
 ReasoningEffort = Literal["off", "minimal", "low", "medium", "high", "xhigh"]
 MembershipSource = Literal["official", "artifact-derived"]
 
@@ -50,6 +62,59 @@ class Split(Settings):
     candidate_index: PinnedArtifact
     mapper: Artifact
     database_weight: float = Field(default=0, ge=0, le=1, strict=True)
+
+
+class Subset(Settings):
+    """A smoke-test selection of splits and Hallmarks; absent means all 150 tasks."""
+
+    splits: tuple[SplitName, ...] = Field(default=SPLITS, min_length=1)
+    hallmarks: tuple[NonEmpty, ...] | None = Field(default=None, min_length=1)
+    max_hallmarks: int | None = Field(default=None, ge=1, le=HALLMARKS_PER_SPLIT, strict=True)
+
+    @field_validator("splits")
+    @classmethod
+    def order_splits(cls, splits: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(splits)) != len(splits):
+            raise ValueError("subset.splits must not repeat a split")
+        return tuple(split for split in SPLITS if split in splits)
+
+    @model_validator(mode="after")
+    def check_hallmarks(self) -> Subset:
+        if self.hallmarks is not None:
+            if self.max_hallmarks is not None:
+                raise ValueError("set subset.hallmarks or subset.max_hallmarks, not both")
+            if len(set(self.hallmarks)) != len(self.hallmarks):
+                raise ValueError("subset.hallmarks must not repeat a Hallmark")
+            invalid = [item for item in self.hallmarks if not HALLMARK.fullmatch(item)]
+            if invalid:
+                raise ValueError(f"subset.hallmarks contains invalid identifiers: {invalid}")
+        return self
+
+    def select(self, split: str, axis: tuple[str, ...]) -> tuple[str, ...]:
+        """Return the selected Hallmarks in the split's sorted axis order."""
+        if self.hallmarks is not None:
+            missing = sorted(set(self.hallmarks) - set(axis))
+            if missing:
+                raise ValueError(f"{split} has no Hallmark named {', '.join(missing)}")
+            return tuple(item for item in axis if item in self.hallmarks)
+        return axis[: self.max_hallmarks]
+
+
+def add_subset_arguments(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("smoke-test subset (default: all 3 splits x 50 Hallmarks)")
+    group.add_argument("--splits", nargs="+", choices=SPLITS, help="bind only these splits")
+    hallmarks = group.add_mutually_exclusive_group()
+    hallmarks.add_argument("--max-hallmarks", type=int, help="first N Hallmarks of each split")
+    hallmarks.add_argument("--hallmarks", nargs="+", help="named Hallmarks of each split")
+
+
+def subset_from_args(args: argparse.Namespace) -> Subset | None:
+    values = {
+        key: value
+        for key in ("splits", "hallmarks", "max_hallmarks")
+        if (value := getattr(args, key)) is not None
+    }
+    return Subset.model_validate(values) if values else None
 
 
 class Runtime(Settings):
@@ -96,7 +161,23 @@ class FrozenRankingConfig(Settings):
     splits: dict[str, Split]
     runtime: Runtime
     evaluation: Evaluation = Field(default_factory=Evaluation)
+    subset: Subset | None = None
     output_directory: NonEmpty
+
+    @property
+    def selected_splits(self) -> tuple[str, ...]:
+        return SPLITS if self.subset is None else self.subset.splits
+
+    def select_hallmarks(self, split: str, axis: tuple[str, ...]) -> tuple[str, ...]:
+        return axis if self.subset is None else self.subset.select(split, axis)
+
+    def sealed(self) -> dict:
+        """The resolved configuration a prediction seal binds; a full run omits `subset`."""
+        exclude = {"evaluation"} if self.subset is not None else {"evaluation", "subset"}
+        return {
+            **self.model_dump(mode="json", exclude=exclude),
+            "scoring_protocol": self.scoring_protocol.model_dump(mode="json"),
+        }
 
     @property
     def scoring_protocol(self) -> ScoringProtocol:
@@ -106,8 +187,13 @@ class FrozenRankingConfig(Settings):
 
     @model_validator(mode="after")
     def check_splits(self) -> FrozenRankingConfig:
-        if set(self.splits) != set(SPLITS):
-            raise ValueError("splits must bind split-1, split-2 and split-3")
+        if self.subset is None:
+            if set(self.splits) != set(SPLITS):
+                raise ValueError("splits must bind split-1, split-2 and split-3")
+        elif not set(self.subset.splits) <= set(self.splits) <= set(SPLITS):
+            raise ValueError(
+                "splits must bind every subset split and only split-1, split-2 or split-3"
+            )
         return self
 
 

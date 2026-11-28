@@ -9,9 +9,9 @@ import pandas as pd
 import pytest
 import yaml
 
-from examples.bio.frozen_ranking import build_bundle
+from examples.bio.frozen_ranking import build_bundle, fit_public
 from examples.bio.frozen_ranking.__main__ import main as launch
-from examples.bio.frozen_ranking.config import SPLITS, load_config, sha256
+from examples.bio.frozen_ranking.config import SPLITS, Subset, load_config, sha256
 from examples.bio.frozen_ranking.evidence import prepare
 from examples.bio.frozen_ranking.runtime import METHOD, task_id
 from tests.integration.examples.bio.frozen_ranking_gateway import MODEL, start_gateway
@@ -219,16 +219,75 @@ def test_historical_bundle_requires_declared_membership_source(tmp_path, bundle_
         prepare(wrong_source, bundle)
 
 
+def test_subset_bundle_binds_only_the_selected_split_and_hallmarks(
+    tmp_path, bundle_sources, capsys
+):
+    inputs, genes, hallmarks = bundle_sources
+    sources = yaml.safe_load(inputs.read_text(encoding="utf-8"))
+    # A split-1 smoke needs no database capture: split-1 has database_weight 0.
+    del sources["database_features"]
+    sources["splits"] = {"split-1": sources["splits"]["split-1"]}
+    inputs.write_text(yaml.safe_dump(sources), encoding="utf-8")
+    with pytest.raises(ValueError, match="must bind split-1, split-2 and split-3"):
+        build_bundle.build_bundle(inputs, tmp_path / "full")
+    for arguments in (["--splits", "split-2"], ["--splits", "split-4"], ["--max-hallmarks", "0"]):
+        with pytest.raises(SystemExit) as exit_status:
+            build_bundle.main(["--inputs", str(inputs), "--out", str(tmp_path / "bad"), *arguments])
+        assert exit_status.value.code == 2
+    assert not (tmp_path / "bad").exists()
+
+    output = tmp_path / "bundle"
+    build_bundle.main(
+        ["--inputs", str(inputs), "--out", str(output), "--splits", "split-1"]
+        + ["--max-hallmarks", "1"]
+    )
+    launcher = output / "frozen-ranking.yaml"
+    settings = yaml.safe_load(launcher.read_text(encoding="utf-8"))
+    assert list(settings["splits"]) == ["split-1"]
+    assert settings["subset"] == {"splits": ["split-1"], "max_hallmarks": 1}
+    capsys.readouterr()
+    assert launch(["--config", str(launcher), "--validate-config"]) == 0
+    assert "split-1, 1 episode(s); this is not the full 150-task" in capsys.readouterr().out
+    (bank,) = prepare(load_config(launcher), output).values()
+    assert (bank.split, bank.ids, bank.hallmarks) == (
+        "split-1",
+        tuple(sorted(genes)),
+        hallmarks[:1],
+    )
+    assert bank.state.shape == (len(genes), 1)
+    manifest = json.loads((output / settings["training_manifest"]["path"]).read_text())
+    assert set(manifest["splits"]) == {"1"}
+
+
+def test_public_fit_requires_database_features_only_for_weighted_splits(tmp_path):
+    with pytest.raises(ValueError, match="split-2 use database evidence"):
+        fit_public.fit_public_bundle(
+            tmp_path / "unread.zip",
+            tmp_path,
+            tmp_path / "unread.npz",
+            None,
+            tmp_path / "bundle",
+            subset=Subset(splits=("split-2",), max_hallmarks=1),
+        )
+
+
 @pytest.mark.skipif(
     os.environ.get("ALPHAAPOLLO_FROZEN_SMOKE") != "1",
     reason="set ALPHAAPOLLO_FROZEN_SMOKE=1 to run all tasks with real Pi and a loopback gateway",
 )
-def test_generated_bundle_predicts_and_grades_with_pi(tmp_path, bundle_sources, monkeypatch):
+@pytest.mark.parametrize(
+    "subset_arguments",
+    [[], ["--splits", "split-2", "--hallmarks", "HALLMARK_07"]],
+    ids=["all-150", "one-episode"],
+)
+def test_generated_bundle_predicts_and_grades_with_pi(
+    tmp_path, bundle_sources, monkeypatch, subset_arguments
+):
     """Build and grade a synthetic bundle through the same entry points as the real run."""
     assert shutil.which("pi"), "install Pi 1.5.0 on PATH"
-    sources, genes, hallmarks = bundle_sources
+    sources, genes, all_hallmarks = bundle_sources
     bundle = tmp_path / "synthetic-bundle"
-    build_bundle.main(["--inputs", str(sources), "--out", str(bundle)])
+    build_bundle.main(["--inputs", str(sources), "--out", str(bundle), *subset_arguments])
     generated = bundle / "frozen-ranking.yaml"
     settings = yaml.safe_load(generated.read_text())
     original_models = bundle / settings["runtime"]["pi_models"]
@@ -256,9 +315,22 @@ def test_generated_bundle_predicts_and_grades_with_pi(tmp_path, bundle_sources, 
         assert not effects.exists()
         assert launch(["--config", str(prediction_config), "--predict-only"]) == 0
 
-    assert (output / "prediction-seal.json").is_file()
+    seal = json.loads((output / "prediction-seal.json").read_text())
     assert not (output / "diana-results.json").exists()
-    for split in SPLITS:
+    selected = list(settings["splits"])
+    hallmarks = all_hallmarks if subset_arguments == [] else ("HALLMARK_07",)
+    assert set(seal["splits"]) == set(selected)
+    episodes = len(selected) * len(hallmarks)
+    assert len(list((output / "episodes").iterdir())) == episodes
+    if subset_arguments:
+        assert seal["subset"] == {"hallmarks": {"split-2": ["HALLMARK_07"]}, "episodes": 1}
+        assert json.loads((output / "resolved-config.json").read_text())["subset"]["splits"] == [
+            "split-2"
+        ]
+    else:
+        assert selected == list(SPLITS)
+        assert "subset" not in seal
+    for split in selected:
         candidate_order = tuple(sorted(genes)) if split == "split-1" else genes
         with np.load(output / f"{split}-predictions.npz", allow_pickle=False) as scores:
             assert tuple(scores["ids"]) == candidate_order
@@ -277,9 +349,9 @@ def test_generated_bundle_predicts_and_grades_with_pi(tmp_path, bundle_sources, 
     # Only the grading phase can access outcomes. The gateway has already shut down.
     pd.DataFrame(
         {
-            "pert": np.repeat(genes, len(hallmarks)),
-            "pheno": np.tile(hallmarks, len(genes)),
-            "mean_diff": np.repeat([int(gene[1:]) for gene in genes], len(hallmarks)),
+            "pert": np.repeat(genes, len(all_hallmarks)),
+            "pheno": np.tile(all_hallmarks, len(genes)),
+            "mean_diff": np.repeat([int(gene[1:]) for gene in genes], len(all_hallmarks)),
             **dict.fromkeys(SPLITS, "test"),
         }
     ).to_parquet(effects)
@@ -296,5 +368,5 @@ def test_generated_bundle_predicts_and_grades_with_pi(tmp_path, bundle_sources, 
         "alphadiana.scorer.bio.metrics.evaluate_perturb_hd_details"
     )
     for method in (METHOD, "state_refit"):
-        assert report["summary"]["all"][method]["tasks"] == len(SPLITS) * len(hallmarks)
+        assert report["summary"]["all"][method]["tasks"] == episodes
     assert report["summary"]["all"]["state_refit"]["recall_at_budget"] == 1.0

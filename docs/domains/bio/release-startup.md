@@ -12,7 +12,7 @@ A complete benchmark unit requires all 50 Hallmarks.
 
 ## Inputs and runtime
 
-Retain the archives in the [inventory](reproduction.md#archive-inventory).
+Retain the archives in the [inventory](reproduction.md#archive-inventory). They are not distributed with this repository; without them, use the [runnable public routes](results.md#run-bio-without-the-archives).
 The retained YAML and policies contain resolved absolute asset paths. Restore
 those paths before preparing a deployment; `--archive-root` selects the outer
 archive directories and does not rewrite paths embedded in their files.

@@ -35,6 +35,7 @@ from alphaapollo.records.workflow.models import (
     WorkflowResult,
     WorkflowStepOutput,
 )
+from alphaapollo.tool_execution.control import StopRequested, process_interrupted
 from alphaapollo.workflows._executor.prompts import (
     _build_agent_task,
     _build_verification_request,
@@ -200,6 +201,8 @@ class WorkflowExecutor:
 
             produced: dict[tuple[int, int], tuple[WorkflowStepOutput, StepResult]] = {}
             for (kind, _step_id, target), slots in grouped.items():
+                if process_interrupted():
+                    raise StopRequested("process interrupted; no further Workflow dispatch")
                 if kind == "agent":
                     outputs = self._run_agent_group(target, slots)
                 else:

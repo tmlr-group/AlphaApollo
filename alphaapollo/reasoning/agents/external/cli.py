@@ -43,6 +43,7 @@ from alphaapollo.reasoning.model_call_clock import (
     ModelCallStderrScanner,
     active_model_call_clock,
 )
+from alphaapollo.tool_execution.control import process_interrupted, process_stop_listener
 
 __all__ = [
     "CliRun",
@@ -234,16 +235,29 @@ def host_cli_runner(
 ) -> CliRun:
     """Run a host CLI with an optional wall deadline and bounded cancellation."""
 
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or process_interrupted():
         return CliRun("", "", returncode=-1, timed_out=False, cancelled=True)
-    # Model-call reports arrive on stderr while the process runs, so an active
-    # clock needs the incremental pump rather than one blocking communicate().
+    # Every run is pumped against a cancellation Event, so a process interrupt
+    # (signal on the main thread while this runs on a worker) stops the group.
+    cancel = cancel if cancel is not None else threading.Event()
+    with process_stop_listener(cancel):
+        return _host_cli_run(
+            argv, prompt=prompt, workspace=workspace, timeout_s=timeout_s, env=env, cancel=cancel
+        )
+
+
+def _host_cli_run(
+    argv: Sequence[str],
+    *,
+    prompt: str,
+    workspace: Path,
+    timeout_s: float | None,
+    env: Mapping[str, str] | None,
+    cancel: threading.Event,
+) -> CliRun:
+    # Model-call reports arrive on stderr while the process runs.
     model_calls = active_model_call_clock()
-    encoded_prompt = (
-        prompt.encode("utf-8")
-        if cancel is not None or timeout_s is None or model_calls is not None
-        else None
-    )
+    encoded_prompt = prompt.encode("utf-8")
     # start_new_session puts the agent and everything it spawns into one process
     # group, so a timeout takes the whole tree down. Killing only the agent would
     # orphan the shell commands and MCP servers it was in the middle of running,
@@ -260,32 +274,11 @@ def host_cli_runner(
         env=None if env is None else dict(env),
         start_new_session=True,
     )
-    if cancel is None and timeout_s is not None and model_calls is None:
-        try:
-            stdout, stderr = process.communicate(prompt, timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            stdout, stderr, cleanup_incomplete = _kill_and_drain(process)
-            return CliRun(
-                stdout,
-                stderr,
-                returncode=-1,
-                timed_out=True,
-                cleanup_incomplete=cleanup_incomplete,
-            )
-        return CliRun(stdout, stderr, process.returncode, timed_out=False)
-
     # A detached descendant can keep inherited pipes open after the direct
     # process is dead. Pumping the descriptors on this thread keeps cancellation
     # observable and lets us close every local descriptor on the bounded exit.
-    assert encoded_prompt is not None
     stdout, stderr, returncode, cancelled, timed_out, stream_interrupted, cleanup_incomplete = (
-        _pump(
-            process,
-            encoded_prompt,
-            timeout_s,
-            cancel if cancel is not None else threading.Event(),
-            model_calls=model_calls,
-        )
+        _pump(process, encoded_prompt, timeout_s, cancel, model_calls=model_calls)
     )
     dropped_partial_record = False
     if stream_interrupted and not (cancelled or timed_out):
@@ -577,17 +570,6 @@ def _read_some(
         selector.unregister(stream)
         return
     buffers[stream.fileno()].extend(chunk)
-
-
-def _kill_and_drain(process: subprocess.Popen[str]) -> tuple[str, str, bool]:
-    _kill_process_group(process)
-    try:
-        # Bounded, because anything still holding the pipe after a group kill
-        # would otherwise hang the batch rather than merely slow it.
-        stdout, stderr = process.communicate(timeout=_DRAIN_TIMEOUT_S)
-        return stdout, stderr, False
-    except subprocess.TimeoutExpired:
-        return "", "partial stream unreadable: the process tree outlived its kill", True
 
 
 def _kill_process_group(process: subprocess.Popen[str]) -> bool:

@@ -10,9 +10,13 @@ from .config import SPLITS
 K562_DATASET = "replogle_k562_essential_full"
 
 
-def load_k562_splits(directory: Path) -> dict[str, PerturbHDSplitManifest]:
+def load_k562_splits(
+    directory: Path, selected: tuple[str, ...] = SPLITS
+) -> dict[str, PerturbHDSplitManifest]:
     splits = {}
     for seed, split in enumerate(SPLITS, 1):
+        if split not in selected:
+            continue
         path = directory / f"{K562_DATASET}-seed{seed}.json"
         manifest = load_contract(path, PerturbHDSplitManifest)
         if (

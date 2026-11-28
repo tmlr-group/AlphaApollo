@@ -50,6 +50,7 @@ from alphaapollo.reasoning.agents._external_agent_runtime.workspace import (
     workflow_workspace_path,
 )
 from alphaapollo.reasoning.agents.agent_runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.tool_execution.control import shutdown_pool_on_interrupt
 
 
 class ExternalAgentRuntime(AgentRuntime):
@@ -205,7 +206,12 @@ class ExternalAgentRuntime(AgentRuntime):
             if self._concurrency == 1:
                 return [execute(index) for index in range(len(materialized))]
             with ThreadPoolExecutor(max_workers=self._concurrency) as pool:
-                return list(pool.map(execute, range(len(materialized))))
+                try:
+                    return list(pool.map(execute, range(len(materialized))))
+                except (KeyboardInterrupt, SystemExit):
+                    # Signals reach only this thread; stop the agents on the workers too.
+                    shutdown_pool_on_interrupt(pool)
+                    raise
         except BaseException as exc:
             primary_error = exc
             raise

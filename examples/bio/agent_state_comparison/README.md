@@ -68,7 +68,7 @@ replies. Token admission reserves a final answer before continued exploration.
 
 ## 2. Install on a compute host
 
-Check out the reviewed PR revision with this directory present. Use Python 3.12.
+Check out the reviewed PR revision with this directory present. The engineering test used Python 3.12 (any interpreter allowed by `requires-python` works).
 The following host data versions were exercised in the engineering test:
 
 ```bash

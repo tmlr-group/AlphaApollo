@@ -1,7 +1,7 @@
 # Four-cell PerturbHD launch and evaluation commands
 
 For the tested release entry points, start with [four-cell zero-shot startup](release-startup.md).
-The historical commands below identify the eight-method archives; they are not the current release startup commands.
+The historical commands below identify the eight-method archives; they are not the current release startup commands. Every command on this page reads the retained archives, which are not distributed with this repository. Without them, use the [runnable public routes](results.md#run-bio-without-the-archives).
 
 Use this guide for the eight-method four-cell comparison in [Biology results](results.md). It lists the original STATE capture, Qwen/Pi baseline, dynamic DB-on, scoring, and aggregation entry points.
 

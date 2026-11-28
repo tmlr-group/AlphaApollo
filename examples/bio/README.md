@@ -33,7 +33,7 @@ Packaged defaults and grader recipes live under `alphaapollo/configs/domains/bio
 
 ## Environment setup
 
-Start from an AlphaApollo checkout on Linux x86-64 with Git, Bash, Node.js/npm, and Python 3.11+ (`venv`). See [docs/INSTALL.md](../../docs/INSTALL.md) for installing the sibling packages from source; `install/setup.sh` takes them as locally built wheels (see [install/README.md](../../install/README.md)).
+Start from an AlphaApollo checkout on Linux x86-64 with Git, Bash, Node.js/npm, and Python 3.10+ (`venv`; `requires-python` is the authority, and the optional `bio-graphrag` extra needs 3.11+). Exercised interpreters: 3.10 ([release startup](../../docs/domains/bio/release-startup.md)), 3.11 (Gene Discovery smoke run) and 3.12 ([Agent vs Agent+STATE](agent_state_comparison/README.md)). The STATE container runtime is separate: `prepare_public_state.sh` builds it with its own pinned Python 3.12. See [docs/INSTALL.md](../../docs/INSTALL.md) for installing the sibling packages from source; `install/setup.sh` takes them as locally built wheels (see [install/README.md](../../install/README.md)).
 
 ```bash
 export BIO_WORK="$PWD/runs/bio/run-work"
@@ -46,7 +46,7 @@ source "$BIO_WORK/venv/bin/activate"
 npm install -g @earendil-works/pi-coding-agent@1.5.0
 ```
 
-For workflows that grade with Diana Bio contracts, also install the `alphadiana-bio` companion package (`alphadiana[bio]`) from [AlphaDiana](https://github.com/tmlr-group/AlphaDiana). For workflows that read or write released STATE H5AD files, keep `pandas==2.2.3` in the Bio environment for basal H5AD string compatibility.
+For workflows that grade with Diana Bio contracts, also install the `alphadiana-bio` companion package (`alphadiana[bio]`) from [AlphaDiana](https://github.com/tmlr-group/AlphaDiana). For workflows that read or write released STATE H5AD files, keep pandas in the 2.2–2.3 series (2.2.3 and 2.3.3 have both been exercised) for basal H5AD string compatibility. The sibling package links above are the public release repositories; build their wheels from the revisions you are testing.
 
 ### Quick offline validation
 
@@ -58,7 +58,7 @@ python -m examples.bio.run_agent_only \
   --config examples/bio/configs/agent_only_qwen.yaml --validate-config
 ```
 
-Run the synthetic 150-task frozen-ranking Pi smoke test (local simulated endpoint, no credentials required):
+Run the synthetic frozen-ranking Pi smoke tests (local simulated endpoint, no credentials required). The `all-150` case runs every task; `one-episode` runs a single split-2 task through the subset path:
 
 ```bash
 ALPHAAPOLLO_FROZEN_SMOKE=1 python -m pytest -q -s \
@@ -86,7 +86,7 @@ export BIO_SPLIT_DIR="$BIO_WORK/splits/split-build/splits"
 export BIO_ARCHIVE="$BIO_WORK/cache/downloads/analysis-data/analysis_data.zip"
 ```
 
-For live STATE inference, install `uv`, rootless Podman 5.8+, and NVIDIA container support (at least 10 GiB free for the image build). `prepare_public_state.sh` downloads the pinned K562 checkpoint, control H5AD and released TRAIN-prediction H5AD (read by Gene Discovery's `train_ridge` target scoring) from the [Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md) according to [state-fewshot-k562-release.yaml](state-fewshot-k562-release.yaml) and builds a digest-pinned local VC image and binding:
+For live STATE inference, install `uv`, rootless Podman 5 (exercised with 5.7.1 and 5.8.3; older major versions were not exercised), and NVIDIA container support through CDI (at least 10 GiB free for the image build, in a Podman storage location that is not on a full root filesystem — set `graphroot` in your `storage.conf` if needed). `prepare_public_state.sh` downloads the pinned K562 checkpoint, control H5AD and released TRAIN-prediction H5AD (read by Gene Discovery's `train_ridge` target scoring) from the [Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md) according to [state-fewshot-k562-release.yaml](state-fewshot-k562-release.yaml) and builds a digest-pinned local VC image and binding:
 
 ```bash
 bash examples/bio/prepare_public_state.sh "$BIO_WORK/state"
@@ -94,6 +94,34 @@ export BIO_STATE_MODEL_DIR="$BIO_WORK/state/model/fewshot/k562"
 export BIO_STATE_MODEL_BINDING="$BIO_WORK/state/state-model-binding.yaml"
 export BIO_GPU=0
 ```
+
+### Host prerequisites for STATE containers
+
+These checks are host-specific; adjust them to your site.
+
+- Apollo runs sandboxed STATE calls in rootless Podman with `--read-only` and
+  `--cap-drop all` through AlphaCore's Podman sandbox, which passes the CDI
+  device `nvidia.com/gpu=all` and selects `$BIO_GPU` with `CUDA_VISIBLE_DEVICES`
+  (other AlphaCore container paths request `nvidia.com/gpu=<index>`; check the
+  form your run uses). Some NVIDIA CDI specifications run
+  `nvidia-cdi-hook create-symlinks` / `update-ldcache` hooks that write into the
+  container root filesystem; with `--read-only` they fail with
+  `error executing hook ... nvidia-cdi-hook`. Verify with
+  `podman run --rm --read-only --device nvidia.com/gpu=all -e CUDA_VISIBLE_DEVICES="$BIO_GPU" <image> nvidia-smi`
+  (and the same with `--device "nvidia.com/gpu=$BIO_GPU"`)
+  (or a CUDA import in the VC image). If it fails, use a CDI specification that
+  does not need those hooks (for example, one generated with
+  `nvidia-ctk cdi generate --disable-hook create-symlinks --disable-hook update-ldcache`
+  whose library symlinks are provided as bind mounts), placed in a directory listed
+  by `cdi_spec_dirs` in `containers.conf`.
+- The STATE image build pulls a digest-pinned `docker.io/library/python` base,
+  `prepare_public_state.sh` downloads model files from Hugging Face and the runtime
+  from PyPI/PyTorch. Where those registries are unreachable or slow, configure a
+  registry mirror in `registries.conf`, `HF_ENDPOINT`, and pip/uv index URLs
+  (`PIP_INDEX_URL`, `UV_INDEX_URL`); digests and file hashes are still verified.
+- Gene Discovery's live database tools call PubMed, Open Targets, STRING,
+  UniProt, Reactome, GO, HPA and KEGG; the run writes `database-preflight.json`
+  and drops the tool when no source is reachable.
 
 ## Run the frozen K562 ranking
 
@@ -123,6 +151,35 @@ If `capture_database` is interrupted, rerun it with `--resume` and the same outp
 ```bash
 python -m examples.bio.frozen_ranking --config frozen-ranking-grader.yaml --grade-only
 ```
+
+### One-episode smoke run
+
+The default run is 3 splits x 50 Hallmarks = 150 Pi episodes. To run one episode, fit split-1 only and keep its first Hallmark. Split-1 has `database_weight: 0`, so it needs no `capture_database` run. STATE features are still required: every K562 split partitions the same 2,006 genes, and fitting reads TRAIN features, so `capture_state` has no smaller split-level input.
+
+```bash
+python -m examples.bio.frozen_ranking.fit_public \
+  --archive "$BIO_ARCHIVE" --split-dir "$BIO_SPLIT_DIR" \
+  --state-features "$BIO_WORK/state-features.npz" \
+  --splits split-1 --max-hallmarks 1 \
+  --out "$BIO_WORK/frozen-k562-smoke"
+python -m examples.bio.frozen_ranking \
+  --config "$BIO_WORK/frozen-k562-smoke/frozen-ranking.yaml" --validate-config
+python -m examples.bio.frozen_ranking \
+  --config "$BIO_WORK/frozen-k562-smoke/frozen-ranking.yaml" --predict-only
+```
+
+The generated launcher binds only the selected splits and records the selection in a `subset` block:
+
+```yaml
+subset:
+  splits: [split-1]        # any of split-1, split-2, split-3
+  max_hallmarks: 1         # first N of each split's sorted Hallmark axis, or:
+  # hallmarks: [HALLMARK_APOPTOSIS]
+```
+
+To run a smoke episode from an existing full bundle, add the same `subset` block to its launcher. Prediction then runs only the selected tasks. Use `--splits split-2` or `split-3` with `--database-features` when the database path must be exercised. `build_bundle` accepts the same `--splits`, `--max-hallmarks` and `--hallmarks` flags.
+
+A subset run writes `subset` to `resolved-config.json`, adds a `subset` block that lists the sealed Hallmarks and episode count to `prediction-seal.json`, and uses a `bio-k562-subset-` run ID. `--grade-only` grades only the sealed tasks. It refuses a grading configuration whose `subset` block differs from the sealed one. Hit labels are still built on the full official axis per Hallmark. The scorer shares one tie-breaking random stream across a split's Hallmarks in sorted order. A `max_hallmarks` prefix therefore scores as in the full run, but named `hallmarks` can change `recall_at_fdr` when scores tie. Treat subset results as smoke checks, not benchmark numbers.
 
 ## Evaluate through AlphaDiana
 

@@ -1,6 +1,6 @@
 # Biology Results
 
-Completed PerturbHD evaluation across K562, RPE1, HepG2, and Jurkat. The eight-method comparison below uses archived predictions and scoring code from November 2026. [Historical launch and evaluation commands](reproduction.md) identify the archived entry points and environments. Use the [tested release startup commands](release-startup.md) for current Apollo and Diana.
+Completed PerturbHD evaluation across K562, RPE1, HepG2, and Jurkat. The eight-method comparison below uses archived predictions and scoring code from November 2026. [Historical launch and evaluation commands](reproduction.md) identify the archived entry points and environments. Use the [tested release startup commands](release-startup.md) for current Apollo and Diana. Both require the retained archives, which are not distributed with this repository; [runnable public routes](#run-bio-without-the-archives) use only public data.
 
 ## Updating this record
 
@@ -77,6 +77,53 @@ The source records include the summary CSV, split-level CSV, per-Hallmark CSV, f
 ## Launch and evaluation
 
 Use the [tested Apollo and Diana commands](release-startup.md) for current four-cell zero-shot startup. The [historical reproduction inventory](reproduction.md) retains the original eight-method launch, scoring and aggregation scripts with their matching archives.
+
+## Run Bio without the archives
+
+The table above, the [release startup](release-startup.md) and the
+[historical reproduction](reproduction.md) commands all read the retained
+archives in the [inventory](reproduction.md#archive-inventory) (initial VC64
+features, TRAIN-fitted heads, frozen database, resolved configurations). They are
+not published, so those commands cannot run from a fresh checkout. The following
+routes use only public PerturbHD data, the public Arc STATE release and the
+documented setup. They exercise the same components on one task; they do not
+reproduce the table's numbers.
+
+| Route | What runs | Guide |
+|---|---|---|
+| Gene Discovery, one task | K562, `HALLMARK_TNFA_SIGNALING_VIA_NFKB`: Pi 1.5.0 + Qwen at `medium`, live database tool, STATE scout plus adaptive appends on one GPU, Diana-protocol grading | [Gene Discovery](../../../examples/bio/README.md#gene-discovery-vc-baseline-and-replay-ui) |
+| Frozen K562 ranking | Pi 1.5.0 + Qwen at `medium` over frozen public STATE/database evidence; a `subset:` selects one split and Hallmark for a single-episode check | [Frozen K562 ranking](../../../examples/bio/README.md#run-the-frozen-k562-ranking) |
+| AlphaDiana, one task | Diana's `apollo` agent with its task-owned Bio MCP session, scored by the `perturbhd` scorer on a constructed task; `direct_bio` baselines through the same CLI | [Evaluate through AlphaDiana](../../../examples/bio/README.md#evaluate-through-alphadiana) |
+
+Gene Discovery from a fresh environment ([setup](../../../examples/bio/README.md#environment-setup),
+[STATE prerequisites](../../../examples/bio/README.md#host-prerequisites-for-state-containers)):
+
+```bash
+python -m examples.bio.agent_state_comparison.prepare_public_splits \
+  --cache-root "$BIO_WORK/cache" --output-root "$BIO_WORK/splits"
+bash examples/bio/prepare_public_state.sh "$BIO_WORK/state"
+python - <<'PY'
+import os, zipfile
+archive = os.path.expandvars("$BIO_WORK/cache/downloads/analysis-data/analysis_data.zip")
+member = "analysis_data/mean_effects_aucell/replogle_k562_essential_full-h.all-all.pq"
+target = os.path.expandvars("$BIO_WORK/replogle_k562_essential_full-h.all-all.pq")
+open(target, "wb").write(zipfile.ZipFile(archive).read(member))
+PY
+export BIO_STATE_MODEL_DIR="$BIO_WORK/state/model/fewshot/k562"
+export BIO_STATE_MODEL_BINDING="$BIO_WORK/state/state-model-binding.yaml"
+export BIO_PERTURBHD_DATASET_ID=replogle_k562_essential_full
+export BIO_PERTURBHD_PARQUET="$BIO_WORK/replogle_k562_essential_full-h.all-all.pq"
+export BIO_RUN_DIR="$BIO_WORK/gene-discovery" BIO_GPU=0   # an allocated GPU index
+export BIO_PI_BASE_URL=https://your-gateway/v1 POOL_API_KEY=...   # Qwen endpoint
+python -m examples.bio.run_gene_discovery \
+  --config examples/bio/configs/gene_discovery_qwen.yaml --validate-config
+python -m examples.bio.run_gene_discovery \
+  --config examples/bio/configs/gene_discovery_qwen.yaml
+```
+
+The run writes `demo_run.json` (rounds, final prediction, Recall@5% budget and
+Recall@20% FDR from the sealed evaluator image), `inference-budget.json` (STATE
+calls), `database-preflight.json` and the Pi audit under `agent-audit/`.
 
 ## Release startup validation
 

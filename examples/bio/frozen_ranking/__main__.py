@@ -44,7 +44,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     splits = prepare(config, path.parent)
     if environment is None:
-        print("Validated the frozen ranking bindings for all three K562 splits.")
+        if config.subset is None:
+            print("Validated the frozen ranking bindings for all three K562 splits.")
+        else:
+            episodes = sum(len(bank.hallmarks) for bank in splits.values())
+            print(
+                f"Validated the frozen ranking SUBSET bindings: {', '.join(splits)}, "
+                f"{episodes} episode(s); this is not the full 150-task benchmark."
+            )
         return 0
 
     from .runtime import run

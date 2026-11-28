@@ -5,8 +5,12 @@ defaults:
 experiment:
   model:
     name: qwen-gateway/qwen3.8-27b-fp8
-    reasoning_effort: "off"
+    reasoning_effort: medium  # Published Bio setting (Pi 1.5.0 + Qwen, medium).
 runtime:
   agent: pi
   pi_settings: ./pi_qwen_settings.json
   pi_models: ./pi_qwen_models.json
+  session:
+    # Medium reasoning plus live database follow-up queries need more than the
+    # base preset's 600 s; one timed-out session ends the episode ungraded.
+    timeout_s: 1800

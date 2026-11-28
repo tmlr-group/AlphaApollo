@@ -1401,3 +1401,116 @@ def test_zero_turn_failure_keeps_the_base_error_and_writes_no_trajectory(tmp_pat
     )
     assert record.metrics_evidence_status == "unavailable"
     assert not (cell / "traj.jsonl").exists() or not (cell / "traj.jsonl").stat().st_size
+
+
+_INTERRUPTED_CELLS_SCRIPT = r"""
+import json
+import sys
+from pathlib import Path
+
+from alphaapollo.records.workflow import ScoredTask
+from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows.run import run_batch
+
+root, cli, resume = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "resume"
+(root / "prepared.jsonl").write_text(json.dumps({"task_id": "t", "question": "q"}) + "\n")
+raw = {
+    "version": 1,
+    "workflow": {
+        "version": 1,
+        "name": "w",
+        "roles": [{"id": "solver", "target": "solver", "system_prompt": "S"}],
+        "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+        "entry_step": "solve",
+        "transitions": [],
+    },
+    "dataset": {
+        "path": "prepared.jsonl", "format": "jsonl", "input_key": "question", "id_key": "task_id"
+    },
+    "runtimes": {"solver": {"type": "external", "options": {
+        "agent": "claude_code", "model": "m", "session": {"cli": cli, "timeout_s": 300}}}},
+    "verifiers": {},
+    "environment": {"type": "none", "options": {}},
+    "output": {"directory": str(root / "output"), "format": "jsonl"},
+    "execution": {"samples": 1, "concurrency": 2},
+}
+problems = [
+    ScoredTask(id=f"p{i}", problem=f"P {i}", gold_answer="42", metadata={}) for i in range(2)
+]
+print("starting", flush=True)
+config = parse_run_config(raw, base_dir=root)
+records = run_batch(config, workdir=root / "w", problems=problems, resume=resume)
+print(json.dumps([[r.termination_reason, r.correct] for r in records]), flush=True)
+"""
+
+
+def _claude_stream_agent(path: Path, *, sleep: str) -> Path:
+    # The answer is already on stdout when the agent hangs, so a cut-off cell
+    # would otherwise look correct.
+    path.write_text(
+        "#!/bin/sh\n"
+        "cat >/dev/null\n"
+        'echo \'{"type":"system","subtype":"init","session_id":"s1","model":"m"}\'\n'
+        'echo \'{"type":"assistant","message":{"role":"assistant","content":'
+        '[{"type":"text","text":"42"}],"usage":{"input_tokens":5,"output_tokens":3}}}\'\n'
+        'echo \'{"type":"result","subtype":"success","is_error":false,"result":"42",'
+        '"session_id":"s1","usage":{"input_tokens":5,"output_tokens":3}}\'\n'
+        f"{sleep}\n"
+    )
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.parametrize("interrupts", [1, 2])
+def test_interrupted_concurrent_cells_are_retried_on_resume(
+    tmp_path: Path, interrupts: int
+) -> None:
+    """Cells cut off by Ctrl-C are retryable errors, never finished results.
+
+    A second Ctrl-C ~20 ms later lands while the pool waits for its workers and
+    clears the process-wide flag early; the per-cell decision must not depend on it.
+    """
+
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    tag = "96.3"
+    slow = _claude_stream_agent(tmp_path / "slow.sh", sleep=f"sleep {tag}")
+    fast = _claude_stream_agent(tmp_path / "fast.sh", sleep="true")
+    run = [sys.executable, "-c", _INTERRUPTED_CELLS_SCRIPT, str(tmp_path)]
+    child = subprocess.Popen(
+        [*run, str(slow), "fresh"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        assert child.stdout.readline() == "starting\n"
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            running = subprocess.run(
+                ["pgrep", "-f", f"^sleep {tag}$"], capture_output=True, text=True
+            ).stdout.split()
+            if len(running) == 2:
+                break
+            time.sleep(0.1)
+        assert len(running) == 2
+        child.send_signal(signal.SIGINT)
+        if interrupts == 2:
+            time.sleep(0.02)
+            child.send_signal(signal.SIGINT)
+        child.communicate(timeout=30)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    assert subprocess.run(["pgrep", "-f", f"^sleep {tag}$"], capture_output=True).returncode == 1
+    results = sorted((tmp_path / "w").glob("*/p000*/sample-000/result.json"))
+    for path in results:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["termination_reason"] == "error"
+        assert "StopRequested" in saved["error"]
+
+    resumed = subprocess.run(
+        [*run, str(fast), "resume"], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert json.loads(resumed.stdout.splitlines()[-1]) == [["final", True], ["final", True]]

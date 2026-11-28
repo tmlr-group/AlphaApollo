@@ -306,46 +306,6 @@ def test_host_runner_closes_a_call_left_open_by_its_process(tmp_path: Path) -> N
     assert "ALPHAAPOLLO_MODEL_CALL:begin" in result.stderr
 
 
-def test_legacy_timeout_reports_when_the_killed_tree_outlives_its_drain(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    class StuckProcess:
-        pid = 12345
-        returncode = None
-
-        def __init__(self) -> None:
-            self.communicate_calls = 0
-
-        def communicate(self, *_args: Any, **_kwargs: Any) -> tuple[str, str]:
-            self.communicate_calls += 1
-            raise subprocess.TimeoutExpired(cmd=["agent"], timeout=1)
-
-    process = StuckProcess()
-    monkeypatch.setattr(cli_module.subprocess, "Popen", lambda *_args, **_kwargs: process)
-    monkeypatch.setattr(cli_module, "_kill_process_group", lambda _process: True)
-
-    result = host_cli_runner(
-        ["agent"],
-        prompt="solve",
-        workspace=tmp_path,
-        timeout_s=1,
-        env=None,
-    )
-
-    assert process.communicate_calls == 2
-    assert result.timed_out is True
-    assert result.cleanup_incomplete is True
-    assert result.stderr == "partial stream unreadable: the process tree outlived its kill"
-    outcome = finalize_outcome(ExternalRunOutcome(final_text="partial"), result, timeout_s=1)
-    assert outcome.termination_reason == "timeout"
-    assert outcome.provider_metadata == {
-        "cleanup_incomplete": True,
-        "stderr": result.stderr,
-        "timeout_s": 1,
-        "partial_stream": True,
-    }
-
-
 def test_no_waitid_exit_observation_revokes_group_signal_permission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -778,3 +738,205 @@ def _kill_if_alive(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         return
+
+
+def _group_alive(pgid: int, *, settle_s: float = 5.0) -> bool:
+    # Killed descendants are reaped by init asynchronously; allow that to settle.
+    deadline = time.monotonic() + settle_s
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.05)
+
+
+def test_process_interrupt_stops_runs_on_worker_threads_and_drops_queued_ones(
+    tmp_path: Path,
+) -> None:
+    """A signal reaches only the main thread; worker-thread agents must stop too."""
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    from alphaapollo.tool_execution.control import process_interrupted, shutdown_pool_on_interrupt
+
+    started: list[int] = []
+    original_popen = subprocess.Popen
+
+    def recording_popen(*args: Any, **kwargs: Any) -> subprocess.Popen:
+        process = original_popen(*args, **kwargs)
+        started.append(process.pid)
+        return process
+
+    def agent(_: int) -> CliRun:
+        # No caller cancel and a wall deadline: the path a timed Pi run takes.
+        return host_cli_runner(
+            ["sh", "-c", "sleep 30 & sleep 30; wait"],
+            prompt="",
+            workspace=tmp_path,
+            timeout_s=60,
+            env=None,
+        )
+
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        cli_module.subprocess.Popen = recording_popen  # type: ignore[misc]
+        futures = [pool.submit(agent, index) for index in range(3)]
+        deadline = time.monotonic() + 10
+        while len(started) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert len(started) == 2
+        began = time.monotonic()
+        shutdown_pool_on_interrupt(pool)
+        assert time.monotonic() - began < 10
+    finally:
+        cli_module.subprocess.Popen = original_popen  # type: ignore[misc]
+        pool.shutdown(wait=True, cancel_futures=True)
+
+    assert not process_interrupted()
+    assert [future.result().cancelled for future in futures[:2]] == [True, True]
+    assert futures[2].cancelled()
+    assert len(started) == 2
+    assert not any(_group_alive(pid) for pid in started)
+
+
+def test_interrupted_process_refuses_to_launch_a_new_agent(tmp_path: Path) -> None:
+    from alphaapollo.tool_execution.control import interrupted_runs
+
+    with interrupted_runs():
+        result = host_cli_runner(
+            ["sh", "-c", "exit 0"], prompt="", workspace=tmp_path, timeout_s=5, env=None
+        )
+    assert result.cancelled is True
+    after = host_cli_runner(
+        ["sh", "-c", "exit 0"], prompt="", workspace=tmp_path, timeout_s=5, env=None
+    )
+    assert after.cancelled is False and after.returncode == 0
+
+
+_INTERRUPT_SCRIPT = r"""
+import sys
+from pathlib import Path
+
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.external.cli import host_cli_runner
+from alphaapollo.reasoning.agents.external_agent_runtime import (
+    ExternalAgentRuntime,
+    ExternalRunOutcome,
+)
+
+tag, root = sys.argv[1], Path(sys.argv[2])
+
+
+class SleepingSession:
+    def run(self, task, *, workspace, cancel=None):
+        print("started", flush=True)
+        host_cli_runner(["sh", "-c", f"sleep {tag} & sleep {tag}; wait"], prompt="",
+                        workspace=workspace, timeout_s=None, env=None, cancel=cancel)
+        return ExternalRunOutcome(final_text="")
+
+    def close(self):
+        pass
+
+
+runtime = ExternalAgentRuntime(SleepingSession, agent="fake", model="m",
+                               workspace_root=root, concurrency=2)
+tasks = [AgentTask(task_id=f"t{i}", system="", prompt="p") for i in range(3)]
+try:
+    runtime.run_batch(tasks)
+finally:
+    runtime.close()
+"""
+
+
+def test_ctrl_c_during_a_concurrent_external_batch_stops_every_agent(tmp_path: Path) -> None:
+    tag = "93.7"
+    process = subprocess.Popen(
+        [sys.executable, "-c", _INTERRUPT_SCRIPT, tag, str(tmp_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        lines = [process.stdout.readline(), process.stdout.readline()]
+        assert lines == ["started\n", "started\n"]
+        time.sleep(0.5)
+        process.send_signal(signal.SIGINT)
+        _, stderr = process.communicate(timeout=20)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    assert "KeyboardInterrupt" in stderr
+    survivors = subprocess.run(
+        ["pgrep", "-f", f"^sleep {tag}$"], capture_output=True, text=True
+    ).stdout.split()
+    assert survivors == []
+
+
+_SIGNAL_SAFE_SCRIPT = r"""
+import os
+import signal
+import sys
+import threading
+import time
+
+from alphaapollo.tool_execution import control
+from alphaapollo.workflows.run import interrupt_external_agents
+
+mode = sys.argv[1]
+
+
+def terminate(signum, frame):
+    # The shape of the Core command's handler: ignore repeats, interrupt, unwind.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    interrupt_external_agents()
+    if mode == "locked":
+        raise SystemExit(143)
+
+
+signal.signal(signal.SIGTERM, terminate)
+stop = threading.Event()
+
+if mode == "locked":
+    # SIGTERM lands while this (the main) thread holds the registry lock.
+    with control._stop_listeners_lock:
+        print("ready", flush=True)
+        time.sleep(30)
+else:
+    def worker():
+        with control.process_stop_listener(stop):
+            print("ready", flush=True)
+            if stop.wait(10):
+                print("worker cancelled", flush=True)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+"""
+
+
+@pytest.mark.parametrize("mode", ["locked", "worker"])
+def test_signal_handler_interrupt_never_blocks_and_reaches_worker_listeners(mode: str) -> None:
+    child = subprocess.Popen(
+        [sys.executable, "-c", _SIGNAL_SAFE_SCRIPT, mode],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout.readline() == "ready\n"
+        child.send_signal(signal.SIGTERM)
+        stdout, stderr = child.communicate(timeout=15)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    if mode == "locked":
+        assert child.returncode == 143, stderr
+    else:
+        assert child.returncode == 0, stderr
+        assert stdout == "worker cancelled\n"

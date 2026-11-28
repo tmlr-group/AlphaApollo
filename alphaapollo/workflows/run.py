@@ -28,6 +28,11 @@ from alphaapollo.records.workflow.checkpoints import IncrementalWorkflowRecorder
 from alphaapollo.records.workflow.models import WorkflowInput, WorkflowResult
 from alphaapollo.records.workflow.storage import persist_results
 from alphaapollo.records.workflow.summary import RunRecord, ScoredTask
+from alphaapollo.tool_execution.control import (
+    clear_process_interrupt as clear_external_agent_interrupt,
+)
+from alphaapollo.tool_execution.control import interrupt_process_runs as interrupt_external_agents
+from alphaapollo.tool_execution.control import shutdown_pool_on_interrupt
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -71,6 +76,8 @@ if TYPE_CHECKING:
     from alphaapollo.workflows.memory.adapter import WorkflowMemoryAdapter
 
 __all__ = [
+    "clear_external_agent_interrupt",
+    "interrupt_external_agents",
     "load_prepared_inputs",
     "load_configured_workflow",
     "needs_repeated_run",
@@ -445,7 +452,12 @@ def run_batch(
     if workers == 1:
         return [execute(cell) for cell in cells]
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(execute, cells))
+        try:
+            return list(pool.map(execute, cells))
+        except (KeyboardInterrupt, SystemExit):
+            # Signals reach only this thread; stop the agents on the workers too.
+            shutdown_pool_on_interrupt(pool)
+            raise
 
 
 # Public execution operations consumed by Core's command application.

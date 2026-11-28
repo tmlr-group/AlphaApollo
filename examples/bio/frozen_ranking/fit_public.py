@@ -26,7 +26,7 @@ from .build_bundle import (
     _write_json,
     build_bundle,
 )
-from .config import SPLITS, Settings, sha256
+from .config import SPLITS, Settings, Subset, add_subset_arguments, sha256, subset_from_args
 from .public_inputs import load_k562_splits
 
 _RECIPE = _DEFAULT_TEMPLATE.with_name("frozen_ranking_k562_fit.yaml")
@@ -137,23 +137,28 @@ def fit_public_bundle(
     archive: Path,
     split_dir: Path,
     state_features: Path,
-    database_features: Path,
+    database_features: Path | None,
     output: Path,
     recipe_path: Path = _RECIPE,
+    subset: Subset | None = None,
 ) -> Path:
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"bundle destination already exists: {output}")
     recipe = _Recipe.model_validate(yaml.safe_load(recipe_path.read_text(encoding="utf-8")))
     reference = yaml.safe_load(_PUBLIC_REFERENCE.read_text(encoding="utf-8"))["dataset"]
     launcher = yaml.safe_load(_DEFAULT_TEMPLATE.read_text(encoding="utf-8"))
+    selected = SPLITS if subset is None else subset.splits
+    weighted = [split for split in selected if launcher["splits"][split]["database_weight"]]
+    if database_features is None and weighted:
+        raise ValueError(f"{', '.join(weighted)} use database evidence; pass --database-features")
     state_features = state_features.resolve()
-    database_features = database_features.resolve()
-    features = {
-        "state": _load_features(state_features),
-        "database": _load_features(database_features),
-    }
-    source_hashes = {"state": sha256(state_features), "database": sha256(database_features)}
-    memberships = load_k562_splits(split_dir)
+    features = {"state": _load_features(state_features)}
+    source_hashes = {"state": sha256(state_features)}
+    if database_features is not None:
+        database_features = database_features.resolve()
+        features["database"] = _load_features(database_features)
+        source_hashes["database"] = sha256(database_features)
+    memberships = load_k562_splits(split_dir, selected)
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
@@ -200,13 +205,13 @@ def fit_public_bundle(
                     "test_outcomes_read": False,
                     "membership_source": "artifact-derived",
                     "state_features": str(state_features),
-                    "database_features": str(database_features),
+                    "database_features": database_features and str(database_features),
                     "splits": splits,
                 }
             ),
             encoding="utf-8",
         )
-        bundle = build_bundle(inputs_path, staging / "bundle").parent
+        bundle = build_bundle(inputs_path, staging / "bundle", subset=subset).parent
         _write_json(
             bundle / "refit-provenance.json",
             {
@@ -229,9 +234,14 @@ def main(argv: list[str] | None = None) -> None:
         "--split-dir", required=True, type=Path, help="directory of imported split manifests"
     )
     parser.add_argument("--state-features", required=True, type=Path, help="STATE feature NPZ")
-    parser.add_argument("--database-features", required=True, type=Path, help="database NPZ")
+    parser.add_argument(
+        "--database-features",
+        type=Path,
+        help="database NPZ; required unless every selected split has database_weight 0",
+    )
     parser.add_argument("--out", required=True, type=Path, help="new bundle directory")
     parser.add_argument("--recipe", type=Path, default=_RECIPE, help="target and alpha per split")
+    add_subset_arguments(parser)
     args = parser.parse_args(argv)
     try:
         print(
@@ -242,6 +252,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.database_features,
                 args.out,
                 args.recipe,
+                subset_from_args(args),
             )
         )
     except (KeyError, OSError, ValueError, yaml.YAMLError, BadZipFile) as error:
