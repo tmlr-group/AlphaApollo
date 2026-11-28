@@ -128,11 +128,32 @@ def test_p1_general_description_has_its_own_identity(
     assert identity["sha256"] != historical_sha256
 
 
+def test_public_toolset_classification_aliases_preserve_imports_and_identity():
+    from alphaapollo.domains.robotics.tools.default_toolset import (
+        PROGRAM_STOP_TOOLSET_IDS,
+        V1_2_1_TOOLSET_IDS,
+        V1_FAMILY_TOOLSET_IDS,
+    )
+
+    for name, value in (
+        ("PROGRAM_STOP_TOOLSET_IDS", PROGRAM_STOP_TOOLSET_IDS),
+        ("V1_2_1_TOOLSET_IDS", V1_2_1_TOOLSET_IDS),
+        ("V1_FAMILY_TOOLSET_IDS", V1_FAMILY_TOOLSET_IDS),
+    ):
+        assert name in dt.__all__
+        assert value is dt.TOOLSET_IDS
+
+
 def test_composed_ids_appear_in_every_table_without_duplicates():
     assert len(dt.TOOLSET_IDS) == len(set(dt.TOOLSET_IDS))
+    assert len(dt.V1_FAMILY_TOOLSET_IDS) == len(set(dt.V1_FAMILY_TOOLSET_IDS))
+    assert len(dt.PROGRAM_STOP_TOOLSET_IDS) == len(set(dt.PROGRAM_STOP_TOOLSET_IDS))
     for toolset in COMPOSED:
         assert toolset in dt.TOOLSET_IDS
+        assert toolset in dt.V1_FAMILY_TOOLSET_IDS
+        assert toolset in dt.V1_2_1_TOOLSET_IDS
         assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
+        assert toolset in dt.PROGRAM_STOP_TOOLSET_IDS
         assert toolset in dt.TOOL_IDS_BY_TOOLSET
         assert toolset in dt.REQUIRED_TOOL_IDS_BY_TOOLSET
         assert dt.V1_2_1_VERSION_BY_TOOLSET[toolset] == "v1.2.4"

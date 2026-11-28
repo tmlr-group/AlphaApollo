@@ -52,6 +52,10 @@ TOOLSET_IDS = (
     *V1_2_4_PROGRAMS_TOOLSET_IDS,
     TOOLSET_GENERAL_V1_2_4_ID,
 )
+# Public compatibility names; internal validation uses TOOLSET_IDS directly.
+V1_2_1_TOOLSET_IDS = TOOLSET_IDS
+PROGRAM_STOP_TOOLSET_IDS = TOOLSET_IDS
+V1_FAMILY_TOOLSET_IDS = TOOLSET_IDS
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 VLA_TOOL_ID = "vla_act"
 # General tools served by the episode workspace (which owns their descriptions and execution).
