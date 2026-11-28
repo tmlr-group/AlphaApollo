@@ -31,6 +31,10 @@ from alphaapollo.domains.bio.tools.evidence import (
     EvidenceEnvelope,
     Provenance,
 )
+from alphaapollo.domains.bio.tools.sandbox_diagnostics import (
+    bounded_diagnostic,
+    describe_exception,
+)
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.sandbox.base import SandboxProfile
 from alphaapollo.tool_execution.sandbox.manager import SandboxManager
@@ -337,8 +341,8 @@ class BioToolSandbox:
                 if response.exit_code != 0:
                     backend.failed = True
                 return response
-        except Exception:
-            return self._error(request, "backend_failure")
+        except Exception as error:
+            return self._error(request, "backend_failure", diagnostic=describe_exception(error))
 
     def _execute(
         self,
@@ -376,6 +380,7 @@ class BioToolSandbox:
         backend: PodmanBackend | None = None
         response: ToolResponse
         cleanup_failed = False
+        cleanup_error: str | None = None
         try:
             backend = leased_backend or self._manager.acquire(kind="podman", profile=profile)
             image_digest = backend.image_digest
@@ -419,7 +424,9 @@ class BioToolSandbox:
             record = backend.exec_argv(command)
             if record.exit_code != 0:
                 code = "backend_timeout" if record.exit_code == 124 else "backend_failure"
-                response = self._error(request, code, exit_code=record.exit_code or 1)
+                response = self._error(
+                    request, code, exit_code=record.exit_code or 1, diagnostic=record.stderr
+                )
             else:
                 response = self._publish_success(
                     backend=backend,
@@ -433,16 +440,17 @@ class BioToolSandbox:
                 )
         except (TypeError, ValueError, ValidationError, json.JSONDecodeError):
             response = self._error(request, "invalid_tool_output", exit_code=2)
-        except Exception:
-            response = self._error(request, "backend_failure")
+        except Exception as error:
+            response = self._error(request, "backend_failure", diagnostic=describe_exception(error))
         finally:
             if backend is not None:
                 try:
                     backend.release()
-                except Exception:
+                except Exception as error:
                     cleanup_failed = True
+                    cleanup_error = describe_exception(error)
         if cleanup_failed and response.exit_code == 0:
-            return self._error(request, "backend_failure")
+            return self._error(request, "backend_failure", diagnostic=cleanup_error)
         return response
 
     def _publish_success(
@@ -574,10 +582,18 @@ class BioToolSandbox:
         )
 
     @staticmethod
-    def _error(request: ToolRequest, code: str, *, exit_code: int = 1) -> ToolResponse:
+    def _error(
+        request: ToolRequest, code: str, *, exit_code: int = 1, diagnostic: str | None = None
+    ) -> ToolResponse:
+        """A typed failure; a diagnostic is bounded and redacted before it is attached."""
+
+        error: dict[str, Any] = {"code": code}
+        diagnostic = bounded_diagnostic(diagnostic)
+        if diagnostic:
+            error["details"] = {"diagnostic": diagnostic}
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
-            stderr=json.dumps({"error": {"code": code}}, separators=(",", ":")),
+            stderr=json.dumps({"error": error}, separators=(",", ":")),
             exit_code=exit_code,
         )

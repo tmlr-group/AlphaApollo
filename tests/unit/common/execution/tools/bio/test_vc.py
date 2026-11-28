@@ -10,8 +10,14 @@ import pytest
 from alphacore.artifacts.schemas import ArtifactRef
 
 from alphaapollo.domains.bio.runtime import STATE_CHECKPOINT_SHA256
+from alphaapollo.domains.bio.tools.sandbox_diagnostics import BioSandboxFailure
 from alphaapollo.domains.bio.tools.vc import SandboxedVCPredictor
-from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
+from alphaapollo.tool_execution import (
+    ArtifactStore,
+    ExecutionContext,
+    ToolRequest,
+    ToolResponse,
+)
 from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
 
 anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
@@ -125,6 +131,41 @@ def test_candidate_manifest_contains_only_the_requested_order(tmp_path):
     )
 
     assert [row["perturbation"] for row in rows] == ["G3", "G1"]
+
+
+@pytest.mark.parametrize(
+    ("stderr", "code", "diagnostic"),
+    [
+        (
+            '{"error":{"code":"backend_failure","details":{"diagnostic":"RuntimeError: STATE '
+            'backend failed (exit 1): hidden size is not a multiple of the heads"}}}',
+            "backend_failure",
+            "RuntimeError: STATE backend failed (exit 1): "
+            "hidden size is not a multiple of the heads",
+        ),
+        ('{"error":{"code":"backend_timeout"}}', "backend_timeout", None),
+        ("not json", "backend_failure", None),
+    ],
+)
+def test_a_failed_sandbox_call_raises_its_code_and_diagnostic(tmp_path, stderr, code, diagnostic):
+    predictor = _make(tmp_path)
+    predictor._sandbox.execute = lambda **kwargs: ToolResponse(
+        call_id=kwargs["request"].call_id,
+        tool_id="state_predict",
+        stderr=stderr,
+        exit_code=1,
+    )
+
+    with pytest.raises(BioSandboxFailure, match="STATE sandbox inference failed") as raised:
+        predictor(
+            basal_artifact=predictor.basal_artifact,
+            candidate_ids=("G1",),
+            request=ToolRequest(call_id="state-1", tool_id="state_predict"),
+            context=ExecutionContext(session_id="state-test"),
+        )
+
+    assert raised.value.code == code
+    assert raised.value.diagnostic == diagnostic
 
 
 def test_constructor_rejects_mutable_default_profile(tmp_path):

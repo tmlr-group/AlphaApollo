@@ -15,6 +15,10 @@ from alphaapollo.domains.bio.tools.sandbox import (
     BioToolSandbox,
     StagedInput,
 )
+from alphaapollo.domains.bio.tools.sandbox_diagnostics import (
+    DIAGNOSTIC_MAX_CHARS,
+    bounded_diagnostic,
+)
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import BIO_TOOL_SANDBOX_PROFILE
 
@@ -211,3 +215,159 @@ def test_opt_in_podman_network_mode_preserves_historical_policy_identity(tmp_pat
         **fields, podman_network_mode="slirp4netns:allow_host_loopback=true"
     )
     assert sandbox._policy_digest(default_network) != sandbox._policy_digest(explicit_network)
+
+
+class _StartFailure(Exception):
+    """Stands in for alphacore's PodmanBackendError raised by ``acquire``."""
+
+
+class _FailingStartManager:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def acquire(self, *, kind: str, profile):
+        raise self.error
+
+
+class _NonzeroExitBackend(FakeBackend):
+    def __init__(self, *, exit_code: int, stderr: str) -> None:
+        super().__init__()
+        self.exit_code = exit_code
+        self.stderr = stderr
+
+    def exec_argv(self, argv) -> ToolCallRecord:
+        if argv[:2] == ["mkdir", "-p"] or argv[0] == "sha256sum":
+            return super().exec_argv(argv)
+        return ToolCallRecord(tool_id="test", stderr=self.stderr, exit_code=self.exit_code)
+
+
+def _run_echo(sandbox: BioToolSandbox, store: ArtifactStore):
+    ref = store.ref(store.put(b"{}", type_="application/json", created_by="test"))
+    return sandbox.execute(
+        request=ToolRequest(call_id="call-1", tool_id="echo", arguments={"value": "ok"}),
+        context=ExecutionContext(session_id="session-1"),
+        input_artifacts={"payload": ref},
+    )
+
+
+def test_a_podman_start_failure_surfaces_a_bounded_redacted_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BIO_TEST_API_TOKEN", "tok-value-that-must-not-leak")
+    sandbox, store, _, _ = _sandbox(tmp_path)
+    error = _StartFailure(
+        "failed to start Podman container 'apollo-bio-1' from image "
+        f"'{_IMAGE}': exit=126 stderr='Error: OCI runtime error: crun: "
+        '{"msg":"error executing hook `/usr/bin/nvidia-cdi-hook` (exit code: 1)"} '
+        "storage /srv/private-user/containers/storage token=tok-value-that-must-not-leak "
+        f"{'x' * 2 * DIAGNOSTIC_MAX_CHARS} last line names the hook failure'"
+    )
+    sandbox._manager = _FailingStartManager(error)
+
+    response = _run_echo(sandbox, store)
+
+    assert response.exit_code == 1
+    payload = json.loads(response.stderr)["error"]
+    assert payload["code"] == "backend_failure"
+    diagnostic = payload["details"]["diagnostic"]
+    assert len(diagnostic) <= DIAGNOSTIC_MAX_CHARS
+    assert diagnostic.startswith("[truncated] ")
+    assert diagnostic.endswith("last line names the hook failure'")
+    assert "/srv/private-user" not in response.stderr
+    assert "tok-value-that-must-not-leak" not in response.stderr
+
+
+def test_a_short_start_failure_keeps_the_exception_type_and_container_paths(
+    tmp_path: Path,
+) -> None:
+    sandbox, store, _, _ = _sandbox(tmp_path)
+    sandbox._manager = _FailingStartManager(
+        _StartFailure(
+            "exit=126 stderr='crun: error executing hook `/usr/bin/nvidia-cdi-hook` "
+            "for /home/someone/.local/share/containers'"
+        )
+    )
+
+    diagnostic = json.loads(_run_echo(sandbox, store).stderr)["error"]["details"]["diagnostic"]
+
+    assert diagnostic.startswith("_StartFailure: exit=126")
+    assert "/usr/bin/nvidia-cdi-hook" in diagnostic
+    assert "/home/someone" not in diagnostic
+    assert "<host-path>" in diagnostic
+
+
+def test_a_nonzero_container_exit_surfaces_the_stderr_tail(tmp_path: Path) -> None:
+    noise = "noise line\n" * 1000
+    stderr = (
+        "Traceback (most recent call last):\n"
+        '  File "/opt/alphaapollo-bio/container_entrypoint.py", line 1, in <module>\n'
+        f"{noise}"
+        "RuntimeError: STATE backend failed (exit 1): StrictDataclassClassValidationError: "
+        "hidden size is not a multiple of the number of attention heads\n"
+    )
+    backend = _NonzeroExitBackend(exit_code=1, stderr=stderr)
+    sandbox, store, _, _ = _sandbox(tmp_path, backend=backend)
+
+    response = _run_echo(sandbox, store)
+
+    assert response.exit_code == 1
+    assert backend.released is True
+    error = json.loads(response.stderr)["error"]
+    assert error["code"] == "backend_failure"
+    diagnostic = error["details"]["diagnostic"]
+    assert len(diagnostic) <= DIAGNOSTIC_MAX_CHARS
+    assert diagnostic.endswith("not a multiple of the number of attention heads")
+
+
+def test_a_timeout_keeps_its_code_and_an_empty_stderr_adds_no_details(tmp_path: Path) -> None:
+    sandbox, store, _, _ = _sandbox(
+        tmp_path, backend=_NonzeroExitBackend(exit_code=124, stderr="timed out after 5s")
+    )
+    timed_out = json.loads(_run_echo(sandbox, store).stderr)
+    assert timed_out == {
+        "error": {"code": "backend_timeout", "details": {"diagnostic": "timed out after 5s"}}
+    }
+
+    sandbox, store, _, _ = _sandbox(
+        tmp_path / "silent", backend=_NonzeroExitBackend(exit_code=3, stderr="  \n")
+    )
+    assert json.loads(_run_echo(sandbox, store).stderr) == {"error": {"code": "backend_failure"}}
+
+
+def test_bounded_diagnostic_redacts_host_identity_and_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BIO_TEST_SECRET", "s3cret-environment-value")
+    text = (
+        "open /data/users/alice/run/x.h5ad failed; C:\\Users\\alice\\x; ~/notes; "
+        "/workspace/inputs/basal.h5ad /opt/arc-state/bin/python /models/state-model/x "
+        "/opt/../etc/shadow OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwx "
+        "Authorization: Bearer abc.def https://user:pw@example.org/x 10.1.2.3 "
+        "s3cret-environment-value \x1b[31mred\x1b[0m"
+    )
+
+    once = bounded_diagnostic(text)
+
+    for leaked in (
+        "/data/users",
+        "alice",
+        "~/notes",
+        "/etc/shadow",
+        "sk-abcdefghijklmnopqrstuvwx",
+        "abc.def",
+        "user:pw",
+        "10.1.2.3",
+        "s3cret-environment-value",
+        "\x1b",
+    ):
+        assert leaked not in once, leaked
+    for kept in (
+        "/workspace/inputs/basal.h5ad",
+        "/opt/arc-state/bin/python",
+        "/models/state-model/x",
+        "OPENAI_API_KEY=<redacted>",
+    ):
+        assert kept in once, kept
+    assert bounded_diagnostic(once) == once
+    assert bounded_diagnostic(None) is None
+    assert bounded_diagnostic(b"  ") is None

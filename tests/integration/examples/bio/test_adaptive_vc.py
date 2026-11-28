@@ -103,6 +103,83 @@ def test_ledger_charges_failed_calls_and_blocks_budget_overrun(tmp_path) -> None
     assert ledger.snapshot()["budget"]["used_candidate_cells"] == 16
 
 
+def test_ledger_records_a_bounded_sandbox_failure_diagnostic(tmp_path) -> None:
+    ledger = _ledger(tmp_path)
+    ledger.reserve("scout", ("G1",))
+    ledger.fail(
+        "scout",
+        error={"sandbox_code": "backend_failure", "diagnostic": "crun: hook failed"},
+    )
+
+    call = ledger.snapshot()["calls"][0]
+    assert call["status"] == "failed"
+    assert call["error"] == {"sandbox_code": "backend_failure", "diagnostic": "crun: hook failed"}
+
+
+def test_adaptive_executor_surfaces_and_records_a_sandbox_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alphaapollo.domains.bio.tools.sandbox_diagnostics import BioSandboxFailure
+
+    class FailingSandboxedVCPredictor:
+        def __init__(self, *, artifact_store, basal_path, **_):
+            self.basal_artifact = artifact_store.ref(
+                artifact_store.put_file(
+                    basal_path, type_="application/x-anndata+h5ad", created_by="test"
+                )
+            )
+
+        def __call__(self, **_):
+            raise BioSandboxFailure(
+                "STATE sandbox inference failed",
+                code="backend_failure",
+                diagnostic="PodmanBackendError: crun: error executing hook /usr/bin/hook",
+            )
+
+    monkeypatch.setattr(adaptive_vc, "SandboxedVCPredictor", FailingSandboxedVCPredictor)
+    basal = tmp_path / "basal.h5ad"
+    candidates = tmp_path / "candidates.tsv"
+    basal.write_bytes(b"basal")
+    candidates.write_text("perturbation\tnum_cells\nG1\t8\nG2\t8\n", encoding="utf-8")
+    ledger = _ledger(tmp_path)
+    executor = create_adaptive_state_executor(
+        {
+            "candidates": ["G1", "G2"],
+            "basal_path": str(basal),
+            "candidate_tsv": str(candidates),
+            "binding_path": str(
+                Path(__file__).resolve().parents[4]
+                / "alphaapollo/configs/domains/bio/state/models/state-fewshot-k562.yaml"
+            ),
+            "gpu": "6",
+            "cells_per_candidate": 8,
+            "artifact_store": str(tmp_path / "artifacts"),
+            "budget_ledger": str(ledger.path),
+            "budget": {
+                "total_candidate_cells": 32,
+                "max_state_calls": 3,
+                "max_cells_per_candidate": 16,
+                "seed_schedule": [42, 43, 44],
+            },
+        }
+    )
+
+    response = executor.execute(
+        ToolRequest(call_id="scout", tool_id="state_predict", arguments={"candidate_ids": ["G1"]}),
+        ExecutionContext(session_id="test"),
+    )
+
+    details = {
+        "sandbox_code": "backend_failure",
+        "diagnostic": "PodmanBackendError: crun: error executing hook /usr/bin/hook",
+    }
+    assert response.exit_code == 1
+    assert json.loads(response.stderr) == {"error": {"code": "backend_failure", "details": details}}
+    call = ledger.snapshot()["calls"][0]
+    assert call["status"] == "failed"
+    assert call["error"] == details
+
+
 def test_budget_requires_one_unique_seed_per_call() -> None:
     with pytest.raises(ValueError, match="unique"):
         AdaptiveVCBudget(

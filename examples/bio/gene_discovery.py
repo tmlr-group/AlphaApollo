@@ -652,7 +652,11 @@ def _run_adaptive_gene_discovery(
         )
     )
     if scout_response.exit_code != 0:
-        raise RuntimeError("STATE scout inference failed; inspect inference-budget.json")
+        # The tool error is typed, and any sandbox diagnostic in it is bounded and redacted.
+        raise RuntimeError(
+            f"STATE scout inference failed: {scout_response.stderr}; "
+            "inspect scout-trajectory.json and inference-budget.json"
+        )
     scout_body = json.loads(scout_response.stdout)
     scout_result = scout_body["result"]
     effects = {gene: float(value) for gene, value in scout_result["effects"].items()}

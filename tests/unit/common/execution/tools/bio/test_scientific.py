@@ -16,6 +16,7 @@ from alphaapollo.domains.bio.tools import (
     StatePrediction,
     bio_tool_catalog,
 )
+from alphaapollo.domains.bio.tools.sandbox_diagnostics import BioSandboxFailure
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 
 
@@ -304,6 +305,37 @@ def test_spent_state_budget_is_a_typed_non_retryable_error(tmp_path) -> None:
         "error": {
             "code": "state_budget_exhausted",
             "details": {"reason": "STATE call budget is exhausted"},
+        }
+    }
+
+
+def test_only_a_sandbox_bounded_failure_surfaces_its_diagnostic(tmp_path) -> None:
+    store, basal_ref, _, _, _, context = _setup(tmp_path)
+    failure = BioSandboxFailure(
+        "STATE sandbox inference failed",
+        code="backend_timeout",
+        diagnostic="crun: hook failed for /srv/private/storage",
+    )
+    executor = BioScientificToolExecutor(
+        artifact_store=store,
+        state_predictor=lambda **_: (_ for _ in ()).throw(failure),
+        benchmark_validator=lambda **_: {},
+        state_revision="state@frozen",
+        benchmark_revision="benchmark@frozen",
+        state_basal_artifact=basal_ref,
+        frozen_candidate_ids=("G1",),
+    )
+
+    response = executor.execute(_request("state_predict", {"candidate_ids": ["G1"]}), context)
+
+    assert response.exit_code == 1
+    assert json.loads(response.stderr) == {
+        "error": {
+            "code": "backend_failure",
+            "details": {
+                "sandbox_code": "backend_timeout",
+                "diagnostic": "crun: hook failed for <host-path>",
+            },
         }
     }
 
