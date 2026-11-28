@@ -63,6 +63,32 @@ def test_inventory_exposes_saved_creation_time_without_inventing_legacy_dates(co
     assert "created_at" not in store.read("a")
 
 
+@pytest.mark.parametrize("field", ["title", "parent"])
+@pytest.mark.parametrize("malformation", ["missing", "wrong_type"])
+def test_malformed_saved_conversation_does_not_break_inventory(conversation, field, malformation):
+    from alphaapollo.task_service.api import read_resource
+
+    store, _, _ = conversation
+    damaged = {**store.read("a"), "id": "damaged"}
+    if malformation == "missing":
+        del damaged[field]
+    else:
+        damaged[field] = 123
+    store.save(damaged)
+    path = store.root / "damaged.json"
+    before = path.read_bytes()
+
+    response = read_resource(store.service, "/api/v1/conversations")
+    assert response.status == 200
+    assert [item["id"] for item in response.body["conversations"]] == ["a"]
+    assert response.body["notices"]
+    with pytest.raises(RequestError) as error:
+        read_resource(store.service, "/api/v1/conversations/damaged")
+    assert error.value.code == "conversation_invalid"
+    assert error.value.status == 409
+    assert path.read_bytes() == before
+
+
 @pytest.fixture
 def conversation(service, request, monkeypatch):
     _, raw, _, observed = request.getfixturevalue("boundary")

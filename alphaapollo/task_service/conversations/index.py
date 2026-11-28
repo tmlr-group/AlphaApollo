@@ -26,6 +26,8 @@ class ConversationIndex:
             if (
                 record["version"] != 1
                 or record["id"] != identity
+                or not isinstance(record["title"], str)
+                or (record["parent"] is not None and not isinstance(record["parent"], dict))
                 or not isinstance(record["inputs"], list)
                 or len(record["inputs"]) > 32
                 or not isinstance(record["ancestors"], list)
