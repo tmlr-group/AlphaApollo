@@ -60,6 +60,7 @@ _STOP_AFTER_FAILURE = bool(_CFG.get("stop_after_failure", True))
 _STALL_TOL = 0.015
 _RECOVERY_TOOLS = frozenset({"release", "move"})
 _PARTIAL_SLIP = _CFG.get("partial_slip", {})
+_AT_REACH_LIMIT = set(str(x) for x in _CFG.get("at_reach_limit_moves", []))
 _STOP_ON_ACTION = _CFG.get("stop_on_action", {})
 _STATE = {"actions": 0, "recovery_left": None, "move_calls": 0}
 
@@ -125,6 +126,10 @@ def move(targets, profile="approach", max_steps=24):
             new_open = max(0.005, round(res["arms"][arm]["opening_m"] - float(delta), 4))
             res["arms"][arm]["opening_m"] = new_open
             _BASE._opening[arm] = new_open
+    if str(_STATE["move_calls"]) in _AT_REACH_LIMIT and isinstance(res.get("arms"), dict):
+        arm = targets[0]["arm"]
+        if arm in res["arms"]:
+            res["arms"][arm]["at_reach_limit"] = True
     return _record("move", res)
 
 
@@ -235,6 +240,7 @@ def test_rigid_skills_constants_stay_synced_with_toolset_relay_and_recipe(tmp_pa
         "import json, rigid_skills as rs\n"
         "print(json.dumps({\n"
         "  'TABLE_Z_M': rs.TABLE_Z_M,\n"
+        "  'ARM_BASE_XY_M': rs.ARM_BASE_XY_M,\n"
         "  'MIN_HELD_OPENING_M': rs.MIN_HELD_OPENING_M,\n"
         "  'GRIPPER_MAX_OPENING_M': rs.GRIPPER_MAX_OPENING_M,\n"
         "  'STALL_TOLERANCE_M': rs.STALL_TOLERANCE_M,\n"
@@ -245,6 +251,8 @@ def test_rigid_skills_constants_stay_synced_with_toolset_relay_and_recipe(tmp_pa
     vals, _ = _run_skill(code, tmp_path)
     champion_yaml = yaml.safe_load((RUNS_DIR / CHAMPION_RECIPE).read_text(encoding="utf-8"))
     assert vals["TABLE_Z_M"] == dt.TABLE_HEIGHT_M
+    assert vals["ARM_BASE_XY_M"]["left"][0] == dt.ARM_BASE_X_M["left"]
+    assert vals["ARM_BASE_XY_M"]["right"][0] == dt.ARM_BASE_X_M["right"]
     assert vals["MIN_HELD_OPENING_M"] == dt.CONTACT_MIN_OPENING_M
     assert vals["GRIPPER_MAX_OPENING_M"] == dt.GRIPPER_MAX_OPENING_M
     assert vals["STALL_TOLERANCE_M"] == robot_relay.STALL_TOLERANCE_M
@@ -344,17 +352,18 @@ def test_rigid_skills_s10_place_requires_bottom_offset_and_preserves_current_yaw
     assert calls == []
 
     # Standalone place in a 2nd bash program with non-pi/2 current yaw (0.42 rad) -> preserves 0.42!
+    # Target [-0.15, -0.15] is within mid-workspace (r = 0.335 m <= 0.42 m), so no retract.
     preserve_yaw = (
         "import json\n"
         "from rigid_skills import place\n"
-        "print(json.dumps(place('left', [0.05, 0.12, 0.845], 0.02, park=True)))\n"
+        "print(json.dumps(place('left', [-0.15, -0.15, 0.845], 0.02, park=True)))\n"
     )
     res, calls = _run_skill(
         preserve_yaw,
         tmp_path / "preserve_yaw",
         {
             "holding": ["left"],
-            "start_pose": {"left": [-0.12, 0.05, 0.835, 0.0, 1.5708, 0.42]},
+            "start_pose": {"left": [-0.20, -0.15, 0.835, 0.0, 1.5708, 0.42]},
             "gripper_settles": True,
         },
     )
@@ -364,23 +373,23 @@ def test_rigid_skills_s10_place_requires_bottom_offset_and_preserves_current_yaw
     assert res["set_z"] == pytest.approx(0.870, abs=1e-4)
     moves = [c["arguments"] for c in calls if c["tool"] == "move"]
     assert moves[1]["targets"][0]["pose"][5] == pytest.approx(0.42, abs=1e-4)
-    assert moves[2]["targets"][0]["pose"][:3] == pytest.approx([0.05, 0.12, 0.870], abs=1e-4)
+    assert moves[2]["targets"][0]["pose"][:3] == pytest.approx([-0.15, -0.15, 0.870], abs=1e-4)
     # Pure vertical depart before parking at home_pose.
-    assert moves[3]["targets"][0]["pose"][:2] == pytest.approx([0.05, 0.12], abs=1e-4)
+    assert moves[3]["targets"][0]["pose"][:2] == pytest.approx([-0.15, -0.15], abs=1e-4)
     assert moves[4]["targets"][0]["pose"] == pytest.approx([-0.30, -0.35, 0.92, 0.0, 0.0, 0.0])
 
-    # S13: when cur_z is already >= carry_z - 0.01, carry_up MUST be skipped!
+    # S13: when cur_z is already >= set_z + CARRY_CLEAR_MARGIN_M, carry_up MUST be skipped!
     no_carry_up = (
         "import json\n"
         "from rigid_skills import place\n"
-        "print(json.dumps(place('left', [0.05, 0.12, 0.765], 0.02)))\n"
+        "print(json.dumps(place('left', [-0.15, -0.15, 0.765], 0.02)))\n"
     )
     res, calls = _run_skill(
         no_carry_up,
         tmp_path / "skip_carry_up",
         {
             "holding": ["left"],
-            "start_pose": {"left": [-0.12, 0.05, 0.90, 0.0, 1.5708, 0.42]},
+            "start_pose": {"left": [-0.20, -0.15, 0.90, 0.0, 1.5708, 0.42]},
             "gripper_settles": True,
         },
     )
@@ -394,14 +403,16 @@ def test_rigid_skills_s8_s11_three_consecutive_pnp_within_32_actions_and_budget_
     (both without park and with park=True), and a 4th call stops cleanly at stage='budget'
     with exit code 0 instead of hitting RobotStop('action_limit') mid-carry."""
 
+    # Mid-workspace table-level objects (r <= 0.42 m): 9 + 8 + 8 = 25 actions, 4th blocked cleanly
+    # under max_actions=30 (or 3 objects + park=True = 28 actions <= 32).
     code_3_plus_4 = (
         "import json\n"
         "from rigid_skills import pick_and_place\n"
         "out = [\n"
-        "  pick_and_place('left', [-0.20, 0.05, 0.805], [-0.05, 0.10, 0.765]),\n"
-        "  pick_and_place('left', [-0.15, 0.05, 0.805], [0.00, 0.10, 0.765]),\n"
-        "  pick_and_place('left', [-0.10, 0.05, 0.805], [0.05, 0.10, 0.765]),\n"
-        "  pick_and_place('left', [-0.05, 0.05, 0.805], [0.10, 0.10, 0.765]),\n"
+        "  pick_and_place('left', [-0.25, -0.15, 0.805], [-0.15, -0.10, 0.765], max_actions=30),\n"
+        "  pick_and_place('left', [-0.20, -0.15, 0.805], [-0.12, -0.10, 0.765], max_actions=30),\n"
+        "  pick_and_place('left', [-0.15, -0.15, 0.805], [-0.09, -0.10, 0.765], max_actions=30),\n"
+        "  pick_and_place('left', [-0.12, -0.15, 0.805], [-0.06, -0.10, 0.765], max_actions=30),\n"
         "]\n"
         "print(json.dumps(out))\n"
     )
@@ -409,13 +420,13 @@ def test_rigid_skills_s8_s11_three_consecutive_pnp_within_32_actions_and_budget_
         code_3_plus_4,
         tmp_path / "three_no_park",
         {"gripper_settles": True},
-        {"max_actions_per_call": 32, "stop_after_failure": True},
+        {"max_actions_per_call": 30, "stop_after_failure": True},
     )
     assert [r["ok"] for r in out[:3]] == [True, True, True]
-    assert out[0]["actions_used"] <= 10
-    assert out[1]["actions_used"] <= 9
-    assert out[2]["actions_used"] <= 9
-    assert len(calls) <= 28
+    assert out[0]["actions_used"] <= 9
+    assert out[1]["actions_used"] <= 8
+    assert out[2]["actions_used"] <= 8
+    assert len(calls) <= 25
     # 4th call refused cleanly BEFORE touching the robot, with per-call actions_used == 0.
     assert out[3]["ok"] is False
     assert out[3]["stage"] == "budget"
@@ -428,9 +439,9 @@ def test_rigid_skills_s8_s11_three_consecutive_pnp_within_32_actions_and_budget_
         "import json\n"
         "from rigid_skills import pick_and_place\n"
         "out = [\n"
-        "  pick_and_place('left', [-0.20, 0.05, 0.805], [-0.05, 0.10, 0.765], park=True),\n"
-        "  pick_and_place('left', [-0.15, 0.05, 0.805], [0.00, 0.10, 0.765], park=True),\n"
-        "  pick_and_place('left', [-0.10, 0.05, 0.805], [0.05, 0.10, 0.765], park=True),\n"
+        "  pick_and_place('left', [-0.25, -0.15, 0.805], [-0.15, -0.10, 0.765], park=True),\n"
+        "  pick_and_place('left', [-0.20, -0.15, 0.805], [-0.12, -0.10, 0.765], park=True),\n"
+        "  pick_and_place('left', [-0.15, -0.15, 0.805], [-0.09, -0.10, 0.765], park=True),\n"
         "]\n"
         "print(json.dumps(out))\n"
     )
@@ -441,7 +452,7 @@ def test_rigid_skills_s8_s11_three_consecutive_pnp_within_32_actions_and_budget_
         {"max_actions_per_call": 32, "stop_after_failure": True},
     )
     assert [r["ok"] for r in out_p] == [True, True, True]
-    assert len(calls_p) <= 31
+    assert len(calls_p) <= 29
 
 
 def test_rigid_skills_s11_relay_stop_after_failure_partial_slip_errors_and_episode_end(tmp_path):
@@ -518,11 +529,11 @@ def test_rigid_skills_s11_relay_stop_after_failure_partial_slip_errors_and_episo
     # 8. Place-side failures: above drop, set stall (holds!), release timeout, depart stall.
     place_code = (
         "import json; from rigid_skills import place; "
-        "print(json.dumps(place('left', [0.0, 0.1, 0.80], 0.02)))"
+        "print(json.dumps(place('left', [-0.15, -0.15, 0.80], 0.02)))"
     )
     base_hold = {
         "holding": ["left"],
-        "start_pose": {"left": [-0.1, 0.0, 0.92, 0.0, 1.5708, 1.5708]},
+        "start_pose": {"left": [-0.20, -0.15, 0.92, 0.0, 1.5708, 1.5708]},
     }
     res, calls = _run_skill(
         place_code, tmp_path / "place_drop", {**base_hold, "move": {"1": "drop"}}
@@ -558,7 +569,7 @@ def test_rigid_skills_s11_relay_stop_after_failure_partial_slip_errors_and_episo
         tmp_path / "place_carry_up_fail",
         {
             "holding": ["left"],
-            "start_pose": {"left": [-0.1, 0.0, 0.82, 0.0, 1.5708, 1.5708]},
+            "start_pose": {"left": [-0.20, -0.15, 0.82, 0.0, 1.5708, 1.5708]},
             "move": {"1": "unreachable"},
         },
         {"stop_after_failure": True},
@@ -658,19 +669,19 @@ def test_rigid_skills_pr_review_regressions(tmp_path):
     # must report exact per-call actions_used (not double-counted session_actions).
     retry_budget_code = (
         "import json; from rigid_skills import pick_and_place\n"
-        "r = pick_and_place('left', [-0.15, 0.05, 0.805], [0.02, 0.10, 0.765], max_actions=10)\n"
+        "r = pick_and_place('left', [-0.20, -0.15, 0.805], [-0.15, -0.10, 0.765], max_actions=9)\n"
         "print(json.dumps(r))\n"
     )
     res, calls = _run_skill(
         retry_budget_code,
         tmp_path / "retry_budget",
         {"move": {"1": "max_steps"}, "gripper_settles": True},
-        {"max_actions_per_call": 10, "stop_after_failure": True},
+        {"max_actions_per_call": 9, "stop_after_failure": True},
     )
     assert res["ok"] is False
     assert res["stage"] == "place:budget"
     assert res["place"]["actions_used"] == 0
-    assert res["actions_used"] == len(calls) <= 10
+    assert res["actions_used"] == len(calls) <= 9
 
     # Quiet episode end (stop_reason='reached' + episode_ended=True) reports episode_ended.
     res, _ = _run_skill(
@@ -681,6 +692,276 @@ def test_rigid_skills_pr_review_regressions(tmp_path):
     assert res["ok"] is False
     assert res["stop_reason"] == "episode_ended"
     assert res["reason"] == "episode_ended"
+
+
+def test_rigid_skills_reach_envelope_clamp_skip_carry_up_and_far_reach_retract(tmp_path):
+    """Kinematic reach-envelope safety & efficiency regressions:
+    1) Spherical top-down ceiling clamps approach_z/above_z/depart_z at far reach (r ~ 0.46 m)
+       below the ARX-X5 straight-elbow singularity shell while preserving >= 3 cm clearance.
+    2) Table-level pick_and_place skips redundant carry_up; elevated stacking runs carry_up
+       clamped safely at the pickup radius.
+    3) Far-reach place (r > 0.42 m) and unexpected at_reach_limit depart pull radially inward
+       to r = 0.36 m at pitch = pi/2 (both standalone and before park=True).
+    4) 3 consecutive far-reach pick_and_place calls stay within the 32-action relay cap.
+    """
+
+    import math
+
+    # 1. Far-reach pick + place (left base = (-0.30, -0.45); (-0.02, -0.09) -> r = 0.4561 m).
+    # Safe cap at r = 0.4561 m: 0.60 + sqrt(0.525^2 - 0.4561^2) = 0.8601 m (< 0.895 / 0.905 m!).
+    far_code = (
+        "import json\n"
+        "from rigid_skills import pick_and_place\n"
+        "res = pick_and_place('left', [-0.02, -0.09, 0.815], [-0.02, -0.09, 0.795], park=True)\n"
+        "print(json.dumps(res))\n"
+    )
+    res, calls = _run_skill(
+        far_code,
+        tmp_path / "far_pnp_park",
+        {"gripper_settles": True},
+        {"max_actions_per_call": 32, "stop_after_failure": True},
+    )
+    assert res["ok"] is True
+    assert res["stage"] == "park"
+    moves = [c["arguments"]["targets"][0]["pose"] for c in calls if c["tool"] == "move"]
+    expected_cap = 0.60 + math.sqrt(0.525**2 - math.hypot(-0.02 + 0.30, -0.09 + 0.45) ** 2)
+    # Pick approach_z clamped to safe sphere (~0.860 m instead of 0.895 m).
+    assert moves[0][2] == pytest.approx(expected_cap, abs=1e-3)
+    # Place stages include depart -> retract (r=0.36, pitch=pi/2) -> park (home_pose).
+    place_stages = [s["stage"] for s in res["place"]["stages"]]
+    assert place_stages[-3:] == ["depart", "retract", "park"]
+    # above_z and depart_z both stay <= expected_cap (never pushing q3 >= 2.80 rad!).
+    above_pose = moves[place_stages.index("above") + 3]  # 3 pick moves before place
+    depart_pose = moves[-3]
+    retract_pose = moves[-2]
+    park_pose = moves[-1]
+    assert above_pose[2] <= expected_cap + 1e-3
+    assert depart_pose[:2] == pytest.approx([-0.02, -0.09], abs=1e-4)
+    assert depart_pose[2] <= expected_cap + 1e-3
+    assert math.hypot(retract_pose[0] + 0.30, retract_pose[1] + 0.45) == pytest.approx(
+        0.36, abs=1e-3
+    )
+    assert retract_pose[2] == pytest.approx(depart_pose[2], abs=1e-4)
+    assert retract_pose[4] == pytest.approx(math.pi / 2, abs=1e-3)
+    assert park_pose == pytest.approx([-0.30, -0.35, 0.92, 0.0, 0.0, 0.0])
+
+    # 2. Standalone far-reach place without park still retracts radially inward after depart!
+    far_place_no_park = (
+        "import json\n"
+        "from rigid_skills import place\n"
+        "print(json.dumps(place('left', [-0.02, -0.09, 0.765], 0.02)))\n"
+    )
+    res, calls = _run_skill(
+        far_place_no_park,
+        tmp_path / "far_place_no_park",
+        {
+            "holding": ["left"],
+            "start_pose": {"left": [-0.20, -0.15, 0.835, 0.0, 1.5708, 1.5708]},
+            "gripper_settles": True,
+        },
+    )
+    assert res["ok"] is True
+    assert res["stage"] == "retract"
+    assert [s["stage"] for s in res["stages"]] == [
+        "observe",
+        "above",
+        "set",
+        "release",
+        "depart",
+        "retract",
+    ]
+    assert math.hypot(res["pose"][0] + 0.30, res["pose"][1] + 0.45) == pytest.approx(0.36, abs=1e-3)
+
+    # 3. Mid-workspace depart unexpectedly flagged at_reach_limit=True still triggers retract!
+    # (-0.05, -0.15) -> r = hypot(0.25, 0.30) = 0.3905 m (<= 0.42 m, > 0.36 m).
+    rl_place = (
+        "import json\n"
+        "from rigid_skills import place\n"
+        "print(json.dumps(place('left', [-0.05, -0.15, 0.765], 0.02)))\n"
+    )
+    res, _ = _run_skill(
+        rl_place,
+        tmp_path / "unexpected_rl",
+        {
+            "holding": ["left"],
+            "start_pose": {"left": [-0.20, -0.15, 0.835, 0.0, 1.5708, 1.5708]},
+            "gripper_settles": True,
+        },
+        {"at_reach_limit_moves": [3]},  # move 1=above, 2=set, 3=depart
+    )
+    assert res["ok"] is True
+    assert res["stage"] == "retract"
+    assert math.hypot(res["pose"][0] + 0.30, res["pose"][1] + 0.45) == pytest.approx(0.36, abs=1e-3)
+
+    # 4. Pick at far reach (r=0.456 m) -> stack on taller tower at mid-reach (r=0.335 m):
+    # carry_up clamps safely at r_pick (<= 0.860 m) while above rises to full 0.920 m at r_place!
+    stack_code = (
+        "import json\n"
+        "from rigid_skills import pick_and_place\n"
+        "print(json.dumps(pick_and_place('left', [-0.02, -0.09, 0.805], [-0.15, -0.15, 0.815])))\n"
+    )
+    res, calls = _run_skill(stack_code, tmp_path / "far_pick_mid_stack", {"gripper_settles": True})
+    assert res["ok"] is True
+    place_stages = [s["stage"] for s in res["place"]["stages"]]
+    assert place_stages == ["carry_up", "above", "set", "release", "depart"]
+    moves = [c["arguments"]["targets"][0]["pose"] for c in calls if c["tool"] == "move"]
+    assert moves[3][2] == pytest.approx(expected_cap, abs=1e-3)  # carry_up clamped at r_pick!
+    # Full 0.08 m clearance at mid-reach destination r_place:
+    assert moves[4][2] == pytest.approx(0.815 + 0.02 + 0.005 + 0.08, abs=1e-3)
+
+    # 5. 3 consecutive far-reach pick_and_place calls fit inside 32 relay actions cleanly!
+    far_3 = (
+        "import json\n"
+        "from rigid_skills import pick_and_place\n"
+        "out = [\n"
+        "  pick_and_place('left', [-0.02, -0.09, 0.805], [-0.02, -0.09, 0.765]),\n"
+        "  pick_and_place('left', [-0.02, -0.09, 0.805], [-0.02, -0.09, 0.765]),\n"
+        "  pick_and_place('left', [-0.02, -0.09, 0.805], [-0.02, -0.09, 0.765]),\n"
+        "]\n"
+        "print(json.dumps(out))\n"
+    )
+    out3, calls3 = _run_skill(
+        far_3,
+        tmp_path / "far_three",
+        {"gripper_settles": True},
+        {"max_actions_per_call": 32, "stop_after_failure": True},
+    )
+    assert [r["ok"] for r in out3] == [True, True, True]
+    assert len(calls3) <= 28
+
+    # 6. Retract failure (stalled / episode_ended) reports ok=False, stage='retract', placed=True,
+    # and skips park cleanly without raising.
+    far_park = (
+        "import json\n"
+        "from rigid_skills import place\n"
+        "print(json.dumps(place('left', [-0.02, -0.09, 0.765], 0.02, park=True)))\n"
+    )
+    res_rs, calls_rs = _run_skill(
+        far_park,
+        tmp_path / "retract_stalled",
+        {
+            "holding": ["left"],
+            "start_pose": {"left": [-0.20, -0.15, 0.835, 0.0, 1.5708, 1.5708]},
+            "move": {"4": "stalled"},  # 1=above, 2=set, 3=depart, 4=retract
+            "stall_error_m": 0.04,
+            "gripper_settles": True,
+        },
+        {"stop_after_failure": True},
+    )
+    assert res_rs["ok"] is False
+    assert res_rs["stage"] == "retract"
+    assert res_rs["stop_reason"] == "stalled"
+    assert res_rs["placed"] is True
+    assert res_rs["set_z"] == pytest.approx(0.790, abs=1e-4)
+    assert [s["stage"] for s in res_rs["stages"]] == [
+        "observe",
+        "above",
+        "set",
+        "release",
+        "depart",
+        "retract",
+    ]
+    assert len(calls_rs) == 6  # park skipped!
+
+    # 7. Tight-budget retract skip guard: unexpected at_reach_limit with 0 remaining actions
+    # (park=None) or 1 remaining action (park=True) skips retract instead of hitting action_limit!
+    rl_no_park = (
+        "import json\n"
+        "from rigid_skills import place\n"
+        "print(json.dumps(place('left', [-0.05, -0.15, 0.765], 0.02, max_actions=5)))\n"
+    )
+    res_tb0, _ = _run_skill(
+        rl_no_park,
+        tmp_path / "tight_budget_no_park",
+        {
+            "holding": ["left"],
+            "start_pose": {"left": [-0.20, -0.15, 0.835, 0.0, 1.5708, 1.5708]},
+            "gripper_settles": True,
+        },
+        {"max_actions_per_call": 5, "at_reach_limit_moves": [3]},
+    )
+    assert res_tb0["ok"] is True and res_tb0["stage"] == "depart"
+
+    rl_with_park = (
+        "import json\n"
+        "from rigid_skills import place\n"
+        "print(json.dumps(place('left', [-0.05, -0.15, 0.765], 0.02, park=True, max_actions=6)))\n"
+    )
+    res_tb1, _ = _run_skill(
+        rl_with_park,
+        tmp_path / "tight_budget_with_park",
+        {
+            "holding": ["left"],
+            "start_pose": {"left": [-0.20, -0.15, 0.835, 0.0, 1.5708, 1.5708]},
+            "gripper_settles": True,
+        },
+        {"max_actions_per_call": 6, "at_reach_limit_moves": [3]},
+    )
+    assert res_tb1["ok"] is True and res_tb1["stage"] == "park"
+
+    # 8. at_reach_limit inside RETRACT_TARGET_R_M (r=0.30 m) OR within < 1 cm of 0.36 m
+    # (r=0.365 m) does NOT burn a sub-cm retract move.
+    for tag, xy in (("inside_36", [-0.30, -0.15]), ("subcm_365", [-0.30, -0.085])):
+        code_skip = (
+            f"import json\nfrom rigid_skills import place\n"
+            f"print(json.dumps(place('left', [{xy[0]}, {xy[1]}, 0.765], 0.02)))\n"
+        )
+        res_sk, _ = _run_skill(
+            code_skip,
+            tmp_path / tag,
+            {
+                "holding": ["left"],
+                "start_pose": {"left": [-0.20, -0.15, 0.835, 0.0, 1.5708, 1.5708]},
+                "gripper_settles": True,
+            },
+            {"at_reach_limit_moves": [3]},
+        )
+        assert res_sk["ok"] is True and res_sk["stage"] == "depart"
+
+    # 9. Outer-sphere _safe_topdown_z (r >= 0.525 m), pick() lift_z clamping, right-arm base,
+    # and gravity-sag tolerance buffer (cur_z settling 4.9 mm below lift_z still skips carry_up).
+    edge_code = (
+        "import json, rigid_skills as rs\n"
+        "out = {\n"
+        "  'outer': rs._safe_topdown_z('left', 0.25, -0.45, 0.90, 0.83),\n"
+        "  'right_pick': rs.pick('right', [0.02, -0.09, 0.855], depth=0.02),\n"
+        "}\n"
+        "print(json.dumps(out))\n"
+    )
+    res_edge, calls_edge = _run_skill(
+        edge_code, tmp_path / "edge_right_lift", {"gripper_settles": True}
+    )
+    assert res_edge["outer"] == pytest.approx(0.83, abs=1e-4)
+    assert res_edge["right_pick"]["ok"] is True
+    # Right arm at (0.02, -0.09) -> r = hypot(-0.28, 0.36) = 0.4561 m, cap = 0.8601 m.
+    # grasp_z = 0.835 -> nominal lift_z = 0.885 clamped to max(0.835 + 0.03, 0.8601) = 0.865!
+    right_moves = [c["arguments"]["targets"][0]["pose"] for c in calls_edge if c["tool"] == "move"]
+    assert right_moves[2][2] == pytest.approx(0.865, abs=1e-3)
+
+    # Gravity-sag check: lift stops 4.9 mm below 0.835 (cur_z=0.830) on table place (set_z=0.790)
+    # -> cur_z (0.830) >= set_z + CARRY_CLEAR_MARGIN_M (0.825) -> skips carry_up cleanly!
+    sag_code = (
+        "import json\n"
+        "from rigid_skills import place\n"
+        "print(json.dumps(place('left', [-0.15, -0.15, 0.765], 0.02)))\n"
+    )
+    res_sag, _ = _run_skill(
+        sag_code,
+        tmp_path / "gravity_sag",
+        {
+            "holding": ["left"],
+            "start_pose": {"left": [-0.20, -0.15, 0.830, 0.0, 1.5708, 1.5708]},
+            "gripper_settles": True,
+        },
+    )
+    assert res_sag["ok"] is True
+    assert [s["stage"] for s in res_sag["stages"]] == [
+        "observe",
+        "above",
+        "set",
+        "release",
+        "depart",
+    ]
 
 
 def test_skill_v2_composed_recipe_validates_and_preserves_champion_invariants(

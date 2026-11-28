@@ -31,6 +31,8 @@ ARMS = ("left", "right")
 # --- Constants synced with DefaultToolset & RobotRelay (pinned by unit tests) ---
 # World-frame table top height (default_toolset.TABLE_HEIGHT_M).
 TABLE_Z_M = 0.765
+# Arm bases on the table top (dual_x5.yml; x matches default_toolset.ARM_BASE_X_M).
+ARM_BASE_XY_M = {"left": (-0.30, -0.45), "right": (0.30, -0.45)}
 # Minimum gripper gap indicating an object is held (default_toolset.CONTACT_MIN_OPENING_M).
 MIN_HELD_OPENING_M = 0.004
 # Maximum ARX X5 parallel-jaw opening (default_toolset.GRIPPER_MAX_OPENING_M).
@@ -52,9 +54,24 @@ GRIPPER_DONE = ("completed", "settled")
 # --- Derived / operational thresholds ---
 # Default top-down wrist-neutral yaw for ARX X5 (fingers perpendicular to +x).
 DEFAULT_YAW = math.pi / 2
-# Vertical approach/carry/depart clearance (0.08 m stays inside ARX X5 upper reach
-# envelope on table edges and multi-layer stacks while clearing neighboring objects).
+# Vertical approach/carry/depart clearance (0.08 m in mid-workspace, clamped to the
+# ARX X5 top-down spherical reach ceiling at far horizontal reach).
 CLEARANCE_M = 0.08
+# ARX X5 top-down spherical safe-reach envelope around (ARM_BASE_XY_M[arm], ref_z):
+# keeps elbow joint q3 safely below the straight-elbow DLS IK bifurcation (~2.80 rad)
+# and avoids unreachable high-clearance waypoints at far horizontal reach (r >= 0.43 m).
+TOPDOWN_REACH_REF_Z_M = 0.60
+TOPDOWN_SAFE_RADIUS_M = 0.525
+# Minimum vertical clearance retained when clamping near the reach boundary.
+MIN_SAFE_CLEARANCE_M = 0.03
+# Skip redundant vertical carry_up in place() when cur_z is already >= set_z + 0.035 m
+# (table-level pick lift of 0.05 m provides 0.045 m nominal clearance above set_z, leaving
+# a 10 mm = 2 * precision tol_m buffer against gravity sag and float rounding).
+CARRY_CLEAR_MARGIN_M = 0.035
+# Pull radially inward after vertical depart when horizontal reach exceeds this radius
+# (or depart hits at_reach_limit) so subsequent pitch-to-home moves start with a folded elbow.
+FAR_REACH_RETRACT_R_M = 0.42
+RETRACT_TARGET_R_M = 0.36
 # Upper bound for bottom_offset (0.25 m tabletop object height; aligned in pick & place).
 MAX_BOTTOM_OFFSET_M = 0.25
 # Skip redundant release() in pick() when fingers are already within 8 mm of max opening.
@@ -67,10 +84,13 @@ MAX_LIFT_SLIP_M = MIN_HELD_OPENING_M
 MOVE_RETRIES = 2
 
 __all__ = [
+    "ARM_BASE_XY_M",
     "ARMS",
+    "CARRY_CLEAR_MARGIN_M",
     "CLEARANCE_M",
     "DEFAULT_MAX_ACTIONS",
     "DEFAULT_YAW",
+    "FAR_REACH_RETRACT_R_M",
     "FULLY_OPEN_M",
     "GRASP_DEPTH_M",
     "GRIPPER_MAX_OPENING_M",
@@ -78,10 +98,14 @@ __all__ = [
     "MAX_BOTTOM_OFFSET_M",
     "MAX_LIFT_SLIP_M",
     "MIN_HELD_OPENING_M",
+    "MIN_SAFE_CLEARANCE_M",
     "OPEN_THRESHOLD_M",
+    "RETRACT_TARGET_R_M",
     "SET_MARGIN_M",
     "STALL_TOLERANCE_M",
     "TABLE_Z_M",
+    "TOPDOWN_REACH_REF_Z_M",
+    "TOPDOWN_SAFE_RADIUS_M",
     "pick",
     "pick_and_place",
     "place",
@@ -220,6 +244,38 @@ def _budget_fail(arm: str, need: int, max_actions: int) -> dict[str, Any]:
     }
 
 
+def _arm_reach_r(arm: str, x: float, y: float) -> float:
+    bx, by = ARM_BASE_XY_M[arm]
+    return math.hypot(x - bx, y - by)
+
+
+def _safe_topdown_z(arm: str, x: float, y: float, desired_z: float, floor_z: float) -> float:
+    """Clamp top-down grasp-site height to ARX X5's non-singular reach sphere at (x, y).
+
+    Never raises above ``desired_z`` and never drops below ``min(desired_z, floor_z)``.
+    """
+
+    r = _arm_reach_r(arm, x, y)
+    if r >= TOPDOWN_SAFE_RADIUS_M:
+        return min(desired_z, floor_z)
+    cap = TOPDOWN_REACH_REF_Z_M + math.sqrt(TOPDOWN_SAFE_RADIUS_M**2 - r**2)
+    return min(desired_z, max(floor_z, cap))
+
+
+def _retract_xy(
+    arm: str, x: float, y: float, target_r: float = RETRACT_TARGET_R_M
+) -> tuple[float, float]:
+    """Pull (x, y) radially toward the arm's base to ``target_r``."""
+
+    bx, by = ARM_BASE_XY_M[arm]
+    dx, dy = x - bx, y - by
+    r = math.hypot(dx, dy)
+    if r <= target_r or r < 1e-6:
+        return x, y
+    scale = target_r / r
+    return round(bx + dx * scale, 4), round(by + dy * scale, 4)
+
+
 def _pick_min_actions(arm: str) -> int:
     cached = _cached_arm(arm)
     opening = cached.get("opening_m")
@@ -232,11 +288,14 @@ def _pick_min_actions(arm: str) -> int:
 
 def _place_min_actions(
     arm: str,
+    qx: float,
+    qy: float,
     set_z: float,
     clearance: float,
     park_spec: bool | list[float] | None,
     *,
     after_pick_z: float | None = None,
+    after_pick_xy: tuple[float, float] | None = None,
 ) -> int:
     cached = _cached_arm(arm)
     need_obs = 0
@@ -245,9 +304,12 @@ def _place_min_actions(
             need_obs = 1
         elif park_spec is True and arm not in _SESSION["home_poses"]:
             need_obs = 1
-        cur_z = float(cached["pose"][2]) if cached.get("pose") is not None else None
+        cur_pose = cached.get("pose")
+        cur_z = float(cur_pose[2]) if cur_pose is not None else None
+        cur_xy = (float(cur_pose[0]), float(cur_pose[1])) if cur_pose is not None else None
     else:
         cur_z = after_pick_z
+        cur_xy = after_pick_xy
         if (
             park_spec is True
             and arm not in _SESSION["home_poses"]
@@ -255,10 +317,20 @@ def _place_min_actions(
         ):
             # Warm pick() skips observe(), so place() will call observe() for home_pose.
             need_obs = 1
-    carry_up = 1 if (cur_z is not None and cur_z < set_z + clearance - 0.01) else 0
+    carry_up = 0
+    if cur_z is not None and cur_z < set_z + CARRY_CLEAR_MARGIN_M:
+        min_clear = min(clearance, MIN_SAFE_CLEARANCE_M)
+        above_z = _safe_topdown_z(arm, qx, qy, max(set_z + clearance, cur_z), set_z + min_clear)
+        if cur_xy is not None:
+            carry_up_z = _safe_topdown_z(arm, cur_xy[0], cur_xy[1], above_z, cur_z)
+        else:
+            carry_up_z = above_z
+        if carry_up_z > cur_z + 0.01:
+            carry_up = 1
+    retract_n = 1 if _arm_reach_r(arm, qx, qy) > FAR_REACH_RETRACT_R_M else 0
     park_n = 1 if park_spec is not None else 0
     # above + set + release + depart = 4
-    return need_obs + carry_up + 4 + park_n
+    return need_obs + carry_up + 4 + retract_n + park_n
 
 
 class _Runner:
@@ -449,7 +521,14 @@ def pick(
         return _budget_fail(arm_id, min_need, budget)
 
     grasp_z = max(sup_z + 0.004, pz - depth_f)
-    approach_z = max(pz, grasp_z) + clearance_f
+    min_clear = min(clearance_f, MIN_SAFE_CLEARANCE_M)
+    approach_z = _safe_topdown_z(
+        arm_id,
+        px,
+        py,
+        max(pz, grasp_z) + clearance_f,
+        max(pz, grasp_z) + min_clear,
+    )
     run = _Runner(arm_id, budget)
 
     def _back_off(need_open: bool, last_result: dict[str, Any]) -> None:
@@ -534,7 +613,14 @@ def pick(
         )
     bottom_offset = round(max(0.0, raw_offset), 4)
 
-    lifted = run.go("lift", px, py, actual_grasp_z + lift_f, yaw_f, profile="precision")
+    lift_z = _safe_topdown_z(
+        arm_id,
+        px,
+        py,
+        actual_grasp_z + lift_f,
+        actual_grasp_z + min(lift_f, MIN_SAFE_CLEARANCE_M),
+    )
+    lifted = run.go("lift", px, py, lift_z, yaw_f, profile="precision")
     if run.ended:
         return run.fail("lift", lifted, bottom_offset=bottom_offset)
     lift_opening = run.opening(lifted)
@@ -593,7 +679,8 @@ def place(
     ``bottom_offset`` (metres from grasp site to held object bottom, as returned by
     :func:`pick`) is required so objects are never pressed blindly into the support surface.
     ``yaw=None`` preserves the arm's current yaw. Uses 4-5 relay actions when arm state is
-    cached (5-6 on cold start, +1 with ``park``).
+    cached (5-6 on cold start, +1 for automatic radial ``retract`` at far reach or
+    ``at_reach_limit``, +1 with ``park``).
     """
 
     arm_id = _require_arm(arm)
@@ -607,7 +694,7 @@ def place(
     budget = _require_max_actions(max_actions)
 
     set_z = qz + offset_f + margin_f
-    min_need = _place_min_actions(arm_id, set_z, clearance_f, park_spec)
+    min_need = _place_min_actions(arm_id, qx, qy, set_z, clearance_f, park_spec)
     if budget - int(_SESSION["actions"]) < min_need:
         return _budget_fail(arm_id, min_need, budget)
 
@@ -640,17 +727,23 @@ def place(
     yaw_f = cur_yaw if yaw_arg is None else yaw_arg
     home_pose = _SESSION["home_poses"].get(arm_id)
 
-    carry_z = max(set_z + clearance_f, cur_z)
-    depart_z = retreat_f if retreat_f is not None else max(set_z + clearance_f, carry_z)
+    min_clear = min(clearance_f, MIN_SAFE_CLEARANCE_M)
+    above_z = _safe_topdown_z(arm_id, qx, qy, max(set_z + clearance_f, cur_z), set_z + min_clear)
+    # Default vertical depart reuses the already reach-clamped above_z (at extreme reach
+    # r >= 0.48 m with deep grasps, set_z + min_clear trades extra clearance for staying inside
+    # ARX X5's reachable envelope before retracting).
+    depart_z = retreat_f if retreat_f is not None else above_z
 
-    if cur_z < carry_z - 0.01:
-        up = run.go("carry_up", cur_x, cur_y, carry_z, cur_yaw, profile="approach")
-        if run.ended or up["stop_reason"] != "reached":
-            return run.fail("carry_up", up, holding=not run.lost(up))
-        if run.lost(up):
-            return run.fail("carry_up", up, reason="slipped", holding=False)
+    if cur_z < set_z + CARRY_CLEAR_MARGIN_M:
+        carry_up_z = _safe_topdown_z(arm_id, cur_x, cur_y, above_z, cur_z)
+        if carry_up_z > cur_z + 0.01:
+            up = run.go("carry_up", cur_x, cur_y, carry_up_z, cur_yaw, profile="approach")
+            if run.ended or up["stop_reason"] != "reached":
+                return run.fail("carry_up", up, holding=not run.lost(up))
+            if run.lost(up):
+                return run.fail("carry_up", up, reason="slipped", holding=False)
 
-    above = run.go("above", qx, qy, carry_z, yaw_f, profile="approach")
+    above = run.go("above", qx, qy, above_z, yaw_f, profile="approach")
     if run.ended or above["stop_reason"] != "reached":
         return run.fail("above", above, holding=not run.lost(above))
     if run.lost(above):
@@ -662,7 +755,7 @@ def place(
     if down["stop_reason"] != "reached" and not run.gentle_stall(down):
         holding = not run.lost(down)
         if holding and not run.ended:
-            run.go("recover_rise", qx, qy, carry_z, yaw_f, profile="approach", calls=1)
+            run.go("recover_rise", qx, qy, above_z, yaw_f, profile="approach", calls=1)
         return run.fail("set", down, holding=holding, set_z=round(set_z, 4))
     if run.lost(down):
         return run.fail("set", down, reason="slipped", holding=False, set_z=round(set_z, 4))
@@ -677,6 +770,24 @@ def place(
 
     last_result = away
     final_stage = "depart"
+    away_state = run.arm_state(away)
+    away_pose = away_state.get("pose")
+    ax = float(away_pose[0]) if isinstance(away_pose, list) and len(away_pose) >= 3 else qx
+    ay = float(away_pose[1]) if isinstance(away_pose, list) and len(away_pose) >= 3 else qy
+    az = float(away_pose[2]) if isinstance(away_pose, list) and len(away_pose) >= 3 else depart_z
+    away_r = _arm_reach_r(arm_id, ax, ay)
+    need_retract = (away_r > FAR_REACH_RETRACT_R_M) or (
+        bool(away_state.get("at_reach_limit")) and away_r > RETRACT_TARGET_R_M
+    )
+    min_after_retract = 1 if park_spec is not None else 0
+    if need_retract and (budget - int(_SESSION["actions"])) > min_after_retract:
+        rx, ry = _retract_xy(arm_id, ax, ay, RETRACT_TARGET_R_M)
+        if math.hypot(rx - ax, ry - ay) >= 0.01:
+            retracted = run.go("retract", rx, ry, az, yaw_f, profile="approach", calls=1)
+            if run.ended or retracted["stop_reason"] != "reached":
+                return run.fail("retract", retracted, placed=True, set_z=round(set_z, 4))
+            last_result = retracted
+            final_stage = "retract"
     if park_spec is not None:
         if park_spec is True:
             park_pose = (
@@ -753,12 +864,22 @@ def pick_and_place(
     est_grasp_z = max(sup_z + 0.004, pz - depth_f)
     est_offset = max(0.0, est_grasp_z - sup_z)
     est_set_z = qz + est_offset + margin_f
+    est_lift_z = _safe_topdown_z(
+        arm_id,
+        pick_pt[0],
+        pick_pt[1],
+        est_grasp_z + lift_f,
+        est_grasp_z + min(lift_f, MIN_SAFE_CLEARANCE_M),
+    )
     min_need = _pick_min_actions(arm_id) + _place_min_actions(
         arm_id,
+        place_pt[0],
+        place_pt[1],
         est_set_z,
         clearance_f,
         park_spec,
-        after_pick_z=est_grasp_z + lift_f,
+        after_pick_z=est_lift_z,
+        after_pick_xy=(pick_pt[0], pick_pt[1]),
     )
     if budget - int(_SESSION["actions"]) < min_need:
         return _budget_fail(arm_id, min_need, budget)
