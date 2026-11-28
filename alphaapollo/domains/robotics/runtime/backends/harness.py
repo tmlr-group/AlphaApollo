@@ -47,12 +47,16 @@ def resolve(module: str, name: str) -> Any:
         dirty = git_output(root, "status", "--porcelain", "--untracked-files=normal")
     except (OSError, RuntimeError) as exc:
         raise RobotEvidenceError("cannot verify the harness source checkout") from exc
-    if (
-        root.resolve() != _source("vla-evaluation-harness")
-        or package != root / "src" / "vla_eval"
-        or revision != REVISION
-        or dirty
-    ):
+    expected = _source("vla-evaluation-harness")
+    if root.resolve() != expected or package != root / "src" / "vla_eval":
+        # A pinned, clean checkout elsewhere is still refused; say where it must be.
+        raise RobotEvidenceError(
+            f"vla_eval imports from {package}, but the harness source checkout must be "
+            f"{expected} (with vla_eval under its src/): initialize AlphaApollo's "
+            "third_party/vla-evaluation-harness submodule, or set ALPHACORE_ROBOTICS_SOURCES "
+            "to the directory that holds your vla-evaluation-harness checkout"
+        )
+    if revision != REVISION or dirty:
         raise RobotEvidenceError(
             f"harness requires a clean source checkout at {REVISION}; "
             f"measured {revision or 'unknown revision'} at {root}, "

@@ -11,7 +11,10 @@ The public entry validates the recipe before selecting either execution route.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import signal
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -97,11 +100,36 @@ def load_configured_robotics(
     return parse_robotics_run_config(raw, base_dir=source.parent)
 
 
+@contextmanager
+def _unwind_on_sigterm() -> Iterator[None]:
+    """Turn SIGTERM into stack unwinding so the run's owned services are released.
+
+    Python's default SIGTERM action ends the process without running ``finally``
+    blocks. A serial run's simulator worker, policy server, Pi process and episode
+    container live in their own process groups, so ``kill <pid>`` (or a scheduler's
+    timeout) would otherwise leave them running.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def interrupt(signum: int, _frame: object) -> None:
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Forward the legacy command to its Core application owner."""
     from alphacore_cli.robotics import main as command
 
-    return command(argv)
+    with _unwind_on_sigterm():
+        return command(argv)
 
 
 if __name__ == "__main__":
