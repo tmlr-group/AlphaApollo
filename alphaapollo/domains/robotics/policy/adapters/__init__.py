@@ -25,24 +25,7 @@ from importlib import import_module
 from importlib.util import find_spec
 from typing import Any
 
-_EXPORTS: dict[str, str] = {
-    "VLABENCH_OPENPI_ADAPTER_IDENTITY": "vlabench_openpi",
-    "VLABenchOpenPIAdapter": "vlabench_openpi",
-    "LIBERO_OPENPI_ADAPTER_IDENTITY": "libero_openpi",
-    "LiberoOpenPIAdapter": "libero_openpi",
-    "LiberoOpenPIAdapterError": "libero_openpi",
-    "LiberoOpenPIAdapterIdentity": "libero_openpi",
-    "LiberoOpenPICompatibilityError": "libero_openpi",
-    "LiberoOpenPIEvidenceError": "libero_openpi",
-    "LiberoOpenPIProtocolError": "libero_openpi",
-    "ROBOCASA_OPENPI_ADAPTER_IDENTITY": "robocasa_openpi",
-    "RoboCasaOpenPIAdapter": "robocasa_openpi",
-    "RoboCasaOpenPIAdapterError": "robocasa_openpi",
-    "RoboCasaOpenPIAdapterIdentity": "robocasa_openpi",
-    "RoboCasaOpenPICompatibilityError": "robocasa_openpi",
-    "RoboCasaOpenPIEvidenceError": "robocasa_openpi",
-    "RoboCasaOpenPIProtocolError": "robocasa_openpi",
-}
+from .. import _ADAPTER_EXPORTS as _EXPORTS
 
 
 def _public_names() -> list[str]:

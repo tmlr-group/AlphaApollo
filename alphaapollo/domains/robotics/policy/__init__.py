@@ -21,6 +21,7 @@ loading observation adapters or their numerical dependencies.
 from __future__ import annotations
 
 from importlib import import_module
+from importlib.machinery import PathFinder
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -74,6 +75,25 @@ __all__ = [
 _NAMES = tuple(__all__)
 del __all__
 
+_ADAPTER_EXPORTS: dict[str, str] = {
+    "VLABENCH_OPENPI_ADAPTER_IDENTITY": "vlabench_openpi",
+    "VLABenchOpenPIAdapter": "vlabench_openpi",
+    "LIBERO_OPENPI_ADAPTER_IDENTITY": "libero_openpi",
+    "LiberoOpenPIAdapter": "libero_openpi",
+    "LiberoOpenPIAdapterError": "libero_openpi",
+    "LiberoOpenPIAdapterIdentity": "libero_openpi",
+    "LiberoOpenPICompatibilityError": "libero_openpi",
+    "LiberoOpenPIEvidenceError": "libero_openpi",
+    "LiberoOpenPIProtocolError": "libero_openpi",
+    "ROBOCASA_OPENPI_ADAPTER_IDENTITY": "robocasa_openpi",
+    "RoboCasaOpenPIAdapter": "robocasa_openpi",
+    "RoboCasaOpenPIAdapterError": "robocasa_openpi",
+    "RoboCasaOpenPIAdapterIdentity": "robocasa_openpi",
+    "RoboCasaOpenPICompatibilityError": "robocasa_openpi",
+    "RoboCasaOpenPIEvidenceError": "robocasa_openpi",
+    "RoboCasaOpenPIProtocolError": "robocasa_openpi",
+}
+
 # Keep the established facade while leaving serving independent of adapters.
 _EXPORT_MODULES = {name: ".adapters" for name in _NAMES}
 _EXPORT_MODULES.update(
@@ -93,9 +113,19 @@ def _public_names() -> list[str]:
 
     names = globals().get("__all__")
     if names is None:
-        adapters = set(import_module(".adapters", __name__).__all__)
+        # Inspect package paths without loading optional adapter modules.
+        package = PathFinder.find_spec(f"{__name__}.adapters", __path__)
+        paths = package.submodule_search_locations if package is not None else None
+        adapters = {
+            module
+            for module in set(_ADAPTER_EXPORTS.values())
+            if paths is not None
+            and PathFinder.find_spec(f"{__name__}.adapters.{module}", paths) is not None
+        }
         names = [
-            name for name in _NAMES if _EXPORT_MODULES[name] != ".adapters" or name in adapters
+            name
+            for name in _NAMES
+            if name not in _ADAPTER_EXPORTS or _ADAPTER_EXPORTS[name] in adapters
         ]
         globals()["__all__"] = names
     return names
