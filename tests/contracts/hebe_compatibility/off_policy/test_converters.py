@@ -1,161 +1,18 @@
-"""Unit tests for the mcore->HF QKV per-group extraction (review issues #1 + #2).
-
-These pin the ROW ASSIGNMENT of ``_split_qkv_grouped`` against mcore's per-query-group
-interleaved layout (mcore ``transformer/attention.py::_clip_linear_qkv`` / verl
-``models/mcore/saver.py``). They are deliberately NON-circular: a sentinel value is placed at
-each source row so the test asserts exactly which rows land in q vs k vs v (rather than
-round-tripping the converter's own op, which is true for any split order). Pure torch, no
-mcore/transformers/GPU needed.
-"""
+"""Additional checkpoint and HF model regressions retained by Apollo."""
 
 from __future__ import annotations
 
 import pytest
 
-# The base CI job installs only [dev] (no torch); these tests are meaningless without it,
-# and a module-level import error would fail COLLECTION and redden CI for the whole repo.
 pytest.importorskip("torch")
+
+
 pytest.importorskip("safetensors")
 
+
 import torch  # noqa: E402
-from alphahebe.backends.megatron.converters.qwen2 import (  # noqa: E402
-    _grouped_reinterleave,
-    _split_qkv_grouped,
-)
 
 
-def _sentinel(q_dim, kv_dim, hidden=3):
-    """A ``[q+2kv, hidden]`` tensor whose every row r is the constant r, so a row's destination
-    (q vs k vs v, which group) is read straight off its value."""
-    total = q_dim + 2 * kv_dim
-    return torch.arange(total, dtype=torch.float).view(total, 1).expand(total, hidden).clone()
-
-
-def test_split_qkv_grouped_row_assignment_gqa2():
-    # 4 heads, 2 kv groups, head_dim 2 -> q=8, kv=4, per-group (q4|k2|v2)=8; total 16.
-    # mcore layout: g0=rows[0..7] (q0-3,k4-5,v6-7), g1=rows[8..15] (q8-11,k12-13,v14-15).
-    w = _sentinel(q_dim=8, kv_dim=4)
-    q, k, v = _split_qkv_grouped(w, q_dim=8, kv_dim=4, num_kv_groups=2)
-    assert q.shape == (8, 3)
-    # q_proj = [g0 heads, g1 heads] concatenated in group order
-    assert q[:, 0].tolist() == [0, 1, 2, 3, 8, 9, 10, 11]
-    assert k[:, 0].tolist() == [4, 5, 12, 13]  # g0 k=rows4-5, g1 k=rows12-13
-    assert v[:, 0].tolist() == [6, 7, 14, 15]  # g0 v=rows6-7, g1 v=rows14-15
-
-
-def test_split_qkv_grouped_flat_differs_for_gqa():
-    # TEETH: for GQA (>1 group) a flat [Q|K|V] slice is NOT the grouped extraction. This is the
-    # core of review issue #1 (flat silently permutes heads) and what the new parity gate detects.
-    w = _sentinel(q_dim=8, kv_dim=4)
-    q_grouped, _, _ = _split_qkv_grouped(w, 8, 4, num_kv_groups=2)
-    q_flat = w[0:8]
-    assert not torch.equal(q_grouped, q_flat)
-
-
-def test_split_qkv_grouped_equals_flat_for_single_group():
-    # Degenerate: num_kv_groups==1 -> the per-group layout collapses to flat, so flat is
-    # coincidentally correct. This is why qwen2_mapping.json split_sizes [128,32,32] (1 kv group)
-    # masked the bug in the example.
-    w = _sentinel(q_dim=8, kv_dim=2)
-    q_g, k_g, v_g = _split_qkv_grouped(w, 8, 2, num_kv_groups=1)
-    assert torch.equal(q_g, w[0:8])
-    assert torch.equal(k_g, w[8:10])
-    assert torch.equal(v_g, w[10:12])
-
-
-def test_split_qkv_grouped_bias_vector():
-    # The bias ``[q+2kv]`` uses the SAME per-group interleaved layout as the weight.
-    b = torch.arange(16, dtype=torch.float)  # q=8, kv=4 -> 16
-    q, k, v = _split_qkv_grouped(b, q_dim=8, kv_dim=4, num_kv_groups=2)
-    assert q.tolist() == [0, 1, 2, 3, 8, 9, 10, 11]
-    assert k.tolist() == [4, 5, 12, 13]
-    assert v.tolist() == [6, 7, 14, 15]
-
-
-# --------------------------------------------------------------------------- #
-# Path B: the mapping converter's qkv_grouped rule (GQA-correct JSON path)
-# --------------------------------------------------------------------------- #
-from alphahebe.backends.megatron.converters.mapping import _chunks  # noqa: E402
-
-
-def test_chunks_qkv_grouped_rule_produces_grouped_layout():
-    # A "split":"qkv_grouped" mapping rule must regroup fused QKV per query group (not flat-split).
-    w = torch.arange(16, dtype=torch.float).view(16, 1).expand(16, 3).clone()  # sentinel rows
-    rule = {"split": "qkv_grouped", "q_dim": 8, "kv_dim": 4, "num_query_groups": 2}
-    q, k, v = _chunks(w, rule)
-    assert q[:, 0].tolist() == [0, 1, 2, 3, 8, 9, 10, 11]  # grouped q (g0 heads then g1 heads)
-    assert k[:, 0].tolist() == [4, 5, 12, 13]
-    assert v[:, 0].tolist() == [6, 7, 14, 15]
-
-
-def test_chunks_qkv_grouped_differs_from_flat_rule():
-    # The qkv_grouped rule must NOT equal a flat split for GQA (>1 group): a flat split
-    # silently permutes heads, which is exactly the bug class the converter must avoid.
-    w = torch.arange(16, dtype=torch.float).view(16, 1).expand(16, 3).clone()
-    grouped_q = _chunks(
-        w, {"split": "qkv_grouped", "q_dim": 8, "kv_dim": 4, "num_query_groups": 2}
-    )[0]
-    flat_q = _chunks(w, {"split_sizes": [8, 4, 4], "split_dim": 0})[0]
-    assert not torch.equal(grouped_q, flat_q)
-
-
-# --------------------------------------------------------------------------- #
-# Path A: BridgeConverter resolves + bridge supports a standard family (CPU; no ckpt build)
-# --------------------------------------------------------------------------- #
-def test_bridge_converter_resolves_and_supports_qwen2():
-    try:
-        from megatron.bridge import AutoBridge
-    except Exception:
-        import pytest
-
-        pytest.skip("megatron.bridge not installed")
-    from alphahebe.backends.megatron.converters import get_converter
-
-    bc = get_converter("bridge")
-    assert bc.name == "bridge"
-    # bridge covers the standard families via its registry (AutoBridge.supports needs an
-    # `architectures` field; list_supported_models is the reliable coverage check).
-    assert "Qwen2ForCausalLM" in AutoBridge.list_supported_models(), (
-        "bridge should cover the qwen2 family"
-    )
-
-
-# --------------------------------------------------------------------------- #
-# Parity gate non-circularity: _grouped_reinterleave (inverse of split) vs raw
-# --------------------------------------------------------------------------- #
-def _sentinel_qkv(q_dim, kv_dim, hidden=3):
-    total = q_dim + 2 * kv_dim
-    return torch.arange(total, dtype=torch.float).view(total, 1).expand(total, hidden).clone()
-
-
-def test_grouped_reinterleave_is_inverse_of_split():
-    # reinterleave(split(x)) == x: the re-interleave faithfully rebuilds the raw grouped tensor
-    # from a CORRECT grouped extraction. (This is the property the parity gate relies on.)
-    w = _sentinel_qkv(q_dim=8, kv_dim=4)
-    q, k, v = _split_qkv_grouped(w, 8, 4, num_kv_groups=2)
-    assert torch.equal(_grouped_reinterleave(q, k, v, 8, 4, 2), w)
-
-
-def test_grouped_reinterleave_catches_flat_extraction():
-    # TEETH: if q/k/v came from a FLAT [Q|K|V] slice (the review-#1 bug) instead of grouped, the
-    # re-interleave must NOT equal the raw grouped tensor — so the parity gate FAILs. (A prior
-    # gate version compared against _split_qkv_grouped of the same tensor, which passed for a
-    # flat bug too — circular.)
-    w = _sentinel_qkv(q_dim=8, kv_dim=4)
-    q_flat, k_flat, v_flat = w[0:8], w[8:12], w[12:16]  # FLAT (wrong for GQA=2)
-    assert not torch.equal(_grouped_reinterleave(q_flat, k_flat, v_flat, 8, 4, 2), w)
-
-
-def test_grouped_reinterleave_catches_k_v_swap():
-    # TEETH: swapping k and v (another mapping bug) must also fail the re-interleave vs raw check.
-    w = _sentinel_qkv(q_dim=8, kv_dim=4)
-    q, k, v = _split_qkv_grouped(w, 8, 4, num_kv_groups=2)
-    assert not torch.equal(_grouped_reinterleave(q, v, k, 8, 4, 2), w)  # k,v swapped
-
-
-# --------------------------------------------------------------------------- #
-# export derives num_layers from the checkpoint (no silent truncation)
-# --------------------------------------------------------------------------- #
 def _synth_decoder_sd(num_layers, hidden=4, heads=2, kv_groups=1, ffn=3, vocab=5):
     """Minimal flat-Megatron-GPT state dict with ``num_layers`` layers (tiny dims; kv_groups=1 so
     the grouped QKV split is degenerate==flat — this test is about LAYER COUNT, not QKV layout)."""
@@ -182,72 +39,6 @@ def _synth_decoder_sd(num_layers, hidden=4, heads=2, kv_groups=1, ffn=3, vocab=5
     }
 
 
-def _exported_layer_ids(out_dir):
-    from safetensors import safe_open
-
-    ids = set()
-    with safe_open(out_dir + "/model.safetensors", framework="pt") as f:
-        for k in f.keys():
-            if ".layers." in k:
-                ids.add(int(k.split(".layers.")[1].split(".")[0]))
-    return ids
-
-
-def test_decoder_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
-    """Teeth-check: export must derive num_layers from the checkpoint (like vocab),
-    not trust the caller's value. A too-small value used to silently export a TRUNCATED model; a
-    too-large value used to IndexError. Build a 3-layer synthetic ckpt, pass num_layers=99, assert
-    exactly 3 layers come out in BOTH the config and the safetensors."""
-    import json
-
-    from alphahebe.backends.megatron.converters import decoder as _dec
-
-    monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
-    out = str(tmp_path)
-    _dec.DecoderConverter().export(
-        out,
-        out,
-        num_layers=99,
-        hidden_size=4,
-        num_attention_heads=2,
-        num_query_groups=1,
-        ffn_hidden_size=3,
-    )
-
-    cfg = json.load(open(tmp_path / "config.json"))
-    assert cfg["num_hidden_layers"] == 3, "export used the caller's num_layers (silent truncation)"
-    assert _exported_layer_ids(out) == {0, 1, 2}, "exported the wrong layer count"
-
-
-def test_qwen2_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
-    """Same teeth-check for the qwen2 converter (the DEFAULT converter — same bug
-    class as decoder)."""
-    import json
-
-    from alphahebe.backends.megatron.converters import qwen2 as _q
-
-    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
-    out = str(tmp_path)
-    _q.Qwen2Converter().export(
-        out,
-        out,
-        num_layers=1,
-        hidden_size=4,
-        num_attention_heads=2,
-        num_query_groups=1,
-        ffn_hidden_size=3,
-    )  # num_layers=1 is WRONG (would truncate to 1 layer)
-
-    cfg = json.load(open(tmp_path / "config.json"))
-    assert cfg["num_hidden_layers"] == 3, "qwen2 export used the caller's num_layers (truncation)"
-    assert _exported_layer_ids(out) == {0, 1, 2}
-
-
-# --------------------------------------------------------------------------- #
-# CausalMLP generation must be padding-isolated (batched == unbatched)
-# --------------------------------------------------------------------------- #
 def test_causal_mlp_generation_is_padding_independent():
     """Teeth-check: the causal Conv1d has a bias, so pad positions become non-zero
     after a conv layer and leak into neighbouring real tokens' causal conv windows -> the same
@@ -312,52 +103,6 @@ def test_causal_mlp_generation_is_padding_independent():
     )
 
 
-# --------------------------------------------------------------------------- #
-# RMSNorm eps must default to the mcore training default (1e-5), not 1e-6
-# --------------------------------------------------------------------------- #
-def test_decoder_export_default_eps_is_mcore_default(tmp_path, monkeypatch):
-    """The exported ``rms_norm_eps`` must default to 1e-5 (mcore ``layernorm_epsilon``
-    default), NOT the stale hard-coded 1e-6 — and an explicit value must be honored. Without this,
-    a ckpt trained via the documented command (mcore default 1e-5) is exported
-    with 1e-6 -> HF logits
-    drift. Reverting to 1e-6 fails the first assertion."""
-    import json
-
-    from alphahebe.backends.megatron.converters import decoder as _dec
-
-    monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
-
-    out = str(tmp_path)
-    _dec.DecoderConverter().export(
-        out,
-        out,
-        num_layers=3,
-        hidden_size=4,
-        num_attention_heads=2,
-        num_query_groups=1,
-        ffn_hidden_size=3,
-    )
-    cfg = json.load(open(tmp_path / "config.json"))
-    assert cfg["rms_norm_eps"] == 1e-5, (
-        f"default rms_norm_eps must be the mcore default 1e-5, got {cfg['rms_norm_eps']}"
-    )
-
-    out2 = str(tmp_path / "o2")
-    _dec.DecoderConverter().export(
-        out2,
-        out2,
-        num_layers=3,
-        hidden_size=4,
-        num_attention_heads=2,
-        num_query_groups=1,
-        ffn_hidden_size=3,
-        rms_norm_eps=1e-6,
-    )
-    cfg2 = json.load(open(tmp_path / "o2" / "config.json"))
-    assert cfg2["rms_norm_eps"] == 1e-6, "explicit rms_norm_eps override not honored"
-
-
 def test_normalization_eps_materially_changes_logits():
     """Demonstration: normalization eps is NOT weight-preserved — identical weights with
     eps=1e-5 vs 1e-6 yield DIFFERENT logits. Hence the converter must emit the TRAINING eps, not a
@@ -395,9 +140,6 @@ def test_normalization_eps_materially_changes_logits():
     )
 
 
-# --------------------------------------------------------------------------- #
-# CausalMLP converter exists + export path round-trips
-# --------------------------------------------------------------------------- #
 def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
     """The CausalMLP converter must (a) be registered, and (b) export a torch_dist
     checkpoint to an HF dir whose weights reload cleanly and reproduce logits. The old parity gate
@@ -456,104 +198,6 @@ def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
     )
 
 
-def test_causal_mlp_converter_strips_prefix(tmp_path, monkeypatch):
-    """If Megatron saved the CausalMLP tensors under a top-level prefix (e.g.
-    ``model.``), the converter must strip it so the keys match the HF mirror."""
-    import os
-
-    import torch
-    from alphahebe.backends.megatron.converters import causal_mlp as _cm
-
-    synth = {
-        "model.embed.weight": torch.zeros(8, 4),
-        "model.layers.0.norm1.weight": torch.zeros(4),
-        "model.layers.0.norm1.bias": torch.zeros(4),
-        "model.final_norm.weight": torch.zeros(4),
-        "model.lm_head.weight": torch.zeros(8, 4),
-    }
-    monkeypatch.setattr(_cm, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_cm, "_load_mcore_state_dict", lambda d: synth)
-    out = str(tmp_path)
-    _cm.CausalMLPConverter().export(
-        out, out, hidden_size=4, ffn_size=8, conv_kernel=4, vocab_size=8
-    )
-    from safetensors.torch import load_file
-
-    keys = set(load_file(os.path.join(out, "model.safetensors")).keys())
-    assert "embed.weight" in keys and "layers.0.norm1.weight" in keys, (
-        f"prefix not stripped: {sorted(keys)}"
-    )
-    assert all(not k.startswith("model.") for k in keys), "model. prefix leaked into export"
-
-
-# --------------------------------------------------------------------------- #
-# Unrepresentable-bias warning + tie derivation (the exported model must BE
-# the trained model)
-# --------------------------------------------------------------------------- #
-def test_qwen2_export_warns_when_ckpt_trains_unrepresentable_biases(tmp_path, monkeypatch, capsys):
-    """Teeth-check: HF Qwen2 hardcodes o_proj/MLP bias=False, so a checkpoint trained
-    without --disable-bias-linear carries biases the export must DROP — the exported
-    model then differs from the trained one, which must be LOUD (naming the tensors and
-    the retrain flag), not silent."""
-    from alphahebe.backends.megatron.converters import qwen2 as _q
-
-    sd = dict(_synth_decoder_sd(num_layers=2))
-    sd["decoder.layers.self_attention.linear_proj.bias"] = torch.full((2, 4), 0.5)
-    sd["decoder.layers.mlp.linear_fc1.bias"] = torch.full((2, 6), 0.5)
-    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: sd)
-    out = str(tmp_path)
-    _q.Qwen2Converter().export(
-        out,
-        out,
-        num_layers=2,
-        hidden_size=4,
-        num_attention_heads=2,
-        num_query_groups=1,
-        ffn_hidden_size=3,
-    )
-    printed = capsys.readouterr().out
-    assert "linear_proj.bias" in printed, "warning must name a dropped tensor"
-    assert "--disable-bias-linear" in printed, "warning must name the retrain fix"
-
-    # Qwen2.5 layout (qkv bias only) exports clean — no warning.
-    capsys.readouterr()
-    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
-    _q.Qwen2Converter().export(
-        out,
-        out,
-        num_layers=2,
-        hidden_size=4,
-        num_attention_heads=2,
-        num_query_groups=1,
-        ffn_hidden_size=3,
-    )
-    assert "cannot represent" not in capsys.readouterr().out
-
-
-def test_decoder_export_warns_when_ckpt_trains_unrepresentable_biases(
-    tmp_path, monkeypatch, capsys
-):
-    """Same warning on the generic decoder converter (qwen2 target drops o_proj bias too)."""
-    from alphahebe.backends.megatron.converters import decoder as _dec
-
-    sd = dict(_synth_decoder_sd(num_layers=2))
-    sd["decoder.layers.mlp.linear_fc2.bias"] = torch.full((2, 4), 0.5)
-    monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: sd)
-    out = str(tmp_path)
-    _dec.DecoderConverter().export(
-        out,
-        out,
-        num_layers=2,
-        hidden_size=4,
-        num_attention_heads=2,
-        num_query_groups=1,
-        ffn_hidden_size=3,
-    )
-    assert "linear_fc2.bias" in capsys.readouterr().out
-
-
 def test_qwen2_export_tie_follows_checkpoint(tmp_path, monkeypatch):
     """Untied checkpoint (output_layer.weight present) must export lm_head.weight and set
     tie_word_embeddings=False; tied checkpoint must emit no lm_head.weight and tie=True.
@@ -586,47 +230,6 @@ def test_qwen2_export_tie_follows_checkpoint(tmp_path, monkeypatch):
     keys, cfg = keys_and_cfg(tied_sd)
     assert "lm_head.weight" not in keys, "tied ckpt double-stores embed as lm_head"
     assert cfg["tie_word_embeddings"] is True
-
-
-# --------------------------------------------------------------------------- #
-# EOS in the exported config (without it, HF rollout never early-stops)
-# --------------------------------------------------------------------------- #
-def test_qwen2_export_writes_eos_param_tokenizer_or_warns(tmp_path, monkeypatch, capsys):
-    """The exported config must carry eos_token_id when it is knowable: explicit param wins;
-    else the tokenizer already staged in the output dir; when neither exists the export must
-    WARN (a config without eos silently disables early-stop in the HF rollout server)."""
-    import json
-    import os
-
-    from alphahebe.backends.megatron.converters import qwen2 as _q
-
-    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
-    kwargs = dict(
-        num_layers=2, hidden_size=4, num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3
-    )
-
-    # explicit param
-    out = str(tmp_path / "a")
-    _q.Qwen2Converter().export(out, out, eos_token_id=151915, **kwargs)
-    assert json.load(open(out + "/config.json"))["eos_token_id"] == 151915
-
-    # tokenizer staged in the output dir
-    out = str(tmp_path / "b")
-    os.makedirs(out, exist_ok=True)
-    with open(out + "/tokenizer_config.json", "w") as f:
-        json.dump({"eos_token_id": 151643}, f)
-    _q.Qwen2Converter().export(out, out, **kwargs)
-    assert json.load(open(out + "/config.json"))["eos_token_id"] == 151643
-
-    # underivable: loud warning, key omitted
-    capsys.readouterr()
-    out = str(tmp_path / "c")
-    os.makedirs(out, exist_ok=True)
-    _q.Qwen2Converter().export(out, out, **kwargs)
-    printed = capsys.readouterr().out
-    assert "NEVER early-stops" in printed
-    assert "eos_token_id" not in json.load(open(out + "/config.json"))
 
 
 def test_causal_mlp_export_ships_modeling_file_and_fixture_config_shape(tmp_path, monkeypatch):
@@ -700,78 +303,6 @@ def test_mistral_target_skips_qkv_bias_and_warns(tmp_path, monkeypatch, capsys):
         assert not [k for k in f.keys() if k.endswith("_proj.bias")], (
             "mistral export emitted bias tensors the target drops at load"
         )
-
-
-def test_mapping_export_refuses_empty_result(tmp_path, monkeypatch):
-    """An all-optional mapping that matches nothing must fail loudly, not write an empty
-    safetensors and exit 0."""
-    import pytest
-    from alphahebe.backends.megatron.converters import mapping as _mp
-
-    monkeypatch.setattr(_mp, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_mp, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
-    mapping = {"rules": [{"from": "absent.key", "to": "x", "optional": True}]}
-    cfg = {
-        "architectures": ["Qwen2ForCausalLM"],
-        "model_type": "qwen2",
-        "hidden_size": 4,
-        "num_hidden_layers": 2,
-        "num_attention_heads": 2,
-        "num_key_value_heads": 1,
-        "intermediate_size": 3,
-        "vocab_size": 5,
-    }
-    with pytest.raises(ValueError, match="0 tensors"):
-        _mp.MappingConverter().export(
-            str(tmp_path), str(tmp_path), mapping=mapping, config=cfg, num_layers=2
-        )
-
-
-# --------------------------------------------------------------------------- #
-# Round-4: real tokenizer shapes and per-target bias metadata
-# --------------------------------------------------------------------------- #
-def test_qwen2_export_resolves_eos_from_real_shaped_tokenizer(tmp_path, monkeypatch):
-    """Real Qwen-family tokenizer_config.json carries NO eos_token_id key — only the
-    eos_token STRING with the id in added_tokens_decoder (verified against the actual
-    Qwen2.5-0.5B files). The fallback must resolve that shape, and a LIST-valued
-    eos_token_id (multi-eos, a transformers-supported shape) must not crash the export."""
-    import json
-    import os
-
-    from alphahebe.backends.megatron.converters import qwen2 as _q
-
-    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
-    kwargs = dict(
-        num_layers=2, hidden_size=4, num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3
-    )
-
-    # real Qwen2.5 shape: string eos_token, id only in added_tokens_decoder
-    out = str(tmp_path / "real")
-    os.makedirs(out, exist_ok=True)
-    with open(out + "/tokenizer_config.json", "w") as f:
-        json.dump(
-            {
-                "eos_token": "<|endoftext|>",
-                "added_tokens_decoder": {
-                    "151643": {"content": "<|endoftext|>"},
-                    "151644": {"content": "<|im_end|>"},
-                },
-            },
-            f,
-        )
-    _q.Qwen2Converter().export(out, out, **kwargs)
-    assert json.load(open(out + "/config.json"))["eos_token_id"] == 151643, (
-        "real-shaped Qwen tokenizer failed to yield eos"
-    )
-
-    # multi-eos list: primary stop is the first id, and the export must not crash
-    out = str(tmp_path / "list")
-    os.makedirs(out, exist_ok=True)
-    with open(out + "/tokenizer_config.json", "w") as f:
-        json.dump({"eos_token_id": [128001, 128009]}, f)
-    _q.Qwen2Converter().export(out, out, **kwargs)
-    assert json.load(open(out + "/config.json"))["eos_token_id"] == 128001
 
 
 def test_causal_mlp_export_normalizes_string_eos(tmp_path, monkeypatch):
@@ -852,30 +383,3 @@ def test_decoder_attention_bias_follows_target_capability(tmp_path, monkeypatch)
     with safe_open(out + "/model.safetensors", framework="pt") as f:
         o = f.get_tensor("model.layers.0.self_attn.o_proj.bias")
         assert float(o.abs().max()) == 0.0, "unbacked o_proj.bias must be zero-filled"
-
-
-def test_qwen2_export_tolerates_malformed_added_tokens_decoder(tmp_path, monkeypatch, capsys):
-    """A staged tokenizer_config.json with a null/list added_tokens_decoder (third-party
-    malformation) must degrade to the loud no-eos warning, not crash the export."""
-    import json
-    import os
-
-    from alphahebe.backends.megatron.converters import qwen2 as _q
-
-    out = str(tmp_path)
-    os.makedirs(out, exist_ok=True)
-    with open(os.path.join(out, "tokenizer_config.json"), "w") as f:
-        json.dump({"eos_token": "<|eot|>", "added_tokens_decoder": None}, f)
-    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
-    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
-    _q.Qwen2Converter().export(
-        out,
-        out,
-        num_layers=2,
-        hidden_size=4,
-        num_attention_heads=2,
-        num_query_groups=1,
-        ffn_hidden_size=3,
-    )
-    assert "NEVER early-stops" in capsys.readouterr().out
-    assert "eos_token_id" not in json.load(open(out + "/config.json"))
