@@ -3,10 +3,10 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Opt-in Workflow V4 active closed-loop orchestration wrapper.
+"""Opt-in active closed-loop workflow orchestration wrapper.
 
 Wraps a ``RobotEnvironment`` (mirroring :class:`IdleFallbackEnvironment`) ONLY when
-V4 active orchestration flags (``vla_escalation`` or ``active_stall_recovery``) are
+Active orchestration flags (``vla_escalation`` or ``active_stall_recovery``) are
 explicitly enabled. All orchestrated sub-steps run sequentially *after* the Agent's
 turn completes through ``robot.step(..., consume_turn=False)`` so step budgets,
 recorders, ``ExecutionTurnLedger``, ``HarnessJournal``, and fresh 3-camera images
@@ -25,9 +25,9 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from alphaapollo.domains.robotics.environment._workflow_control.config import (
-    V4_ESCALATION_CLOSED_OPENING_M,
-    V4_ESCALATION_LOW_MOTION_M,
-    V4_ESCALATION_MIN_ACTION_BUDGET,
+    VLA_ESCALATION_CLOSED_OPENING_M,
+    VLA_ESCALATION_LOW_MOTION_M,
+    VLA_ESCALATION_MIN_ACTION_BUDGET,
     handback_reserve_steps,
 )
 from alphaapollo.domains.robotics.environment._workflow_control.transitions import (
@@ -52,8 +52,8 @@ from alphaapollo.tool_execution.environments import (
 )
 
 
-class WorkflowV4Environment(BaseEnvironment[str, Any]):
-    """Active closed-loop V4 orchestration wrapper around a ``RobotEnvironment``."""
+class ClosedLoopWorkflowEnvironment(BaseEnvironment[str, Any]):
+    """Active closed-loop orchestration wrapper around a ``RobotEnvironment``."""
 
     def __init__(
         self,
@@ -70,7 +70,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
 
     def _next_call_id(self, prefix: str) -> str:
         self._synthetic_seq += 1
-        return f"wf-v4-{prefix}-{self._synthetic_seq}"
+        return f"wf-closed-loop-{prefix}-{self._synthetic_seq}"
 
     def _vla_tool_spec(self) -> Any | None:
         for spec in self._robot.tool_specs():
@@ -101,7 +101,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
         phase: str,
         extra_scope: Mapping[str, Any] | None = None,
     ) -> EnvironmentTransition:
-        scope_origin: dict[str, Any] = {"via": "workflow_v4", "phase": phase}
+        scope_origin: dict[str, Any] = {"via": "workflow_closed_loop", "phase": phase}
         if extra_scope:
             scope_origin.update(extra_scope)
         action = tool_action(self._next_call_id(prefix), tool_name, arguments)
@@ -140,7 +140,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             if info["holding"]
             or (
                 info["opening_m"] is not None
-                and info["opening_m"] <= V4_ESCALATION_CLOSED_OPENING_M
+                and info["opening_m"] <= VLA_ESCALATION_CLOSED_OPENING_M
             )
         ]
         if arms_to_release and not self._deadline_exceeded():
@@ -205,7 +205,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
             rem = self._robot._remaining_steps()
             if rem is not None:
                 avail = rem - reserve_steps
-                min_chunk = 1 if allow_completion else V4_ESCALATION_MIN_ACTION_BUDGET
+                min_chunk = 1 if allow_completion else VLA_ESCALATION_MIN_ACTION_BUDGET
                 if avail < min_chunk:
                     stop_reason = "no_steps_left" if allow_completion else "handback_reserve"
                     break
@@ -237,7 +237,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
 
             post_poses = arm_poses_from_obs(obs_dict)
             if pre_poses and post_poses:
-                if total_displacement(pre_poses, post_poses) < V4_ESCALATION_LOW_MOTION_M:
+                if total_displacement(pre_poses, post_poses) < VLA_ESCALATION_LOW_MOTION_M:
                     low_motion_chunks += 1
                     if low_motion_chunks >= 2:
                         stop_reason = "vla_low_progress"
@@ -271,7 +271,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
         rem_before = self._robot._remaining_steps()
         if (
             rem_before is not None
-            and (rem_before - reserve_steps) < V4_ESCALATION_MIN_ACTION_BUDGET
+            and (rem_before - reserve_steps) < VLA_ESCALATION_MIN_ACTION_BUDGET
         ):
             return trigger_transition
 
@@ -386,13 +386,13 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                 return self._run_stall_recovery(transition, orig_feedback, plan)
             return transition
         except Exception as exc:  # noqa: BLE001 - W7 fail-open circuit breaker
-            self._robot.fail_open_workflow_control("v4_orchestrator", exc)
+            self._robot.fail_open_workflow_control("closed_loop_orchestrator", exc)
             latest = self._latest_synthetic
             if latest is not None and latest.done:
                 return merge_terminal_transition(
                     transition,
                     latest,
-                    {"action": "v4_fail_open_terminal", "error": type(exc).__name__},
+                    {"action": "closed_loop_fail_open_terminal", "error": type(exc).__name__},
                 )
             if (
                 getattr(self._robot, "state", None) is not EnvironmentState.ACTIVE
@@ -404,7 +404,7 @@ class WorkflowV4Environment(BaseEnvironment[str, Any]):
                     transition,
                     latest,
                     orig_feedback,
-                    {"action": "v4_fail_open_handback", "error": type(exc).__name__},
+                    {"action": "closed_loop_fail_open_handback", "error": type(exc).__name__},
                 )
             if orig_feedback is not None:
                 self._robot._feedback = orig_feedback

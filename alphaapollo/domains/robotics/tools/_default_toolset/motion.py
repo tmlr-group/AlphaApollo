@@ -336,7 +336,7 @@ def execute_move(
     goals, profile, tolerance, slowdown, max_steps = _parse_move_args(toolset, request)
     start = toolset.episode.observe()
     goal_rotations = {arm: site_rotation(pose) for arm, pose in goals.items()}
-    # v1.2.3: a just-released arm may back out first (a detour the budget includes).
+    # A just-released arm may back out first (a detour the budget includes).
     departure = (
         _departure(toolset, start, goals) if toolset.behavior.move_depart_after_release else {}
     )
@@ -399,7 +399,7 @@ def execute_move(
 def _departure(
     toolset: Any, observation: Any, goals: Mapping[str, list[float]]
 ) -> dict[str, list[float]]:
-    """v1.2.3: straight back-out poses for just-released arms whose target needs one.
+    """Straight back-out poses for just-released arms whose target needs one.
 
     The back-out runs along the gripper axis (from the fingertips toward the wrist),
     at most DEPART_M and no further than the target lies in that direction, and only
@@ -432,7 +432,7 @@ def _departure(
 
 
 def _within_reach(toolset: Any, arm: str, pose: Any) -> bool:
-    """v1.2.3: the robot-only reach prediction gets this arm within REACH_PLAN_TOL_M of pose."""
+    """The robot-only reach prediction gets this arm within REACH_PLAN_TOL_M of pose."""
 
     check = getattr(toolset.episode, "reach_check", None)
     if not callable(check):
@@ -490,7 +490,7 @@ def _drive(
                     for arm, (p, r) in errors.items()
                 )
             ):
-                # v1.2.2: as close as the arm gets here, nothing in the way.
+                # As close as the arm gets here, nothing in the way.
                 stop_reason = "reached"
             break
         if used >= budget:
@@ -611,7 +611,7 @@ def _unreachable(
 
 
 def _reach_limit(toolset: Any, arm: str) -> float:
-    """v1.2.2: how close this arm is predicted to get to the current move target."""
+    """How close this arm is predicted to get to the current move target."""
 
     return max(REACH_PLAN_TOL_M, toolset._reach_residual.get(arm, 0.0) + STALL_PROGRESS_M)
 

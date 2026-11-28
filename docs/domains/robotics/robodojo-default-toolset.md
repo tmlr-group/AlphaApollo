@@ -27,7 +27,7 @@ The toolset gives a coding agent (Pi Coding Agent) a calibrated, task-independen
 
 ## Container Workspace & `robot` Relay
 
-The `robodojo_default_v1_2_4_programs*` toolsets add four workspace tools (`read`, `bash`, `edit`, `write`) inside a per-episode rootless Podman container (see [episode-workspace.md](episode-workspace.md)). The container runs with `--network=none`, read-only rootfs, `cap-drop=ALL`, `noexec` mounts, 128 PIDs, 2 GB RAM, 2 CPUs, and a Python environment with `numpy`, `scipy`, `Pillow`, and `opencv-python-headless`.
+The `robodojo_programs*` toolsets add four workspace tools (`read`, `bash`, `edit`, `write`) inside a per-episode rootless Podman container (see [episode-workspace.md](episode-workspace.md)). The container runs with `--network=none`, read-only rootfs, `cap-drop=ALL`, `noexec` mounts, 128 PIDs, 2 GB RAM, 2 CPUs, and a Python environment with `numpy`, `scipy`, `Pillow`, and `opencv-python-headless`.
 
 Short Python scripts run through `bash` can import `observe`, `locate`, `move`, `grasp`, `release`, `wait` and geometry helpers (`above`, `distance`, `top_down_pose`) from `robot` (`finish` is not exposed to scripts). Calls travel over `/run/robot.sock` through the same `RobotEnvironment.step` accounting as direct tool calls. Default program configs set `robot_cli.max_actions_per_call: 32` (`16` in base `v1.2.4`), `bash_timeout_s: 600` (`120 s` idle), and `stop_after_failure: true` (halting a script right after the first no-contact `grasp`, `unreachable` `move`, or `move` stalling `> 1.5 cm` from target).
 
@@ -37,22 +37,22 @@ Registered in `alphaapollo/domains/robotics/tools/_default_toolset/constants.py`
 
 | Toolset ID | Tools | Single-view `locate` | `vla_act` | Notes |
 |---|---:|:---:|:---:|---|
-| `robodojo_default_v1_2_4_programs` (default) | 7 | no | no | Default program toolset (`v1.2.4` + program prompt) |
-| `robodojo_default_v1_2_4_programs_single_view_vla` | 8 | MoGe-2 | yes | Default program toolset + MoGe-2 + VLA |
-| `robodojo_default_v1_2_4_programs_single_view` | 7 | MoGe-2 | no | Default program toolset + MoGe-2 ablation |
-| `robodojo_default_v1_2_4_programs_vla` | 8 | no | yes | Default program toolset + VLA ablation (two-view `locate` only) |
-| `robodojo_default_v1_2_4` | 7 | no | no | Base `v1.2.4` (16-action relay cap, base `v1.2.4` prompt) |
-| `robodojo_general_v1_2_4` | 7 | no | no | General baseline without the pick/carry/place prompt or skills |
+| `robodojo_programs` (default) | 7 | no | no | Default program toolset (`v1.2.4` + program prompt) |
+| `robodojo_programs_single_view_vla` | 8 | MoGe-2 | yes | Default program toolset + MoGe-2 + VLA |
+| `robodojo_programs_single_view` | 7 | MoGe-2 | no | Default program toolset + MoGe-2 ablation |
+| `robodojo_programs_vla` | 8 | no | yes | Default program toolset + VLA ablation (two-view `locate` only) |
+| `robodojo_base` | 7 | no | no | Base `v1.2.4` (16-action relay cap, base `v1.2.4` prompt) |
+| `robodojo_general` | 7 | no | no | General baseline without the pick/carry/place prompt or skills |
 
 ## Opt-In Composed Layers (`rigid_skills` & Workflow V4.3)
 
 [results.md](results.md) calls these layers **skills** and **workflow**: "AlphaApollo (w/o skills & workflow)" is `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`, and "AlphaApollo" is the full composed recipe below. "Skill V2" and "Workflow V4.3" are the layer versions recorded in method identity.
 
-Two opt-in layers compose cleanly on top of `robodojo_default_v1_2_4_programs_single_view_vla` without modifying the default recipes or introducing new toolset IDs:
+Two opt-in layers compose cleanly on top of `robodojo_programs_single_view_vla` without modifying the default recipes or introducing new toolset IDs:
 
 - **Skill V2 (`rigid_skills`)**: Enabled via `driver.options.workspace.skills: {enabled: true, mode: inline, names: [rigid_skills]}` (included in `toolset_identity()`). Places `alphaapollo/domains/robotics/skills/rigid_skills/scripts/rigid_skills.py` on `PYTHONPATH` inside the episode container so workspace scripts can call `from rigid_skills import pick, place, pick_and_place`. Built directly on `robot` (`observe`, `move`, `grasp`, `release`), each helper validates arguments before motion, uses `profile="precision"` on contact-critical descend/lift/set steps, tracks measured `bottom_offset` across `pick` and `place`, stays within the 32-action per-bash relay cap (~8–10 actions per `pick_and_place`), and returns structured `{"ok": bool, ...}` results rather than raising on physical failures.
 - **Workflow V4.3 (`workflow_control` + advisory `physical_form_routing`)**: Enabled via `driver.options.workflow_control` (`enabled: true`, `vla_escalation: true`, `vla_chunk_actions: 100`, `max_escalations: 1`, with passive receipt guards and `active_stall_recovery` disabled) together with `driver.options.physical_form_routing` (`enabled: true`, `mode: advisory`). Wraps `RobotEnvironment` with `WorkflowV4Environment`, which performs capability-level closed-loop `vla_act` escalation and progress-gated safe handback on contact-rich or continuous tasks while leaving symbolic rigid-manipulation turns unchanged. All orchestration hooks sit behind a fail-open circuit breaker that records errors and disables orchestration for the remainder of the episode without corrupting robot state.
-- **Full Composed Recipe**: `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` inherits `robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml` (which builds on `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`) and enables inline `rigid_skills`, combining the default program toolset, MoGe-2 single-view `locate`, shared π0.5 `vla_act`, `rigid_skills`, and Workflow V4.3 in a single GPT-via-Pi recipe.
+- **Full Composed Recipe**: `robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml` inherits `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml` (which builds on `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`) and enables inline `rigid_skills`, combining the default program toolset, MoGe-2 single-view `locate`, shared π0.5 `vla_act`, `rigid_skills`, and Workflow V4.3 in a single GPT-via-Pi recipe.
 
 ## Run Configs
 
@@ -60,19 +60,19 @@ All configs live in `examples/robotics/configs/runs/`:
 
 | Config | Toolset ID | Sidecars | Role |
 |---|---|---|---|
-| `robodojo_default_toolset_gpt.yaml` | `robodojo_default_v1_2_4_programs` | none | Default GPT baseline (program toolset) |
-| `robodojo_default_toolset.yaml` | `robodojo_default_v1_2_4_programs` | none | Default Qwen baseline (program toolset) |
-| `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Primary single-view + VLA config (GPT) |
-| `robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Single-view + VLA + inline `rigid_skills` (Skill V2, GPT) |
-| `robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Single-view + VLA + Workflow V4.3 closed-loop orchestration (GPT) |
-| `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Full composed recipe: program toolset + MoGe-2 + shared π0.5 VLA + `rigid_skills` + Workflow V4.3 (GPT) |
-| `robodojo_default_toolset_programs_single_view_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view` | MoGe-2 | Single-view MoGe-2 control for the Workflow recipes (GPT) |
-| `robodojo_default_toolset_v1_2_4_lean_gpt.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (GPT, 16-action cap) |
-| `robodojo_default_toolset_v1_2_4_lean.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (Qwen, `context_limit: 131072`, `thinking_token_budget: 1536`) |
+| `robodojo_default_toolset_gpt.yaml` | `robodojo_programs` | none | Default GPT baseline (program toolset) |
+| `robodojo_default_toolset.yaml` | `robodojo_programs` | none | Default Qwen baseline (program toolset) |
+| `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `robodojo_programs_single_view_vla` | MoGe-2 + π0.5 | Primary single-view + VLA config (GPT) |
+| `robodojo_default_toolset_programs_single_view_vla_skills_gpt.yaml` | `robodojo_programs_single_view_vla` | MoGe-2 + π0.5 | Single-view + VLA + inline `rigid_skills` (Skill V2, GPT) |
+| `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml` | `robodojo_programs_single_view_vla` | MoGe-2 + π0.5 | Single-view + VLA + Workflow V4.3 closed-loop orchestration (GPT) |
+| `robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml` | `robodojo_programs_single_view_vla` | MoGe-2 + π0.5 | Full composed recipe: program toolset + MoGe-2 + shared π0.5 VLA + `rigid_skills` + Workflow V4.3 (GPT) |
+| `robodojo_default_toolset_programs_single_view_gpt.yaml` | `robodojo_programs_single_view` | MoGe-2 | Single-view MoGe-2 control for the Workflow recipes (GPT) |
+| `robodojo_default_toolset_base_gpt.yaml` | `robodojo_base` | none | Base `v1.2.4` control (GPT, 16-action cap) |
+| `robodojo_default_toolset_base.yaml` | `robodojo_base` | none | Base `v1.2.4` control (Qwen, `context_limit: 131072`, `thinking_token_budget: 1536`) |
 
-Three telemetry-only workflow configs (`robodojo_default_toolset_workflow_gpt.yaml`, `robodojo_default_toolset_programs_single_view_workflow_gpt.yaml`, and `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml`) add an earlier `workflow_control` version that only emits non-blocking hints (no VLA escalation), plus advisory `physical_form_routing`, on top of their matching controls.
+Three telemetry-only workflow configs (`robodojo_default_toolset_workflow_hints_gpt.yaml`, `robodojo_default_toolset_programs_single_view_workflow_hints_gpt.yaml`, and `robodojo_default_toolset_programs_single_view_vla_workflow_hints_gpt.yaml`) add an earlier `workflow_control` version that only emits non-blocking hints (no VLA escalation), plus advisory `physical_form_routing`, on top of their matching controls.
 
-The `robodojo_default_v1_2_4_programs_vla` (program + VLA) ablation toolset has no standalone recipe: derive one from `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` by setting `driver.options.toolset` and keeping only the tools and sidecars that toolset uses (see the table above).
+The `robodojo_programs_vla` (program + VLA) ablation toolset has no standalone recipe: derive one from `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` by setting `driver.options.toolset` and keeping only the tools and sidecars that toolset uses (see the table above).
 
 ### Evaluation Profiles
 

@@ -131,11 +131,10 @@ def _resolve_toolset_capabilities(
 
     assert config.driver is not None and config.evaluation_profile is not None
     options = config.driver.options
-    if options["toolset"] not in default_toolset.TOOLSET_IDS:
-        raise ConfigError(
-            f"driver.options.toolset must be one of {list(default_toolset.TOOLSET_IDS)}, "
-            f"got {options['toolset']!r}"
-        )
+    try:
+        default_toolset.check_toolset(options["toolset"])
+    except ValueError as exc:
+        raise ConfigError(f"driver.options.toolset: {exc}") from exc
     single_view = options["toolset"] in default_toolset.SINGLE_VIEW_TOOLSET_IDS
     service = options.get("locate_service")
     if single_view != (service is not None):

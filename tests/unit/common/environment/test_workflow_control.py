@@ -1,4 +1,4 @@
-"""Unit and Relay integration tests for Workflow V3 non-destructive control plane."""
+"""Unit and Relay integration tests for the non-destructive workflow-hints control plane."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from alphaapollo.domains.robotics.environment.robot_relay import STALL_TOLERANCE
 from alphaapollo.domains.robotics.environment.workflow_control import (
     _STALL_POS_ERROR_M,
     WORKFLOW_CONTROL_IMPLEMENTATION_SHA256,
-    WORKFLOW_CONTROL_VERSION,
+    WORKFLOW_HINTS_PROTOCOL,
     WorkflowControlConfig,
     WorkflowTelemetryController,
     parse_workflow_control_config,
@@ -79,7 +79,7 @@ def _move_args(arm: str, pose: list[float]) -> dict[str, Any]:
 
 
 def test_parse_workflow_control_config_validation() -> None:
-    assert WORKFLOW_CONTROL_VERSION == "workflow_control_v3_2"
+    assert WORKFLOW_HINTS_PROTOCOL == "workflow_control_hints"
     assert len(WORKFLOW_CONTROL_IMPLEMENTATION_SHA256) == 16
     assert parse_workflow_control_config(None) is None
     assert parse_workflow_control_config(False) is None
@@ -96,7 +96,7 @@ def test_parse_workflow_control_config_validation() -> None:
         empty_transit_guard=True,
     )
     assert partial.identity() == {
-        "protocol": WORKFLOW_CONTROL_VERSION,
+        "protocol": WORKFLOW_HINTS_PROTOCOL,
         "implementation_sha256": WORKFLOW_CONTROL_IMPLEMENTATION_SHA256,
         "empty_carry_guard": True,
         "motion_fault_guard": True,
@@ -130,11 +130,11 @@ def test_parse_workflow_control_config_validation() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. V3 invariant: zero pre-dispatch ToolError rejections (mv_err == 0)
+# 2. Hints invariant: zero pre-dispatch ToolError rejections (mv_err == 0)
 # ---------------------------------------------------------------------------
 
 
-def test_v3_never_blocks_before_tool_including_defensive_hover_and_empty_carry() -> None:
+def test_hints_never_blocks_before_tool_including_defensive_hover_and_empty_carry() -> None:
     grasp_pose = [0.20, -0.15, 0.12, 0.0, 0.0, 0.0]
     ctrl = _make_controller(right_pose=grasp_pose)
     assert ctrl.deformable_regime is False
@@ -546,7 +546,7 @@ def test_defer_spatial_clustering_progress_reset_and_window_expiry() -> None:
             remaining_steps=400 - step,
             is_relayed=True,
         )
-        assert pause is None  # V3 NEVER hard-pauses bash on DEFER!
+        assert pause is None  # Hints NEVER hard-pause bash on DEFER!
         pushes.append(push)
         step += 5
     assert pushes[0] is None
@@ -1017,7 +1017,7 @@ try:
     pose = list(r1["arms"]["right"]["pose"])
     pose[0] += 0.15  # 15cm lateral carry after missed grasp
     r2 = robot.move(targets=[{"arm": "right", "pose": pose}])
-    # V3 guarantees stop_reason is ALWAYS present (zero ToolError KeyError)!
+    # Hints guarantee stop_reason is ALWAYS present (zero ToolError KeyError)!
     results.append({
         "tool": "move",
         "stop_reason": r2["stop_reason"],
@@ -1032,8 +1032,8 @@ print(json.dumps({"results": results, "stop": stop_info}))
 """
 
 
-def test_relay_v3_non_blocking_push_preserves_stop_reason_and_release(workflow_rigs) -> None:
-    rig = workflow_rigs("v3", workflow_control=WorkflowControlConfig(), stop_after_failure=True)
+def test_relay_hints_non_blocking_push_preserves_stop_reason_and_release(workflow_rigs) -> None:
+    rig = workflow_rigs("hints", workflow_control=WorkflowControlConfig(), stop_after_failure=True)
     transition = rig.bash(_EMPTY_CARRY_AND_RELEASE_PROGRAM)
 
     output = rig.outputs[-1]
@@ -1060,7 +1060,7 @@ def test_relay_v3_non_blocking_push_preserves_stop_reason_and_release(workflow_r
     assert relay_call["refused"] == {}
 
     wf_snap = evidence["workflow_control"]
-    assert wf_snap["version"] == WORKFLOW_CONTROL_VERSION
+    assert wf_snap["version"] == WORKFLOW_HINTS_PROTOCOL
     assert wf_snap["counts"]["zero_step_blocks"] == 0
     assert wf_snap["counts"]["relay_pauses"] == 0
     assert wf_snap["counts"]["empty_grasp_pushes"] == 1

@@ -1,8 +1,13 @@
-# Program toolset + single-view locate (MoGe-2) + pi0.5 VLA + telemetry-only workflow
-# control (Workflow V3.2), GPT via Pi. Inherits
-# robodojo_default_toolset_programs_single_view_vla_gpt unchanged (its single-factor
-# control) and enables non-blocking workflow hints plus passive advisory physical-form
-# routing telemetry (no prompt/tool/observation changes).
+# Program toolset + single-view locate (MoGe-2) + pi0.5 VLA + closed-loop workflow, GPT via Pi.
+# Inherits robodojo_default_toolset_programs_single_view_vla_gpt unchanged (its single-factor
+# control) and enables capability-level closed-loop orchestration:
+# - profiles each task by symbolic reasoning load vs contact precision/continuity;
+# - on contact-rich or continuous tasks, escalates to a bounded closed-loop vla_act and
+#   hands back to the planner once progress is confirmed;
+# - adds no hints and no unrequested moves on symbolic tasks (T3/T5/T10 then match the
+#   base recipe: no vla_act escalation and no hints);
+# - a fail-open circuit breaker disables orchestration for the rest of an episode after
+#   an internal error; physical_form_routing runs as passive advisory telemetry.
 defaults:
   - robodojo_default_toolset_programs_single_view_vla_gpt
   - _self_
@@ -11,6 +16,14 @@ driver:
   options:
     workflow_control:
       enabled: true
+      empty_carry_guard: false
+      motion_fault_guard: false
+      defer_guard: false
+      empty_transit_guard: false
+      vla_escalation: true
+      active_stall_recovery: false
+      vla_chunk_actions: 100
+      max_escalations: 1
     physical_form_routing:
       enabled: true
       mode: advisory

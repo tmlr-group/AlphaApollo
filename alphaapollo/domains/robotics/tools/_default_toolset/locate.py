@@ -325,7 +325,7 @@ def execute_locate(
 def _locate_pairs(
     toolset: Any, request: Any, marks: Sequence[_Marked], *, outline: bool
 ) -> ToolsetResponse:
-    """v1.2.4: measure each mark pair as a two-view point; the outline on request."""
+    """Measure each mark pair as a two-view point; the outline on request."""
 
     observation = toolset.episode.observe()
     views = {view.name: view for view in observation.rgb_views}

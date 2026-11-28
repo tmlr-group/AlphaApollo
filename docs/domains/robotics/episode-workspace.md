@@ -129,7 +129,7 @@ Process, memory and CPU limits use cgroups where rootless Podman can set them
 
 ## Enabling it
 
-From `examples/robotics/configs/runs/robodojo_default_toolset_v1_2_4_lean.yaml`:
+From `examples/robotics/configs/runs/robodojo_default_toolset_base.yaml`:
 
 ```yaml
 driver:
@@ -245,7 +245,7 @@ names and a digest of the mounted files.
 | `pick_and_place` | `scripts/pick_place.py`: one-arm top-down pick and place (open, approach, descend, grasp, lift check, carry, place, release, retreat) that checks each result and stops at the first unexpected one. |
 | `rigid_skills` (opt-in, by name) | `from rigid_skills import pick, place, pick_and_place`: composable precision helpers that validate arguments before moving, return `{"ok": ...}` instead of raising, and fit about three pick-and-place operations into a 32-action `bash` call. |
 
-The recipe `robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml`
+The recipe `robodojo_default_toolset_programs_single_view_vla_skills_gpt.yaml`
 uses the inline `rigid_skills` setting above.
 
 ## Compliance

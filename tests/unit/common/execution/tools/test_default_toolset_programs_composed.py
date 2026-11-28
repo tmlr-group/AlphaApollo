@@ -38,15 +38,17 @@ class FakePolicy:
         return VLAResult(actions=(action,) * min(4, request.max_actions), provider="fake-vla")
 
 
-P1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
-P1_VLA = dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID
-P1_SV = dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID
-P1_SV_VLA = dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID
+P1 = dt.TOOLSET_PROGRAMS_ID
+P1_VLA = dt.TOOLSET_PROGRAMS_VLA_ID
+P1_SV = dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID
+P1_SV_VLA = dt.TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID
 COMPOSED = (P1_VLA, P1_SV, P1_SV_VLA)
 
-# Byte-for-byte fingerprints of P1 (robodojo_default_v1_2_4_programs) on origin/main (52505cbd6).
-P1_MAIN_IDENTITY_SHA256 = "5100d3732eaaa429af84ec5ec629d61b6a4f1e2f839a4b1eb0b76dbcfebf522a"
-P1_MAIN_IDENTITY_NO_GEN_SHA256 = "127a5ecda6066d68ea6d15213ce8f4aefc43e11a7b3159202a3ff2fc279c9236"
+# Byte-for-byte fingerprints of P1 (robodojo_programs). The prompt is unchanged since
+# origin/main 52505cbd6; the identity digests changed only when the identity dropped its
+# version field.
+P1_MAIN_IDENTITY_SHA256 = "8aa51441d07526ce712877b3b51e69890f036c1b7edf33e85a0b237caaf5917f"
+P1_MAIN_IDENTITY_NO_GEN_SHA256 = "03ffa6f0c7b859c2e75d57ec48927673237721595a26fe0d8876275adc9dff9e"
 P1_MAIN_PROMPT_SHA256 = "951d30538822991eda56eb9d2e2347ccb083c5b0c6fa5425a4a39b462baca3e3"
 
 PICK_END = "Choose the motion the task asks for."
@@ -68,14 +70,13 @@ def test_p1_default_fingerprint_matches_origin_main_byte_for_byte():
     assert _sha256(dt.system_prompt(P1)) == P1_MAIN_PROMPT_SHA256
     assert dt.toolset_identity(P1) == {
         "toolset": P1,
-        "version": "v1.2.4",
         "sha256": P1_MAIN_IDENTITY_SHA256,
         "general_tools": ["read", "bash", "edit", "write"],
         "skills": [],
     }
     assert dt.toolset_identity(P1, general_tools=False)["sha256"] == P1_MAIN_IDENTITY_NO_GEN_SHA256
-    assert dt.SPECS_BY_TOOLSET[P1] == dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_2_4_ID]
-    assert dt.toolset_behavior(P1) == dt.V1_2_4_BEHAVIOR
+    assert dt.SPECS_BY_TOOLSET[P1] == dt.SPECS_BY_TOOLSET[dt.TOOLSET_BASE_ID]
+    assert dt.toolset_behavior(P1) == dt.BASE_BEHAVIOR
     # Strict exclusion: no reviewed / grasp_check flags on ToolBehavior.
     for excluded in (
         "vla_reviewed",
@@ -90,10 +91,9 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
     assert len(dt.TOOLSET_IDS) == len(set(dt.TOOLSET_IDS))
     for toolset in COMPOSED:
         assert toolset in dt.TOOLSET_IDS
-        assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
+        assert toolset in dt.PROGRAMS_TOOLSET_IDS
         assert toolset in dt.TOOL_IDS_BY_TOOLSET
         assert toolset in dt.REQUIRED_TOOL_IDS_BY_TOOLSET
-        assert dt.V1_2_1_VERSION_BY_TOOLSET[toolset] == "v1.2.4"
         assert toolset in dt.SPECS_BY_TOOLSET
         assert toolset in dt.BEHAVIOR_BY_TOOLSET
 
@@ -116,7 +116,7 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
         assert "outline" in locate_spec.parameters["properties"]
 
     expected_vla_behavior = replace(
-        dt.V1_2_4_BEHAVIOR,
+        dt.BASE_BEHAVIOR,
         vla_keep_policy_grip=True,
     )
     for vla in (P1_VLA, P1_SV_VLA):
@@ -143,8 +143,8 @@ def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skill
     for toolset in (P1_VLA, P1_SV_VLA):
         prompt = dt.system_prompt(toolset, general_tools=general_tools, skills=skills)
         assert prompt == expected_vla
-        assert prompt == dt.build_system_prompt_v1_2_4_programs(
-            skills, general_tools=general_tools, vla=VLA_LINES_GATED
+        assert prompt == dt.build_programs_system_prompt(
+            skills, general_tools=general_tools, vla_lines=VLA_LINES_GATED
         )
         if general_tools:
             # Must keep P1's heredoc / programs guidance.
@@ -155,7 +155,7 @@ def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skill
         assert not dt.is_system_prompt(P1, prompt)
 
 
-def test_b2_single_view_locate_spec_keeps_v1_2_4_features_and_single_view():
+def test_b2_single_view_locate_spec_keeps_base_features_and_single_view():
     for sv in (P1_SV, P1_SV_VLA):
         spec = dt.SPECS_BY_TOOLSET[sv]["locate"]
         assert f"One camera (1 to {2 * dt.LOCATE_MAX_PAIRS} points" in spec.description
@@ -173,7 +173,7 @@ def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
 ):
     import numpy as np
 
-    from tests.unit.common.execution.tools.test_default_toolset_v1_2_1 import _two_view_rig
+    from tests.unit.common.execution.tools.test_default_toolset_base import _two_view_rig
 
     calls = []
 
@@ -254,7 +254,7 @@ def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
         resp, receipt = call(tools, "locate", points=marks_of(point))
         assert resp.exit_code == 0 and receipt["valid"] is True and receipt["method"] == "two_view"
 
-        # 4 marks + outline=True -> v1.2.4 multi-point outline still works (and labels two_view)
+        # 4 marks + outline=True -> the base multi-point outline still works (and labels two_view)
         ends = [point, point + np.asarray([0.06, 0.0, 0.0])]
         marks = [m for end in ends for m in marks_of(end)]
         resp, receipt = call(tools, "locate", points=marks, outline=True)
@@ -313,7 +313,7 @@ def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
         assert tools.single_view_audit["not_measured"] - before_audit["not_measured"] == 1
         assert tools.single_view_audit["service_faults"] - before_audit["service_faults"] == 1
         # With locate_several=False, 2 marks in the same camera are still rejected.
-        tools.behavior = replace(dt.V1_2_4_BEHAVIOR, locate_several=False)
+        tools.behavior = replace(dt.BASE_BEHAVIOR, locate_several=False)
         resp, receipt = call(
             tools,
             "locate",
@@ -509,7 +509,7 @@ def test_vla_phase_interrupts_does_not_report_holding_on_empty_close(rig):
 @pytest.mark.parametrize("keep", [True, False])
 def test_vla_keep_policy_grip_preserves_partial_close_across_handoff_to_move(rig, keep):
     rpc, _, _ = rig
-    behavior = replace(dt.V1_2_4_VLA_GATED_BEHAVIOR, vla_keep_policy_grip=keep)
+    behavior = replace(dt.VLA_GATED_BEHAVIOR, vla_keep_policy_grip=keep)
     tools = _gated_tools(rig, _PartialGripPolicy(), behavior=behavior)
     call(tools, "vla_act", max_actions=10)
     if keep:

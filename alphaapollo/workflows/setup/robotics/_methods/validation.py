@@ -151,7 +151,7 @@ def _resolve_agent_system_prompt(
         from alphaapollo.domains.robotics.tools import default_toolset
 
         if (
-            toolset == default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+            toolset == default_toolset.TOOLSET_GENERAL_ID
             and workspace is not None
             and workspace.get("skills")
         ):

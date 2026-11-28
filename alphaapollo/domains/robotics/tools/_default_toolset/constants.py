@@ -10,47 +10,47 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
-# Persisted action provenance label shared across all v1.2.4 / P1 toolsets.
+# Persisted action provenance label shared by every toolset below.
 PROVENANCE_PROVIDER = "robodojo_default_v1"
 
-# v1.2.4 control toolset (used by robodojo_default_toolset_v1_2_4_lean{,_gpt}.yaml).
-TOOLSET_V1_2_4_ID = "robodojo_default_v1_2_4"
-# Programs on v1.2.4 ("P1"): the default toolset.
-TOOLSET_V1_2_4_PROGRAMS_ID = "robodojo_default_v1_2_4_programs"
+# Base control toolset (used by robodojo_default_toolset_base{,_gpt}.yaml).
+TOOLSET_BASE_ID = "robodojo_base"
+# Programs on the base toolset ("P1"): the default toolset.
+TOOLSET_PROGRAMS_ID = "robodojo_programs"
 # Composed toolsets on P1: opt-in gated VLA policy and/or single-view MoGe-2 locate.
-TOOLSET_V1_2_4_PROGRAMS_VLA_ID = "robodojo_default_v1_2_4_programs_vla"
-TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID = "robodojo_default_v1_2_4_programs_single_view"
-TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID = "robodojo_default_v1_2_4_programs_single_view_vla"
-V1_2_4_PROGRAMS_COMPOSED_TOOLSET_IDS = (
-    TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+TOOLSET_PROGRAMS_VLA_ID = "robodojo_programs_vla"
+TOOLSET_PROGRAMS_SINGLE_VIEW_ID = "robodojo_programs_single_view"
+TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID = "robodojo_programs_single_view_vla"
+PROGRAMS_COMPOSED_TOOLSET_IDS = (
+    TOOLSET_PROGRAMS_VLA_ID,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
 )
-V1_2_4_PROGRAMS_TOOLSET_IDS = (
-    TOOLSET_V1_2_4_PROGRAMS_ID,
-    *V1_2_4_PROGRAMS_COMPOSED_TOOLSET_IDS,
+PROGRAMS_TOOLSET_IDS = (
+    TOOLSET_PROGRAMS_ID,
+    *PROGRAMS_COMPOSED_TOOLSET_IDS,
 )
 VLA_TOOLSET_IDS = (
-    TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+    TOOLSET_PROGRAMS_VLA_ID,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
 )
 # General baselines on P1 (the Vanilla model and Pi coding agent recipes in AlphaDiana),
 # never a default: P1's seven robot tools, descriptions and execution, and with the general tools
 # P1's workspace and relay. The prompt keeps the sections any agent needs and leaves out
 # the method's workflow: no "Pick, carry, place" procedure, and a "Workspace and programs"
 # section that only says how the workspace, programs and the robot module work. No skills.
-TOOLSET_GENERAL_V1_2_4_ID = "robodojo_general_v1_2_4"
-# Canonical default RoboDojo toolset ID: P1 (programs on v1.2.4), the toolset of both default
-# recipes (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml).
-DEFAULT_TOOLSET_ID = TOOLSET_V1_2_4_PROGRAMS_ID
+TOOLSET_GENERAL_ID = "robodojo_general"
+# Canonical default RoboDojo toolset ID: P1 (programs on the base toolset), the toolset of
+# both default recipes (robodojo_default_toolset.yaml and robodojo_default_toolset_gpt.yaml).
+DEFAULT_TOOLSET_ID = TOOLSET_PROGRAMS_ID
 SINGLE_VIEW_TOOLSET_IDS = (
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
 )
 TOOLSET_IDS = (
-    TOOLSET_V1_2_4_ID,
-    *V1_2_4_PROGRAMS_TOOLSET_IDS,
-    TOOLSET_GENERAL_V1_2_4_ID,
+    TOOLSET_BASE_ID,
+    *PROGRAMS_TOOLSET_IDS,
+    TOOLSET_GENERAL_ID,
 )
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 VLA_TOOL_ID = "vla_act"
@@ -60,25 +60,49 @@ GENERAL_TOOL_IDS = ("read", "bash", "edit", "write")
 # Not granted: bash runs these commands in the episode container.
 UNGRANTED_GENERAL_TOOL_IDS = ("grep", "find", "ls")
 TOOL_IDS_BY_TOOLSET = {
-    TOOLSET_V1_2_4_ID: TOOL_IDS,
-    TOOLSET_V1_2_4_PROGRAMS_ID: TOOL_IDS,
-    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: TOOL_IDS,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
-    TOOLSET_GENERAL_V1_2_4_ID: TOOL_IDS,
+    TOOLSET_BASE_ID: TOOL_IDS,
+    TOOLSET_PROGRAMS_ID: TOOL_IDS,
+    TOOLSET_PROGRAMS_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
+    TOOLSET_PROGRAMS_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID: (*TOOL_IDS[:-1], VLA_TOOL_ID, "finish"),
+    TOOLSET_GENERAL_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], VLA_TOOL_ID)
 # Required tool(s) for variants that add a capability so identity and grant stay aligned.
 REQUIRED_TOOL_IDS_BY_TOOLSET = {
-    TOOLSET_V1_2_4_ID: (),
-    TOOLSET_V1_2_4_PROGRAMS_ID: (),
-    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: (VLA_TOOL_ID,),
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: ("locate",),
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: ("locate", VLA_TOOL_ID),
-    TOOLSET_GENERAL_V1_2_4_ID: (),
+    TOOLSET_BASE_ID: (),
+    TOOLSET_PROGRAMS_ID: (),
+    TOOLSET_PROGRAMS_VLA_ID: (VLA_TOOL_ID,),
+    TOOLSET_PROGRAMS_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID: ("locate", VLA_TOOL_ID),
+    TOOLSET_GENERAL_ID: (),
 }
-TOOLSET_VERSION = "v1.2.4"
-V1_2_1_VERSION_BY_TOOLSET = dict.fromkeys(TOOLSET_IDS, TOOLSET_VERSION)
+# Former toolset IDs, kept only to name the replacement when an old recipe or record uses one.
+RENAMED_TOOLSET_IDS = {
+    "robodojo_default_v1_2_4": TOOLSET_BASE_ID,
+    "robodojo_default_v1_2_4_programs": TOOLSET_PROGRAMS_ID,
+    "robodojo_default_v1_2_4_programs_vla": TOOLSET_PROGRAMS_VLA_ID,
+    "robodojo_default_v1_2_4_programs_single_view": TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
+    "robodojo_default_v1_2_4_programs_single_view_vla": TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
+    "robodojo_general_v1_2_4": TOOLSET_GENERAL_ID,
+}
+
+
+def check_toolset(toolset: str) -> None:
+    """Raise ValueError unless ``toolset`` is a known toolset ID.
+
+    A former ID is refused with the ID that replaced it.
+    """
+
+    if toolset in RENAMED_TOOLSET_IDS:
+        raise ValueError(
+            f"robotics toolset {toolset!r} was renamed to {RENAMED_TOOLSET_IDS[toolset]!r}"
+        )
+    if toolset not in TOOLSET_IDS:
+        raise ValueError(
+            f"unknown robotics toolset {toolset!r}; expected one of {list(TOOLSET_IDS)}"
+        )
+
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -128,7 +152,7 @@ CONTACT_MIN_OPENING_M = 0.004
 WAIT_MAX_STEPS = 40
 PICK_CLEARANCE_M = 0.10  # carry clearance above the table (used to size RELEASE_MIN_STEPS)
 LOCATE_MAX_REPROJECTION_PX = 3.0
-# v1.2.1 execution (each one a ToolBehavior flag; the v1.1 handler is unchanged without it).
+# Execution refinements, each behind a ToolBehavior flag (the handler is unchanged without it).
 # M2: "approach" switches to precision steps this many precision steps from the goal
 # (0.03 m, 0.15 rad) and arrives within the precision tolerance.
 MOVE_SLOW_ZONE_STEPS = 3
@@ -137,7 +161,7 @@ MOVE_SLOW_ZONE_STEPS = 3
 # a commanded 0.04 m step (two development runs, 408 reached approach moves: median 2.0
 # times the nominal steps, 90th percentile 3.0); precision steps track closely (1.25 times).
 MOVE_BUDGET_FACTOR = 3
-# M1: largest move budget, four times v1's fixed MOVE_MAX_STEPS. It covers a 1.2 m
+# M1: largest move budget, four times the fixed MOVE_MAX_STEPS. It covers a 1.2 m
 # straight motion in approach steps (30 nominal steps) at the factor above and bounds the
 # time of one call.
 MOVE_DISTANCE_MAX_STEPS = 4 * MOVE_MAX_STEPS
@@ -152,13 +176,13 @@ GRIPPER_SETTLED_M = 0.0002
 # the precision arrival tolerance. In pixels that is about 13 px for a wrist camera at
 # 0.3 m and 4 px for the head camera at 0.8 m, whatever the image resolution.
 LOCATE_AUTO_CORRECT_M = 2 * PROFILES["precision"]["tol_m"]
-# v1.2.2 reach limit: the robot-only reach prediction (kinematics.ArmFK.plan) stops
+# Reach limit: the robot-only reach prediction (kinematics.ArmFK.plan) stops
 # iterating within REACH_PLAN_TOL_M, its own tolerance. An arm that stops making progress
 # closer than the larger of that and its predicted residual (plus the stall resolution
 # STALL_PROGRESS_M) has arrived as close as the arm can: r003's free-space stalls stopped
 # 5-18 mm from targets whose prediction from the move start gave the same residual.
 REACH_PLAN_TOL_M = 0.008
-# v1.2.2 release: an object let go at the carry clearance lands within sqrt(2 h / g)
+# Release: an object let go at the carry clearance lands within sqrt(2 h / g)
 # (PICK_CLEARANCE_M, 9.81 m/s^2) at the 25 Hz control rate of RoboDojo
 # (env_cfg/arx_x5.yml collect_freq), so release returns no earlier than that after the
 # minimum gripper steps.
@@ -193,15 +217,15 @@ SINGLE_VIEW_MIN_TIMEOUT_S = 1.0
 SINGLE_VIEW_HEALTH_TIMEOUT_S = 10.0
 # Service faults recorded per episode with their message (the count has no limit).
 SINGLE_VIEW_FAULTS_KEPT = 5
-# v1.2.3: after a release, the next move of that arm backs out along the gripper axis by
+# After a release, the next move of that arm backs out along the gripper axis by
 # at most DEPART_M first when the target lies at least DEPART_MIN_M behind the fingertips
 # and DEPART_MIN_M to the side (the open fingers reach about 4.4 cm to each side and a few
 # centimetres below the top of what they just held).
 DEPART_M = 0.05
 DEPART_MIN_M = 0.02
-# v1.2.4: locate measures up to this many mark pairs in one call.
+# Locate measures up to this many mark pairs in one call.
 LOCATE_MAX_PAIRS = 4
-# v1.2.4: the points of an outline must lie within this height of each other (one top face):
+# The points of an outline must lie within this height of each other (one top face):
 # three times the measurement error L1 accepts, well below a block's height.
 OUTLINE_MAX_HEIGHT_SPREAD_M = 3 * LOCATE_AUTO_CORRECT_M
 
@@ -212,7 +236,7 @@ def _fmt(value: float) -> str:
 
 @dataclass(frozen=True)
 class ToolBehavior:
-    """Execution choices for the v1.2.4 / P1 toolset and its gated VLA variants."""
+    """Execution choices for the base / P1 toolsets and their gated VLA variants."""
 
     # M1: without max_steps a move's budget follows its distance and turn (up to
     # MOVE_DISTANCE_MAX_STEPS) instead of the fixed MOVE_MAX_STEPS.
@@ -225,38 +249,38 @@ class ToolBehavior:
     # L1: a failed two-view mark within LOCATE_AUTO_CORRECT_M of its suggestion is
     # measured with the suggestion and reported as corrected.
     locate_auto_correct: bool = True
-    # v1.2.2: a move whose arms stop within their reach limit (REACH_PLAN_TOL_M or the
+    # A move whose arms stop within their reach limit (REACH_PLAN_TOL_M or the
     # predicted residual) is "reached" with at_reach_limit, not "stalled".
     move_reach_limit: bool = True
-    # v1.2.2: release returns no earlier than RELEASE_MIN_STEPS.
+    # Release returns no earlier than RELEASE_MIN_STEPS.
     release_fall_wait: bool = True
-    # v1.2.2: grasp settles only after two consecutive steady steps.
+    # Grasp settles only after two consecutive steady steps.
     grasp_two_steady: bool = True
-    # v1.2.3: after a release, a move that goes back and sideways backs out first.
+    # After a release, a move that goes back and sideways backs out first.
     move_depart_after_release: bool = True
-    # v1.2.4: locate takes up to LOCATE_MAX_PAIRS mark pairs and, with outline, returns the
+    # Locate takes up to LOCATE_MAX_PAIRS mark pairs and, with outline, returns the
     # outline of one object's top face.
     locate_several: bool = True
     # Keep a partial gripper close commanded by the policy for later move calls.
     vla_keep_policy_grip: bool = False
 
 
-V1_2_4_BEHAVIOR = ToolBehavior()
-V1_2_4_VLA_GATED_BEHAVIOR = replace(
-    V1_2_4_BEHAVIOR,
+BASE_BEHAVIOR = ToolBehavior()
+VLA_GATED_BEHAVIOR = replace(
+    BASE_BEHAVIOR,
     vla_keep_policy_grip=True,
 )
 BEHAVIOR_BY_TOOLSET = {
-    TOOLSET_V1_2_4_ID: V1_2_4_BEHAVIOR,
-    TOOLSET_V1_2_4_PROGRAMS_ID: V1_2_4_BEHAVIOR,
-    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: V1_2_4_VLA_GATED_BEHAVIOR,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: V1_2_4_BEHAVIOR,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: V1_2_4_VLA_GATED_BEHAVIOR,
-    TOOLSET_GENERAL_V1_2_4_ID: V1_2_4_BEHAVIOR,
+    TOOLSET_BASE_ID: BASE_BEHAVIOR,
+    TOOLSET_PROGRAMS_ID: BASE_BEHAVIOR,
+    TOOLSET_PROGRAMS_VLA_ID: VLA_GATED_BEHAVIOR,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_ID: BASE_BEHAVIOR,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID: VLA_GATED_BEHAVIOR,
+    TOOLSET_GENERAL_ID: BASE_BEHAVIOR,
 }
 
 
 def toolset_behavior(toolset: str) -> ToolBehavior:
     """The execution behaviour of a toolset."""
 
-    return BEHAVIOR_BY_TOOLSET.get(toolset, V1_2_4_BEHAVIOR)
+    return BEHAVIOR_BY_TOOLSET.get(toolset, BASE_BEHAVIOR)

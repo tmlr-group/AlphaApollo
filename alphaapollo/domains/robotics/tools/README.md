@@ -10,8 +10,8 @@ unrelated tool modules.
 
 ### Default Toolset (`default_toolset.py` facade)
 
-`default_toolset.py` is the stable public facade for the RoboDojo `v1.2.4` default
-toolset (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`, and opt-in
+`default_toolset.py` is the stable public facade for the RoboDojo base and program
+toolsets (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`, and opt-in
 `vla_act`). Its implementation lives in the sibling private package `_default_toolset/`:
 
 | Module | Owns |

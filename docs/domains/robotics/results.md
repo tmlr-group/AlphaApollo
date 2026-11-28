@@ -36,7 +36,7 @@ Metrics: **Success** (official 0/1 completion), **Score** (official tiered score
 | **Vanilla Model** | LLM with the 7 robot tools (`observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`); no code execution | AlphaDiana `general_baselines/` |
 | **Pi Coding Agent** | LLM with the 7 robot tools plus a sandboxed shell (`read`, `bash`, `edit`, `write`) | AlphaDiana `general_baselines/` |
 | **AlphaApollo (w/o skills & workflow)** | Calibrated 7 robot tools + sandboxed Python relay + single-view depth (`MoGe-2`) + callable π0.5 policy (`vla_act`) | [`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_gpt.yaml) |
-| **AlphaApollo** | Adds reusable rigid-object pick/place **skills** and closed-loop **workflow** control (automatic VLA handoff when stuck + object-type routing) | [`robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml) |
+| **AlphaApollo** | Adds reusable rigid-object pick/place **skills** and closed-loop **workflow** control (automatic VLA handoff when stuck + object-type routing) | [`robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml`](../../../examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml) |
 
 ## Main Results (`l0–9`, 50 Episodes per Method)
 
@@ -138,13 +138,13 @@ python -m alphaapollo.workflows.robotics \
 
 # AlphaApollo (GPT) on l0–9
 python -m alphaapollo.workflows.robotics \
-  --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml \
+  --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml \
   --set evaluation_profile.profile_id=robodojo_fast50_v1 \
   --set evaluation_profile.rollouts_per_task=10
 
 # AlphaApollo (GPT) on l0–19
 python -m alphaapollo.workflows.robotics \
-  --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml \
+  --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml \
   --set evaluation_profile.profile_id=robodojo_fast100_v1 \
   --set evaluation_profile.rollouts_per_task=20
 ```

@@ -26,19 +26,19 @@ COMPOSED_RECIPES = tuple(
     for recipe in (
         (
             "robodojo_default_toolset_programs_vla_gpt.yaml",
-            default_toolset.TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+            default_toolset.TOOLSET_PROGRAMS_VLA_ID,
             True,
             False,
         ),
         (
             "robodojo_default_toolset_programs_single_view_gpt.yaml",
-            default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+            default_toolset.TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
             False,
             True,
         ),
         (
             "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
-            default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+            default_toolset.TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
             True,
             True,
         ),
@@ -96,4 +96,4 @@ def test_composed_recipes_explicitly_pin_toolset_and_relay_limit_and_validate(
         ),
     )
     assert identity["toolset"] == default_toolset.toolset_identity(toolset)
-    assert identity["toolset"]["version"] == "v1.2.4"
+    assert "version" not in identity["toolset"]

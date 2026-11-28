@@ -56,26 +56,26 @@ def test_workflow_control_facade_contains_only_reexports() -> None:
         other.append(f"{type(node).__name__} at line {node.lineno}")
     assert other == []
     assert exported == [
-        "CAPABILITY_ROUTER_VERSION",
+        "CAPABILITY_ROUTER_PROTOCOL",
         "PROFILE_OPENING_VLA",
         "PROFILE_PRECISION_CONTACT_HYBRID",
         "PROFILE_RIGID_SEVERE_FALLBACK",
         "PROFILE_SYMBOLIC_P1_ONLY",
         "WORKFLOW_CONTROL_IMPLEMENTATION_SHA256",
-        "WORKFLOW_CONTROL_V4_VERSION",
-        "WORKFLOW_CONTROL_VERSION",
+        "WORKFLOW_CLOSED_LOOP_PROTOCOL",
+        "WORKFLOW_HINTS_PROTOCOL",
         "CapabilityProfile",
         "WorkflowControlConfig",
         "WorkflowTelemetryController",
-        "WorkflowV4Environment",
+        "ClosedLoopWorkflowEnvironment",
         "classify_task_capability",
         "parse_workflow_control_config",
     ]
 
 
 def test_workflow_control_facade_reexports_split_implementations() -> None:
-    assert wf_facade.WORKFLOW_CONTROL_VERSION is config.WORKFLOW_CONTROL_VERSION
-    assert wf_facade.WORKFLOW_CONTROL_V4_VERSION is config.WORKFLOW_CONTROL_V4_VERSION
+    assert wf_facade.WORKFLOW_HINTS_PROTOCOL is config.WORKFLOW_HINTS_PROTOCOL
+    assert wf_facade.WORKFLOW_CLOSED_LOOP_PROTOCOL is config.WORKFLOW_CLOSED_LOOP_PROTOCOL
     assert (
         wf_facade.WORKFLOW_CONTROL_IMPLEMENTATION_SHA256
         is config.WORKFLOW_CONTROL_IMPLEMENTATION_SHA256
@@ -84,7 +84,7 @@ def test_workflow_control_facade_reexports_split_implementations() -> None:
     assert wf_facade.parse_workflow_control_config is config.parse_workflow_control_config
     assert wf_facade._STALL_POS_ERROR_M is config._STALL_POS_ERROR_M
     assert wf_facade.WorkflowTelemetryController is controller.WorkflowTelemetryController
-    assert wf_facade.WorkflowV4Environment is orchestrator.WorkflowV4Environment
+    assert wf_facade.ClosedLoopWorkflowEnvironment is orchestrator.ClosedLoopWorkflowEnvironment
     assert wf_facade.classify_task_capability is capability.classify_task_capability
 
 

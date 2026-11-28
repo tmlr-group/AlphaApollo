@@ -108,7 +108,7 @@ Follows the [official RoboDojo Agent Track protocol](https://robodojo-benchmark.
 
 ### Toolsets and VLA
 
-Default agent runs use the `v1.2.4` default toolset (`robodojo_default_v1_2_4_programs*`, see [robodojo-default-toolset.md](robodojo-default-toolset.md)):
+Default agent runs use the `v1.2.4` default toolset (`robodojo_programs*`, see [robodojo-default-toolset.md](robodojo-default-toolset.md)):
 
 - Robot tools: `observe`, `locate`, `move`, `grasp`, `release`, `wait`, `finish`, plus opt-in `vla_act` in VLA variants.
 - Workspace tools: `read`, `bash`, `edit`, `write` inside the per-episode Podman container with the `robot` relay module (`max_actions_per_call: 32`).

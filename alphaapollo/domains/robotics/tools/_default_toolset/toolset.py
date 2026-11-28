@@ -12,12 +12,12 @@ from typing import Any
 
 from alphaapollo.domains.robotics.tools._default_toolset.constants import (
     ARMS,
+    BASE_BEHAVIOR,
     CAMERAS,
     CONTACT_MIN_OPENING_M,
     GRIPPER_MAX_OPENING_M,
     MODEL_IMAGE_FORMATS,
     PROVENANCE_PROVIDER,
-    V1_2_4_BEHAVIOR,
     VLA_DEFAULT_ACTIONS,
     VLA_GRIP_CLOSING_FRACTION,
     VLA_HOLD_CHECK_ACTIONS,
@@ -73,7 +73,7 @@ class DefaultToolset:
     ) -> None:
         self.episode = episode
         self.frame = frame
-        self.behavior = V1_2_4_BEHAVIOR if behavior is None else behavior
+        self.behavior = BASE_BEHAVIOR if behavior is None else behavior
         if image_format not in MODEL_IMAGE_FORMATS:
             raise ValueError(f"image_format must be one of {list(MODEL_IMAGE_FORMATS)}")
         # How camera and marked images are encoded for the model (not for the record).
@@ -113,9 +113,9 @@ class DefaultToolset:
             "faults": [],
         }
         self._closed_flag = False
-        # v1.2.2: predicted residual (m) of each arm at the current move target.
+        # Predicted residual (m) of each arm at the current move target.
         self._reach_residual: dict[str, float] = {}
-        # v1.2.3: arms whose last action was a release and that have not moved since.
+        # Arms whose last action was a release and that have not moved since.
         self._released: set[str] = set()
 
     def _start(self) -> None:

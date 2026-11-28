@@ -83,8 +83,7 @@ def _validate_toolset_options(
 ) -> tuple[str, ...]:
     from alphaapollo.domains.robotics.tools import default_toolset
 
-    if toolset not in default_toolset.TOOLSET_IDS:
-        raise ValueError(f"unknown robotics toolset {toolset!r}")
+    default_toolset.check_toolset(toolset)
     if (toolset in default_toolset.SINGLE_VIEW_TOOLSET_IDS) != (locate_service is not None):
         raise ValueError("locate_service is required by, and only allowed with, single view")
     if (locate_service is not None) != (locate_service_identity is not None):
@@ -105,7 +104,7 @@ def _validate_toolset_options(
     if vla_service is not None and toolset not in default_toolset.VLA_TOOLSET_IDS:
         raise ValueError("vla_service is only allowed with a vla_act toolset")
     if (
-        toolset == default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+        toolset == default_toolset.TOOLSET_GENERAL_ID
         and workspace is not None
         and workspace.get("skills")
     ):
