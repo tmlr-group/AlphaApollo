@@ -269,7 +269,7 @@ def test_optional_manifest_preserves_completed_history_and_recovery(
         },
     )
     monkeypatch.setattr(
-        "alphaapollo.task_service.service.subprocess.Popen",
+        "alphaapollo.task_service.tasks.lifecycle.subprocess.Popen",
         lambda *a, **k: pytest.fail("completed evidence must not replay"),
     )
     service = TaskService(registry, state)
