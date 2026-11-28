@@ -79,7 +79,20 @@ configurations fail validation before session creation. This does not remove
 the shared Podman tool sandbox described here or the configured-default host
 Pi diagnostic. Host process cancellation and Environment cleanup remain active.
 
-Two consequences of the shared sandbox:
+### Direct tool workspaces
+
+Direct coding workflows can opt into `runtime.options.workspace_tool_image`.
+Use a local SHA-256 image ID (or digest-pinned image) containing the selected
+compiler/interpreter. The direct bridge then grants only the current owned task
+directory at `/workspace`, so public files and `solution.cpp` are shared with
+the external runtime's workspace hooks and candidate snapshot. The directory
+must be canonical, owned by the non-root caller and not group/world writable.
+No other host directory, network or GPU is granted; the image root is read-only
+and images are never pulled implicitly. Runtime-owned tool/environment sockets
+reject this option because their environment owns the workspace.
+
+Without this explicit image binding, the existing separate container workspace
+behavior below is unchanged:
 
 - **It is not the agent's working directory.** Calls run in the podman
   workspace at `/workspace` and persist for the bridge process, so a `write`
