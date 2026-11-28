@@ -37,6 +37,14 @@ The workflow gets one public input. Its configured response is the string
 Under the row's response, check `backend_metadata.backend: fake`.
 These observations verify the deterministic workflow and evidence.
 
+Each `--set a.b=value` takes a YAML value and sets it after the recipe is
+composed: it replaces the value at that path (a mapping value replaces the whole
+mapping) and is taken literally, so `${...}` in it is not interpolated. Other
+recipe values keep what they resolved to. If the recipe cannot resolve, for
+example because a `${oc.env:...}` without a default names an unset variable,
+composition is retried with the `--set` values in place, so a `--set` can
+replace the value that failed and interpolations of that key see it.
+
 | Output | What to inspect |
 | --- | --- |
 | `apollo/workflow_results.jsonl` | One completed result for `arithmetic-001` with final text `5` and a trajectory reference. |

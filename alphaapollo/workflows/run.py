@@ -31,13 +31,15 @@ from alphaapollo.records.workflow.summary import RunRecord, ScoredTask
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
-    _apply_override,
     coerce_config,
     compose_config_mapping,
     config_digest,
     execution_label,
     parse_run_config,
     run_config_for_cell,
+)
+from alphaapollo.workflows.config import (
+    _apply_override as _apply_override,
 )
 from alphaapollo.workflows.config import read_config_mapping as read_config_mapping
 from alphaapollo.workflows.data import (
@@ -90,9 +92,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 def load_configured_workflow(path: str | Path, *, overrides: Sequence[str] = ()) -> RunConfig:
     """Bind a recipe and its declared overrides before any execution resource opens."""
     source = Path(path).resolve()
-    raw = compose_config_mapping(source)
-    for override in overrides:
-        _apply_override(raw, override)
+    raw = compose_config_mapping(source, overrides)
     return parse_run_config(raw, base_dir=source.parent)
 
 
