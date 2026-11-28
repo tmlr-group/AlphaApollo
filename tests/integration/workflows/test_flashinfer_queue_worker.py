@@ -265,3 +265,33 @@ def test_queue_deadline_stops_waiting_for_an_unanswered_request(tmp_path):
     with pytest.raises(TimeoutError, match="No evaluator answer"):
         evaluate(config, chain_task(), SOURCE, folder, {"seconds": 1.0})
     assert list((tmp_path / "queue/inbox").glob("*.json"))
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), 0, -1, True, "5"])
+def test_invalid_queue_timeouts_are_rejected_at_load(tmp_path, timeout):
+    from flashinfer_bench.pipeline.storage import wait_for_answer
+
+    with pytest.raises(ValueError, match="queue_timeout_s"):
+        wait_for_answer(tmp_path / "missing.json", timeout, poll_s=0.01)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/software"))
+    try:
+        import importlib
+
+        run = importlib.import_module("flashinfer_bench.run")
+    finally:
+        sys.path.pop(0)
+    config = {"agent": "pi", "settings": {"rounds": 1, "queue_timeout_s": timeout}}
+    with pytest.raises(ValueError, match="queue_timeout_s"):
+        run.execute(config, {}, tmp_path / "out")
+
+
+def test_direct_queue_deadline_keeps_the_request_queued(tmp_path):
+    from flashinfer_bench.pipeline import direct
+
+    folder = tmp_path / "round-01"
+    folder.mkdir()
+    config = {"queue_directory": str(tmp_path / "queue"), "queue_timeout_s": 0.2}
+    (tmp_path / "queue/inbox").mkdir(parents=True)
+    with pytest.raises(TimeoutError, match="No evaluator answer"):
+        direct.score(config, {"task_id": "k", "answer": SOURCE}, folder)
+    assert len(list((tmp_path / "queue/inbox").glob("*.json"))) == 1
