@@ -26,6 +26,7 @@ Configs live under `examples/bio/configs/`:
 | `research_protocol.yaml` | `python -m examples.bio.run_gene_discovery` | Evidence-checked multi-round hypothesis, allocation, and interpretation protocol |
 | `agent_only.yaml`, `agent_only_qwen.yaml` | `python -m examples.bio.run_agent_only` | Single-session Agent-only ranking over public inputs (no STATE or evaluator access) |
 | `tool_bundle_smoke.yaml` | `python -m examples.bio.tool_bundle_smoke` | Six-tool opt-in bundle config validation, two-run scientific replay, and model smoke |
+| `diana_solver.yaml` | AlphaDiana `apollo` agent (`alpha-eval run`) | Solver-only native Apollo recipe for PerturbHD tasks; tools come from Diana's task-owned Bio MCP session |
 | `test-subset-k562.yaml`, `test-subset.yaml` | `python -m examples.bio.prepare_test_subset` | Small test subset split preparation for K562 (10 tasks) or four contexts (40 tasks) |
 
 Packaged defaults and grader recipes live under `alphaapollo/configs/domains/bio/`.
@@ -122,6 +123,31 @@ If `capture_database` is interrupted, rerun it with `--resume` and the same outp
 ```bash
 python -m examples.bio.frozen_ranking --config frozen-ranking-grader.yaml --grade-only
 ```
+
+## Evaluate through AlphaDiana
+
+AlphaDiana's `apollo` agent runs a PerturbHD task through this repository's
+public `execute_problem` API. Diana starts the operator's Bio MCP provider, admits
+each tool call and keeps the session receipt that its PerturbHD scorer requires;
+Apollo receives those tools through `environment.type: provided`
+([diana_solver.yaml](configs/diana_solver.yaml), native runtime). Install the
+`alphadiana-bio` companion (see [Environment setup](#environment-setup)) and
+AlphaDiana with its `mcp-tools` extra, export `OPENAI_BASE_URL` and
+`OPENAI_API_KEY` for an OpenAI-compatible endpoint, then run one constructed
+task end to end (toy data, no GPU):
+
+```bash
+python -m alphadiana.workflows.bio_example --prepare-only \
+  --output "$BIO_WORK/diana" \
+  --apollo-solver-config examples/bio/configs/diana_solver.yaml
+alpha-eval run "$BIO_WORK/diana/apollo.yaml"
+alpha-eval report "$BIO_WORK/diana/apollo-task/results"
+```
+
+The generated `apollo.yaml` binds Diana's `tool_session` to the constructed
+provider; for real tasks, bind your provider factory the same way (AlphaDiana
+`docs/harnesses/apollo.md`). Every tool listed under the solver role must be in
+each task's `mcp_tool_grants`.
 
 ## Gene Discovery, VC Baseline, and Replay UI
 

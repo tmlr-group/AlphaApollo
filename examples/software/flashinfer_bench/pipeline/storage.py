@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import time
 import uuid
 from pathlib import Path
 
@@ -27,3 +28,17 @@ def digest(data):
     return hashlib.sha256(
         json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def wait_for_answer(path, timeout_s=None, poll_s=3.0):
+    """Wait for an evaluator answer; with `queue_timeout_s`, fail instead of hanging."""
+    if timeout_s is not None and (type(timeout_s) not in (int, float) or timeout_s <= 0):
+        raise ValueError("queue_timeout_s must be a positive number or null")
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
+    path = Path(path)
+    while not path.exists():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"No evaluator answer within {timeout_s} s; the request stays queued: {path.name}"
+            )
+        time.sleep(poll_s)

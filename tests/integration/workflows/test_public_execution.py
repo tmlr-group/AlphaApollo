@@ -224,3 +224,105 @@ assert not any(
         capture_output=True,
     )
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_caller_owned_tool_executor_serves_a_provided_recipe(tmp_path, monkeypatch):
+    from alphacore.generation.base import GenerationResponse, ToolCall
+
+    from alphaapollo.execution import tool_environment_binding
+    from alphaapollo.tool_execution.tools.base import ToolResponse
+
+    from .test_environment_binding import IDENTITY, SPEC
+    from .test_environment_binding import config as provided_config
+
+    class Executor:
+        def __init__(self):
+            self.requests = []
+
+        def execute(self, request, context):
+            self.requests.append(request)
+            return ToolResponse(
+                call_id=request.call_id,
+                tool_id=request.tool_id,
+                stdout=f"caller observed {request.arguments['value']}" + "." * 4000 + "END",
+            )
+
+    class Backend:
+        def __init__(self):
+            self.requests = []
+
+        def generate_batch(self, requests):
+            out = []
+            for request in requests:
+                self.requests.append(request)
+                first = len(self.requests) == 1
+                if not first:
+                    assert any(
+                        m["role"] == "tool"
+                        and "caller observed 7" in m["content"]
+                        and "END" in m["content"]
+                        for m in request.messages
+                    )
+                out.append(
+                    GenerationResponse(
+                        request_id=request.request_id,
+                        group_id=request.group_id,
+                        sample_id=request.sample_id,
+                        content="" if first else "done: 7",
+                        tool_calls=(ToolCall("echo-1", SPEC.tool_id, '{"value":7}'),)
+                        if first
+                        else (),
+                        finish_reason="tool_calls" if first else "stop",
+                    )
+                )
+            return out
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(runtime, "_build_backend", lambda *a, **kw: Backend())
+    executor = Executor()
+    cfg = provided_config(tmp_path, tools=(SPEC.tool_id,), max_turns=3)
+    binding = tool_environment_binding(
+        executor, tool_specs=(SPEC,), identity=IDENTITY, max_observation_stream_bytes=8192
+    )
+    result = execute_problem(
+        cfg,
+        task_id="public-tools",
+        problem="Use the tool.",
+        output_dir=tmp_path / "run",
+        environment_binding=binding,
+    )
+    assert result.status == "completed"
+    assert result.final_answer == "done: 7"
+    assert result.tool_calls == 1
+    assert [(r.call_id, r.tool_id, r.arguments) for r in executor.requests] == [
+        ("echo-1", SPEC.tool_id, {"value": 7})
+    ]
+
+    with pytest.raises(TypeError, match="ToolExecutor"):
+        tool_environment_binding(object(), tool_specs=(SPEC,), identity=IDENTITY)
+    for bad in ({"max_tool_calls": 0}, {"max_observation_stream_bytes": 0}):
+        with pytest.raises(ValueError):
+            tool_environment_binding(executor, tool_specs=(SPEC,), identity=IDENTITY, **bad)
+
+
+def test_documented_diana_solver_recipe_parses_as_a_provided_tool_recipe(monkeypatch):
+    from pathlib import Path
+
+    from alphaapollo.execution import load_run_config
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    recipe = Path(__file__).resolve().parents[3] / "examples/bio/configs/diana_solver.yaml"
+    config = load_run_config(recipe)
+    assert config.environment.type == "provided"
+    assert dict(config.environment.options["identity"]) == {
+        "provider": "alphadiana.mcp_tool_session",
+        "version": 1,
+    }
+    solver = config.runtimes["solver"]
+    assert solver.type == "alphaapollo"
+    assert solver.options["backend"]["options"]["base_url"] == "http://127.0.0.1:9/v1"
+    assert solver.options["backend"]["options"]["api_key"] == "EMPTY"
+    assert tuple(config.workflow.roles[0].tools) == ("state_predict",)

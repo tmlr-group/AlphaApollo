@@ -136,7 +136,18 @@ def score(job, tasks, make_scorer, *, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
         "previous": previous,
         "evidence_encoding": job.get("evidence_encoding"),
     }
-    if report.get("category") == "candidate_format_error":
+    if report.get("category") == "infrastructure_or_adapter":
+        # The official evaluator raised; report its failure, not a settings diff.
+        raise RuntimeError(
+            f"Official evaluation failed: {report.get('exception_type')}: {report.get('exception')}"
+        )
+    if (
+        report.get("category") == "candidate_format_error"
+        and result.correct is False
+        and report.get("scorable") is not True
+        and "official_config" not in report
+        and "resolved_eval_config" not in report
+    ):
         # The scorer rejected the source before running the evaluator, so no
         # setting was exercised; the chain feeds this failure back to the model.
         policy["status"] = "not_executed"

@@ -841,10 +841,14 @@ fixed container entrypoint operation; it cannot supply an alternate launcher or 
 
 A sandbox failure diagnostic is the other exception to "no backend message". When Podman cannot
 start the container, the fixed operation exits nonzero, or cleanup fails, `BioToolSandbox` keeps
-the stable code and adds `error.details.diagnostic`: the last 4096 characters
-(`DIAGNOSTIC_MAX_CHARS` in `sandbox_diagnostics.py`) of the exception text or container stderr,
-with host paths outside the fixed container roots, credential-looking values, the host name and
-IPv4 addresses redacted. The in-container STATE operation puts the last 2 KiB of the `state` CLI
+the stable code and adds `error.details.diagnostic`: the last 4096 characters, not bytes
+(`DIAGNOSTIC_MAX_CHARS` in `sandbox_diagnostics.py`), of the exception text or container stderr.
+Redaction removes credential-looking values (upper- or lower-case `name=value` / `name: value`,
+JSON and Python mappings, authorization headers, token shapes, URL user info), the host name, the
+local user name and IPv4/IPv6 addresses. Host paths are redacted too: container stderr keeps paths
+below the fixed image roots, while host-side exception text (for example a Podman start failure)
+keeps only standard system paths such as `/usr/bin`, because `/opt`, `/models` or `/usr/local`
+there are host locations. The in-container STATE operation puts the last 2 KiB of the `state` CLI
 stderr in its error, so that tail reaches the diagnostic. `SandboxedVCPredictor` re-raises such a
 failure as `BioSandboxFailure`; the executor then returns `backend_failure` with
 `details.sandbox_code` and `details.diagnostic`, and the adaptive VC budget ledger records the same

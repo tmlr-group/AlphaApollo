@@ -284,7 +284,8 @@ def test_a_short_start_failure_keeps_the_exception_type_and_container_paths(
     sandbox._manager = _FailingStartManager(
         _StartFailure(
             "exit=126 stderr='crun: error executing hook `/usr/bin/nvidia-cdi-hook` "
-            "for /home/someone/.local/share/containers'"
+            "for /home/someone/.local/share/containers via /opt/site-podman/bin/podman "
+            "and /usr/local/lib/custom.so; models in /models/team-a'"
         )
     )
 
@@ -292,7 +293,9 @@ def test_a_short_start_failure_keeps_the_exception_type_and_container_paths(
 
     assert diagnostic.startswith("_StartFailure: exit=126")
     assert "/usr/bin/nvidia-cdi-hook" in diagnostic
-    assert "/home/someone" not in diagnostic
+    # Host-side text: /opt, /usr/local and /models are host locations here.
+    for leaked in ("/home/someone", "/opt/site-podman", "/usr/local/lib", "/models/team-a"):
+        assert leaked not in diagnostic, leaked
     assert "<host-path>" in diagnostic
 
 
@@ -422,3 +425,46 @@ def test_diagnostic_drops_a_path_cut_inside_the_scan_window(suffix):
 def test_diagnostic_discards_a_cut_structured_credential_line(prefix):
     text = prefix + "x" * 70000 + '", response="fixture-secret-value"\nRuntimeError: hook failed'
     assert bounded_diagnostic(text) == "RuntimeError: hook failed"
+
+
+def test_bounded_diagnostic_redacts_lowercase_and_structured_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USER", "alicebio")
+    text = (
+        "api_key=lowercase-secret-1 password: colon-secret-2 "
+        "{'password': 'py dict secret 3'} {\"token\": \"json-secret-4\"} "
+        "client_secret=cs-secret-5 Access-Key: ak-secret-6 "
+        "newuidmap 1234 0 1005 1 1 100000 65536: user alicebio not in /etc/subuid "
+        "dial tcp [2001:db8::1]:443 fe80::1%eth0 2001:0db8:85a3:0000:0000:8a2e:0370:7334 "
+        "kept: max_tokens: 8192 tokenizer 12:34:56 std::runtime_error KeyError: 'state'"
+    )
+
+    once = bounded_diagnostic(text)
+
+    for leaked in (
+        "lowercase-secret-1",
+        "colon-secret-2",
+        "py dict secret 3",
+        "json-secret-4",
+        "cs-secret-5",
+        "ak-secret-6",
+        "alicebio",
+        "2001:db8::1",
+        "fe80::1",
+        "8a2e:0370:7334",
+    ):
+        assert leaked not in once, leaked
+    for kept in (
+        "api_key=<redacted>",
+        "{'password': <redacted>}",
+        '{"token": <redacted>}',
+        "user <user>",
+        "max_tokens: 8192",
+        "tokenizer",
+        "12:34:56",
+        "std::runtime_error",
+        "KeyError: 'state'",
+    ):
+        assert kept in once, kept
+    assert bounded_diagnostic(once) == once
