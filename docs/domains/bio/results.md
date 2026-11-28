@@ -1,6 +1,6 @@
 # Biology Results
 
-Completed PerturbHD evaluation across K562, RPE1, HepG2, and Jurkat. The eight-method comparison below uses archived predictions and scoring code from November 2026. [Launch and evaluation commands](reproduction.md) identify the corresponding entry points and environments.
+Completed PerturbHD evaluation across K562, RPE1, HepG2, and Jurkat. The eight-method comparison below uses archived predictions and scoring code from November 2026. [Historical launch and evaluation commands](reproduction.md) identify the archived entry points and environments. Use the [tested release startup commands](release-startup.md) for current Apollo and Diana.
 
 ## Updating this record
 
@@ -76,4 +76,48 @@ The source records include the summary CSV, split-level CSV, per-Hallmark CSV, f
 
 ## Launch and evaluation
 
-See [reproduction.md](reproduction.md) for the original four-cell environment requirements, launch commands, scoring, and aggregation scripts. These commands require the matching source archives and resolved configurations.
+Use the [tested Apollo and Diana commands](release-startup.md) for current four-cell zero-shot startup. The [historical reproduction inventory](reproduction.md) retains the original eight-method launch, scoring and aggregation scripts with their matching archives.
+
+## Release startup validation
+
+Apollo **0.3.0**, Core **0.1.5**, Diana and its Bio extension **0.2.4** were
+checked through the two installed-package entry points in the
+[release startup guide](release-startup.md). Separate Python 3.10.12 environments
+were created empty for this task. The live deployment used Pi 1.5.0,
+Qwen3.8-27B-FP8, rootless Podman 5.8.3 and the four original zero-shot checkpoints.
+
+Both entry points completed one real HALLMARK_ADIPOGENESIS episode in official
+TEST split 1 for every cell. All eight episodes queried the frozen database,
+generated new STATE H5AD files, passed raw-matrix QC and finalized. Initial
+VC64 features, TRAIN-fitted readouts, DB weights, axes and seeds stayed frozen.
+These live startup runs use no fixture predictions.
+
+| Cell line | Full TEST candidates, split 1 | Apollo fresh appends | Diana fresh appends |
+| --- | ---: | ---: | ---: |
+| K562 | 502 | 3 | 3 |
+| RPE1 | 547 | 3 | 2 |
+| HepG2 | 536 | 3 | 3 |
+| Jurkat | 563 | 2 | 2 |
+
+Apollo single-task commands exited zero. Diana's normal runner checked four
+units and exited zero with `startup_only_unscored`. Each unit stopped after its
+first Hallmark and retained no score or correctness value. The remaining
+49 Hallmarks per cell were not run. These runs verify startup; the archived
+Recall table above is unchanged.
+
+The fixes and reviewed recipes are in [Core #111](https://github.com/tmlr-group/AlphaCore/pull/111),
+[Apollo #1026](https://github.com/tmlr-group/AlphaApollo/pull/1026) and
+[Diana #393](https://github.com/tmlr-group/AlphaDiana/pull/393). Each run
+retains configuration/profile hashes, model and image identity, raw artifacts,
+tool receipts and Pi trajectories. Installed-source fingerprints are recorded
+separately for each environment. The Apollo four-cell CLI run preceded final
+formatting and the session-factory lambda-to-partial binding change. Diana's
+four-cell run used the exact reviewed wheels and exercised the final Apollo
+runtime in all four cells. The PR validation records also identify the merged
+wheel checks.
+
+Affected regression checks passed: Core 91, Apollo 56 and Diana 9. Core and
+Apollo full lint/format checks passed; Diana's changed files passed, while its
+existing full-repository lint/format issues remain outside this change.
+The scorer separately reproduced all 600 archived Hallmark metrics within
+1e-14; that conformance check is separate from the fresh startup evidence.

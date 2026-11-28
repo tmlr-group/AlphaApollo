@@ -87,7 +87,7 @@ class Backend:
 
         self.files[destination] = Path(source).read_bytes()
 
-    def copy_out(self, source, destination):
+    def copy_out(self, source, destination, *, timeout_seconds=None):
         from pathlib import Path
 
         Path(destination).write_bytes(self.files[source])
@@ -330,3 +330,25 @@ def test_cached_loader_preserves_baked_kwargs_when_state_constructor_mutates_the
     original_kwargs["hidden_dim"] = 999
     with pytest.raises(ValueError, match="change the resident model"):
         Model.load_from_checkpoint(state_operation._CHECKPOINT, **original_kwargs)
+
+
+def test_resident_download_preserves_binary_when_exec_stdout_is_truncated(tmp_path):
+    """Podman can exit zero before its exec stdout stream drains."""
+    from pathlib import Path
+
+    from alphaapollo.domains.bio.tools.state_runtime import _StateLease
+
+    payload = bytes(range(256)) * 16384
+
+    class Backend:
+        def exec_file_argv(self, argv, *, stdout_path, timeout_seconds):
+            Path(stdout_path).write_bytes(payload[:237568])
+
+        def copy_out(self, source, destination, *, timeout_seconds=None):
+            Path(destination).write_bytes(payload)
+
+    destination = tmp_path / "matrix.h5ad"
+    _StateLease(Backend(), 900).copy_out(
+        "/workspace/outputs/state-predicted.h5ad", str(destination)
+    )
+    assert destination.read_bytes() == payload
