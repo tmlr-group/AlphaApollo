@@ -15,7 +15,7 @@ import unrelated optional dependencies.
 | `robodojo/adapter.py` | `RobotBackend` over a serialized RoboDojo task stream with no motion replay. |
 | `robodojo/capture.py` | Bounds RoboDojo camera capture resources across soft resets without bypassing pose randomization. |
 | `robodojo/control.py` | Dual-arm action validation and acknowledged native control. |
-| `robodojo/geometry.py` | Metric depth and optical calibration from single-slot tiled RGB capture. |
+| `robodojo/depth.py` | Metric depth and optical calibration from single-slot tiled RGB capture. |
 | `robodojo/grasp_geometry.py` | Pinned ARX-X5 pad geometry (`X5_GRASP_GEOMETRY`). |
 | `robodojo/kinematics.py` | Robot-only ARX-X5 pose-to-joint damped least-squares solver for `control_arm`. |
 | `robodojo/monocular.py` | Monocular metric depth estimation from RGB + calibration + proprioception. |

@@ -249,7 +249,7 @@ def build_catalog_setup(
             else replace(base_finish, tool_id=finish_tool_id)
         )
     # Absolute pose control needs measured-pose feedback and an explicit
-    # grant; keep the legacy default catalog's observation boundary intact.
+    # grant, so the default catalog omits the direct-pose tools.
     if catalog is None:
         from alphaapollo.domains.robotics.tools import ROBOTICS_EXECUTABLE_SPECS
 

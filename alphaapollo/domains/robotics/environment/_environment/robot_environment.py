@@ -22,6 +22,15 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
+from alphaapollo.domains.robotics.environment._environment.construction import (
+    TERMINATION_ENVIRONMENT,
+    ArtifactLoader,
+    bind_robot_relay,
+    build_catalog_setup,
+    validate_budget_options,
+    validate_core_options,
+    wire_feedback_and_prompt_layers,
+)
 from alphaapollo.domains.robotics.environment._environment.evidence import (
     ExecutionTurnLedger,
     build_execution_evidence,
@@ -37,15 +46,6 @@ from alphaapollo.domains.robotics.environment._environment.lifecycle import (
     build_current_input,
     close_environment,
     init_environment,
-)
-from alphaapollo.domains.robotics.environment._environment.setup import (
-    TERMINATION_ENVIRONMENT,
-    ArtifactLoader,
-    bind_robot_relay,
-    build_catalog_setup,
-    validate_budget_options,
-    validate_core_options,
-    wire_feedback_and_prompt_layers,
 )
 from alphaapollo.domains.robotics.environment._environment.step import (
     ProgramActionResult,

@@ -11,7 +11,7 @@ sibling private package ``_agentic``, one lifecycle or boundary per module:
 ``grants`` (the tool vocabulary), ``vla_provider`` (inference with timeout and
 quarantine), ``finish_environment`` (the typed STOP boundary), ``outcome`` (the
 run outcome contract), ``session`` (episode tools, memory, and evidence), ``workflow_session``
-(sequential stages sharing one episode), and ``runner`` (compatibility execution adapters).
+(sequential stages sharing one episode), and ``runner`` (Agent trajectory execution adapters).
 """
 
 from alphaapollo.domains.robotics.planning.methods._agentic.grants import (

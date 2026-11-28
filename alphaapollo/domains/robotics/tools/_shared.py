@@ -5,8 +5,7 @@
 
 """Helpers shared by the robotics semantic tool modules.
 
-These existed as per-module copies until review caught them drifting;
-downstream slices copy whatever is here, so there is exactly one version.
+Each helper is defined once here and imported by every tool module that needs it.
 """
 
 from __future__ import annotations

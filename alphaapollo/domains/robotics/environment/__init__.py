@@ -11,7 +11,6 @@ from alphaapollo.domains.robotics.environment.projection import (
     agent_tool_response_payload,
     format_observation,
     observation_payload,
-    observation_to_payload,
     project_model_action,
     robot_continuation_messages,
 )
@@ -30,7 +29,6 @@ __all__ = [
     "agent_tool_response_payload",
     "format_observation",
     "observation_payload",
-    "observation_to_payload",
     "project_model_action",
     "robot_continuation_messages",
 ]

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import tabletop_objects
+from alphaapollo.domains.robotics.runtime.backends.robodojo.depth import tabletop_objects
 
 WIDTH, HEIGHT, FOCAL = 160, 120, 150.0
 CAMERA_Z, TABLE_Z = 1.5, 0.75

@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
+from alphaapollo.domains.robotics.environment._environment.construction import TERMINATION_INTERNAL
 from alphaapollo.domains.robotics.environment._environment.evidence import (
     handle_workflow_control_error,
 )
@@ -19,7 +20,6 @@ from alphaapollo.domains.robotics.environment._environment.feedback import (
     build_observation_payload,
     load_images,
 )
-from alphaapollo.domains.robotics.environment._environment.setup import TERMINATION_INTERNAL
 from alphaapollo.domains.robotics.environment._environment.transitions import input_metadata
 from alphaapollo.domains.robotics.environment.projection import (
     format_observation,

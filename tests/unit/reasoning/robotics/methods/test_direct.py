@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from alphacore.generation.vla.result import VLAResult
 
 from alphaapollo.domains.robotics.planning import DirectEvaluationMethod, DriverRequest
 from alphaapollo.domains.robotics.runtime import (
@@ -14,7 +15,6 @@ from alphaapollo.domains.robotics.runtime import (
 from alphaapollo.domains.robotics.tools import (
     PRIMITIVE_ACTION_LAYOUT,
     ActionCapabilityError,
-    VLAResult,
 )
 
 

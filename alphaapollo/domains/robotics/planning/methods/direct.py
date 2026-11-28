@@ -13,6 +13,7 @@ from alphacore.environments.robotics.protocol import (
 )
 from alphacore.environments.robotics.schemas import RobotActionRequirements
 from alphacore.generation.vla.base import PublicVLAAdapter
+from alphacore.generation.vla.result import VLAResult
 
 from alphaapollo.domains.robotics.planning.controller import (
     DriverDecision,
@@ -72,8 +73,6 @@ class DirectEvaluationMethod:
 
     @staticmethod
     def _decision(request, result):
-        from alphaapollo.domains.robotics.tools.vla import VLAResult
-
         if not isinstance(result, VLAResult):
             raise TypeError("adapter.infer() must return VLAResult")
         if len(result.actions) != request.prediction_horizon:

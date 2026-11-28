@@ -53,7 +53,7 @@ in `_manifests/`:
 | `methods/_agentic/idle_fallback.py` | Opt-in harness handoff from an idle Agent to VLA for the remainder of an Episode. |
 | `methods/_agentic/session.py` | Thin facade over `methods/_agentic/_session/` (`session.py`, `specs.py`, `services.py`, `environment.py`, `episode.py`, `memory.py`, `workspace.py`) for run/episode lifecycle, tool specs, external service detachment, memory keying, and per-episode Podman workspaces. |
 | `methods/_agentic/workflow_session.py` | Episode-local tools and budget shared by sequential Workflow stages. |
-| `methods/_agentic/runner.py` | Compatibility execution adapters (`AgentEpisodeRunner`, `RuntimeAgentEpisodeRunner`, `AgenticEvaluationMethod`). |
+| `methods/_agentic/runner.py` | Execution adapters that run one Agent trajectory per controller interaction (`AgentEpisodeRunner`, `RuntimeAgentEpisodeRunner`, `AgenticEvaluationMethod`). |
 
 ### Other modules in this package
 

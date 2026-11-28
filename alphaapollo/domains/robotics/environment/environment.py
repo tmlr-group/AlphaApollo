@@ -9,9 +9,9 @@ Implementations are split by responsibility under ``environment._environment``;
 this module is the supported public import surface for callers and tests.
 """
 
-from alphaapollo.domains.robotics.environment._environment.core import RobotEnvironment
-from alphaapollo.domains.robotics.environment._environment.setup import (
+from alphaapollo.domains.robotics.environment._environment.construction import (
     ArtifactLoader as ArtifactLoader,
 )
+from alphaapollo.domains.robotics.environment._environment.robot_environment import RobotEnvironment
 
 __all__ = ["RobotEnvironment"]

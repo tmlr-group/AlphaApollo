@@ -33,12 +33,6 @@ def agent_observation_payload(observation: PublicRobotObservation) -> dict[str, 
     return {"visible_views": [view.name for view in observation.rgb_views]}
 
 
-def observation_to_payload(observation: PublicRobotObservation) -> dict[str, Any]:
-    """Compatibility name for the Agent-visible observation projection."""
-
-    return agent_observation_payload(observation)
-
-
 def direct_pose_proprioception(observation: PublicRobotObservation) -> dict[str, Any]:
     """Expose only the robot measurements needed to choose an absolute EEF target."""
 

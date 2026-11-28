@@ -423,7 +423,7 @@ def build_robotics_tool_executors(
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
 
-    Omitting ``tool_ids`` preserves the legacy full executable catalog and its
+    Omitting ``tool_ids`` builds the full executable catalog and its
     required VLA and perception providers. Explicit grants may also contain
     ``finish`` and observation tools: RobotEnvironment handles those directly,
     so they never appear in this mapping. An empty sequence builds nothing.

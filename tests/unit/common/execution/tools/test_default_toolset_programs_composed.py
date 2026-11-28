@@ -18,8 +18,9 @@ class FakePolicy:
         self.instructions: list[str] = []
 
     def predict(self, request):
+        from alphacore.generation.vla.result import VLAResult
+
         from alphaapollo.domains.robotics.runtime import RobotAction
-        from alphaapollo.domains.robotics.tools.vla import VLAResult
 
         self.instructions.append(request.instruction)
         observation = request.observation
@@ -385,8 +386,9 @@ class _LiftPolicy(FakePolicy):
     """Closes the left gripper and raises the left hand 1 cm per action."""
 
     def predict(self, request):
+        from alphacore.generation.vla.result import VLAResult
+
         from alphaapollo.domains.robotics.runtime import RobotAction
-        from alphaapollo.domains.robotics.tools.vla import VLAResult
 
         self.instructions.append(request.instruction)
         observation = request.observation
@@ -410,11 +412,12 @@ class _PartialGripPolicy(FakePolicy):
     """Commands the left gripper to 0.55 of its range (Pi0.5 partial close)."""
 
     def predict(self, request):
+        from alphacore.generation.vla.result import VLAResult
+
         from alphaapollo.domains.robotics.runtime import RobotAction
         from alphaapollo.domains.robotics.runtime.gripper_commands import (
             NUMERIC_GRIPPER_EEF_KIND,
         )
-        from alphaapollo.domains.robotics.tools.vla import VLAResult
 
         self.instructions.append(request.instruction)
         observation = request.observation

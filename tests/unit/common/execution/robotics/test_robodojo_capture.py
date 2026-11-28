@@ -41,7 +41,7 @@ def test_fifteen_resets_keep_original_views_and_buffers():
 
 
 def test_depth_calibration_matches_projection_resolution_and_optical_pose():
-    from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import depth_frames
+    from alphaapollo.domains.robotics.runtime.backends.robodojo.depth import depth_frames
 
     projection = np.array(
         [[2.0, 0, 0, 0], [0, 2.0, 0, 0], [0.25, -0.25, -1.0, -1.0], [0, 0, -0.01, 0]]

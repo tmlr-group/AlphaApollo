@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from alphacore.generation.vla.result import VLAResult
 
 from alphaapollo.domains.robotics.environment.environment import RobotEnvironment
 from alphaapollo.domains.robotics.environment.physical_form_routing import (
@@ -27,7 +28,7 @@ from alphaapollo.domains.robotics.runtime import (
     RobotTask,
     RobotTransition,
 )
-from alphaapollo.domains.robotics.tools import RoboticsToolExecutor, VLAResult
+from alphaapollo.domains.robotics.tools import RoboticsToolExecutor
 from alphaapollo.domains.robotics.tools import default_toolset as dt
 from alphaapollo.reasoning.agents import AlphaApolloAgentRuntime
 from alphaapollo.tool_execution.environments import EnvironmentContext

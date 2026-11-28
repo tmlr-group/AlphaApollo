@@ -14,8 +14,8 @@ from dataclasses import replace
 from threading import Lock
 from typing import Any
 
+from alphaapollo.domains.robotics.environment._environment.construction import TERMINATION_INTERNAL
 from alphaapollo.domains.robotics.environment._environment.feedback import PendingActionFeedback
-from alphaapollo.domains.robotics.environment._environment.setup import TERMINATION_INTERNAL
 from alphaapollo.domains.robotics.environment._recording import (
     capture_tool_error,
     capture_tool_request,
