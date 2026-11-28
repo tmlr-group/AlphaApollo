@@ -85,7 +85,7 @@ export BIO_SPLIT_DIR="$BIO_WORK/splits/split-build/splits"
 export BIO_ARCHIVE="$BIO_WORK/cache/downloads/analysis-data/analysis_data.zip"
 ```
 
-For live STATE inference, install `uv`, rootless Podman 5.8+, and NVIDIA container support (at least 10 GiB free for the image build). `prepare_public_state.sh` downloads the pinned K562 checkpoint and control H5AD from the [Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md) according to [state-fewshot-k562-release.yaml](state-fewshot-k562-release.yaml) and builds a digest-pinned local VC image and binding:
+For live STATE inference, install `uv`, rootless Podman 5.8+, and NVIDIA container support (at least 10 GiB free for the image build). `prepare_public_state.sh` downloads the pinned K562 checkpoint, control H5AD and released TRAIN-prediction H5AD (read by Gene Discovery's `train_ridge` target scoring) from the [Arc Institute K562 release](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/main/README.md) according to [state-fewshot-k562-release.yaml](state-fewshot-k562-release.yaml) and builds a digest-pinned local VC image and binding:
 
 ```bash
 bash examples/bio/prepare_public_state.sh "$BIO_WORK/state"
