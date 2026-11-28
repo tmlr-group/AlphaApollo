@@ -1,40 +1,38 @@
 """Bounded model token counting with the registered local transport."""
 
-import json
-import urllib.request
+import time
 
+from alphaapollo.reasoning.agents.model._local_probe import request as _probe
 from alphaapollo.reasoning.agents.model.local import validate_transport
+from alphaapollo.tool_execution.control import StopRequested
 
 
 class TokenMeter:
     """Count the selected server's rendered chat, not a character approximation."""
 
-    def __init__(self, options):
+    def __init__(self, options, *, cancelled=None):
         validate_transport(options["local_profile"], options)
+        self.profile = options["local_profile"]
+        self.cancelled = cancelled
         self.base = options["base_url"].rstrip("/").removesuffix("/v1")
         # Tokenization can wake a sleeping local model. Keep the request bounded
         # by the same admitted timeout as generation, rather than a 3-second load.
         self.timeout = min(60, float(options.get("timeout", 3)))
 
     def post(self, endpoint, body):
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *args, **kwargs):
-                raise ValueError("Context counting refused a redirect")
-
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        request = urllib.request.Request(
-            self.base + endpoint,
-            data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        if len(request.data) > 256 * 1024:
-            raise ValueError("Context counter request exceeds 256 KiB")
-        with opener.open(request, timeout=self.timeout) as response:
-            raw = response.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            raise ValueError("Context counter response exceeds its bound")
-        return json.loads(raw)
+        timeout = self.timeout
+        if self.profile.get("dispatch_deadline") is not None:
+            timeout = min(timeout, self.profile["dispatch_deadline"] - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("Context counting exhausted the task deadline")
+        try:
+            return _probe(
+                self.base + endpoint, body=body, timeout=timeout, cancelled=self.cancelled
+            )
+        except InterruptedError as exc:
+            if self.cancelled is not None and self.cancelled():
+                raise StopRequested("Stop requested during context counting") from exc
+            raise
 
     def count(self, messages, tools, sampling, options):
         payload = {

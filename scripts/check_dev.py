@@ -19,6 +19,7 @@ TESTS = [
     "tests/unit/common/execution/test_process_group.py",
     "tests/unit/common/generation/test_review_hardening.py",
     "tests/unit/common/generation/test_local_profile.py",
+    "tests/unit/common/generation/test_local_probe.py",
     "tests/unit/common/prompts/test_prompts.py",
     "tests/integration/workflows/resources/test_composition_contract.py",
     "tests/integration/workflows/core/test_config.py",

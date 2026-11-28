@@ -316,6 +316,11 @@ completion. A file lock prevents two services from sharing one state directory.
   to `interrupted / outcome_unknown` without replay.
 - Disconnected clients, worker termination, or HTTP timeouts do not prove
   server-side inference cancellation or complete token accounting.
+- Local status and token-count probes use Core's owned-process API v2 or newer
+  (included in the approved Core 0.1.4 build). Their timeout covers worker startup
+  and the complete HTTP response; Core has a separate three-second cleanup bound.
+  Only the loopback status and token-count endpoints are admitted. Task deadlines
+  and Stop also apply while counting context, before generation can dispatch.
 
 | API v1 resource | Contract |
 | --- | --- |

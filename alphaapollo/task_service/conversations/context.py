@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from alphaapollo.task_service.models.tokens import TokenMeter
 from alphaapollo.task_service.storage import atomic_json, read_json, read_records
 from alphaapollo.task_service.tasks.recovery import digest
+from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows.setup.environment import (
     _default_continuation_messages,
     _generation_response_message,
@@ -252,9 +253,9 @@ def packet(plan, compact):
 
 
 class ContextGuard:
-    def __init__(self, folder, plan, options, meter=None):
+    def __init__(self, folder, plan, options, meter=None, *, cancelled=None):
         self.folder, self.plan = folder, plan
-        self.meter = meter or TokenMeter(options)
+        self.meter = meter or TokenMeter(options, cancelled=cancelled)
         self.first = True
         self.report = {
             "version": 1,
@@ -312,6 +313,9 @@ class ContextGuard:
             record.update(status="admitted", messages_sha256=digest(candidate))
             self.first = False
             return candidate
+        except StopRequested:
+            record["error"] = "Context admission stopped; no generation dispatched."
+            raise
         except Exception as exc:
             record["error"] = (
                 "Context admission failed; check the local counter and budget. "
