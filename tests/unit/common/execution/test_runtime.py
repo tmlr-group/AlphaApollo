@@ -13,6 +13,7 @@ from alphacore.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from alphaapollo.tool_execution import ExecutionContext, ExecutionRuntime, ToolError, ToolRequest
 from alphaapollo.tool_execution.environments.default.projection import prepare_tool_request
 from alphaapollo.tool_execution.sandbox.base import PODMAN_DEFAULT, OutputChunk
+from alphaapollo.tool_execution.tools import build_workspace_command
 
 
 class RecordingBackend:
@@ -235,7 +236,7 @@ def test_runtime_dispatches_public_workspace_adapters(
     assert result.tool_id == tool_id
     assert result.args == arguments
     assert len(backend.commands) == 1
-    assert backend.commands[0].startswith("python -c ")
+    assert backend.commands[0] == build_workspace_command(tool_id, arguments)
     assert manager.calls[0][1]["tool_id"] == tool_id
     assert backend.released is True
 
