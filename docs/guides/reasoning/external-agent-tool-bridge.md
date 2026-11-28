@@ -35,6 +35,9 @@ buffered results belong to one extension invocation; Pi's persisted session
 retains its existing evidence representation.
 The [context budget module](../../../alphaapollo/reasoning/agents/external/bridge/pi_context.ts)
 counts prompts and calculates completion budgets for generation and compaction.
+The [MCP stdio client](../../../alphaapollo/reasoning/agents/external/bridge/pi_mcp.ts)
+owns protocol requests and the server process; tool grants and execution policy
+belong to the extension and the canonical execution owners.
 
 Step 5 is the design. **The bridge adds no tool semantics** — catalog, policy,
 allowlist, budget, and observation payload are one implementation, not two kept
