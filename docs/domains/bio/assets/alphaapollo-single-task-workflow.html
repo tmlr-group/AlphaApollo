@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlphaApollo Single-Task Workflow</title>
+<style>
+  :root { color-scheme: light; font: 18px Arial, sans-serif; color: #213344; background: #f1f4f7; }
+  body { margin: 0; padding: clamp(12px, 3vw, 36px); }
+  main { max-width: 1400px; margin: auto; padding: 16px; background: white; border: 1px solid #d4dde6; border-radius: 12px; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin: 0 0 12px; }
+  h1 { margin: 0; font-size: inherit; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { font: inherit; color: #213344; background: white; border: 1px solid #a8b5c0; border-radius: 6px; padding: 6px 9px; cursor: pointer; }
+  button:hover { background: #edf3f8; }
+  button:focus-visible { outline: 2px solid #315681; outline-offset: 2px; }
+  .figure { overflow-x: auto; }
+  .figure > svg { display: block; width: 100%; height: auto; min-width: 880px; }
+  .stage-group { transition: opacity .16s ease; }
+  .dim-others .stage-group:not(.focused) { opacity: .42; }
+  #status:empty { display: none; }
+  @media (prefers-reduced-motion: reduce) { .stage-group { transition: none; } }
+  @media print { body, main { margin: 0; padding: 0; border: none; } nav { display: none; } .figure > svg { min-width: 0; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>AlphaApollo Single-Task Workflow</h1>
+    <nav aria-label="Export figure">
+      <button id="save-svg" type="button">Export SVG</button>
+      <button id="save-png" type="button">Export PNG</button>
+    </nav>
+  </header>
+  <div class="figure">
+<svg xmlns="http://www.w3.org/2000/svg" id="method-figure" viewBox="0 0 1320 296" width="1320" height="296" role="img" aria-labelledby="figure-title figure-description" font-family="Arial" font-size="18">
+  <title id="figure-title">AlphaApollo single-task workflow</title>
+  <desc id="figure-description">Obtain a Virtual Cell (VC) weight and a database (DB) weight in TRAIN. Use both for the initial ranking and reuse them for reranking. Bio Tools checks results returned by VC queries. Sealing requires a successful DB query and at least one VC result that passes validation. Independent scoring uses test case outcomes and reports Recall @ 5% and Recall @ FDR 20%.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7.25" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 8 4 0 8Z" fill="#374b5c"/>
+    </marker>
+    <marker id="arrow-loop" viewBox="0 0 8 8" refX="7.25" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 8 4 0 8Z" fill="#40785a"/>
+    </marker>
+    <marker id="arrow-retry" viewBox="0 0 8 8" refX="7.25" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 8 4 0 8Z" fill="#9d651f"/>
+    </marker>
+    <g id="icon-calibrate" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+      <path d="M-13-10H13M-13 0H13M-13 10H13"/>
+      <circle cx="-5" cy="-10" r="3" fill="#fff"/>
+      <circle cx="6" cy="0" r="3" fill="#fff"/>
+      <circle cx="-2" cy="10" r="3" fill="#fff"/>
+    </g>
+    <g id="icon-rank" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M-11-11H12M-11-3H8M-11 5H4M-11 13H0M11 4v9m-4-4 4 4 4-4"/>
+    </g>
+    <g id="icon-agent" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="-9" y="-7" width="18" height="15" rx="4"/>
+      <path d="M0-7v-4M-12 0h3M9 0h3M-3 4h6"/>
+      <circle cx="-3.5" cy="-1.5" r="0.9" fill="currentColor" stroke="none"/>
+      <circle cx="3.5" cy="-1.5" r="0.9" fill="currentColor" stroke="none"/>
+    </g>
+    <g id="icon-db" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <ellipse cx="0" cy="-6" rx="8" ry="3"/>
+      <path d="M-8-6V6c0 4 16 4 16 0V-6M-8 0c0 4 16 4 16 0"/>
+    </g>
+    <g id="icon-state" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <circle cx="0" cy="0" r="8"/>
+      <path d="M-3.5 0h7M0-3.5v7"/>
+    </g>
+    <g id="icon-lock" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="-11" y="-1" width="22" height="16" rx="3"/>
+      <path d="M-6-1v-5a6 6 0 0 1 12 0v5M0 6v3"/>
+    </g>
+    <g id="icon-score" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M-12-11V12H13M-6 8V1M1 8V-5M8 8V-10"/>
+    </g>
+  </defs>
+  <rect width="1320" height="296" fill="#fff"/>
+  <g class="stage-group" data-stage="1">
+    <rect x="16" y="14" width="165" height="268" rx="10" fill="#f3f7fc" stroke="#b8c9df"/>
+    <path d="M26 14h145a10 10 0 0 1 10 10v33H16V24a10 10 0 0 1 10-10Z" fill="#315681"/>
+    <text x="98.5" y="42" fill="#fff" font-weight="700" text-anchor="middle">TRAIN Calibration</text>
+    <circle cx="98.5" cy="136" r="29" fill="#fff" stroke="#8ba5c5" stroke-width="1.6"/>
+    <use href="#icon-calibrate" x="98.5" y="136" color="#315681"/>
+    <text x="98.5" y="190" text-anchor="middle" font-weight="650" fill="#233a57">Obtain weights</text>
+    <text x="98.5" y="212" text-anchor="middle" fill="#46617c">VC weight w_vc</text>
+    <text x="98.5" y="236" text-anchor="middle" fill="#46617c">DB weight w_db</text>
+  </g>
+  <g class="stage-group" data-stage="2">
+    <rect x="205" y="14" width="186" height="268" rx="10" fill="#f0f8f7" stroke="#adcfc9"/>
+    <path d="M215 14h166a10 10 0 0 1 10 10v33H205V24a10 10 0 0 1 10-10Z" fill="#216760"/>
+    <text x="298" y="42" fill="#fff" font-weight="700" text-anchor="middle">TEST Ranking</text>
+    <circle cx="298" cy="136" r="29" fill="#fff" stroke="#7eafa8" stroke-width="1.6"/>
+    <use href="#icon-rank" x="298" y="136" color="#216760"/>
+    <text x="298" y="194" text-anchor="middle" fill="#1d4945">Obtain initial ranking</text>
+  </g>
+  <g class="stage-group" data-stage="3">
+    <rect x="415" y="14" width="397" height="268" rx="10" fill="#f0f7f2" stroke="#a8c8b4"/>
+    <path d="M425 14h377a10 10 0 0 1 10 10v33H415V24a10 10 0 0 1 10-10Z" fill="#2e654a"/>
+    <text x="613.5" y="42" fill="#fff" font-weight="700" text-anchor="middle">Evidence &amp; Reranking</text>
+    <rect x="452" y="112" width="175" height="48" rx="8" fill="#fff" stroke="#53866a" stroke-width="1.6"/>
+    <use href="#icon-agent" x="475" y="137" color="#2e654a"/>
+    <text x="555" y="142" text-anchor="middle" font-weight="650" fill="#224e39">Agent decision</text>
+    <rect x="438" y="195" width="128" height="42" rx="7" fill="#fff" stroke="#8db49c"/>
+    <use href="#icon-db" x="462" y="216" color="#2e654a"/>
+    <text x="519" y="221" text-anchor="middle" font-weight="650" fill="#224e39">Query DB</text>
+    <rect x="579" y="189" width="204" height="66" rx="7" fill="#fff" stroke="#8db49c"/>
+    <use href="#icon-state" x="593" y="214" color="#2e654a"/>
+    <text x="689" y="207" text-anchor="middle" font-weight="650" fill="#224e39" aria-label="Query Virtual Cell">Query VC</text>
+    <text x="689" y="227" text-anchor="middle" fill="#416e54">Bio Tools → rerank</text>
+    <text x="689" y="247" text-anchor="middle" fill="#416e54">Reuse w_vc, w_db</text>
+    <path d="M540 160V177H495.5V193.5" fill="none" stroke="#40785a" stroke-width="1.75" marker-end="url(#arrow-loop)"/>
+    <path d="M540 177H691V187.5" fill="none" stroke="#40785a" stroke-width="1.75" marker-end="url(#arrow-loop)"/>
+    <path d="M495.5 237V259M691 255V259H426V152H450.5" fill="none" stroke="#40785a" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow-loop)"/>
+    <text x="604" y="275" text-anchor="middle" fill="#416e54">Evidence → next round</text>
+  </g>
+  <g class="stage-group" data-stage="4">
+    <rect x="836" y="14" width="252" height="268" rx="10" fill="#fbf7ee" stroke="#dbc5a0"/>
+    <path d="M846 14h232a10 10 0 0 1 10 10v33H836V24a10 10 0 0 1 10-10Z" fill="#8b5922"/>
+    <text x="962" y="42" fill="#fff" font-weight="700" text-anchor="middle">Check &amp; Seal</text>
+    <path d="m900 87 58 49-58 49-58-49Z" fill="#fff" stroke="#a57437" stroke-width="1.6"/>
+    <text x="900" y="130" text-anchor="middle" font-weight="650" fill="#6e461c">DB +</text>
+    <text x="900" y="151" text-anchor="middle" font-weight="650" fill="#6e461c">Bio Tools</text>
+    <circle cx="1030" cy="136" r="25" fill="#fff" stroke="#b2905b" stroke-width="1.6"/>
+    <use href="#icon-lock" x="1030" y="133" color="#8b5922"/>
+    <text x="1030" y="194" text-anchor="middle" font-weight="650" fill="#6e461c">Seal ranking</text>
+    <text x="975" y="120" text-anchor="middle" fill="#6e461c">Pass</text>
+    <path d="M959 136H1003" fill="none" stroke="#374b5c" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="910" y="239" fill="#7b4c1b">Fail · budget left</text>
+  </g>
+  <g class="stage-group" data-stage="5">
+    <rect x="1112" y="14" width="192" height="268" rx="10" fill="#f7f3fb" stroke="#c9b8db"/>
+    <path d="M1122 14h172a10 10 0 0 1 10 10v33h-192V24a10 10 0 0 1 10-10Z" fill="#64447e"/>
+    <text x="1208" y="42" fill="#fff" font-weight="700" text-anchor="middle">Independent Scoring</text>
+    <circle cx="1208" cy="136" r="29" fill="#fff" stroke="#a68bbf" stroke-width="1.6"/>
+    <use href="#icon-score" x="1208" y="136" color="#64447e"/>
+    <text x="1208" y="83" text-anchor="middle" fill="#553b6b">Test case outcomes</text>
+    <path d="M1208 88V105" stroke="#695383" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <text x="1208" y="194" text-anchor="middle" font-weight="650" fill="#49345f">PerturbHD</text>
+    <rect x="1121" y="204" width="174" height="24" rx="5" fill="#ede5f5"/>
+    <rect x="1121" y="235" width="174" height="25" rx="5" fill="#ede5f5"/>
+    <text x="1208" y="222" text-anchor="middle" fill="#50376a">Recall @ 5%</text>
+    <text x="1208" y="253" text-anchor="middle" fill="#50376a">Recall @ FDR 20%</text>
+  </g>
+  <g fill="none" stroke="#374b5c" stroke-width="1.8" marker-end="url(#arrow)">
+    <path d="M128.5 136H267"/>
+    <path d="M328 136H450.5"/>
+    <path d="M628.5 136H840.5"/>
+    <path d="M1056.5 136H1177"/>
+  </g>
+  <text x="743" y="120" text-anchor="middle" fill="#375446">Submit</text>
+  <path d="M900 186V265H786V152H629" fill="none" stroke="#9d651f" stroke-width="1.65" stroke-dasharray="5 4" marker-end="url(#arrow-retry)"/>
+</svg>
+  </div>
+  <p id="status" role="status"></p>
+</main>
+<script>
+  const figure = document.getElementById('method-figure');
+  const stages = figure.querySelectorAll('.stage-group');
+  const status = document.getElementById('status');
+  const filename = 'alphaapollo-single-task-workflow';
+
+  for (const stage of stages) {
+    stage.addEventListener('mouseenter', () => {
+      figure.classList.add('dim-others');
+      stage.classList.add('focused');
+    });
+    stage.addEventListener('mouseleave', () => {
+      figure.classList.remove('dim-others');
+      stage.classList.remove('focused');
+    });
+  }
+
+  function svgBlob() {
+    const clone = figure.cloneNode(true);
+    clone.classList.remove('dim-others');
+    clone.querySelectorAll('.focused').forEach(stage => stage.classList.remove('focused'));
+    const xml = new XMLSerializer().serializeToString(clone);
+    return new Blob([xml], {type: 'image/svg+xml;charset=utf-8'});
+  }
+
+  function save(blob, extension) {
+    const url = URL.createObjectURL(blob);
+    const item = document.createElement('a');
+    item.href = url;
+    item.download = `${filename}.${extension}`;
+    document.body.appendChild(item);
+    item.click();
+    item.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  document.getElementById('save-svg').addEventListener('click', () => {
+    status.textContent = '';
+    save(svgBlob(), 'svg');
+  });
+  document.getElementById('save-png').addEventListener('click', () => {
+    status.textContent = '';
+    const url = URL.createObjectURL(svgBlob());
+    const image = new Image();
+    image.onload = () => {
+      const {width, height} = figure.viewBox.baseVal;
+      const canvas = document.createElement('canvas');
+      canvas.width = width * 3;
+      canvas.height = height * 3;
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      canvas.toBlob(blob => {
+        if (blob) save(blob, 'png');
+        else status.textContent = 'PNG export failed.';
+      }, 'image/png');
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      status.textContent = 'PNG export failed.';
+    };
+    image.src = url;
+  });
+</script>
+</body>
+</html>
