@@ -93,7 +93,7 @@ reproduce the table's numbers.
 |---|---|---|
 | Gene Discovery, one task | K562, `HALLMARK_TNFA_SIGNALING_VIA_NFKB`: Pi 1.5.0 + Qwen at `medium`, live database tool, STATE scout plus adaptive appends on one GPU, Diana-protocol grading | [Gene Discovery](../../../examples/bio/README.md#gene-discovery-vc-baseline-and-replay-ui) |
 | Frozen K562 ranking | Pi 1.5.0 + Qwen at `medium` over frozen public STATE/database evidence; a `subset:` selects one split and Hallmark for a single-episode check | [Frozen K562 ranking](../../../examples/bio/README.md#run-the-frozen-k562-ranking) |
-| Caller-owned tools | Apollo's public execution API with an explicitly supplied tool executor; the selected Diana `5aee6956` adapter does not support this binding | [Supply caller-owned tools](../../../examples/bio/README.md#supply-caller-owned-tools) |
+| AlphaDiana, one task | Diana's `apollo` agent with a task-owned MCP session and PerturbHD scorer on constructed data; requires the coordinated adapter wheels | [Evaluate through AlphaDiana](../../../examples/bio/README.md#evaluate-through-alphadiana) |
 
 Gene Discovery from a fresh environment ([setup](../../../examples/bio/README.md#environment-setup),
 [STATE prerequisites](../../../examples/bio/README.md#host-prerequisites-for-state-containers)):

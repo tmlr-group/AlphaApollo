@@ -75,9 +75,10 @@ Inputs:
   neither inspects nor closes that executor. `EXECUTION_API_VERSION` stays 1 and
   calls without the binding are unchanged. See
   [`diana_solver.yaml`](../../examples/bio/configs/diana_solver.yaml) for a
-  solver-only recipe whose caller must supply this binding. The selected
-  AlphaDiana source `5aee6956ef877b8abeaf2935fae93ae91f1a90ae` does not
-  supply tool sessions through its `apollo` adapter.
+  solver-only recipe whose caller must supply this binding. AlphaDiana's
+  task-owned MCP adapter supplies it when both `tool_session` and the task's
+  tool grants are configured; Diana retains call admission and scoring receipts.
+  This route requires coordinated wheels containing that adapter.
 
 Results and failures:
 

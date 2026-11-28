@@ -2,8 +2,9 @@
 #
 # Call execute_problem with an explicit tool_environment_binding. The caller
 # owns provider startup, call admission and evaluator receipts. The identity
-# below must match the caller's binding exactly. AlphaDiana's selected 5aee6956
-# adapter does not forward this binding; see the Bio examples README.
+# below must match the caller's binding exactly. Diana's task-owned MCP adapter
+# supplies it when configured with tool_session and matching task grants; use
+# the coordinated adapter wheels described in the Bio examples README.
 #
 # Set OPENAI_BASE_URL (OpenAI-compatible /v1 endpoint) and OPENAI_API_KEY; the
 # model defaults to qwen3.8-27b-fp8 (override with APOLLO_BIO_MODEL). The caller's

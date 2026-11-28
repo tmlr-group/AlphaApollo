@@ -26,7 +26,7 @@ Configs live under `examples/bio/configs/`:
 | `research_protocol.yaml` | `python -m examples.bio.run_gene_discovery` | Evidence-checked multi-round hypothesis, allocation, and interpretation protocol |
 | `agent_only.yaml`, `agent_only_qwen.yaml` | `python -m examples.bio.run_agent_only` | Single-session Agent-only ranking over public inputs (no STATE or evaluator access) |
 | `tool_bundle_smoke.yaml` | `python -m examples.bio.tool_bundle_smoke` | Six-tool opt-in bundle config validation, two-run scientific replay, and model smoke |
-| `diana_solver.yaml` | `alphaapollo.execution.execute_problem` with `environment_binding` | Solver-only native Apollo recipe for public PerturbHD inputs and caller-owned tools |
+| `diana_solver.yaml` | Diana `apollo` agent, or `execute_problem` with `environment_binding` | Solver-only native Apollo recipe for public PerturbHD inputs and caller-owned tools |
 | `test-subset-k562.yaml`, `test-subset.yaml` | `python -m examples.bio.prepare_test_subset` | Small test subset split preparation for K562 (10 tasks) or four contexts (40 tasks) |
 
 Packaged defaults and grader recipes live under `alphaapollo/configs/domains/bio/`.
@@ -212,11 +212,32 @@ supplied catalog. Tools run under the caller's isolation and the executor remain
 caller-owned. Set `OPENAI_BASE_URL` and `OPENAI_API_KEY` for the configured endpoint.
 This API example does not establish benchmark scoring eligibility.
 
-The selected AlphaDiana source `5aee6956ef877b8abeaf2935fae93ae91f1a90ae`
-accepts only `config_path` and `output_root` in its `apollo` adapter and does not
-forward this tool binding. Its Bio example CLI has no `--apollo-solver-config`
-option. Consequently this provided-tool recipe cannot be run through that
-adapter's evaluation CLI.
+## Evaluate through AlphaDiana
+
+With coordinated Diana wheels containing the task-owned MCP adapter, Diana's
+`apollo` agent supplies this binding and closes the task session before scoring.
+Install the `alphadiana-bio` companion and Diana's `mcp-tools` extra. With the
+endpoint variables above set, prepare a constructed task and run it locally:
+
+```bash
+python -m alphadiana.workflows.bio_example --prepare-only \
+  --output "$BIO_WORK/diana" \
+  --apollo-solver-config examples/bio/configs/diana_solver.yaml
+alpha-eval run "$BIO_WORK/diana/apollo.yaml"
+alpha-eval report "$BIO_WORK/diana/apollo-task/results"
+```
+
+The generated `apollo.yaml` binds `tool_session` to the constructed provider;
+for real tasks, bind the operator's provider using Diana's
+`docs/harnesses/apollo.md`. Every solver tool must be present in the task's
+`mcp_tool_grants`. Diana checks the catalog, grants, schemas and call budget,
+and its PerturbHD scorer requires the closed task-bound receipt. Native tools
+and candidate extensions are refused. This in-process route does not provide
+protected-holdout isolation, and a constructed task is not a benchmark result.
+
+Historical Diana source `5aee6956ef877b8abeaf2935fae93ae91f1a90ae` lacks this
+adapter and CLI flag. Its previously qualified wheel remains a separate
+artifact; use the selected coordinated combination for the route above.
 
 ## Gene Discovery, VC Baseline, and Replay UI
 
