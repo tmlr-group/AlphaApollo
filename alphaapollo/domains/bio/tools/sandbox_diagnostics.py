@@ -37,8 +37,12 @@ _CONTAINER_ROOTS = (
 )
 _POSIX_PATH = re.compile(r"(?<![\w.~-])~?/[^\s'\"`,;:()\[\]{}<>|=\\]*")
 _WINDOWS_PATH = re.compile(r"(?<![\w])[A-Za-z]:\\[^\s'\"`,;()\[\]{}<>|]*")
-_SECRET_NAME = r"[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Z0-9_]*"
-_SECRET_ASSIGNMENT = re.compile(rf"\b({_SECRET_NAME})=\S+")
+_SECRET_NAME = r"[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Z0-9_]*"
+_SECRET_ASSIGNMENT = re.compile(
+    rf"""(\b{_SECRET_NAME}["']?\s*[:=]\s*)"""
+    r"""(?:bearer\s+[^\s'"]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}\]]+)""",
+    re.IGNORECASE,
+)
 _BEARER = re.compile(r"(?i)\b(bearer)\s+[^\s'\"]+")
 _AUTH_HEADER = re.compile(
     r"(?i)\b(authorization|x-api-key|api-key)\s*[:=]\s*(?!bearer\b)[^\s'\"<]+"
@@ -82,7 +86,7 @@ def _redact(text: str) -> str:
     for value in _secret_environment_values():
         text = text.replace(value, "<redacted>")
     text = _URL_CREDENTIALS.sub("<redacted>@", text)
-    text = _SECRET_ASSIGNMENT.sub(r"\1=<redacted>", text)
+    text = _SECRET_ASSIGNMENT.sub(r"\1<redacted>", text)
     text = _BEARER.sub(r"\1 <redacted>", text)
     text = _AUTH_HEADER.sub(r"\1: <redacted>", text)
     text = _TOKEN_SHAPED.sub("<redacted>", text)
@@ -109,7 +113,8 @@ def bounded_diagnostic(text: Any) -> str | None:
     text = _CONTROL.sub("", _ANSI_ESCAPE.sub("", str(text).replace("\r", "\n"))).strip()
     if len(text) > _SCAN_MAX_CHARS:
         # Drop the first, possibly partial, token so a cut host path cannot survive.
-        text = text[-_SCAN_MAX_CHARS:].split(maxsplit=1)[-1]
+        parts = text[-_SCAN_MAX_CHARS:].split(maxsplit=1)
+        text = parts[1] if len(parts) == 2 else ""
     text = _redact(text).strip()
     if not text:
         return None

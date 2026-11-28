@@ -371,3 +371,32 @@ def test_bounded_diagnostic_redacts_host_identity_and_is_idempotent(
     assert bounded_diagnostic(once) == once
     assert bounded_diagnostic(None) is None
     assert bounded_diagnostic(b"  ") is None
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "TOKEN=fixture-secret-value",
+        "password=fixture-secret-value",
+        "Api_Key: fixture-secret-value",
+        '{"api_key": "fixture-secret-value with spaces"}',
+        "{'credential': 'fixture-secret-value with spaces'}",
+        '{"client_secret": "fixture-secret-value\\" with escaped quote"}',
+        "AUTH=fixture-secret-value; status=failed",
+        "Authorization: Bearer fixture-secret-value",
+    ],
+)
+def test_diagnostic_redacts_bare_and_quoted_credential_fields(assignment):
+    diagnostic = bounded_diagnostic(assignment)
+    assert "fixture-secret-value" not in diagnostic
+    assert "with spaces" not in diagnostic
+    assert "with escaped quote" not in diagnostic
+    assert "<redacted>" in diagnostic
+    assert bounded_diagnostic(diagnostic) == diagnostic
+
+
+@pytest.mark.parametrize("suffix", ["", " RuntimeError: hook failed"])
+def test_diagnostic_drops_a_path_cut_inside_the_scan_window(suffix):
+    text = "/srv/private/" + "private-component" * 5000 + suffix
+    diagnostic = bounded_diagnostic(text)
+    assert diagnostic == ("RuntimeError: hook failed" if suffix else None)
