@@ -35,11 +35,11 @@
   let timer = null;
 
   const focusNames = {
-    quality: "全局质量",
-    head: "头部区域",
-    front: "正面区域",
-    silhouette: "轮廓区域",
-    max_error: "最大误差区",
+    quality: "Global quality",
+    head: "Head region",
+    front: "Front region",
+    silhouette: "Silhouette region",
+    max_error: "Max-error region",
   };
   const statusNames = {
     baseline: "BASELINE",
@@ -69,37 +69,37 @@
     el["total-end"].textContent = format.format(end);
     el["total-outcome"].textContent = delta > 0
       ? `−${format.format(delta)}  /  −${(delta / start * 100).toFixed(1)}%`
-      : "未超过基线";
+      : "Did not beat the baseline";
     el["total-result"].dataset.state = delta > 0 ? "improved" : "retained";
-    el["run-summary"].textContent = `${replay.run.agent_invocations} 轮 · ${measured} 个真实候选 · ${accepted} 次被接受`;
+    el["run-summary"].textContent = `${replay.run.agent_invocations} rounds · ${measured} real candidates · ${accepted} accepted`;
   }
 
   function setDecision(round, previous) {
     const candidate = round.candidate_metrics;
     el["decision-card"].dataset.state = round.status;
     if (round.status === "baseline") {
-      el.decision.textContent = "建立可信基线";
-      el["decision-reason"].textContent = "后续候选均与当前保留结果比较";
+      el.decision.textContent = "Trusted baseline established";
+      el["decision-reason"].textContent = "Later candidates are compared with the current retained result";
       return;
     }
     if (!candidate) {
-      el.decision.textContent = "未产生候选";
-      el["decision-reason"].textContent = "缺少工具产物，Verifier 不评分";
+      el.decision.textContent = "No candidate produced";
+      el["decision-reason"].textContent = "No tool output, so the Verifier does not score it";
       return;
     }
     const delta = previous.bad_triangles - candidate.bad_triangles;
     if (round.status === "improved") {
-      el.decision.textContent = `接受候选 · 改善 ${format.format(delta)}`;
-      el["decision-reason"].textContent = "质量更优，且所有硬约束通过";
+      el.decision.textContent = `Candidate accepted · improved by ${format.format(delta)}`;
+      el["decision-reason"].textContent = "Better quality, and all hard constraints pass";
       return;
     }
     if (round.status === "regressed") {
-      el.decision.textContent = "拒绝候选 · 保留上一版";
-      el["decision-reason"].textContent = delta === 0 ? "主指标没有改善" : `劣质三角形增加 ${format.format(Math.abs(delta))}`;
+      el.decision.textContent = "Candidate rejected · previous solution kept";
+      el["decision-reason"].textContent = delta === 0 ? "The primary metric did not improve" : `Poor triangles increased by ${format.format(Math.abs(delta))}`;
       return;
     }
-    el.decision.textContent = "拒绝候选 · 约束失败";
-    el["decision-reason"].textContent = "Verifier 检测到非法几何变化";
+    el.decision.textContent = "Candidate rejected · constraint failed";
+    el["decision-reason"].textContent = "Verifier detected an invalid geometry change";
   }
 
   function setChecks(round, previous) {
@@ -253,10 +253,10 @@
     const resolved = previews.rounds[0].bad_triangles - preview.bad_triangles;
     el["mesh-source"].textContent = `${format.format(preview.vertices)} vertices · ${format.format(preview.faces)} faces`;
     el["mesh-baseline-score"].textContent = format.format(previews.rounds[0].bad_triangles);
-    el["mesh-round-label"].textContent = index === 0 ? "起点副本 · BASELINE" : `当前保留解 · ROUND ${String(index).padStart(2, "0")}`;
+    el["mesh-round-label"].textContent = index === 0 ? "Start · BASELINE" : `Retained solution · ROUND ${String(index).padStart(2, "0")}`;
     el["mesh-current-score"].textContent = format.format(preview.bad_triangles);
     el["mesh-resolved"].textContent = format.format(resolved);
-    el["mesh-changed"].textContent = index === 0 ? "等待首轮 CGAL 优化" : `本轮实际变化 ${format.format(preview.changed.length / 3)} vertices`;
+    el["mesh-changed"].textContent = index === 0 ? "Waiting for the first CGAL round" : `${format.format(preview.changed.length / 3)} vertices changed this round`;
     drawMesh();
   }
 
@@ -286,13 +286,13 @@
   function stop() {
     if (timer !== null) window.clearInterval(timer);
     timer = null;
-    el.play.textContent = "▶ 播放迭代";
+    el.play.textContent = "▶ Play";
   }
 
   function togglePlay() {
     if (timer !== null) { stop(); return; }
     setRound(0);
-    el.play.textContent = "❚❚ 暂停";
+    el.play.textContent = "❚❚ Pause";
     timer = window.setInterval(() => {
       if (active === finalIndex) { stop(); return; }
       setRound(active + 1);
