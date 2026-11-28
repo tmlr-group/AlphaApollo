@@ -33,6 +33,8 @@ registers MCP tools and session hooks. Its [history module](../../../alphaapollo
 projects image and reasoning history for provider requests. Image windows and
 buffered results belong to one extension invocation; Pi's persisted session
 retains its existing evidence representation.
+The [context budget module](../../../alphaapollo/reasoning/agents/external/bridge/pi_context.ts)
+counts prompts and calculates completion budgets for generation and compaction.
 
 Step 5 is the design. **The bridge adds no tool semantics** — catalog, policy,
 allowlist, budget, and observation payload are one implementation, not two kept
