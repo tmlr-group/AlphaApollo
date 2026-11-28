@@ -75,13 +75,14 @@ def test_zero_valued_diagnostics_are_kept() -> None:
 
 def test_combined_detail_stays_within_the_limit() -> None:
     metadata = {
-        name: "v" * 5000 for name in ("provider_error", "identity_error", "compaction_error")
+        name: "vvv " * 1250 for name in ("provider_error", "identity_error", "compaction_error")
     }
-    metadata.update(extension_errors=["e" * 5000], image_isolation_errors=["i" * 5000])
-    metadata.update(stderr="s" * 5000, returncode=1)
+    metadata.update(extension_errors=["eee " * 1250], image_isolation_errors=["iii " * 1250])
+    metadata.update(stderr="sss " * 1250, returncode=1)
     detail = round_failure_detail(metadata)
     assert len(detail) <= ROUND_FAILURE_DETAIL_LIMIT + len(": ")
-    assert detail.startswith(": provider_error=vvv")
+    # Scalars come first, so the combined cap can never drop the exit status.
+    assert detail.startswith(": returncode=1; provider_error=vvv")
 
 
 def test_other_common_credential_shapes_are_redacted() -> None:
@@ -107,3 +108,135 @@ def test_other_common_credential_shapes_are_redacted() -> None:
     ):
         assert secret not in detail
     assert "x=1" in detail
+
+
+def test_auth_scheme_words_in_ordinary_messages_are_kept() -> None:
+    detail = round_failure_detail(
+        {"provider_error": "Token validation failed; Basic authentication required"}
+    )
+    assert detail == ": provider_error=Token validation failed; Basic authentication required"
+
+
+def test_authorization_header_values_are_redacted_whatever_the_scheme() -> None:
+    detail = round_failure_detail(
+        {
+            "stderr": (
+                "Authorization: Basic dXNlcjpwYXNz "
+                '{"Authorization": "Token abcdef0123456789"} '
+                "Proxy-Authorization: Digest qop=auth,nonce=xyz "
+                "Bearer abcdefghijklmnop"
+            )
+        }
+    )
+    for secret in ("dXNlcjpwYXNz", "abcdef0123456789", "qop=auth", "abcdefghijklmnop"):
+        assert secret not in detail
+
+
+def test_bare_tokens_and_cookies_are_redacted() -> None:
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl"
+    detail = round_failure_detail(
+        {
+            "stderr": (
+                f"ghp_{'a1' * 12} github_pat_{'B2' * 12} AKIAABCDEFGHIJKLMNOP "
+                f"AIza{'c' * 35} xoxb-123456789012-abc {jwt}\n"
+                "Cookie: session=SESSIONSECRET; theme=dark\nnext line kept"
+            )
+        }
+    )
+    for secret in (
+        "ghp_a1",
+        "github_pat_",
+        "AKIAABCDEFGHIJKLMNOP",
+        "AIzaccc",
+        "xoxb-123",
+        jwt,
+        "SESSIONSECRET",
+    ):
+        assert secret not in detail
+    assert "next line kept" in detail
+
+
+def test_redaction_of_long_adversarial_input_is_bounded() -> None:
+    import time
+
+    started = time.monotonic()
+    detail = round_failure_detail(
+        {
+            "provider_error": "a-" * 500_000,
+            "stderr": "a-" * 500_000,
+            "extension_errors": ["a-" * 500_000],
+        }
+    )
+    assert time.monotonic() - started < 2
+    assert len(detail) <= ROUND_FAILURE_DETAIL_LIMIT + len(": ")
+
+
+def test_a_secret_cut_at_the_kept_slice_edge_stays_redacted() -> None:
+    # The key sits just outside the reported tail; the margin keeps it in view.
+    detail = round_failure_detail({"stderr": "x" * 5000 + " api_key=" + "S" * 100 + "y" * 1950})
+    assert "S" not in detail.replace("stderr", "")
+
+
+def _secret_slices(secret: str, width: int = 40) -> list[str]:
+    return [secret[start : start + width] for start in range(0, len(secret) - width + 1, width)]
+
+
+def test_long_credentials_straddling_the_stderr_cut_never_leak() -> None:
+    """A credential longer than any margin, starting before the reported tail."""
+
+    import random
+    import string
+
+    rng = random.Random(7)
+
+    def b64url(size: int) -> str:
+        return "".join(rng.choice(string.ascii_letters + string.digits + "-_") for _ in range(size))
+
+    jwt = "eyJhbGciOiJSUzI1NiJ9." + b64url(900) + "." + b64url(300)
+    opaque = b64url(1200)
+    for secret, header in ((jwt, "Authorization: Bearer "), (opaque, "Authorization: Bearer ")):
+        for trailing in range(0, 2600, 100):
+            detail = round_failure_detail(
+                {
+                    "returncode": 1,
+                    "provider_error": "upstream rejected the request",
+                    "stderr": "HTTP 401 request headers: "
+                    + header
+                    + secret
+                    + "\n"
+                    + "y" * trailing,
+                }
+            )
+            assert len(detail) <= ROUND_FAILURE_DETAIL_LIMIT + len(": ")
+            for piece in _secret_slices(secret[3:]):
+                assert piece not in detail, (trailing, piece)
+
+
+def test_unrecognized_token_split_by_the_tail_cut_is_dropped() -> None:
+    opaque = "Q" * 3000  # no prefix any pattern recognizes once its start is cut off
+    detail = round_failure_detail({"stderr": opaque + " final line"})
+    assert "QQQQ" not in detail
+    assert detail.endswith("[REDACTED] final line")
+
+
+def test_cookie_redaction_keeps_the_rest_of_a_json_record() -> None:
+    detail = round_failure_detail(
+        {"stderr": '{"headers": {"Cookie": "session=SECRETSESSION; theme=dark"}, "status": 529}'}
+    )
+    assert "SECRETSESSION" not in detail
+    assert '"status": 529' in detail
+
+
+def test_url_token_userinfo_without_password_is_redacted() -> None:
+    detail = round_failure_detail(
+        {"stderr": "clone https://ghp_shortTOKEN@github.com/x failed; https://u:pw@host/y"}
+    )
+    assert "ghp_shortTOKEN" not in detail
+    assert ":pw@" not in detail
+    assert "github.com/x failed" in detail
+
+
+def test_secret_values_under_an_auth_mapping_key_are_redacted() -> None:
+    detail = round_failure_detail({"provider_error": {"auth": ["user", "pa55word"], "code": 401}})
+    assert "pa55word" not in detail
+    assert '"code": 401' in detail

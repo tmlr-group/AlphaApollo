@@ -14,23 +14,45 @@ from typing import Any
 
 #: Diagnostic fields an unsuccessful round can carry. A continued conversation
 #: has no partial result, so the raised message is the only place they survive.
-#: ``stderr`` is last: it receives whatever budget the short fields leave.
+#: Short scalar fields come first so the combined cap can never drop them;
+#: ``stderr`` is last: it receives whatever budget the other fields leave.
 ROUND_FAILURE_FIELDS = (
-    "provider_error",
+    "returncode",
+    "timeout_s",
     "assistant_stop_reason",
+    "empty_response",
+    "provider_error",
     "identity_error",
     "compaction_error",
     "extension_errors",
     "image_isolation_errors",
-    "empty_response",
-    "timeout_s",
-    "returncode",
     "stderr",
 )
 ROUND_FAILURE_DETAIL_LIMIT = 2000
 ROUND_FAILURE_FIELD_LIMIT = 400
 _REDACTED = "[REDACTED]"
-_AUTH_SCHEME = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}")
+#: Redaction scans at most this much of each field, from the end that is
+#: reported. The patterns are linear, so this only bounds pathological output.
+_REDACTION_SCAN_LIMIT = 64 * 1024
+#: A credential value, not a word: 8+ characters with a digit or token punctuation.
+_TOKEN_VALUE = r"(?-i:(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=]|[a-z][A-Z])))[A-Za-z0-9._~+/=-]{8,}"
+#: An Authorization header value is a credential whatever its scheme.
+_AUTHORIZATION = re.compile(
+    r"(?i)\b((?:proxy-)?authorization['\"]?\s*[:=]\s*['\"]?)"
+    r"(?:(?:bearer|basic|token|digest)\s+)?[^\s'\",;]+"
+)
+#: "Bearer" is followed by a credential; "Basic"/"Token" also start ordinary
+#: sentences, so their value must look like a token.
+_AUTH_SCHEME = re.compile(
+    r"(?i)\b(?:(bearer)\s+[A-Za-z0-9._~+/=-]{8,}|(basic|token)\s+" + _TOKEN_VALUE + ")"
+)
+_BARE_TOKEN = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}"
+    r"|AIza[0-9A-Za-z_-]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"
+)
+#: Cookie header values run to the end of the line or the enclosing quote.
+_COOKIE = re.compile(r"(?i)\b((?:set-)?cookie['\"]?\s*:\s*['\"]?)[^\r\n'\"]+")
 _SECRET_NAME = (
     r"(?:[a-z0-9_]*_key|[a-z0-9_]*_?(?:api[_ -]?key|authorization|auth[_ -]?token|"
     r"access[_ -]?token|client[_ -]?secret|credential|password|private[_ -]?key|"
@@ -40,28 +62,61 @@ _KEYED_SECRET = re.compile(r"(?i)\b(" + _SECRET_NAME + r")(['\"]?\s*[:=]\s*['\"]
 _QUERY_SECRET = re.compile(
     r"(?i)([?&](?:key|api_?key|token|access_token|sig|signature)=)[^&\s'\"]+"
 )
-_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@'\"]+:[^/\s@'\"]+@")
+#: URL userinfo (``user:password@`` or a bare ``token@``) before the host.
+_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^/\s@'\"]+@")
 _KEY_LITERAL = re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}")
 _HOME_PATH = re.compile(r"(?<![\w.~])(?:/home/[^/\s:\"']+|/Users/[^/\s:\"']+|/root)(?=[/\s:\"']|$)")
-_SECRET_KEY = re.compile(r"(?i)^" + _SECRET_NAME + r"$")
+#: Mapping keys whose values are credentials (``auth`` is too common in prose).
+_SECRET_KEY = re.compile(r"(?i)^(?:" + _SECRET_NAME + r"|auth)$")
 
 
 def redact_diagnostic(text: str) -> str:
     """Remove credential-shaped values and user home directories from free text."""
 
     text = _URL_USERINFO.sub(rf"\1{_REDACTED}@", text)
-    text = _AUTH_SCHEME.sub(lambda match: f"{match[1]} {_REDACTED}", text)
+    text = _COOKIE.sub(rf"\1{_REDACTED}", text)
+    text = _AUTHORIZATION.sub(rf"\1{_REDACTED}", text)
+    text = _AUTH_SCHEME.sub(lambda match: f"{match[1] or match[2]} {_REDACTED}", text)
+    text = _BARE_TOKEN.sub(_REDACTED, text)
     text = _KEYED_SECRET.sub(lambda match: f"{match[1]}{match[2]}{_REDACTED}", text)
     text = _QUERY_SECRET.sub(rf"\1{_REDACTED}", text)
     text = _KEY_LITERAL.sub(_REDACTED, text)
     return _HOME_PATH.sub("~", text)
 
 
+def _cut(text: str, size: int, *, tail: bool = False) -> str:
+    """Keep at most ``size`` characters from one end of ``text``.
+
+    A run of non-space characters split by the cut may be the unrecognizable
+    remainder of a credential whose prefix was cut off, so it is replaced by
+    ``[REDACTED]`` rather than kept.
+    """
+
+    if len(text) <= size:
+        return text
+    size = max(size - len(_REDACTED), 0)
+    if tail:
+        kept = text[len(text) - size :]
+        if kept and not kept[0].isspace() and not text[len(text) - size - 1].isspace():
+            start = 0
+            while start < len(kept) and not kept[start].isspace():
+                start += 1
+            kept = _REDACTED + kept[start:]
+        return kept
+    kept = text[:size]
+    if kept and not kept[-1].isspace() and not text[size].isspace():
+        end = len(kept)
+        while end and not kept[end - 1].isspace():
+            end -= 1
+        kept = kept[:end] + _REDACTED
+    return kept
+
+
 def _redacted_value(value: Any) -> Any:
     """Redact strings inside structured fields before they are serialized."""
 
     if isinstance(value, str):
-        return redact_diagnostic(value)
+        return redact_diagnostic(_cut(value, _REDACTION_SCAN_LIMIT))
     if isinstance(value, Mapping):
         return {
             str(key): _REDACTED if _SECRET_KEY.match(str(key)) else _redacted_value(item)
@@ -72,11 +127,12 @@ def _redacted_value(value: Any) -> Any:
     return value
 
 
-def _field_text(value: Any) -> str:
+def _field_text(value: Any, *, tail: bool = False) -> str:
     if isinstance(value, str):
-        return redact_diagnostic(value.strip())
+        return redact_diagnostic(_cut(value.strip(), _REDACTION_SCAN_LIMIT, tail=tail))
     # Serialized fallbacks (default=str) are free text again; redact them too.
-    return redact_diagnostic(json.dumps(_redacted_value(value), default=str))
+    serialized = json.dumps(_redacted_value(value), default=str)
+    return redact_diagnostic(_cut(serialized, _REDACTION_SCAN_LIMIT))
 
 
 def _is_empty(value: Any) -> bool:
@@ -100,21 +156,21 @@ def round_failure_detail(metadata: Mapping[str, Any]) -> str:
         value = metadata.get(name)
         if _is_empty(value):
             continue
-        text = _field_text(value)
+        text = _field_text(value, tail=name == "stderr")
         if name == "stderr":
             stderr = text
             continue
         if len(text) > ROUND_FAILURE_FIELD_LIMIT:
-            text = text[:ROUND_FAILURE_FIELD_LIMIT] + "..."
+            text = _cut(text, ROUND_FAILURE_FIELD_LIMIT) + "..."
         parts.append(f"{name}={text}")
     detail = "; ".join(parts)
     if len(detail) > ROUND_FAILURE_DETAIL_LIMIT:
         # Fields are ordered by diagnostic value, so the earliest ones survive.
-        detail = detail[: ROUND_FAILURE_DETAIL_LIMIT - 3] + "..."
+        detail = _cut(detail, ROUND_FAILURE_DETAIL_LIMIT - 3) + "..."
     if stderr:
         prefix = "; stderr=" if detail else "stderr="
         budget = ROUND_FAILURE_DETAIL_LIMIT - len(detail) - len(prefix)
         if budget > 3:
-            tail = stderr if len(stderr) <= budget else "..." + stderr[-(budget - 3) :]
+            tail = stderr if len(stderr) <= budget else "..." + _cut(stderr, budget - 3, tail=True)
             detail = f"{detail}{prefix}{tail}"
     return f": {detail}" if detail else ""
