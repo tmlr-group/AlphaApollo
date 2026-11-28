@@ -9,6 +9,39 @@ Retain existing tables, their settings and unsuccessful outcomes. Use the same
 run ID for corresponding Diana evaluations, and link scored coverage and
 artifacts that the intended readers can access.
 
+## 2026-11-29 — ALE-Bench Lite Results
+
+Heuristic optimization with Direct, Pi, and Apollo + Pi on the 10 ALE-Bench
+Lite tasks. See [evaluation settings](ale.md) for the benchmark and agent
+configuration.
+
+### Results by Task
+
+Each cell reports official private Performance; higher is better. **Apollo + Pi
+has the highest reported Performance on 9 of 10 tasks.** Its largest lead over
+Pi is **834 points on AHC026**.
+
+| ID | Direct | Pi | Apollo + Pi |
+|---|---:|---:|---:|
+| AHC008 | 1,115 | 1,193 | **1,275** |
+| AHC011 | 1,212 | **1,818** | 1,522 |
+| AHC015 | 1,529 | 1,867 | **1,973** |
+| AHC016 | 1,241 | 1,602 | **2,074** |
+| AHC024 | 949 | 717 | **1,312** |
+| AHC025 | 790 | 1,445 | **1,454** |
+| AHC026 | 1,459 | 1,767 | **2,601** |
+| AHC027 | 575 | 1,442 | **1,582** |
+| AHC039 | 1,809 | 2,641 | **2,831** |
+| AHC046 | 1,119 | 2,251 | **2,443** |
+
+### Average Across Tasks
+
+Equal-weight mean private Performance across the 10 tasks above.
+
+| Direct | Pi | Apollo + Pi |
+|---:|---:|---:|
+| 1,179.8 | 1,674.3 | **1,906.7** |
+
 ## Benchmarks Covered
 
 | Benchmark | Tasks & Setup | Main Metric | Guide |
