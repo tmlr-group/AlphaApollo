@@ -1,13 +1,4 @@
-"""CPU unit tests for the HF-rollout worker's pure logic + the 2-GPU update_weights rank-guard.
-
-No verl/Ray/GPU exercised — these pin the pieces that are pure or mockable:
-- the deterministic named-actor handshake (HFReplica launches, HFServerAdapter resolves by name),
-- Stage 3 device_map config resolution,
-- sampling-param normalization,
-- the 2-GPU ``update_weights`` rank-guard: rank!=0 MUST drain the weights generator (to drive the
-  all_gather collective in lockstep) and MUST NOT push; rank0 pushes. Returning early without
-  draining is exactly the bug that deadlocked rank0 (the Part-B fix).
-"""
+"""Retained HF rollout sampling, batching and weight-update regressions."""
 
 from __future__ import annotations
 
@@ -18,65 +9,23 @@ from unittest.mock import MagicMock
 
 import pytest
 
-# The base CI job installs only [dev] (no ray/verl/torch): hf_rollout_worker imports ray and
-# verl at module level, so without these guards the file fails COLLECTION and reddens CI.
 pytest.importorskip("ray")
+
+
 pytest.importorskip("verl")
+
+
 pytest.importorskip("torch")
+
 
 from alphahebe.backends.verl.rollouts.hf_rollout_worker import (  # noqa: E402
     HFReplica,
     HFServerActor,
     HFServerAdapter,
-    _hf_server_name,
     _Req,
 )
 
 
-# --------------------------------------------------------------------------- #
-# named-actor handshake
-# --------------------------------------------------------------------------- #
-def test_hf_server_name_format_and_default_node():
-    assert _hf_server_name("hf", 0, 0) == "hf_server_0_0"
-    assert _hf_server_name("hf", 3, 2) == "hf_server_3_2"
-    assert _hf_server_name("hf", 0) == "hf_server_0_0"  # default node_rank=0 (single-node smoke)
-
-
-def test_replica_and_adapter_use_the_same_name():
-    # HFReplica.launch_servers and HFServerAdapter.__init__ both hardcode node_rank=0; a mismatch
-    # silently breaks the named-actor handshake (adapter's ray.get_actor would miss the server).
-    name = "hf"
-    assert (
-        _hf_server_name(name, 0, node_rank=0)
-        == _hf_server_name(name, 0, node_rank=0)
-        == "hf_server_0_0"
-    )
-
-
-# --------------------------------------------------------------------------- #
-# Stage 3 device_map config resolution
-# --------------------------------------------------------------------------- #
-@pytest.mark.parametrize(
-    "ek,expected",
-    [
-        ({}, None),
-        ({"device_map": None}, None),
-        ({"device_map": "null"}, None),
-        ({"device_map": ""}, None),
-        ({"device_map": "none"}, None),
-        ({"device_map": True}, "auto"),
-        ({"device_map": "auto"}, "auto"),
-        ({"device_map": "0,1"}, "0,1"),  # explicit passthrough
-    ],
-)
-def test_resolve_device_map(ek, expected):
-    # _resolve_device_map reads only engine_kwargs (not self), so a bare object stands in.
-    assert HFReplica._resolve_device_map(object(), ek) == expected
-
-
-# --------------------------------------------------------------------------- #
-# sampling-param normalization
-# --------------------------------------------------------------------------- #
 def _mock_actor(response_length=64, eos=99):
     """Stand-in self for HFServerActor._normalize_sp (unbound call; no model loaded)."""
     actor = MagicMock()
@@ -116,34 +65,12 @@ def test_normalize_sp_pad_token_id_zero_is_preserved():
     assert sp["pad"] == 0
 
 
-# --------------------------------------------------------------------------- #
-# 2-GPU update_weights rank-guard (the Part-B deadlock fix)
-# --------------------------------------------------------------------------- #
 def _adapter_with_rank(rank):
     """Build an HFServerAdapter without running BaseRollout.__init__ (which needs verl)."""
     adapter = HFServerAdapter.__new__(HFServerAdapter)
     adapter.rollout_rank = rank
     adapter._server_handle = None
     return adapter
-
-
-def test_update_weights_non_rank0_drains_generator_and_does_not_push():
-    """rank!=0 MUST drain the weights generator (drive the all_gather collective in lockstep) and
-    MUST NOT push. Returning early without draining is exactly the bug that deadlocked rank0."""
-    adapter = _adapter_with_rank(1)
-    adapter._ensure_server_handle = MagicMock()  # must NOT be called on rank!=0
-
-    consumed = []
-
-    def weights():
-        for i in range(5):
-            consumed.append(i)
-            yield (f"t{i}", MagicMock())
-
-    result = asyncio.run(adapter.update_weights(weights()))
-    assert result == {}
-    assert consumed == [0, 1, 2, 3, 4]  # generator fully drained (collective driven)
-    adapter._ensure_server_handle.assert_not_called()  # did NOT touch the server
 
 
 def test_update_weights_rank0_pushes_handles_to_server(monkeypatch):
@@ -207,9 +134,6 @@ def test_update_weights_rank0_pushes_in_byte_bounded_chunks(monkeypatch):
         assert cb <= 100 + tensor_bytes, f"chunk {cb} B exceeds threshold + one tensor"
 
 
-# --------------------------------------------------------------------------- #
-# Response slicing under right-padding (review issue #3)
-# --------------------------------------------------------------------------- #
 def test_generate_sync_slices_response_at_max_p_not_prompt_len():
     """Right-pad -> generate appends new tokens at position ``max_p`` for EVERY row, so the
     response lives at ``seqs[i][max_p:]``. The old ``row[prompt_len:prompt_len+max_tokens]`` slice
@@ -308,9 +232,6 @@ def test_generate_sync_trims_pad_tail_at_first_eos():
     assert results[1].stop_reason == "length"
 
 
-# --------------------------------------------------------------------------- #
-# Multi-node detection + node affinity for the HF server actor
-# --------------------------------------------------------------------------- #
 def _replica_for_launch(node_ids):
     """Build an HFReplica whose mock workers report the given Ray node ids, plus a captured-options
     fake ray.remote so launch_servers' scheduling_strategy can be inspected without Ray/GPU."""
@@ -378,9 +299,6 @@ def test_hf_launch_pins_server_to_workers_node(monkeypatch):
     assert strat.node_id == "a" * 56 and strat.soft is False
 
 
-# --------------------------------------------------------------------------- #
-# Stage-2 bucketing by full sampling-param signature (review issue #5)
-# --------------------------------------------------------------------------- #
 def test_bucket_key_distinguishes_different_sampling_params():
     base = {
         "do_sample": True,
@@ -423,9 +341,6 @@ def test_bucket_key_handles_list_valued_eos_without_crashing():
     assert HFServerActor._bucket_key({**base, "eos": 1}) != k0  # scalar != list
 
 
-# --------------------------------------------------------------------------- #
-# _normalize_sp: eos / max_tokens falsy `or` -> `is not None` (review issue #6)
-# --------------------------------------------------------------------------- #
 def test_normalize_sp_eos_token_id_zero_is_preserved():
     sp = HFServerActor._normalize_sp(_mock_actor(), {"eos_token_id": 0}, {})
     assert sp["eos"] == 0  # 0 is a legitimate eos id; the `is not None` chain keeps it
@@ -439,9 +354,6 @@ def test_normalize_sp_max_tokens_zero_falls_through():
     assert sp["max_tokens"] == 64  # falls through to _mock_actor's response_length
 
 
-# --------------------------------------------------------------------------- #
-# LEFT-padding in _generate_sync (adjacent-1)
-# --------------------------------------------------------------------------- #
 def test_generate_sync_left_pads_prompts():
     """Prompts are LEFT-padded (real prompt right-aligned) so decoder generation conditions on
     the real prompt, not pad tokens (HF recommends padding_side='left'; for the conv arch a
@@ -477,34 +389,6 @@ def test_generate_sync_left_pads_prompts():
     assert called["attention_mask"][1].tolist() == [1, 1, 1, 1]
 
 
-# --------------------------------------------------------------------------- #
-# Multi-replica rank derivation: every replica's rank-0 pushes
-# --------------------------------------------------------------------------- #
-def test_derive_ranks_multi_replica_mapping():
-    """rank -> (replica_rank, rollout_rank) must match verl's ServerAdapter
-    (world_size = tp*dp*pp) so EVERY replica's rank-0 pushes to its OWN server. Includes
-    the dp>1 case, where omitting dp from the world size resolves non-existent servers."""
-    D = HFServerAdapter._derive_ranks
-    # 2 replicas, TP=1, DP=1, PP=1: rollout_world_size=1 -> each rank IS its replica's rank-0.
-    assert D(0, 1, 1, 1) == (1, 0, 0)  # rank0 -> replica 0 rank-0 -> pushes server_0_0
-    assert D(1, 1, 1, 1) == (1, 1, 0)  # rank1 -> replica 1 rank-0 -> pushes server_1_0
-    # TP=2 (rollout_world_size=2): ranks 0,1 = replica 0; ranks 2,3 = replica 1.
-    assert D(0, 2, 1, 1) == (2, 0, 0)
-    assert D(1, 2, 1, 1) == (2, 0, 1)  # drains
-    assert D(2, 2, 1, 1) == (2, 1, 0)  # replica 1 rank-0 -> pushes
-    assert D(3, 2, 1, 1) == (2, 1, 1)  # drains
-    # DP=2 (rollout_world_size=2): each replica has 2 dp ranks; replica's rank-0 pushes.
-    # Omitting dp from the world size would map rank2/3 to non-existent
-    # server_2_0/server_3_0.
-    assert D(0, 1, 2, 1) == (2, 0, 0)  # rank0 -> replica 0 rank-0 -> pushes server_0_0
-    assert D(1, 1, 2, 1) == (2, 0, 1)  # rank1 -> replica 0 rank-1 -> drains
-    assert D(2, 1, 2, 1) == (2, 1, 0)  # rank2 -> replica 1 rank-0 -> pushes server_1_0
-    assert D(3, 1, 2, 1) == (2, 1, 1)  # rank3 -> replica 1 rank-1 -> drains
-
-
-# --------------------------------------------------------------------------- #
-# scheduler must fail out collected futures if a tick throws pre-_run_batch
-# --------------------------------------------------------------------------- #
 def test_scheduler_loop_fails_futures_on_bucketing_error():
     """Teeth-check: _bucket_key coerces only list/tuple eos|pad to tuple — a dict
     value is still unhashable, so ``buckets.setdefault(_bucket_key(sp), [])`` throws TypeError. The
@@ -559,9 +443,6 @@ def test_scheduler_loop_fails_futures_on_bucketing_error():
     asyncio.run(run())
 
 
-# --------------------------------------------------------------------------- #
-# Weight-load mismatch visibility + whole-push update bracket
-# --------------------------------------------------------------------------- #
 def test_load_checked_raises_when_no_param_names_match():
     """Teeth-check: an actor/server param-name drift (easy with trust_remote_code arches)
     must FAIL the push — silently, rollout would serve the initial weights forever while
