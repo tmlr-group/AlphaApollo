@@ -11,6 +11,7 @@ from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
     resolve_bridge_tool_specs,
 )
 from alphaapollo.tool_execution.sandbox.base import PODMAN_DEFAULT
+from alphaapollo.tool_execution.tools.base import ExecutionContext
 from alphaapollo.workflows.config import ConfigError, ResourceConfig
 from alphaapollo.workflows.setup.runtime import (
     _external_session_options,
@@ -48,6 +49,49 @@ def test_explicit_image_reaches_actual_scoped_backend_and_core_cleanup(workspace
     assert any(args[:2] == ["podman", "rm"] for args, _ in calls)
     assert PODMAN_DEFAULT.image == "python:3.11-slim"
     assert PODMAN_DEFAULT.allow_host_mounts is False
+
+
+@pytest.mark.parametrize("image", [IMAGE, "localhost/compiler@sha256:" + "b" * 64])
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_tool_record_identifies_the_actual_workspace_image(
+    workspace, monkeypatch, image, timed_out
+):
+    calls = []
+
+    def runner(argv, *, timeout_seconds=None):
+        calls.append(list(argv))
+        if list(argv[:2]) == ["podman", "exec"]:
+            return workspace_tools.PodmanResult(
+                stdout="", stderr="", exit_code=124 if timed_out else 0, timed_out=timed_out
+            )
+        return workspace_tools.PodmanResult(stdout=image, stderr="", exit_code=0)
+
+    monkeypatch.setattr(workspace_tools, "default_runner", runner)
+    bridge = build_tool_bridge(
+        ("bash",),
+        specs=resolve_bridge_tool_specs(("bash",)),
+        max_tool_calls=1,
+        workspace=workspace,
+        workspace_tool_image=image,
+    )
+    try:
+        result = bridge.dispatch(
+            {
+                "id": "workspace-command",
+                "type": "function",
+                "function": {"name": "bash", "arguments": {"command": "printf probe"}},
+            },
+            ExecutionContext(session_id="workspace-image-record"),
+        )
+        assert result.record is not None
+        assert result.record.exit_code == (124 if timed_out else 0)
+        startup = next(args for args in calls if args[:2] == ["podman", "run"])
+        assert startup[-4] == image
+        assert result.record.sandbox["image"] == image
+    finally:
+        bridge.close()
+    assert any(args[:2] == ["podman", "rm"] for args in calls)
+    assert PODMAN_DEFAULT.image == "python:3.11-slim"
 
 
 def test_replaced_workspace_is_refused_before_start(workspace):

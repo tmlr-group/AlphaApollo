@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from alphaapollo.tool_execution.environments.default import RoutedToolBridge, ToolBridge
-from alphaapollo.tool_execution.sandbox.base import CancellationToken
+from alphaapollo.tool_execution.sandbox.base import PODMAN_DEFAULT, CancellationToken
 from alphaapollo.tool_execution.tools.base import PUBLIC_TOOL_IDS, ToolSpec
 from alphaapollo.tool_execution.tools.registry import ToolCatalog
 
@@ -72,6 +72,9 @@ def build_tool_bridge(
 
                 runtime_options["sandbox_manager"] = WorkspaceToolSandbox(
                     workspace, workspace_tool_image
+                )
+                runtime_options["sandbox_profile"] = PODMAN_DEFAULT.with_overrides(
+                    image=workspace_tool_image
                 )
             runtime = ExecutionRuntime(
                 catalog=ToolCatalog(tuple(spec for spec in specs if spec.tool_id in gateway_ids)),
