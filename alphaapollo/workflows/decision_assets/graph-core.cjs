@@ -319,7 +319,7 @@ const graphCore = (() => {
     schema(host.environment,'environment',['type'],['options']);
     if(supplied(host.environment.options))object(host.environment.options,'environment.options');
     const env=host.environment.type;
-    oneOf(env,['default','none','text_only','local_readonly','local_scoped','local_python','appworld','circle_packing','provided'],'environment.type');
+    oneOf(env,['default','none','text_only','local_readonly','local_scoped','local_python','circle_packing','provided'],'environment.type');
     const envOptions=host.environment.options??{};
     if(['text_only','none'].includes(env))schema(envOptions,'environment.options',[]);
     if(env==='default'){
@@ -337,11 +337,6 @@ const graphCore = (() => {
       schema(envOptions,'environment.options',['identity']);object(envOptions.identity,'environment.options.identity');
       if(!Object.keys(envOptions.identity).length||supplied(host.scoring)||supplied(host.dataset.task_payload_path))
         fail('environment.type','provided 需要非空身份并要求没有私有评分或 task_payload');
-    }
-    if(env==='appworld'){
-      schema(envOptions,'environment.options',['root','python_executable','experiment_prefix'],['max_steps','execution_timeout_s','startup_timeout_s','safety_checks']);
-      for(const key of ['root','python_executable','experiment_prefix'])string(envOptions[key],'environment.options.'+key);
-      if('safety_checks'in envOptions && envOptions.safety_checks!==true)fail('environment.options.safety_checks','AppWorld 要求开启');
     }
     const runtimes=object(host.runtimes,'runtimes'),verifiers=object(host.verifiers,'verifiers');
     for(const [key,r] of Object.entries(runtimes)){
@@ -417,8 +412,6 @@ const graphCore = (() => {
       const rt=runtimes[name];
       validateLocalProfile(host,workflow,rt,grants);
       validateEnvironmentGrants(host,rt,grants,'runtimes.'+name+'.tools');
-      if(rt.type==='alphaapollo'&&env==='appworld'&&(rt.options.max_turns??6)<(envOptions.max_steps??40))
-        fail('runtimes.'+name+'.max_turns','AppWorld 要求模型轮数覆盖环境步数');
       if(rt.type==='external'){
         const mode=rt.options.environment_mode??'tool_loop';
         oneOf(mode,['tool_loop','final_response','final_response_with_tools'],'environment_mode');

@@ -162,6 +162,19 @@ def test_invalid_manifest_never_calls_endpoint(tmp_path, monkeypatch):
     assert not requests
 
 
+def test_unknown_environment_is_rejected_before_decisions(tmp_path, monkeypatch):
+    requests = chooser(monkeypatch)
+    manifest = json.loads((EXAMPLE / "manifest.json").read_text())
+    manifest["host"]["environment"] = {"type": "unsupported_environment"}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ConfigError, match=r"environment\.type"):
+        decisions.decide(
+            path, {"problem": "Public task"}, tmp_path / "out", endpoint="http://localhost"
+        )
+    assert not requests
+
+
 def test_host_with_unresolved_defaults_is_rejected_before_decisions(tmp_path, monkeypatch):
     requests = chooser(monkeypatch)
     manifest = json.loads((EXAMPLE / "manifest.json").read_text())
