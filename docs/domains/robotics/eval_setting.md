@@ -4,10 +4,11 @@ RoboDojo is the robotics benchmark evaluated in AlphaApollo.
 
 ## Shared settings
 
-Agent, LLM, context, compaction, and Qwen serving follow [shared_setting.md](../shared_setting.md).
+Agent, LLM, context, compaction, and Qwen serving follow [shared_setting.md](../shared_setting.md), with these RoboDojo settings:
 
 | Setting | RoboDojo default |
 |---|---|
+| Models | GPT recipes (`*_gpt.yaml`): GPT-6.1 Terra via Pi (`provider: openai`, thinking `low`, Pi manages the context window). Qwen recipes: Qwen3.8-27B-FP8 (thinking `medium`, `thinking_token_budget` 1536, 131,072-token context). `ALPHAAPOLLO_AGENT_MODEL` and, for GPT, `ALPHAAPOLLO_AGENT_EFFORT` override the model and thinking level |
 | Images | JPEG quality 90 for model input (`model_image_format: jpeg`; archived frames stay PNG), sliding window `image_history_messages: 2` with `image_history_slack: 6` (compacts back to 2 once 8 image messages accumulate) |
 | Memory | Fresh conversation and episode workspace per episode |
 | Turns | Bounded by native step horizon and per-episode wall-clock limit |
@@ -23,6 +24,7 @@ Compare methods under identical settings and record code, model, and config revi
 | Single Sample | Debug tool calls, feedback, and termination on one episode |
 | Fast-10 (`robodojo_fast10_v1`) | Quick smoke and iteration on 10 fixed scenes |
 | Fast-50 (`robodojo_fast50_v1`) | Primary 50-scene comparison across 5 tasks × 10 layouts |
+| Fast-100 (`robodojo_fast100_v1`) | Fast-50 plus layouts `10–19` as an unseen confirmation split |
 | Formal Subset | Multi-group check across groups 0, 1, and 2 |
 | Full Set (`robodojo_official_v1`) | Full benchmark evaluation across all 42 tasks |
 
@@ -30,14 +32,14 @@ Keep held-out layouts separate from development layouts when reporting generaliz
 
 ## RoboDojo
 
-| Setting | Single Sample | Fast-10 | Fast-50 | Formal Subset | Full Set |
-|---|---|---|---|---|---|
-| Profile | `robodojo_fast10_v1` (1 case) | `robodojo_fast10_v1` | `robodojo_fast50_v1` | `robodojo_fast10_v1` × 3 groups | `robodojo_official_v1` |
-| Tasks | T5 | Five tasks below | Five tasks below | Five tasks below | 42 tasks |
-| Scenes per task | Group 1 / layout 1 | Group 1 / layouts 0–1 | Group 1 / layouts 0–9 | Groups 0, 1, 2 / layouts 0–1 | Groups 0, 1, 2 / 50 per group |
-| Episodes | 1 | 10 | 50 | 30 | 6,300 |
-| Wall-clock limit | 100 min (`6,000 s`) | 100 min (`6,000 s`) | 100 min (`6,000 s`) | 180 min | 180 min |
-| Step budget | Native | Native | Native | Native (or native +1,000, reported separately) | Native |
+| Setting | Single Sample | Fast-10 | Fast-50 | Fast-100 | Formal Subset | Full Set |
+|---|---|---|---|---|---|---|
+| Profile | `robodojo_fast10_v1` (1 case) | `robodojo_fast10_v1` | `robodojo_fast50_v1` | `robodojo_fast100_v1` | `robodojo_fast10_v1` × 3 groups | `robodojo_official_v1` |
+| Tasks | T5 | Five tasks below | Five tasks below | Five tasks below | Five tasks below | 42 tasks |
+| Scenes per task | Group 1 / layout 1 | Group 1 / layouts 0–1 | Group 1 / layouts 0–9 | Group 1 / layouts 0–19 | Groups 0, 1, 2 / layouts 0–1 | Groups 0, 1, 2 / 50 per group |
+| Episodes | 1 | 10 | 50 | 100 | 30 | 6,300 |
+| Wall-clock limit | 100 min (`6,000 s`) | 100 min (`6,000 s`) | 100 min (`6,000 s`) | 100 min (`6,000 s`) | 180 min | 180 min |
+| Step budget | Native | Native | Native | Native | Native (or native +1,000, reported separately) | Native |
 
 | ID | Task | Dimension | Native steps |
 |---|---|---|---:|
@@ -49,7 +51,7 @@ Keep held-out layouts separate from development layouts when reporting generaliz
 
 T10 replaces T1 (`classify_objects_by_language`, Open), which is excluded from Agent Track averages. Dimensions follow `DIMENSIONS` in [`summarize_result.py`](https://github.com/RoboDojo-Benchmark/RoboDojo/blob/fbfbbcb3801397fa00dcffaef3ca64d97c3fe76f/scripts/internal/summarize_result.py).
 
-Each Fast-10 / Fast-50 episode has its own 100-minute wall clock starting before environment initialization. Concurrency does not share or pause episode clocks. If a layout range has been used for candidate selection (for example, layouts `0–9`), validate final frozen candidates on an untouched layout range (such as `10–19`) or held-out group 2.
+Each Fast-10 / Fast-50 / Fast-100 episode has its own 100-minute wall clock starting before environment initialization. Concurrency does not share or pause episode clocks. If a layout range has been used for candidate selection (for example, layouts `0–9`), validate final frozen candidates on an untouched layout range (such as `10–19`) or held-out group 2.
 
 ### Layouts, seeds, and `num_envs`
 
@@ -68,13 +70,13 @@ Each Fast-10 / Fast-50 episode has its own 100-minute wall clock starting before
 
 ### Reported metrics
 
-Report three metric classes. Diana's `robotics_summary(records)` computes all three per run (`primary`, `replacements`) and per native task (`per_task`).
+Report three metric classes. AlphaDiana's `robotics_summary(records)` computes all three per run (`primary`, `replacements`) and per native task (`per_task`).
 
 | Class | Definition | Per-episode record |
 |---|---|---|
-| Success rate | Official 0/1 success over valid episodes | `native_success` in `worker/evaluation_outcome.json`; Diana `correct` |
-| Graded score | Official tiered score from each task's `get_score()`: 1.0 on success, otherwise gated reward / 100 | `native_score` (0–1), `native_score_raw` (0–100), `score_tiers_completed`, `score_tiers`, `native_score_error`; Diana `score` |
-| Process metrics | Diagnostics derived from run records | `execution.boundaries.robodojo.process_metrics` in `episode.json`; Diana `score_metadata.process_metrics` |
+| Success rate | Official 0/1 success over valid episodes | `native_success` in `worker/evaluation_outcome.json`; AlphaDiana `correct` |
+| Graded score | Official tiered score from each task's `get_score()`: 1.0 on success, otherwise gated reward / 100 | `native_score` (0–1), `native_score_raw` (0–100), `score_tiers_completed`, `score_tiers`, `native_score_error`; AlphaDiana `score` |
+| Process metrics | Diagnostics derived from run records | `execution.boundaries.robodojo.process_metrics` in `episode.json`; AlphaDiana `score_metadata.process_metrics` |
 
 The worker reads `env.reward_manager` once at episode end (native termination, accepted `finish`, turn budget, or wall clock while the worker is alive). It never appears in step replies, tool results, workspace files, or prompts. Episodes killed before the worker finishes remain unscored.
 
@@ -94,13 +96,13 @@ Follows the [official RoboDojo Agent Track protocol](https://robodojo-benchmark.
 
 | Rule | Setting |
 |---|---|
-| Episode budget | 6,000 s wall clock (Fast-10 / Fast-50), measured from before environment init; native success criteria unchanged |
+| Episode budget | 6,000 s wall clock (Fast profiles), measured from before environment init; native success criteria unchanged |
 | Task text | Planner receives only the official Detail Description verbatim; system prompt and tool descriptions are identical across tasks |
 | Privileged info | No simulator ground truth or scorer output reaches the agent during an episode |
 | Observations | Declare modality with every result (RGB, RGB + calibration, or diagnostic RGB-D); simulator depth (`enable_depth`) defaults to `false` |
 | Memory | No cross-episode memory in reported results |
 | Task identity | No branching on task name, seed, or layout |
-| Splits | Group 0 for development, group 1 for frozen evaluation, group 2 held out |
+| Splits | Select candidates on one layout range and confirm frozen candidates on an untouched one; state both. The published results develop on group 1 layouts `0–9` and confirm on group 1 layouts `10–19`; groups 0 and 2 stay available as further held-out checks |
 | Seeds | `simulator_seed` names the layout group and must equal `eval_seed` |
 | Failures | Record every invalid or failed episode with its reason; never silently drop or rerun |
 

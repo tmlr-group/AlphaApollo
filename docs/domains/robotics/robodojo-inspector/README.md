@@ -13,6 +13,8 @@ python3 docs/domains/robotics/robodojo-inspector/server.py \
 
 You can also pass colon-separated scan roots through `ROBODOJO_INSPECTOR_ROOTS`. Directories are scanned recursively up to 6 levels deep on each catalog refresh; arbitrary read-only paths outside `--roots` can be loaded from the top-left path box in the UI.
 
+The path box can read any file the server process can read, so keep `--host 127.0.0.1` and reach it through an SSH tunnel; do not bind the inspector to a public interface.
+
 For remote GPU hosts, forward the loopback port over SSH and open `http://localhost:8765`:
 
 ```bash
@@ -66,6 +68,7 @@ Static frontend files (`web/index.html`, `web/app.js`, `web/styles.css`) are rea
 - **Camera views**: switches between live simulation frames (`head`, `left_wrist`, `right_wrist`, `640x480` with pixel readout, zoom, `locate` crosshairs/epipolar lines, and `move` trajectories) and exact planner input frames (flagging unrefreshed views as `STALE`).
 - **3D kinematics & grippers**: tabletop grid (`z = 0.765 m`), dual-arm link/finger skeletons, end-effector trails from `actions.jsonl`, gripper opening meters with the `4 mm` contact line, and `gripwatch` slip indicators.
 - **Right inspector tabs**: Turn Decision & Receipt (including extracted heredoc Python code and clickable relayed sub-actions), All Turns Stream (filterable by tool, keyword, anomalies, or `contact=false`), Planner Context (`CONTEXT.md`, system prompt, and per-turn message stack), and Stats & Diagnostics (direct vs. relayed call counts, `P_consistency`, `S-0..S-3`, `M-5t`, skill usage, and anomaly jumps).
+- **Program metrics** (Stats tab): `P_consistency` checks that every relayed program action has a receipt; `S-0` is the program execution funnel (`bash` / `run_python` calls that started, acted, or were refused); `S-1a` / `S-1b` are the shares of motion actions, and of all robot actions including `observe` / `locate`, executed through programs; `S-2` classifies each program's outcome; `S-3` is the mean number of relayed actions per acting program; `M-5t` is the mean number of model turns per successful rigid-object transport (not computed for `fold_clothes`).
 - **Keyboard shortcuts**: `Space` play/pause, `←` / `→` step backward/forward, `[` / `]` previous/next turn, `Esc` exit widescreen or zoom.
 
 ## Module Layout

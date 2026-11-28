@@ -1,13 +1,11 @@
-# Default RoboDojo Agent recipe (Qwen via Pi). It follows the GPT default
-# (robodojo_default_toolset_gpt.yaml) until it is tuned on Qwen separately: P1 (programs)
-# on robodojo_default_toolset_v1_2_4_lean.yaml (v1.2.4, the pool model with
-# thinking_token_budget, JPEG images and the 2+6 image window; the default before 11-26):
-# - toolset robodojo_default_v1_2_4_programs (prompt runs fixed sequences of operations as
-#   programs; tools, descriptions and execution as in v1.2.4);
+# Default RoboDojo agent recipe, Qwen via Pi Coding Agent. Mirrors the GPT default
+# (robodojo_default_toolset_gpt.yaml) on top of robodojo_default_toolset_v1_2_4_lean.yaml
+# (Qwen model settings with thinking_token_budget, JPEG images and the 2+6 image window):
+# - toolset robodojo_default_v1_2_4_programs (the prompt asks the model to run fixed
+#   sequences of operations as programs; tools, descriptions and execution as in v1.2.4);
 # - robot_cli.max_actions_per_call: 32 robot actions per bash call instead of 16.
-# P1 was measured on GPT only. The two defaults differ only in the model settings of their
-# v1.2.4 base recipes. For faster debugging with GPT via Pi Coding Agent login, use
-# robodojo_default_toolset_gpt.yaml.
+# The program prompt was tuned with GPT only; the two defaults differ only in the model
+# settings of their v1.2.4 base recipes.
 defaults:
   - robodojo_default_toolset_v1_2_4_lean
   - _self_

@@ -46,6 +46,8 @@ Registered in `alphaapollo/domains/robotics/tools/_default_toolset/constants.py`
 
 ## Opt-In Composed Layers (`rigid_skills` & Workflow V4.3)
 
+[results.md](results.md) calls these layers **skills** and **workflow**: "AlphaApollo (w/o skills & workflow)" is `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`, and "AlphaApollo" is the full composed recipe below. "Skill V2" and "Workflow V4.3" are the layer versions recorded in method identity.
+
 Two opt-in layers compose cleanly on top of `robodojo_default_v1_2_4_programs_single_view_vla` without modifying the default recipes or introducing new toolset IDs:
 
 - **Skill V2 (`rigid_skills`)**: Enabled via `driver.options.workspace.skills: {enabled: true, mode: inline, names: [rigid_skills]}` (included in `toolset_identity()`). Places `alphaapollo/domains/robotics/skills/rigid_skills/scripts/rigid_skills.py` on `PYTHONPATH` inside the episode container so workspace scripts can call `from rigid_skills import pick, place, pick_and_place`. Built directly on `robot` (`observe`, `move`, `grasp`, `release`), each helper validates arguments before motion, uses `profile="precision"` on contact-critical descend/lift/set steps, tracks measured `bottom_offset` across `pick` and `place`, stays within the 32-action per-bash relay cap (~8–10 actions per `pick_and_place`), and returns structured `{"ok": bool, ...}` results rather than raising on physical failures.
@@ -68,7 +70,7 @@ All configs live in `examples/robotics/configs/runs/`:
 | `robodojo_default_toolset_v1_2_4_lean_gpt.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (GPT, 16-action cap) |
 | `robodojo_default_toolset_v1_2_4_lean.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (Qwen, `context_limit: 131072`, `thinking_token_budget: 1536`) |
 
-Additional opt-in telemetry workflow configs (`robodojo_default_toolset_workflow_gpt.yaml`, `robodojo_default_toolset_programs_single_view_workflow_gpt.yaml`, and `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml`) compose non-destructive `workflow_control` and advisory `physical_form_routing` on top of their matching controls.
+Three telemetry-only workflow configs (`robodojo_default_toolset_workflow_gpt.yaml`, `robodojo_default_toolset_programs_single_view_workflow_gpt.yaml`, and `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml`) add an earlier `workflow_control` version that only emits non-blocking hints (no VLA escalation), plus advisory `physical_form_routing`, on top of their matching controls.
 
 The `robodojo_default_v1_2_4_programs_vla` (program + VLA) ablation toolset has no standalone recipe: derive one from `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` by setting `driver.options.toolset` and keeping only the tools and sidecars that toolset uses (see the table above).
 
@@ -78,17 +80,7 @@ All `robodojo_default_toolset*.yaml` recipes default to `robodojo/fast10_v1` (la
 
 ### Sidecar Services
 
-Configs using MoGe-2 or `vla_act` expect their sidecars running on loopback:
-
-```bash
-# MoGe-2 single-view locate (ALPHAAPOLLO_LOCATE_SERVICE_URL, default http://127.0.0.1:18990)
-python examples/robotics/services/single_view_locate.py \
-  --moge-code /path/to/MoGe \
-  --weights /path/to/moge-2-vitl/model.pt \
-  --port 18990
-```
-
-`GET /health` returns the model, weights, and code SHA-256 recorded in method identity; `POST /locate` projects pixels to world coordinates. For the shared π0.5 server (`APOLLO_ROBODOJO_POLICY_PORT`, default `18830`), see [examples/robotics/ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#2-start-optional-sidecars).
+Configs using MoGe-2 single-view `locate` (`ALPHAAPOLLO_LOCATE_SERVICE_URL`, default `http://127.0.0.1:18990`) or `vla_act` (shared π0.5 server, `APOLLO_ROBODOJO_POLICY_PORT`, default `18830`) expect their sidecars on loopback; start commands are in [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#2-start-optional-sidecars). The MoGe-2 service's `GET /health` returns the model, weights, and code SHA-256 recorded in method identity.
 
 ## Limitations
 
