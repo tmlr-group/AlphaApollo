@@ -90,12 +90,10 @@ def load_configured_robotics(
     path: str | Path, *, overrides: Sequence[str] = ()
 ) -> RoboticsRunConfig:
     """Bind recipe-relative resources and explicit overrides for one Robotics run."""
-    from alphaapollo.workflows.config import _apply_override, compose_config_mapping
+    from alphaapollo.workflows.config import compose_config_mapping
 
     source = Path(path).resolve()
-    raw = compose_config_mapping(source)
-    for override in overrides:
-        _apply_override(raw, override)
+    raw = compose_config_mapping(source, overrides)
     return parse_robotics_run_config(raw, base_dir=source.parent)
 
 
