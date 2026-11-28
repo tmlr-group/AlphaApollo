@@ -350,6 +350,9 @@ def test_adaptive_rounds_withhold_metrics_until_the_final_ranking() -> None:
 def test_inference_only_launcher_has_no_parquet_or_evaluator(
     tmp_path, monkeypatch, patch_state_predictor
 ):
+    import importlib
+    from types import SimpleNamespace
+
     from examples.bio import agent, run_gene_discovery
 
     ad = pytest.importorskip("anndata")
@@ -387,6 +390,18 @@ def test_inference_only_launcher_has_no_parquet_or_evaluator(
         update={"model_spec": model_spec, "runtime_binding": runtime_binding}
     )
     binding_path.write_text(binding.model_dump_json(), encoding="utf-8")
+
+    def fixture_release_pins(spec):
+        assert spec.checkpoint_sha256 == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+        # Only the basal release exists in this inference-only fixture.
+        return SimpleNamespace(adata_real_sha256=hashlib.sha256(real.read_bytes()).hexdigest())
+
+    monkeypatch.setattr(
+        importlib.import_module("alphadiana.data_preprocess.bio.prepare_gene_discovery"),
+        "load_state_release_pins",
+        fixture_release_pins,
+        raising=False,
+    )
     split = tmp_path / "split-3.json"
     members = {
         candidates[0]: "val",

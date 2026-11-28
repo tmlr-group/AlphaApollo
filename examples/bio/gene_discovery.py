@@ -595,6 +595,11 @@ def _run_adaptive_gene_discovery(
         from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
         from alphadiana.data_preprocess.bio.target_scoring import fit_train_mapping, freeze_mapping
 
+        expected_sha256 = getattr(prepared_inputs, "released_prediction_sha256", None)
+        if expected_sha256 is None:
+            raise ValueError("target scoring requires the prepared released prediction SHA-256")
+        if _file_sha256(prepared_inputs.released_prediction) != expected_sha256:
+            raise ValueError("released prediction no longer matches its prepared SHA-256")
         calibration, train_ids, train_r2 = fit_train_mapping(
             prepared_inputs.released_prediction,
             pd.read_parquet(paths.perturbhd_parquet),
