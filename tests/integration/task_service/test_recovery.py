@@ -355,6 +355,78 @@ def test_saved_completion_survives_service_crash(registry, tmp_path, monkeypatch
         recovered.shutdown()
 
 
+@pytest.mark.parametrize("field", ["created_at", "started_at", "ended_at"])
+@pytest.mark.parametrize("value", ["not-a-timestamp", "", 42, False, [], {}])
+def test_invalid_saved_timing_is_quarantined_before_public_reads(registry, tmp_path, field, value):
+    from alphaapollo.task_service.api import read_resource
+
+    state = tmp_path / "state"
+    original = {
+        "id": "damaged",
+        "project_id": "local",
+        "status": "failed",
+        "events": [{"seq": 1, "state": "failed"}],
+        "created_at": "2026-11-28T10:00:00+00:00",
+        "started_at": "2026-11-28T10:00:01+00:00",
+        "ended_at": "2026-11-28T10:00:03.500000+00:00",
+        field: value,
+    }
+    path = state / "damaged" / "task.json"
+    path.parent.mkdir(parents=True)
+    atomic_json(path, original)
+    before = path.read_bytes()
+    service = TaskService(registry, state)
+    try:
+        for suffix in ("", "/events", "/artifacts/answer"):
+            response = read_resource(service, "/api/v1/tasks/damaged" + suffix)
+            assert response.status == 200
+            if suffix != "/artifacts/answer":
+                task = response.body["task"]
+                assert task["failure"]["category"] == "record_invalid"
+                assert task["elapsed_s"] is None
+        assert read_resource(service, "/api/v1/tasks/history-local-prior").status == 200
+        assert path.read_bytes() == before
+        assert service.worker is None
+        install_profile(service)
+        with pytest.raises(RequestError, match="Legacy workers"):
+            service.submit(submission())
+    finally:
+        service.shutdown()
+
+
+@pytest.mark.parametrize("timing", ["absent", "null", "recorded"])
+def test_valid_and_legacy_saved_timing_remains_readable(registry, tmp_path, timing):
+    from alphaapollo.task_service.api import read_resource
+
+    state = tmp_path / "state"
+    original = {
+        "id": "previous",
+        "project_id": "local",
+        "status": "failed",
+        "events": [{"seq": 1, "state": "failed"}],
+    }
+    if timing != "absent":
+        original.update(
+            created_at="2026-11-28T10:00:00+00:00" if timing == "recorded" else None,
+            started_at="2026-11-28T10:00:01+00:00" if timing == "recorded" else None,
+            ended_at="2026-11-28T12:00:03.500000+02:00" if timing == "recorded" else None,
+        )
+    path = state / "previous" / "task.json"
+    path.parent.mkdir(parents=True)
+    atomic_json(path, original)
+    before = path.read_bytes()
+    service = TaskService(registry, state)
+    try:
+        task = read_resource(service, "/api/v1/tasks/previous").body["task"]
+        assert task["status"] == "failed" and task["failure"] is None
+        assert task["elapsed_s"] == (2.5 if timing == "recorded" else None)
+        assert not service.legacy_quarantine
+        assert service.worker is None
+        assert path.read_bytes() == before
+    finally:
+        service.shutdown()
+
+
 @pytest.mark.parametrize(
     "corrupt",
     [
