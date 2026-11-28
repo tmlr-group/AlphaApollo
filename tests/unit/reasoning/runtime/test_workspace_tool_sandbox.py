@@ -188,7 +188,7 @@ def test_local_gateway_uses_the_declared_workspace_grant_without_acquisition(wor
         workspace_tool_image=IMAGE,
     )
     try:
-        gateway = bridge._bridges_by_tool_id["read"]._gateway
+        gateway = bridge._bridges_by_tool_id["read"].text_bridge._gateway
         assert gateway.runtime.sandbox_manager.workspace == workspace
         assert gateway.runtime.sandbox_manager.image == IMAGE
     finally:

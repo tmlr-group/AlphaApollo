@@ -82,6 +82,11 @@ Pi diagnostic. Host process cancellation and Environment cleanup remain active.
 ### Direct tool workspaces
 
 Direct coding workflows can opt into `runtime.options.workspace_tool_image`.
+With this explicit task-directory grant, `read` also returns PNG, JPEG, GIF and
+WebP files as MCP image blocks (at most 6 MiB per file). Image reads traverse
+only the task directory without following symlinks; ordinary text reads still
+use Core's sandbox. The model/provider must support image input to interpret
+these blocks. Text pagination options do not apply to image reads.
 Use a local SHA-256 image ID (or digest-pinned image) containing the selected
 compiler/interpreter. The direct bridge then grants only the current owned task
 directory at `/workspace`, so public files and `solution.cpp` are shared with
