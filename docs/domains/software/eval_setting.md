@@ -1,149 +1,66 @@
 # Software Evaluation Settings
 
-FlashInfer-Bench tests GPU kernel generation and feedback-based optimization.
-The experiment asks whether Pi improves candidates over ten rounds on the five
-KDA / MLSys contest definitions. The
-[FlashInfer-Bench example](../../../examples/software/flashinfer_bench/README.md)
-launches it through AlphaDiana's Pi pipeline: AlphaDiana owns the native turn cap
-and context policy, and a separately run evaluator owns official scoring.
-Compaction and retries are reported separately from native assistant turns.
+Compare Direct, Pi, and Apollo on three FlashInfer-Bench GPU kernel tasks.
+Each task-seed chain generates a candidate, receives correctness and timing
+feedback, and revises its implementation over ten rounds.
 
-## Shared settings
+## Tasks
 
-The model and context settings align with the
-[ALE-Bench evaluation settings](../math/ale.md#model-requests). Software uses native **Pi 1.5.0**;
-this does not change other domains or relabel older experiment artifacts.
+Dataset: [FlashInfer Trace](https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace).
 
-| Setting | FlashInfer-Bench |
-|---|---|
-| Agent | **Pi Coding Agent 1.5.0**, through AlphaApollo's external-agent runtime |
-| LLM | **Qwen3.8 27B FP8**; thinking **`medium`**; temperature **1**; top_p **0.95**; top_k **20**; `reasoning_effort=medium`; request seed **0** |
-| Context | **131,072 tokens**; ordinary generation receives the remaining context budget |
-| Compaction | Enabled; `reserveTokens=16384`, `keepRecentTokens=20000` |
-| Memory | Fresh Pi conversation each round; inherit workspace, previous candidate code and latest scoring feedback |
-| Inner budget | At most **128 native assistant turns per round**, stopping earlier on native completion |
-| Outer budget | **10 rounds per definition**: one initial candidate and nine revisions |
-| Samples | **1 trajectory per definition**; no best-of-seed resampling |
-| Generation concurrency | **5 independent definitions**, with no barrier between rounds of different definitions |
-| GPU evaluation | **One candidate at a time**, on an uncontended **NVIDIA A100-PCIE-40GB** |
-| Evaluation timeout | **60 seconds per candidate workload**, including candidate startup/compile/correctness/timing; reference preparation is outside this cap |
-| Agent wall-clock limit | No additional workflow deadline; native tokenizer and evaluator limits remain explicit |
-
-Ten rounds permit at most **1,280 assistant turns per definition**, **6,400**
-across five definitions. Compaction requests and usage are reported separately.
-The client seed is distinct from the server startup seed. Record model revision,
-serving version, package lock, provider profile and actual request payloads.
-Send model, reasoning_effort, temperature, top_p, top_k, seed and the computed
-output limit explicitly in every generation request. Pi's `medium` level also
-selects enabled thinking for this chat-template provider;
-it does not establish a server-enforced numerical thinking-token budget.
-In Pi1.5.0, compaction summaries use the model output limit, not `reserveTokens`
-as an output cap. Preserve that native request, constrain it to remaining context,
-and record the emitted summary budget.
-
-Install the exact package with the [runtime lockfile](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/package-lock.json).
-Use its [model profile](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/models.example.json)
-and [settings](../../../alphaapollo/configs/domains/software/flashinfer_bench/pi-runtime/settings.json).
-Set the model profile's native `samplingParams` to `{top_k: 20, reasoning_effort: medium}`.
-These fields do not need an Apollo sampling override. Set `session.context_limit: 131072`, remove `sampling.max_tokens`, and use the
-matching model's `/tokenize` endpoint. Keep `pi.max_turns: 128`, fresh conversations,
-`reuse_workspace: true`, and `revision_budget: 9` in the
-[recipe](../../../alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml).
-The [context contract](../../guides/reasoning/external-agent-tool-bridge.md#pi-context-compaction-and-accounting)
-requires accounting for generation and native compaction separately.
-
-### Evaluation stages
-
-| Setting | Single Sample | KDA Five-definition Set |
-|---|---|---|
-| Purpose | Verify tools and official scoring | Inspect improvement from repeated feedback |
-| Definitions | One explicitly selected contest definition | All five definitions below |
-| Rounds per definition | **1** | **10** |
-| Candidate evaluations | **1** | **50** |
-| Workloads per candidate | All official workloads for that definition | All official workloads for that definition |
-| Generation concurrency | **1** | **5** |
-
-## FlashInfer-Bench
-
-### Fixed contest task set
-
-Dataset: [`flashinfer-ai/mlsys26-contest`](https://huggingface.co/datasets/flashinfer-ai/mlsys26-contest/tree/5e832ce88dd1013032b22a0e942979d7d2769cc3),
-revision **`5e832ce88dd1013032b22a0e942979d7d2769cc3`**.
-Evaluator: **`15618a67e8d7b7f49ca61b5ba3b9f26a876d0bee`**.
-Diana integration: **`76ebef988e303a236bd5683de5343cd65d4cc47c`**.
-
-| Family | Definition ID | Workloads |
+| Task | Definition | Workloads |
 |---|---|---:|
-| FP8 Fused MoE | `moe_fp8_block_scale_ds_routing_topk8_ng8_kg4_e32_h7168_i2048` | 19 |
-| DSA Top-k Indexer | `dsa_topk_indexer_fp8_h64_d128_topk2048_ps64` | 128 |
-| DSA Sparse Attention | `dsa_sparse_attention_h16_ckv512_kpe64_topk2048_ps64` | 23 |
-| GDN Decode | `gdn_decode_qk4_v8_d128_k_last` | 54 |
-| GDN Prefill | `gdn_prefill_qk4_v8_d128_k_last` | 100 |
-| **Total** | **5 definitions** | **324** |
+| Fused Add RMSNorm H2048 | `fused_add_rmsnorm_h2048` | 7 |
+| GEMM N128 K2048 | `gemm_n128_k2048` | 25 |
+| GQA Paged Decoding | `gqa_paged_decode_h32_kv8_d128_ps1` | 48 |
+| Total | 3 tasks | 80 |
 
-This means **50 candidate evaluations / 3,240 candidate-workload evaluations**
-for a complete ten-round run. Do not substitute same-named operators from the
-larger trace dataset. Preserve all contest inputs, reference code, tolerances
-and timing settings except the explicitly recorded workload timeout above.
-The contest targets B200; this experiment uses A10040GB. Report that hardware
-change and reference/candidate compatibility failures. Static eligibility and
-a CUDA smoke witness do not prove that every workload executes successfully,
-and A100 results are not B200 leaderboard numbers.
+Every candidate is evaluated on all workloads of its task.
 
-### Evolving loop and tools
+## Methods
 
-1. Start a fresh CPU-only Pi conversation. Round1 receives the public definition
-   and its public reference; no optimized candidate is seeded into `main.py`.
-2. Native read/write/edit/bash tools inspect and modify the task workspace.
-   Freeze `main.py` and its SHA256 at completion or the AlphaDiana-enforced 128-turn limit.
-   The final chat reply is not the kernel submission.
-3. Queue the candidate immediately. Other definitions keep generating or
-   advancing their own rounds; GPU scoring is globally serial.
-4. Start the next fresh conversation after that candidate's feedback arrives.
-   Inherit the previous code and latest feedback, not earlier chat history or
-   an automatic rollback to the best candidate.
-5. After ten rounds, select the best eligible saved candidate and its existing
-   score. Retain earlier candidates on ties; do not regenerate or repeat timing
-   to obtain a better final number.
+| Method | Generation |
+|---|---|
+| Direct | One model response produces the candidate source. |
+| Pi | Diana runs Pi with file and shell tools in a CPU-only sandbox. |
+| Apollo | Apollo runs Pi with coding tools, KernelWiki, the NCU report skill, and NCU profiling tools. |
 
-Keep optimized solutions, workload inputs, evaluator files, provider credentials
-and CUDA devices outside the Pi sandbox. Feedback contains status categories,
-aggregate performance and sanitized candidate errors, not hidden input values.
+## Settings
 
-### Scoring
+| Setting | Value |
+|---|---|
+| Model | Qwen3.8-27B-FP8 |
+| Pi version | 1.5.0 |
+| Thinking | Medium |
+| Sampling | Temperature 1, top_p 0.95, top_k 20 |
+| Seeds | 0, 1, 2 |
+| Context | 131,072 tokens; generation uses the remaining context budget |
+| Pi compaction | Enabled within each session; reserve 16,384 tokens and keep 20,000 recent tokens |
+| Pi interaction budget | Up to 128 native assistant turns per round |
+| Evolution budget | 10 displayed rounds per task and seed |
+| Session management | Fresh Pi conversation per round, retaining the workspace and supplied code/feedback history |
+| GPU | NVIDIA A100 40 GB |
+| Timing | 3 warmups, 100 iterations, 5 trials |
 
-The policies below record the experiment protocol. GPU allocation, scoring and
-reference-cache deployment belong to the external evaluator:
+Each method has nine task-seed chains. Chains advance independently after their
+own feedback arrives. Candidate evaluations run serially on each evaluation GPU.
 
-- Keep **official correctness**, **search reward**, and **evaluation completeness**
-  separate. All-correct candidates use geometric mean workload speedup as reward;
-  numerical failures receive zero reward.
-- Candidate format failures and complete accepted execution-failure reports
-  receive zero search reward and advance to the next revision. Preserve official
-  invalid/null values; do not convert them into valid benchmark zeros.
-- GPU contention or lost ownership requeues the **same frozen candidate**.
-  Missing traces, reference failures and engineering errors remain visible and
-  cannot justify a model resample or an invented score.
-- Score one candidate at a time on a GPU that no other job is using.
-- Clear workload-owned allocations outside measured kernel calls. The60s limit
-  includes candidate compilation; there is no separate cold-compilation allowance.
-  Native worker startup handshake remains30s; record resolved evaluator config.
+## Feedback and Selection
 
-### Required end-to-end results
+1. The first round receives the public operator definition, reference code, and
+   target GPU information.
+2. The method generates the complete candidate source. Pi and Apollo write
+   `main.py`; its frozen contents are submitted for evaluation.
+3. Diana evaluates correctness and measures candidate latency. The next round
+   receives the preceding code and evaluation feedback.
+4. Report the best accepted model-generated speedup through each displayed round.
 
-Retain each round's source hash, session, call/token/compaction accounting,
-raw provider I/O, official traces, pass counts, latencies, speedups and failures.
-Report round1, every subsequent round, best-so-far and selected-final performance.
-Best-so-far is monotonic by selection and alone does not prove improving revisions.
-Report improved/unchanged/regressed definitions, the selected round, workload
-coverage, candidate versus infrastructure failures, and generation/queue/scoring
-time separately. Missing results stay visible. All rounds use the same workloads:
-selected performance is a search-set result, not held-out generalization.
+Only candidates passing every workload contribute a measured speedup. The
+per-task speedup is the geometric mean of workload-level baseline/candidate
+latency ratios. RMSNorm and GQA use FlashInfer baselines; GEMM uses the PyTorch
+reference with `atol=0.0625`, `rtol=0.01`, and all outputs required to match.
 
-### Earlier configurations
-
-Earlier development used Pi0.85.1 with a different ten-definition trace subset
-(371 workloads), including a GEMM/GQA/Fused Add RMSNorm priority phase. Some runs
-used thinking off, seed42, context262144 and fixed65536 output. The initial KDA
-launch also used Pi 0.85.1 before the upgrade to Pi 1.5.0. Report those runs
-separately; do not mix them into a Pi 1.5.0 contest comparison.
+For each task, summarize the three seeds' final bests as mean ± sample standard
+deviation and maximum. The cross-task table equally averages the three task
+means and maxima. See [results](results.md) for the tables and curves, including
+the recorded corrective attempts.
