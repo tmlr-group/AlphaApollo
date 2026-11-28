@@ -23,9 +23,9 @@ from alphaapollo.reasoning.agents.external import session_factory
 from alphaapollo.reasoning.agents.external.agents.pi import probe_pi_cli_version
 from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 from alphaapollo.records.workflow import StepResult
+from alphaapollo.records.workflow.checkpoints import IncrementalWorkflowRecorder
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
-from alphaapollo.workflows.data import IncrementalWorkflowRecorder
 
 from .episode import Episode, save
 from .evidence import reduce_matrix
