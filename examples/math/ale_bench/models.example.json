@@ -1,0 +1,26 @@
+{
+  "providers": {
+    "ale-local": {
+      "api": "openai-completions",
+      "baseUrl": "http://127.0.0.1:19400/v1",
+      "apiKey": "${ALE_API_KEY}",
+      "models": [
+        {
+          "id": "qwen3.8-27b-fp8",
+          "name": "Qwen3.8 27B FP8",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 131072,
+          "maxTokens": 131072,
+          "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+          "compat": {
+            "supportsDeveloperRole": false,
+            "thinkingFormat": "chat-template",
+            "chatTemplateKwargs": {"enable_thinking": true}
+          },
+          "samplingParams": {"top_k": 20, "reasoning_effort": "medium"}
+        }
+      ]
+    }
+  }
+}
