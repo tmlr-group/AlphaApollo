@@ -73,9 +73,11 @@ Inputs:
   per stream. The tools run in the caller's `ToolExecutor`, in the caller's
   process and under the caller's isolation, outside Apollo's sandboxes; Apollo
   neither inspects nor closes that executor. `EXECUTION_API_VERSION` stays 1 and
-  calls without the binding are unchanged. AlphaDiana's `apollo` agent uses this
-  to serve its task-owned Bio MCP session
-  ([`diana_solver.yaml`](../../examples/bio/configs/diana_solver.yaml)).
+  calls without the binding are unchanged. See
+  [`diana_solver.yaml`](../../examples/bio/configs/diana_solver.yaml) for a
+  solver-only recipe whose caller must supply this binding. The selected
+  AlphaDiana source `5aee6956ef877b8abeaf2935fae93ae91f1a90ae` does not
+  supply tool sessions through its `apollo` adapter.
 
 Results and failures:
 

@@ -1,14 +1,13 @@
-# Solver-only Apollo recipe for AlphaDiana's `apollo` agent on PerturbHD tasks.
+# Solver-only Apollo recipe for public PerturbHD inputs and caller-owned tools.
 #
-# Diana owns the benchmark, the scorer and the task-owned MCP tool session: it
-# starts the operator's Bio MCP provider, admits each call and keeps the receipt
-# the PerturbHD scorer requires. This recipe only declares the native Apollo
-# solver; its tools are supplied through `environment.type: provided` with the
-# identity below, which must match Diana's binding exactly.
+# Call execute_problem with an explicit tool_environment_binding. The caller
+# owns provider startup, call admission and evaluator receipts. The identity
+# below must match the caller's binding exactly. AlphaDiana's selected 5aee6956
+# adapter does not forward this binding; see the Bio examples README.
 #
 # Set OPENAI_BASE_URL (OpenAI-compatible /v1 endpoint) and OPENAI_API_KEY; the
-# model defaults to qwen3.8-27b-fp8 (override with APOLLO_BIO_MODEL). The task's
-# mcp_tool_grants must include every tool listed under the solver role.
+# model defaults to qwen3.8-27b-fp8 (override with APOLLO_BIO_MODEL). The caller's
+# tool catalog must include every tool listed under the solver role.
 defaults:
   - _self_
 
@@ -43,7 +42,7 @@ workflow:
       output: true
   entry_step: solve
   transitions: []
-# Diana sends only the public problem; this dataset path is never read.
+# execute_problem receives the public problem; this dataset path is never read.
 dataset:
   path: unused-public-input.jsonl
   format: jsonl

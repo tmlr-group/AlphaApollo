@@ -26,7 +26,7 @@ Configs live under `examples/bio/configs/`:
 | `research_protocol.yaml` | `python -m examples.bio.run_gene_discovery` | Evidence-checked multi-round hypothesis, allocation, and interpretation protocol |
 | `agent_only.yaml`, `agent_only_qwen.yaml` | `python -m examples.bio.run_agent_only` | Single-session Agent-only ranking over public inputs (no STATE or evaluator access) |
 | `tool_bundle_smoke.yaml` | `python -m examples.bio.tool_bundle_smoke` | Six-tool opt-in bundle config validation, two-run scientific replay, and model smoke |
-| `diana_solver.yaml` | AlphaDiana `apollo` agent (`alpha-eval run`) | Solver-only native Apollo recipe for PerturbHD tasks; tools come from Diana's task-owned Bio MCP session |
+| `diana_solver.yaml` | `alphaapollo.execution.execute_problem` with `environment_binding` | Solver-only native Apollo recipe for public PerturbHD inputs and caller-owned tools |
 | `test-subset-k562.yaml`, `test-subset.yaml` | `python -m examples.bio.prepare_test_subset` | Small test subset split preparation for K562 (10 tasks) or four contexts (40 tasks) |
 
 Packaged defaults and grader recipes live under `alphaapollo/configs/domains/bio/`.
@@ -181,30 +181,42 @@ To run a smoke episode from an existing full bundle, add the same `subset` block
 
 A subset run writes `subset` to `resolved-config.json`, adds a `subset` block that lists the sealed Hallmarks and episode count to `prediction-seal.json`, and uses a `bio-k562-subset-` run ID. `--grade-only` grades only the sealed tasks. It refuses a grading configuration whose `subset` block differs from the sealed one. Hit labels are still built on the full official axis per Hallmark. The scorer shares one tie-breaking random stream across a split's Hallmarks in sorted order. A `max_hallmarks` prefix therefore scores as in the full run, but named `hallmarks` can change `recall_at_fdr` when scores tie. Treat subset results as smoke checks, not benchmark numbers.
 
-## Evaluate through AlphaDiana
+## Supply caller-owned tools
 
-AlphaDiana's `apollo` agent runs a PerturbHD task through this repository's
-public `execute_problem` API. Diana starts the operator's Bio MCP provider, admits
-each tool call and keeps the session receipt that its PerturbHD scorer requires;
-Apollo receives those tools through `environment.type: provided`
-([diana_solver.yaml](configs/diana_solver.yaml), native runtime). Install the
-`alphadiana-bio` companion (see [Environment setup](#environment-setup)) and
-AlphaDiana with its `mcp-tools` extra, export `OPENAI_BASE_URL` and
-`OPENAI_API_KEY` for an OpenAI-compatible endpoint, then run one constructed
-task end to end (toy data, no GPU):
+[`diana_solver.yaml`](configs/diana_solver.yaml) is a solver-only native Apollo
+recipe for the public `execute_problem` API. The caller owns the tool executor,
+starts its provider, admits calls and retains any receipts needed by its evaluator.
+Pass the binding explicitly:
 
-```bash
-python -m alphadiana.workflows.bio_example --prepare-only \
-  --output "$BIO_WORK/diana" \
-  --apollo-solver-config examples/bio/configs/diana_solver.yaml
-alpha-eval run "$BIO_WORK/diana/apollo.yaml"
-alpha-eval report "$BIO_WORK/diana/apollo-task/results"
+```python
+from pathlib import Path
+from alphaapollo.execution import execute_problem, load_run_config, tool_environment_binding
+
+binding = tool_environment_binding(
+    executor,
+    tool_specs=tool_specs,
+    identity={"provider": "alphadiana.mcp_tool_session", "version": 1},
+)
+result = execute_problem(
+    load_run_config(Path("examples/bio/configs/diana_solver.yaml")),
+    task_id=task_id,
+    problem=public_problem,
+    output_dir=Path(output_dir),
+    environment_binding=binding,
+)
 ```
 
-The generated `apollo.yaml` binds Diana's `tool_session` to the constructed
-provider; for real tasks, bind your provider factory the same way (AlphaDiana
-`docs/harnesses/apollo.md`). Every tool listed under the solver role must be in
-each task's `mcp_tool_grants`.
+The caller supplies `executor`, `tool_specs`, `task_id`, `public_problem` and a new
+`output_dir`. The identity must match the recipe; every role tool must be in the
+supplied catalog. Tools run under the caller's isolation and the executor remains
+caller-owned. Set `OPENAI_BASE_URL` and `OPENAI_API_KEY` for the configured endpoint.
+This API example does not establish benchmark scoring eligibility.
+
+The selected AlphaDiana source `5aee6956ef877b8abeaf2935fae93ae91f1a90ae`
+accepts only `config_path` and `output_root` in its `apollo` adapter and does not
+forward this tool binding. Its Bio example CLI has no `--apollo-solver-config`
+option. Consequently this provided-tool recipe cannot be run through that
+adapter's evaluation CLI.
 
 ## Gene Discovery, VC Baseline, and Replay UI
 
