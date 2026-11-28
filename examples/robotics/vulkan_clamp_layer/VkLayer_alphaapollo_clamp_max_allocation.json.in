@@ -1,0 +1,13 @@
+{
+  "file_format_version": "1.1.0",
+  "layer": {
+    "name": "VK_LAYER_ALPHAAPOLLO_clamp_max_allocation",
+    "type": "GLOBAL",
+    "library_path": "@LIBRARY_PATH@",
+    "api_version": "1.3.239",
+    "implementation_version": "1",
+    "description": "Lower maxMemoryAllocationSize for Isaac Sim 5.1; active only with ALPHAAPOLLO_VK_CLAMP_MAX_ALLOC=1",
+    "enable_environment": { "ALPHAAPOLLO_VK_CLAMP_MAX_ALLOC": "1" },
+    "disable_environment": { "ALPHAAPOLLO_VK_CLAMP_MAX_ALLOC_DISABLE": "1" }
+  }
+}

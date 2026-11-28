@@ -57,9 +57,37 @@ Pinned upstream revisions (AlphaCore `alphacore.environments.robotics.sources.VE
 
 Keep three Python environments separate:
 
-1. The Apollo client: AlphaApollo with the `robodojo-client` extra (it includes the MCP server that Pi's robot bridge starts in this interpreter, and `pyarrow<26`), plus `openpi-client` for VLA recipes. Install them in one command, for example `pip install -e ".[robodojo-client]" openpi-client`: `openpi-client` pins `numpy<2`, so the resolver must pick NumPy-1-compatible `pandas` and `pyarrow` at the same time.
-2. The simulator worker environment: Isaac Sim and RoboDojo installed by RoboDojo's own instructions, plus AlphaApollo and the pinned `vla-evaluation-harness` (see [Worker launcher](#worker-launcher)).
-3. The OpenPI policy environment: the pinned `robodojo-openpi` checkout with JAX on a GPU, plus AlphaApollo and AlphaCore (the server command forwards to `alphacore_cli.robodojo_server`; see [Policy launcher](#policy-launcher)).
+1. The Apollo client: AlphaApollo with the `robodojo-client` extra (it includes the MCP server that Pi's robot bridge starts in this interpreter, and `pyarrow<26`), plus `openpi-client` for VLA recipes. Install them in one command, for example `pip install -e ".[robodojo-client]" openpi-client`: `openpi-client` pins `numpy<2`, so the resolver must pick NumPy-1-compatible `pandas` and `pyarrow` at the same time. Recipes with `execution.engine: harness` (the Direct π0.5 recipes) also import the pinned harness here: `pip install --no-deps -e third_party/vla-evaluation-harness`.
+2. The simulator worker environment: Isaac Sim and RoboDojo installed by RoboDojo's own instructions, plus AlphaApollo and the pinned `vla-evaluation-harness` (see [Simulator worker environment](#simulator-worker-environment)).
+3. The OpenPI policy environment: the pinned `robodojo-openpi` checkout with JAX on a GPU, plus AlphaApollo, AlphaCore and the pinned harness (the server command forwards to `alphacore_cli.robodojo_server`; see [Policy launcher](#policy-launcher)).
+
+Every environment that imports `vla_eval` must take it from AlphaApollo's own submodule, `third_party/vla-evaluation-harness` (`git submodule update --init third_party/vla-evaluation-harness`), installed with `pip install --no-deps -e` so that its generated `vla_eval/_version.py` exists. A clean checkout at the pinned revision in another directory is refused unless `ALPHACORE_ROBOTICS_SOURCES` names the directory that contains it.
+
+### Simulator worker environment
+
+RoboDojo's native installer (`bash scripts/install.sh -i` in a RoboDojo checkout at the pinned revision; [RoboDojo install guide](https://robodojo-benchmark.com/doc/usage/install-and-download/)) creates the conda environment `RoboDojo` (Python 3.11) with pip `isaacsim[all,extscache]==5.1.0`, Isaac Lab and CuRobo. There is no `/opt/isaac-sim/python.sh` in this layout: the worker interpreter is that environment's `python`. Points to know before you run it:
+
+- The installer's `system` step calls `sudo apt-get` when `cmake`, `build-essential` or `ffmpeg` are missing. Without root, resume with `bash scripts/install.sh --from conda`; that skips the compiler and `ffmpeg` checks, so make sure a C/C++ compiler is present. Isaac Lab's `isaaclab.sh` then stops at `sudo apt-get` if `cmake` is not on `PATH`: install it into the environment (`conda run -n RoboDojo pip install cmake`) and resume with `bash scripts/install.sh --from isaaclab`.
+- The `submodules` step runs `git submodule update --remote`, so `third_party/IsaacLab`, `third_party/curobo` and `XPolicyLab` end on their branch heads, not on the commits RoboDojo records. The worker checks only RoboDojo's own revision. Check out `XPolicyLab` at the `robodojo-openpi` pin (`git -C XPolicyLab checkout 432f82b1758c5b1202e42a3dfe014546dbc50871`) so that the simulator side and the policy side use the same XPolicyLab.
+- Then fetch the assets (`bash scripts/init_assets.sh`, needs `git-lfs`) and run `python utils/update_embodiment_config_path.py` from the checkout, as RoboDojo's guide describes.
+
+Add AlphaApollo and its siblings to that environment without letting pip replace Isaac Sim's pinned packages (`numpy==1.26.0`, `websockets==12.0` and others), then check the import:
+
+```bash
+RD_PY=$(conda run -n RoboDojo which python)
+"$RD_PY" -m pip install --no-deps /path/to/AlphaCore /path/to/AlphaDiana /path/to/AlphaDiana/extensions/robotics \
+  -e /path/to/AlphaApollo -e /path/to/AlphaApollo/third_party/vla-evaluation-harness
+"$RD_PY" -c "import alphaapollo.domains.robotics.runtime.backends.robodojo.worker"
+```
+
+Kit 107.3 (Isaac Sim 5.1) can segfault in `librtx.scenedb` right after `app ready` when the driver reports `maxMemoryAllocationSize` as `UINT64_MAX` (seen on RTX 3090 with driver 595, and on other GPUs with newer drivers). The Vulkan layer in [`vulkan_clamp_layer/`](vulkan_clamp_layer/) lowers only that reported limit, to `0xffe00000` bytes (`ALPHAAPOLLO_VK_MAX_ALLOC` overrides it); extensions, features and device creation pass through unchanged. Build it and register it once as a per-user implicit layer (needs `gcc` and the Vulkan headers; set `VULKAN_INCLUDE=<Vulkan-Headers>/include` if they are not installed system-wide). It is active only in processes that set `ALPHAAPOLLO_VK_CLAMP_MAX_ALLOC=1`, as the worker launcher below does; `--uninstall` removes the library and its manifest again:
+
+```bash
+bash examples/robotics/vulkan_clamp_layer/install.sh             # build and register
+bash examples/robotics/vulkan_clamp_layer/install.sh --uninstall # remove
+```
+
+Isaac Sim's renderer also loads `libGLU.so.1` and `libxml2.so.2` from the host; install them (`libglu1-mesa`, `libxml2`) if the worker log shows `cannot open shared object file` for either.
 
 Default-toolset agent recipes additionally need rootless Podman 4.3 or later (the episode workspace uses `--userns=keep-id:uid=…,gid=…`; Podman 3.x fails at workspace setup with `rootless workspace engine operation failed`), Node.js, and Pi Coding Agent (`@earendil-works/pi-coding-agent`) on the host that runs the evaluator. Apollo runs the first `podman` on the evaluator's `PATH`.
 
@@ -132,15 +160,20 @@ The launcher must run `python -m alphaapollo.domains.robotics.runtime.backends.r
 
 ```bash
 #!/usr/bin/env bash
-# rd-worker: start the RoboDojo task worker in the Isaac Sim environment.
-export PYTHONPATH=/opt/AlphaApollo:/opt/vla-evaluation-harness/src${PYTHONPATH:+:$PYTHONPATH}
-exec /opt/isaac-sim/python.sh -m alphaapollo.domains.robotics.runtime.backends.robodojo.worker "$@"
+# rd-worker: start the RoboDojo task worker in RoboDojo's conda environment.
+export OMNI_KIT_ACCEPT_EULA=YES
+# Lower maxMemoryAllocationSize (see Simulator worker environment); harmless where it is not needed.
+export ALPHAAPOLLO_VK_CLAMP_MAX_ALLOC=1
+# The worker blocks Kit's main loop while the agent waits for its model; without this, Kit's
+# 120 s hang detector opens a "Kit appears to be hanging ... terminate?" dialog (zenity) every turn.
+exec /path/to/miniconda3/envs/RoboDojo/bin/python -m alphaapollo.domains.robotics.runtime.backends.robodojo.worker \
+  --kit-args=--/app/hangDetector/enabled=false "$@"
 ```
 
 Contract:
 
 - The interpreter imports Isaac Sim and Isaac Lab, `numpy`, AlphaApollo, and its `alphacore` and `alphadiana` dependencies (the worker reads the frozen panel protocols from `alphadiana`).
-- `vla_eval` must import from a Git checkout of `vla-evaluation-harness` at the pinned revision with a clean working tree, and `git` must be on `PATH`; the worker refuses any other source.
+- `vla_eval` must import from AlphaApollo's `third_party/vla-evaluation-harness` Git checkout (or `$ALPHACORE_ROBOTICS_SOURCES/vla-evaluation-harness`) at the pinned revision with a clean working tree, and `git` must be on `PATH`; the worker refuses any other source.
 - The worker binds `127.0.0.1:<port>` (`backend.options.port`, `19113` by default; parallel engines use `port` to `port + concurrency - 1`), accepts one connection, and serves serial RPC. Apollo waits up to `startup_timeout_s` (300 s) for the port and fails if the launcher process exits first.
 - Stay in the foreground and `exec` the worker: Apollo watches the launcher process, sends it `SIGTERM` on teardown, and writes its output to `worker.log` in the episode directory. The child environment is the evaluator's plus `NO_PROXY` for loopback.
 - Host-only Isaac Kit settings may be added inside the launcher as `--kit-args=--/setting=value`; they must not change rendering, cameras, or physics.
@@ -158,8 +191,18 @@ Managed shared deployments (`shared: true`, used by `robodojo_pi05_harness.yaml`
 ```bash
 #!/usr/bin/env bash
 # rd-policy: start the RoboDojo pi0.5 policy server in the OpenPI environment.
-export PYTHONPATH=/opt/AlphaApollo${PYTHONPATH:+:$PYTHONPATH}
-exec /opt/robodojo-openpi/.venv/bin/python -m alphaapollo.domains.robotics.policy.serving.robodojo_server "$@"
+# JAX preallocates 75% of the GPU by default; allocate on demand so simulators fit on the same GPU.
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+exec /path/to/XPolicyLab/policy/Pi_05/openpi/.venv/bin/python -m alphaapollo.domains.robotics.policy.serving.robodojo_server "$@"
+```
+
+The OpenPI environment is XPolicyLab (`robodojo-openpi`) at the pinned commit: `bash policy/Pi_05/install.sh` there (needs `uv`) creates `policy/Pi_05/openpi/.venv`. Add Apollo's packages and the pinned harness to it without dependencies, as for the worker:
+
+```bash
+uv pip install -p /path/to/XPolicyLab/policy/Pi_05/openpi/.venv/bin/python --no-deps \
+  /path/to/AlphaCore /path/to/AlphaCore/alphacore/interfaces/cli \
+  /path/to/AlphaDiana /path/to/AlphaDiana/extensions/robotics \
+  -e /path/to/AlphaApollo -e /path/to/AlphaApollo/third_party/vla-evaluation-harness
 ```
 
 The deployment port (`18830` by default) must be free before startup; the server must answer on loopback within `startup_timeout_s` and report a fresh seed-0 policy. Compute `APOLLO_ROBODOJO_CHECKPOINT_SHA256` once in the policy environment:
@@ -242,6 +285,8 @@ The Fast-50 and Fast-100 profiles (`alphaapollo/configs/domains/robotics/profile
 Default program-toolset runs need no external services. For the single-view + VLA recipe (`robodojo_default_toolset_programs_single_view_vla_gpt.yaml`) and the composed rigid-skills / closed-loop workflow recipes built on it (including `robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml`), start both loopback sidecars first:
 
 **MoGe-2 single-view `locate` (`ALPHAAPOLLO_LOCATE_SERVICE_URL`, default `http://127.0.0.1:18990`):**
+
+The service runs in its own Python environment with PyTorch (CUDA) and MoGe's requirements: clone [microsoft/MoGe](https://github.com/microsoft/MoGe), install `torch` and `torchvision` for your CUDA and then `pip install -r MoGe/requirements.txt`, and download `model.pt` from the Hugging Face model `Ruicheng/moge-2-vitl-normal`. `GET /health` reports the SHA-256 of the weights file, which v1-family runs record in their method identity.
 
 ```bash
 python examples/robotics/services/single_view_locate.py \
