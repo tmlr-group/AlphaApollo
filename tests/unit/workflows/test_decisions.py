@@ -9,7 +9,7 @@ import pytest
 from alphaapollo.workflows import decisions
 from alphaapollo.workflows.config import ConfigError, load_run_config
 
-EXAMPLE = Path(__file__).resolve().parents[3] / "examples/jev"
+EXAMPLE = Path(__file__).resolve().parents[3] / "tests/fixtures/workflow_decisions"
 
 
 def chooser(monkeypatch, choices=None, *, invalid=False, fail_at=None):

@@ -10,7 +10,7 @@ import pytest
 from alphaapollo.workflows import decisions
 from alphaapollo.workflows.config import ConfigError
 
-EXAMPLE = Path(__file__).resolve().parents[3] / "examples/jev/manifest.json"
+EXAMPLE = Path(__file__).resolve().parents[3] / "tests/fixtures/workflow_decisions/manifest.json"
 ENDPOINT = "http://localhost/v1/systemone"
 TASK = {"id": "canonical-task-02", "problem": "A public statement."}
 

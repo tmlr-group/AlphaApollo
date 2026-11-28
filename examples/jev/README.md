@@ -4,8 +4,8 @@ Run from the repository root with Apollo installed and Node.js 18+ available.
 
 ```sh
 python -m alphaapollo.workflows.decisions \
-  --manifest examples/jev/manifest.json \
-  --task examples/jev/task.json \
+  --manifest tests/fixtures/workflow_decisions/manifest.json \
+  --task tests/fixtures/workflow_decisions/task.json \
   --endpoint http://127.0.0.1:8000/v1/systemone \
   --output runs/jev-example \
   --execute

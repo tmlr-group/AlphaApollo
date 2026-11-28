@@ -94,7 +94,9 @@ def test_rejects_invalid_envelope(menu, change):
 
 
 def test_real_bridge_via_openai_preserves_wire_and_native_evidence(tmp_path, monkeypatch):
-    example = Path(__file__).resolve().parents[3] / "examples/jev/manifest.json"
+    example = (
+        Path(__file__).resolve().parents[3] / "tests/fixtures/workflow_decisions/manifest.json"
+    )
     manifest = json.loads(example.read_text())
     manifest["host"]["defaults"] = ["_self_"]
     source = tmp_path / "manifest.json"
