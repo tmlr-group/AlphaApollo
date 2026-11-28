@@ -351,6 +351,12 @@ class RobotRelay:
                     raise binding_error from cleanup_error
                 raise
 
+    def is_bound_to(self, environment: Any) -> bool:
+        """Identify the binding owner, including after its relay has been closed."""
+
+        with self._lock:
+            return self._environment is not None and self._environment is environment
+
     @property
     def execution_evidence(self) -> dict[str, Any]:
         with self._lock:

@@ -224,16 +224,23 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._vla_public_facts = vla_public_facts
         self._feedback: TurnFeedback | None = None
         self._agent_claim: str | None = None
-        # Validate before reserving ownership. A failed loader releases an unused
-        # claim or closes resources it already started, before any relay is bound.
-        with self._workspace_runtime.claim_for_setup(self._environment_execution_id):
+        binding_query = getattr(self._robot_relay, "is_bound_to", None)
+        owns_relay = (lambda: binding_query(self)) if callable(binding_query) else None
+        # Roll back unused claims, and close an owned relay if setup fails after
+        # binding. Opaque relay adapters keep their existing binding sequence.
+        with self._workspace_runtime.claim_for_setup(
+            self._environment_execution_id, has_owned_resources=owns_relay
+        ):
             if bind_loader is not None and load_artifact is not None:
                 bind_loader(load_artifact)
-        bind_robot_relay(
-            self,
-            workspace=workspace,
-            executable_catalog=catalogs.executable_catalog,
-        )
+            if owns_relay is not None:
+                bind_robot_relay(
+                    self, workspace=workspace, executable_catalog=catalogs.executable_catalog
+                )
+        if owns_relay is None:
+            bind_robot_relay(
+                self, workspace=workspace, executable_catalog=catalogs.executable_catalog
+            )
 
     @property
     def execution_evidence(self) -> dict[str, Any]:

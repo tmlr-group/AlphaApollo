@@ -37,12 +37,18 @@ class WorkspaceRuntime:
     compaction_guide: str | None
     _observation: Any = None
 
-    def claim_for_setup(self, owner_id: str) -> AbstractContextManager[None]:
-        """Reserve ownership while the environment binds its artifact loader."""
+    def claim_for_setup(
+        self, owner_id: str, *, has_owned_resources: Callable[[], bool] | None = None
+    ) -> AbstractContextManager[None]:
+        """Reserve ownership while the environment binds its loader and relay."""
 
         if self._executor is None:
             return nullcontext()
-        return self._executor.claim_environment_for_setup(owner_id)
+        if has_owned_resources is None:
+            return self._executor.claim_environment_for_setup(owner_id)
+        return self._executor.claim_environment_for_setup(
+            owner_id, has_owned_resources=has_owned_resources
+        )
 
     def prepare(self, session: EnvironmentSession, *, timeout_s: float | None) -> None:
         if self._executor is None:

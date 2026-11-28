@@ -192,8 +192,15 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             self._owner = owner_id
 
     @contextmanager
-    def claim_environment_for_setup(self, owner_id):
-        """Roll back a failed setup claim; close resources if setup already used them."""
+    def claim_environment_for_setup(self, owner_id, *, has_owned_resources=None):
+        """Release unused claims or close resources owned by a failed setup.
+
+        An optional ownership query accounts for resources attached before the
+        container starts. An uncertain query retains the claim for cleanup.
+        """
+
+        if has_owned_resources is not None and not callable(has_owned_resources):
+            raise TypeError("has_owned_resources must be callable")
 
         already_owned = True
         try:
@@ -204,16 +211,22 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         except BaseException as setup_error:
             with self._lock:
                 if not already_owned and self._owner == owner_id:
-                    if self._context is None and not self._closed and not self._failed:
-                        self._owner = None
-                    else:
-                        try:
+                    try:
+                        unused = self._context is None and not self._closed and not self._failed
+                        owns_resources = False
+                        if unused and has_owned_resources is not None:
+                            owns_resources = has_owned_resources()
+                            if type(owns_resources) is not bool:
+                                raise TypeError("has_owned_resources must return a boolean")
+                        if unused and not owns_resources:
+                            self._owner = None
+                        else:
                             self.close()
-                        except BaseException as cleanup_error:
-                            self._cleanup_unconfirmed = True
-                            if isinstance(cleanup_error, Exception):
-                                raise setup_error from cleanup_error
-                            raise
+                    except BaseException as cleanup_error:
+                        self._cleanup_unconfirmed = True
+                        if isinstance(cleanup_error, Exception):
+                            raise setup_error from cleanup_error
+                        raise
             raise
 
     @property
