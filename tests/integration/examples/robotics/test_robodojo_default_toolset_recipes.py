@@ -294,6 +294,46 @@ def test_qwen_default_follows_the_gpt_default(prepared, monkeypatch, tmp_path, i
     assert _changed(qwen, gpt) == {"execution.run_id", *GPT_MODEL_DIFF}
 
 
+QWEN_FEATURE_RECIPES = (
+    "robodojo_default_toolset_programs_single_view_vla",
+    "robodojo_default_toolset_programs_single_view_vla_skills",
+    "robodojo_default_toolset_programs_single_view_vla_skills_workflow",
+)
+
+
+@pytest.mark.parametrize("name", QWEN_FEATURE_RECIPES)
+def test_qwen_feature_recipes_are_their_gpt_recipes_on_the_qwen_model(
+    prepared, monkeypatch, tmp_path, name
+):
+    """The Qwen rows of results.md use the GPT feature layers with the Qwen model side."""
+
+    monkeypatch.setattr(method_workspace, "PiFileTools", lambda node, package: None)
+    monkeypatch.setenv("APOLLO_ROBODOJO_CHECKPOINT_SHA256", "d" * 64)
+    qwen = _compose_v1(monkeypatch, tmp_path, f"{name}.yaml")
+    gpt = _compose_v1(monkeypatch, tmp_path, f"{name}_gpt.yaml")
+    assert _changed(qwen, gpt) == {"execution.run_id", *GPT_MODEL_DIFF}
+    assert qwen["execution"]["run_id"] == name.replace("_", "-")
+    _validate(qwen)
+
+
+def test_qwen_no_vla_ablation_drops_only_the_vla(prepared, monkeypatch, tmp_path):
+    monkeypatch.setattr(method_workspace, "PiFileTools", lambda node, package: None)
+    monkeypatch.setenv("APOLLO_ROBODOJO_CHECKPOINT_SHA256", "d" * 64)
+    prefix = "robodojo_default_toolset_programs_single_view"
+    full = _compose_v1(monkeypatch, tmp_path, f"{prefix}_vla_skills_workflow.yaml")
+    ablation = _compose_v1(monkeypatch, tmp_path, f"{prefix}_skills_workflow.yaml")
+    assert _changed(full, ablation) == {
+        "execution.run_id",
+        "deployment",
+        "runtimes.robot_agent.options.tools",
+        "driver.options.toolset",
+    }
+    assert ablation["deployment"] is None
+    assert "vla_act" not in ablation["runtimes"]["robot_agent"]["options"]["tools"]
+    spec = _validate(ablation)
+    assert spec.toolset == default_toolset.TOOLSET_PROGRAMS_SINGLE_VIEW_ID
+
+
 def test_p1_recipe_is_the_gpt_default_apart_from_its_run_id(
     prepared, monkeypatch, tmp_path, integrated
 ):

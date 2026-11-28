@@ -1,0 +1,26 @@
+# Program toolset + single-view locate (MoGe-2) + pi0.5 VLA, Qwen via Pi: the Qwen side of
+# robodojo_default_toolset_programs_single_view_vla_gpt.yaml. It differs from that recipe only
+# in the model settings it inherits from robodojo_default_toolset.yaml (thinking medium,
+# thinking_token_budget 1536, 131,072-token context). "AlphaApollo (w/o skills & workflow)"
+# in the Qwen table of docs/domains/robotics/results.md.
+defaults:
+  - robodojo_default_toolset
+  - domains/robotics/deployment/openpi@deployment: robodojo_shared
+  - _self_
+
+deployment:
+  options:
+    port: ${oc.decode:${oc.env:APOLLO_ROBODOJO_POLICY_PORT,18830}}
+runtimes:
+  robot_agent:
+    options:
+      tools: [observe, locate, move, grasp, release, wait, vla_act, finish, read, bash, edit, write]
+driver:
+  options:
+    toolset: robodojo_programs_single_view_vla
+    locate_service: ${oc.env:ALPHAAPOLLO_LOCATE_SERVICE_URL,http://127.0.0.1:18990}
+    workspace:
+      robot_cli:
+        max_actions_per_call: 32
+execution:
+  run_id: robodojo-default-toolset-programs-single-view-vla
