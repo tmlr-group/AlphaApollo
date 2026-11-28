@@ -1,1 +1,8 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/tmlr-group/AlphaApollo/security/advisories/new
+    about: Please report security issues privately, not as public issues.
+  - name: Documentation
+    url: https://github.com/tmlr-group/AlphaApollo/blob/main/docs/README.md
+    about: Installation, Quickstart, guides, and examples.

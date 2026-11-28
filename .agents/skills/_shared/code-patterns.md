@@ -10,15 +10,15 @@ Used when a module has grown several responsibilities but its import path is
 established. The public path stays; the implementations move.
 
 ```text
-alphaapollo/common/execution/
-├── workspace.py             # 40-line facade: imports + __all__, nothing else
+alphaapollo/tool_execution/
+├── workspace.py             # facade: imports + __all__, nothing else
 └── _workspace/
-    ├── store.py             # content-addressed artifact storage
-    ├── lease.py             # workspace lease and provider lifecycle
-    ├── snapshot.py          # deterministic snapshot and restore
     ├── export.py            # completed-run export bundles and retention
     └── verifier.py          # disposable verifier staging
 ```
+
+The facade also re-exports the shared mechanisms that now live in AlphaCore
+(artifact store, workspace lease and snapshot), so callers keep one import path.
 
 Rules that make it work:
 
@@ -33,54 +33,41 @@ Rules that make it work:
 - Concrete classes now report a different `__module__`. Search for serialized or
   reflection-based consumers before moving them.
 
-The same shape is applied at `execution/session.py` → `_session/`,
-`execution/backends/podman.py` → `_podman/`,
-`execution/tools/builtins/files.py` → `_files/`,
-`execution/tools/builtins/shell.py` → `_shell/`, and
-`trajectory/recorder.py` → `_recorder/`.
+The same shape is applied at `tool_execution/session.py` → `_session/` and
+`tool_execution/tools/builtins/shell.py` → `_shell/`.
 
 ### The identity test that pins it
 
-One test per facade, named `test_*_layout.py`, placed beside the other tests for
-that area. It asserts the public name *is* the split implementation, so a later
-edit cannot leave a second definition behind the facade:
+An identity test asserts the public name *is* the split implementation, so a
+later edit cannot leave a second definition behind the facade. See
+`tests/unit/common/test_facade_layout.py`:
 
 ```python
-"""Compatibility tests for the split workspace implementation."""
-
-from alphaapollo.common.execution._workspace.store import ArtifactStore as SplitArtifactStore
-from alphaapollo.common.execution.workspace import ArtifactStore
+from alphaapollo.tool_execution._workspace.export import WorkspaceExporter as SplitExporter
+from alphaapollo.tool_execution.workspace import WorkspaceExporter
 
 
 def test_workspace_facade_reexports_split_implementations() -> None:
-    assert ArtifactStore is SplitArtifactStore
+    assert WorkspaceExporter is SplitExporter
 ```
 
 ### The README entry that makes it findable
 
-Record every facade in the owning package's README under a module map, stating
-which module is the facade and what each internal module owns. See the
-`## Module map` section of `alphaapollo/common/README.md`.
+Record every facade in the owning package's README, stating which module is the
+facade and what each internal module owns.
 
-## Domain layering inside a shared package
+## Domain layering for answers
 
-`alphaapollo/common/grader/` separates what a layer is allowed to know:
+Answer handling separates what a layer is allowed to know:
 
-- `text.py` is domain-free: find the `\boxed` marker, resolve which span of the
-  output to read, strip presentation. It knows nothing about what an answer means.
-- `math/` holds everything that assumes an answer is a number or an expression:
-  LaTeX normalization, extraction, equivalence, and the graders themselves.
-- `registry.py` resolves the `grader_id` that each prepared task already carries,
-  so a dataset declares how it is scored and an unknown grader fails before any
-  cell runs.
-- A `Grader` owns both halves of its domain—`extract` and `grade`—so a caller
-  dispatches on `grader_id` instead of hard-coding one benchmark's extractor.
-
-`declared.py` stays a separate extractor on purpose: it scans the whole text for
-answer markers because voting groups branches with it, while `math/extract`
-confines its fallbacks to the tail. They share the scanning primitive and nothing
-else, and the reason is recorded at the code. Merging them would change how
-branches group, which has to be its own change.
+- `alphaapollo/domains/math/answers/` holds everything that assumes an answer is
+  a number or an expression: LaTeX normalization (`latex.py`), extraction
+  (`extract.py`) and equivalence (`equivalence.py`).
+- `alphaapollo/reasoning/verification/answers/declared.py` stays a separate
+  extractor on purpose: voting groups branches by the answer each one declares,
+  so it has its own acceptance rules while sharing the scanning approach. The
+  reason is recorded at the code. Merging them would change how branches group,
+  which has to be its own change.
 
 ## Package layout documented at the owner
 
@@ -92,7 +79,7 @@ only after execution returns). A reader answers "where does this happen" and
 
 ## Registry-shaped extension
 
-`alphaapollo/reasoning/runtime/external/` shows the shape to reach for when a
+`alphaapollo/reasoning/agents/external/` shows the shape to reach for when a
 concept genuinely has several vendors:
 
 ```text
@@ -138,23 +125,12 @@ Three states, each with a required treatment:
 | State | Treatment |
 | --- | --- |
 | Written and read | Ordinary field. |
-| Written, unread, no named future | Remove it, and bump `ROW_SCHEMA_VERSION` so no earlier build is reused against the new shape. |
+| Written, unread, no named future | Remove it, and bump the record's schema version so no earlier build is reused against the new shape. |
 | Written, unread, named future or forensic value | Keep it, state at the definition and in the README who would fill and read it or how it is used by hand, and pin both halves with a test so the next sweep of unread fields does not delete it. |
 
-`answer_space` and `grader_params` were removed under the second rule.
-`env_payload`, `reference_solution`, and `raw_digest` are kept under the third:
-`raw_digest`'s documentation states plainly that it is never verified—rebuild and
-diff the column to find rows an upstream dataset edited silently—next to the
-contrast that makes it legible, that the manifest's file digests *are* rehashed
-and enforced on every read.
-
-## Quarantine instead of a category
-
-`examples/` groups by who runs a thing. Material reachable only from a docs page
-lives in `examples/_unowned/`, whose README states what must happen before a file
-leaves: run it, rename it out, add a test, update the doc. The underscore marks a
-holding area rather than a category. Anything with no reference at all is deleted
-instead of quarantined.
+When a kept field is never verified (for example a digest recorded only for
+manual diffing), say so at its definition, next to the fields that *are*
+enforced, so readers do not assume a guarantee that does not exist.
 
 ## Where a configuration is refused
 

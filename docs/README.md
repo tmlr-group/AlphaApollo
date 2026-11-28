@@ -1,11 +1,8 @@
 # AlphaApollo documentation
 
-Start with the [three system flows](../README.md#how-it-fits-together) for an
-[individual question](../README.md#answer-one-question), a
-[scored benchmark](../README.md#run-a-benchmark), or
-[harness and model improvement](../README.md#improve-a-harness-or-model).
-Then [run one offline task](../README.md#quickstart) or use this index for
-installation, configuration, runtime contracts, and domain guides.
+Start with the [project overview](../README.md#how-it-fits-together), then
+[install AlphaApollo](INSTALL.md) and [run one offline task](guides/quickstart.md).
+Use this index for configuration, runtime contracts, and domain guides.
 
 [Start](#install-and-run) · [Workbench](#operate-the-workbench) · [Runtime](#runtime-and-workflow-reference) · [Domains](#domain-guides) · [Integrations](#provider-integrations) · [Develop](#develop-and-test)
 
@@ -13,13 +10,12 @@ installation, configuration, runtime contracts, and domain guides.
 
 | Guide | What it gives you |
 | --- | --- |
-| [Installation](INSTALL.md), [package combinations](guides/environments/package-combinations.md) | Verified first-party wheels, base/CLI/GUI profiles, and separate CPU, Learning, and Robotics environments. |
-| [Local development](guides/environments/mac-local-development.md) | Reproducible lightweight setup, machine/import diagnostics, local Qwen2.5-0.5B and Qwen3-4B profiles, and wheel validation. |
-| [Offline Quickstart](guides/quickstart.md) | Run a scripted task in a clean CLI environment and inspect the result, trajectory, and completed-step checkpoint. |
+| [Installation](INSTALL.md) | Installing AlphaApollo and its sibling packages from GitHub source; base, CLI, Workbench, benchmark, development, Learning, and Robotics profiles. |
+| [Local development](guides/environments/mac-local-development.md) | Lightweight setup, machine and import diagnostics, and local Qwen2.5-0.5B and Qwen3-4B model profiles. |
+| [Offline Quickstart](guides/quickstart.md) | Run a scripted task offline and inspect the result, trajectory, and completed-step checkpoint. |
 | [Basic examples](../examples/basic/README.md), [local inference](../examples/basic/local_inference/README.md) | Minimal workflows, single-task and batch local inference, and trajectory verification scripts. |
-| [Runnable example catalog](../examples/README.md) | Domain examples, search, MCP, standalone tasks, and optional providers. |
-| [Standalone domain recipes](../examples/basic/standalone_domains/README.md) | Bounded installed checks for Math, Bio, Robotics, and Software with separate prerequisites by task. |
-| [Recorded-run replay](../examples/basic/replay/README.md) | Inspect a checked-in run in the AlphaCore browser without live model requests. |
+| [Runnable example catalog](../examples/README.md) | Domain examples, search, MCP, and optional providers. |
+| [Recorded-run replay](../examples/basic/replay/README.md) | Inspect a recorded run in the AlphaCore browser without live model requests. |
 
 ## Operate the workbench
 
@@ -30,7 +26,7 @@ installation, configuration, runtime contracts, and domain guides.
   loopback HTTP API v1 contract.
 - [Local development and model profiles](guides/environments/mac-local-development.md)
   covers the lightweight developer environment, local `llama.cpp` server setups
-  for Qwen2.5-0.5B and Qwen3-4B, diagnostics, and isolated wheel checks.
+  for Qwen2.5-0.5B and Qwen3-4B, and diagnostics.
 
 ## Runtime and workflow reference
 
@@ -42,8 +38,8 @@ installation, configuration, runtime contracts, and domain guides.
 | Workflow configuration and solver/verifier presets | [Workflow configuration and execution](../alphaapollo/workflows/README.md), [packaged Hydra groups](../alphaapollo/configs/) |
 | AIME dataset prep, scored matrix runs, and math data flow | [AIME workflow guide](../alphaapollo/workflows/README.md#aime-2026-scored-runs), [Math tools and information flow](guides/reasoning/math-tools.md#math-benchmark-information-flow) |
 | Native and external agent loops | [Runtime and workflows](guides/reasoning/runtime-and-workflows.md), [reasoning contract](../alphaapollo/reasoning/README.md) |
-| Approved tool surfaces and bridges | [Math tool setup](guides/reasoning/math-tools.md), [external-agent tool bridge](guides/reasoning/external-agent-tool-bridge.md), [Python tool error feedback](guides/reasoning/runtime-and-workflows.md#python-tool-error-feedback) |
-| Environment-owned tasks | [Software recipes](../examples/software/README.md), [standalone domain recipes](../examples/basic/standalone_domains/README.md) |
+| Tool surfaces and bridges | [Math tool setup](guides/reasoning/math-tools.md), [external-agent tool bridge](guides/reasoning/external-agent-tool-bridge.md), [Python tool error feedback](guides/reasoning/runtime-and-workflows.md#python-tool-error-feedback) |
+| Environment-owned tasks | [Software recipes](../examples/software/README.md) |
 
 Before interpreting aggregate metrics from a failed or incomplete run, inspect
 the terminal status, trajectory, and completed-step evidence. Check the
@@ -52,9 +48,8 @@ Workflow resume and task-service recovery have distinct entry points.
 
 ## Domain guides
 
-- [Shared evaluation settings](domains/shared_setting.md) document the Pi Coding
-  Agent version, Qwen sampling, context, compaction, and Qwen server shared
-  across domains.
+- [Shared evaluation settings](domains/shared_setting.md) document the agent,
+  model, sampling, context, and serving settings shared across domains.
 
 ### Math
 
@@ -85,8 +80,7 @@ Workflow resume and task-service recovery have distinct entry points.
 - [Software evaluation settings](domains/software/eval_setting.md) describe
   task sets, feedback revisions, and evaluation reporting.
 - [Software examples](../examples/software/README.md) cover workspace and
-  application tasks; [standalone recipes](../examples/basic/standalone_domains/README.md)
-  include executable repair and its evidence boundary.
+  application tasks.
 
 ## Provider integrations
 
@@ -100,9 +94,9 @@ Workflow resume and task-service recovery have distinct entry points.
 
 ## Develop and test
 
-- [Development policy](DEVELOPMENT.md), [development skills](SKILLS.md),
-  [installation and validation](INSTALL.md#cpu-development-and-validation), and
-  [test ownership](../tests/README.md) give the source and installed
-  verification paths.
+- [Contributing](../CONTRIBUTING.md), [development guide](DEVELOPMENT.md),
+  [development skills](SKILLS.md),
+  [CPU development and tests](INSTALL.md#cpu-development-and-tests), and the
+  [test map](../tests/README.md).
 - [Third-party dependencies](../third_party/README.md) records upstream pins
   and attribution.

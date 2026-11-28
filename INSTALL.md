@@ -1,11 +1,13 @@
 # Installation
 
-Use the [AlphaApollo installation guide](docs/INSTALL.md) for the base
-package, provider combinations, local inference, Workbench and development.
+See the [installation guide](docs/INSTALL.md) for installing AlphaApollo and
+its sibling packages (AlphaCore, AlphaDiana, AlphaHebe) from GitHub source, the
+available profiles, local inference, the Workbench, and development setups.
+Then run the [Quickstart](docs/guides/quickstart.md).
 
-The offline Workflow Quickstart uses the following package profile. Continue
-with the [clean Quickstart environment](docs/INSTALL.md#create-a-clean-quickstart-environment)
-and [first workflow](docs/guides/quickstart.md).
+The offline Quickstart uses the profile below: the `alphacore` and
+`alphacore-cli` distributions plus AlphaApollo with the `cli` extra. Automated
+Quickstart checks read this block.
 
 <!-- quickstart-check: apollo-profile -->
 ```bash

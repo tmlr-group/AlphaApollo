@@ -60,10 +60,10 @@ per round, separately accounted from solver calls; singleton choices cost none.
 Qwen chat completions are not System One. Use the explicit transport:
 
 ```sh
-python examples/software/flashinfer_bench/workflow/jev.py /private/kda.json \
+python examples/software/flashinfer_bench/workflow/jev.py /path/to/kda.json \
   --adaptive --execute --protocol openai --model qwen3.8-27b-fp8 \
-  --endpoint http://127.0.0.1:19400/v1/chat/completions \
-  --output /private/runs/jev-adaptive-001
+  --endpoint http://127.0.0.1:8000/v1/chat/completions \
+  --output runs/jev-adaptive-001
 ```
 
 This uses deployed Qwen as the decision model, not separately trained Jev weights.
@@ -82,10 +82,10 @@ compiler or altering the decision protocol.
 From the repository root:
 
 ```sh
-python examples/software/flashinfer_bench/workflow/jev.py /private/kda.json \
+python examples/software/flashinfer_bench/workflow/jev.py /path/to/kda.json \
   --model YOUR_DEPLOYED_JEV_MODEL \
   --endpoint http://YOUR_HOST:8000/v1/systemone \
-  --output /private/runs/jev-selection-001
+  --output runs/jev-selection-001
 ```
 
 The endpoint must support the System One protocol. Supply its credential through
@@ -200,15 +200,15 @@ and best-candidate-selection loop (sequential feedback search per definition,
 not population evolution). Up to five definitions may run active agents
 concurrently while one shared verifier serializes GPU scoring.
 
-Diana owns the reviewed inventory and official evaluator (requiring Diana commit
+Diana owns the dataset inventory and official evaluator (requiring Diana commit
 `76ebef988e303a236bd5683de5343cd65d4cc47c` or a compatible release); source
 validation uses Core `16435f677648fb8239fe5eb8738fde25d385a419`. Direct's
 prompt, admission rules, and baseline results are unaffected.
 
 ### Prepare and run
 
-Use an approved Apollo/Core/Diana combination and the official FlashInfer extra
-at Diana's pinned revision. Generate the complete reviewed dataset manifest with
+Install compatible Apollo, Core and Diana versions ([INSTALL.md](../../../../docs/INSTALL.md))
+and Diana's official FlashInfer extra. Generate the complete dataset manifest with
 Diana's inventory tool first without dropping dataset gaps or
 hardware-incompatible workloads (`smoke10` selects ten definitions; `full`
 selects the supported set only when Diana's full-stage gate passes).
@@ -239,14 +239,14 @@ when changing sampling or protocol settings.
 export FLASHINFER_MODEL=YOUR_EXACT_MODEL_ID
 export FLASHINFER_PI_PROVIDER=YOUR_PI_PROVIDER_NAME
 export FLASHINFER_DATASET_ROOT=/absolute/path/to/dataset
-export FLASHINFER_MANIFEST=/absolute/path/to/reviewed-manifest.json
+export FLASHINFER_MANIFEST=/absolute/path/to/manifest.json
 python examples/software/flashinfer_bench/prepare.py \
   --config alphaapollo/configs/domains/software/flashinfer_bench/iterative.yaml \
   --output /absolute/path/to/new-run
 python -m alphaapollo.workflows.main --config /absolute/path/to/new-run/run.yaml
 ```
 
-Copy the recipe and enable `allow_execution: true` only inside an approved
+Copy the recipe and enable `allow_execution: true` only inside an
 isolated GPU evaluation environment with exactly one visible evaluation GPU
 matching the manifest. Model-serving GPUs are accessed remotely through the
 provider API (`execution.concurrency: 5` does not allocate ten GPUs). Official

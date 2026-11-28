@@ -164,8 +164,7 @@ public answer leakage. Review trajectories before reporting benchmark scores.
 
 ## Benchmark results
 
-
-The 2026-10-11 run used `gpt-5.6-terra` for generation, page summaries, and
+The reported run used `gpt-5.6-terra` for generation, page summaries, and
 independent semantic judging, with Serper search and MCP `search`/`visit` tools.
 
 | Benchmark | Evaluated scope | Correct / scored | Accuracy |
@@ -188,10 +187,9 @@ all 40 pilot outcomes, including failures, and executed 1,718 additional tasks.
 The batch runner generates answers; scoring used experiment-specific scripts
 and is not part of the single-question workflow.
 
-Evidence is retained locally in `runs/terra-full-20261011/`: `accuracy.json`,
-`execution_summary.json`, `manifest.json`, and per-task predictions and grades.
-These ignored experiment artifacts and credential files are not distributed
-with the example. See [Tools and MCP format](#tools-and-mcp-format) for the
+The run produced `accuracy.json`, `execution_summary.json`, `manifest.json`,
+and per-task predictions and grades. These experiment artifacts are not
+distributed with the example. See [Tools and MCP format](#tools-and-mcp-format) for the
 search/visit interface.
 
 

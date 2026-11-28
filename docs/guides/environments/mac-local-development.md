@@ -9,19 +9,19 @@ and domain validation requirements remain in [INSTALL.md](../../INSTALL.md).
 ## Development setup
 
 Run from the intended Apollo checkout or isolated worktree. Select an installed
-native Python satisfying `pyproject.toml`. Obtain the approved Core, CLI, and
-GUI wheels from the selected combination manifest and verify their SHA-256
-values before running the installer. Private first-party distributions must not
-be replaced with same-named index packages.
+native Python satisfying `pyproject.toml`. `install/setup.sh` installs the
+AlphaCore packages only from local wheels, so build them from source first:
 
 ```bash
 PYTHON="$(command -v python3)"  # inspect this choice; override if it is too old
 "$PYTHON" -c 'import sys,platform; print(sys.executable,sys.version,platform.machine())'
-CORE_WHEEL=/absolute/approved/wheels/alphacore-0.1.4-py3-none-any.whl
-CLI_WHEEL=/absolute/approved/wheels/alphacore_cli-0.2.2-py3-none-any.whl
-GUI_WHEEL=/absolute/approved/wheels/alphacore_gui-0.2.4-py3-none-any.whl
-shasum -a 256 "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL"
-# Compare every printed hash with the approved manifest before continuing.
+"$PYTHON" -m pip wheel --no-deps -w wheels \
+  "alphacore @ git+https://github.com/tmlr-group/AlphaCore.git" \
+  "alphacore-cli @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/cli" \
+  "alphacore-gui @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/gui"
+CORE_WHEEL="$(ls "$PWD"/wheels/alphacore-[0-9]*.whl)"
+CLI_WHEEL="$(ls "$PWD"/wheels/alphacore_cli-*.whl)"
+GUI_WHEEL="$(ls "$PWD"/wheels/alphacore_gui-*.whl)"
 bash install/setup.sh --python "$PYTHON" --venv .venv --extras dev-light --verify-fast \
   --alpha-wheel "$CORE_WHEEL" --alpha-wheel "$CLI_WHEEL" --alpha-wheel "$GUI_WHEEL"
 source .venv/bin/activate
@@ -33,15 +33,15 @@ build frontend. It does not install Torch, simulators, Bio, SciPy, PyArrow, or
 standalone Hebe. The local serving binary has no Python dependency and stays
 separate.
 
-A directory containing one approved wheel per provider can be passed with
-`--alpha-wheelhouse /absolute/approved/wheels` instead of individual
+A directory containing one wheel per sibling package can be passed with
+`--alpha-wheelhouse "$PWD/wheels"` instead of individual
 `--alpha-wheel` flags (duplicate providers are refused). Extras determine which
 providers are required: `api` needs Core; `dev-light` also needs CLI and GUI;
 full `dev`/`test` also need Diana and Hebe. Missing required providers fail
 against an absent local sentinel without index fallback.
 
 Rerunning `install/setup.sh` reuses a healthy environment with the same Python
-minor version and architecture only when already installed private providers
+minor version and architecture only when the already installed sibling packages
 record the supplied wheel hashes. Otherwise the existing path is refused and
 preserved; choose a fresh `--venv` path. To capture a reproducible dependency
 snapshot outside Git:
@@ -92,7 +92,7 @@ integration) or the Learning/Robotics/Bio integration suites.
 
 ## Robotics CPU checks on Mac
 
-Use the [CPU development environment](../../INSTALL.md#cpu-development-and-validation)
+Use the [CPU development environment](../../INSTALL.md#cpu-development-and-tests)
 with the pinned VLA harness and a verified Core wheel providing process-group
 API v3. These fixtures exercise owned Python processes and constructed RoboDojo
 peers without a simulator, checkpoint, or remote policy service:
@@ -120,9 +120,8 @@ else
 fi
 ```
 
-Run `test_rdsim_launcher.py` and `test_rdsync.py` on Linux (or a Linux guest
-container). See the [RoboDojo documentation](../../domains/robotics/README.md)
-for production launcher, simulator, and NVIDIA qualification.
+See the [RoboDojo documentation](../../domains/robotics/README.md) for the
+simulator and GPU requirements of real robotics runs.
 
 ## Local model profiles
 
@@ -222,7 +221,7 @@ curl --fail http://127.0.0.1:8081/props > "$EVIDENCE/server-props.json"
 Packaged recipes in `examples/basic/local_inference/`:
 
 - `qwen3_4b_readonly.yaml` for read-only tools and multi-turn conversations
-- `qwen3_4b_scoped.yaml` for approved edit/test tasks
+- `qwen3_4b_scoped.yaml` for scoped edit/test tasks
 - `qwen3_4b_model.yaml` (runtime overlay composed by the two wrappers above,
   not a standalone workflow)
 
@@ -248,7 +247,7 @@ model checksum, server arguments/log, and constraints alongside results and
 trajectories outside Git.
 
 Wheel validation builds Apollo with setuptools, installs it into a disposable
-venv outside Git checkouts using explicit approved Core and CLI wheels, runs
+venv outside Git checkouts using the Core and CLI wheels built above, runs
 `pip check`, CLI help, public imports (under `python -I`), packaged resource
 reads, and an offline fake workflow, and verifies base-only isolation:
 

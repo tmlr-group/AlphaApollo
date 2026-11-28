@@ -1,109 +1,126 @@
 # Installation
 
-The base package supports Python 3.10+ and installs on CPU. Its direct
-dependencies are AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
-[`pyproject.toml`](../pyproject.toml) is the authority for version bounds.
-Installing the base package does not install Torch or a simulator.
+AlphaApollo supports Python 3.10+ and installs on CPU. The base package depends
+on AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
+[`pyproject.toml`](../pyproject.toml) is the authority for version bounds and
+extras. The base install does not include Torch or a simulator.
+
+AlphaApollo's sibling packages are installed from source on GitHub:
+
+| Distribution | Source | Pip requirement |
+| --- | --- | --- |
+| `alphacore` | [tmlr-group/AlphaCore](https://github.com/tmlr-group/AlphaCore) (repository root) | `"alphacore[memory] @ git+https://github.com/tmlr-group/AlphaCore.git"` |
+| `alphacore-cli` | AlphaCore, `alphacore/interfaces/cli` | `"alphacore-cli @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/cli"` |
+| `alphacore-gui` | AlphaCore, `alphacore/interfaces/gui` | `"alphacore-gui @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/gui"` |
+| `alphadiana` | [tmlr-group/AlphaDiana](https://github.com/tmlr-group/AlphaDiana) | `"alphadiana[data] @ git+https://github.com/tmlr-group/AlphaDiana.git"` |
+| `alphadiana-robotics`, `alphadiana-bio` | AlphaDiana, `extensions/robotics` and `extensions/bio` | `"alphadiana-robotics @ git+https://github.com/tmlr-group/AlphaDiana.git#subdirectory=extensions/robotics"` (same pattern for `extensions/bio`) |
+| `alphahebe` | [tmlr-group/AlphaHebe](https://github.com/tmlr-group/AlphaHebe) | `"alphahebe @ git+https://github.com/tmlr-group/AlphaHebe.git"` |
+
+Install the sibling packages you need **before** AlphaApollo, or in the same
+`pip install` command. AlphaApollo's extras refer to them by name, so pip then
+uses the GitHub copies instead of searching a package index for them.
 
 ## Choose an installation
 
-| Goal | `alpha_packages` | Pip requirement | Extra runtime inputs |
+| Goal | Sibling packages | AlphaApollo extras | Other inputs |
 | --- | --- | --- | --- |
-| Base Python API | `alphacore,alphaapollo` | `alphaapollo` | Caller-supplied task and workflow config. |
-| Offline workflow Quickstart | `alphacore,alphacore-cli,alphaapollo` | `alphaapollo[cli]` | The checkout supplies the fixture and inspector. |
-| Local model inference | Same as offline Quickstart | `alphaapollo[api,cli]` | The chosen endpoint and a matching model/profile. |
-| Scored AIME workflow | `alphacore,alphacore-cli,alphaapollo,alphadiana` | `alphaapollo[api,cli,data]` | AIME dataset access, a provider with the required request options, and a fresh run directory. |
-| Browser workbench | `alphacore,alphacore-gui,alphaapollo` | `alphaapollo[web]` | A registered project/profile, state directory and appropriate model binding. |
-| RoboDojo host client | `alphacore,alphaapollo,alphadiana` | `alphaapollo[robodojo-client]` | Diana Robotics contracts and an externally provisioned simulator/policy service. |
-| CPU development, Learning or Robotics | The provider set for the selected environment below. | Follow the corresponding section. | Source tests, training frameworks or simulator prerequisites specific to that environment. |
+| Python API | `alphacore` | none | Your task and workflow config. |
+| [Offline Quickstart](guides/quickstart.md) | `alphacore`, `alphacore-cli` | `cli` | None; the checkout supplies the fixture and inspector. |
+| Live model inference | `alphacore`, `alphacore-cli` | `api,cli` | An OpenAI-compatible endpoint and model. |
+| Scored AIME workflow | `alphacore`, `alphacore-cli`, `alphadiana[data]` | `api,cli,data` | Dataset access, a compatible endpoint, and a fresh run directory. |
+| Browser Workbench | `alphacore`, `alphacore-gui` | `web` | A project/profile registry, state directory, and model binding. |
+| Harness search | `alphacore`, `alphacore-cli`, `alphahebe` | `cli,optimization` (or an `alphahebe-*` extra) | The recipe's evaluation inputs. |
+| RoboDojo client | `alphacore`, `alphadiana-robotics`, `alphadiana[robotics]` | `robodojo-client` | A separately provisioned simulator and policy service. See [Robotics](#robotics). |
+| CPU development | all of the above | `dev,bio` | See [CPU development and tests](#cpu-development-and-tests). |
+| Learning | `alphacore`, `alphacore-cli`, `alphahebe` | `learning` | A separate Linux Python 3.12 environment. See [Learning](#learning). |
 
-The `cli` and `dev-light` extras require Core CLI 0.2.1 or newer; the `dev`,
-`test`, and `learning` extras require 0.2.2 or newer for Hebe's canonical API.
-All retain the supported 0.2 series. The OpenPI serving parser must retain
-explicit `--policy-seed 0` and `--policy-rng-advance`; Core CLI 0.2.0 cannot do so.
-A historical approved combination containing CLI 0.2.0 remains suitable for
-reproduction, but cannot satisfy these current source extras. The checked-in
-[delivery manifest](../artifacts/combination.json) and
-[CI manifest](../artifacts/ci-combination.json) are both approved and select CLI
-0.2.2 in `mac-arm64-core-layout-20261127`. Use the [source profile instructions](guides/environments/package-combinations.md#explicit-source-development)
-to select an approved combination and verify its matching registry and wheel
-bundle. Independently built CLI candidates need combination review before use
-as approved providers.
+The `cli` and `dev-light` extras need AlphaCore CLI 0.2.1 or newer; `dev`,
+`test` and `learning` need 0.2.2 or newer (all within the 0.2 series).
 
-For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` and export
-`PIP_CONSTRAINT` using that procedure in a fresh environment. Keep only the
-explicit local Apollo checkout outside the approved wheel constraints before
-installing the selected source extras.
+## Create an environment
 
-The CLI row includes Core CLI explicitly. Some approved Apollo wheels delegate
-`python -m alphaapollo.workflows.main` to it. The
-[offline Quickstart](guides/quickstart.md) uses the canonical installed
-`alpha-workflow` command.
-
-## Create a clean Quickstart environment
-
-Set the profile in the same Bash shell you will use for the examples.
-The example selects the offline Workflow CLI profile. A real model requires the API extra from the table.
-
-<!-- quickstart-check: apollo-profile -->
-```bash
-alpha_packages=alphacore,alphacore-cli,alphaapollo
-alpha_requirements=('alphaapollo[cli]')
-```
-
-Open `docs/getting-started.md` in the reviewed AlphaCore checkout. Set the
-inputs under **Install an approved wheel profile**, keep the package
-selection above, and run **Install the selected profile** in the same
-Bash shell from this checkout.
-
-The Core procedure leaves the new environment active and records the selected wheel verification in its output directory.
-
-To exercise the current source checkout, use a reviewed provider profile that
-satisfies the current CLI requirement above; a historical wheel-only Quickstart
-profile may not satisfy it. Install only Apollo from the checkout and keep the
-reviewed providers installed and constrained. Check the resulting dependency set
-before running.
-
-```sh
-uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps -e .
-python -m pip check
-```
-
-For provider fetching, other source-development profiles and complete
-combination verification, follow the
-[approved package-combination procedure](guides/environments/package-combinations.md).
-For a small local model and diagnostics, follow
-[Mac/local development](guides/environments/mac-local-development.md).
-
-## CPU development and validation
-
-The optional [local Alpha workbench](guides/environments/alpha-workbench.md) uses
-the `web` extra with the approved provider constraints. It installs the
-independent `alphacore-gui` application and packaged browser assets. End users need
-no Node build. Workbench browser-check dependencies and their lockfile live in
-`AlphaCore/alphacore/interfaces/gui/browser-tests`; use the Core GUI developer
-instructions for browser checks and the separate evaluation frontend.
-The canonical launcher is `alpha-workbench`; `python -m alphacore_gui`
-forwards the same arguments. Dataset and optimization extras install the
-independent Diana and Hebe providers. Provision the approved private wheel set
-before installing these extras, as shown below.
-Base inference imports do not require the command or browser applications.
-Use the separately installed `alphacore-cli` commands provided by `.[cli]` or the
-development extras; retired Apollo CLI module paths are no longer available.
-
-The CPU validation profile targets Python **3.10 and 3.13**. Use a fresh environment
-for each version, create the five-provider constraints using the
-[source-development procedure](guides/environments/package-combinations.md#explicit-source-development),
-then run the following commands from the repository root:
+Clone AlphaApollo and create a virtual environment:
 
 ```bash
-python -m venv .venv-dev
-source .venv-dev/bin/activate
+git clone https://github.com/tmlr-group/AlphaApollo.git
+cd AlphaApollo
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[dev,bio]"
+```
+
+Then install the profile you chose. The offline Quickstart profile is:
+
+```bash
+python -m pip install \
+  "alphacore[memory] @ git+https://github.com/tmlr-group/AlphaCore.git" \
+  "alphacore-cli @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/cli"
+python -m pip install -e ".[cli]"
+python -m pip check
+alpha-workflow --help
+```
+
+For live inference, install `-e ".[api,cli]"` instead. For other profiles,
+start from the Quickstart profile above (it installs `alphacore`) and add the
+sibling packages from the table, for example:
+
+```bash
+# Scored benchmarks: AlphaDiana datasets and graders
+python -m pip install "alphadiana[data] @ git+https://github.com/tmlr-group/AlphaDiana.git"
+python -m pip install -e ".[api,cli,data]"
+
+# Browser Workbench
+python -m pip install \
+  "alphacore-gui @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/gui"
+python -m pip install -e ".[web]"
+
+# RoboDojo host client: AlphaDiana robotics contracts
+python -m pip install \
+  "alphadiana-robotics @ git+https://github.com/tmlr-group/AlphaDiana.git#subdirectory=extensions/robotics" \
+  "alphadiana[robotics] @ git+https://github.com/tmlr-group/AlphaDiana.git"
+python -m pip install -e ".[robodojo-client]"
+
+# Harness search with AlphaHebe
+python -m pip install "alphahebe @ git+https://github.com/tmlr-group/AlphaHebe.git"
+python -m pip install -e ".[cli,optimization]"
+```
+
+To pin a specific revision of a sibling package, append `@<tag-or-commit>` to
+its Git URL, for example `git+https://github.com/tmlr-group/AlphaCore.git@<commit>`.
+
+The commands are provided by `alphacore-cli` (`alpha-workflow`, `alpha`, and
+related tools) and `alphacore-gui` (`alpha-workbench`). Base inference imports
+do not need either application. Continue with the
+[Quickstart](guides/quickstart.md), or use
+[local model setup](guides/environments/mac-local-development.md) for a small
+local model and the [Workbench guide](guides/environments/alpha-workbench.md)
+for the browser UI.
+
+## CPU development and tests
+
+The CPU test profile targets Python 3.10 and 3.13. The `dev` and `test` extras
+request every sibling package, including AlphaDiana's Bio and Robotics
+companion distributions, which live in subdirectories of the AlphaDiana
+repository. Install them first:
+
+```bash
+python -m pip install \
+  "alphacore[memory] @ git+https://github.com/tmlr-group/AlphaCore.git" \
+  "alphacore-cli @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/cli" \
+  "alphacore-gui @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/gui" \
+  "alphadiana-bio @ git+https://github.com/tmlr-group/AlphaDiana.git#subdirectory=extensions/bio" \
+  "alphadiana-robotics @ git+https://github.com/tmlr-group/AlphaDiana.git#subdirectory=extensions/robotics" \
+  "alphadiana[bio,data,robotics] @ git+https://github.com/tmlr-group/AlphaDiana.git" \
+  "alphahebe @ git+https://github.com/tmlr-group/AlphaHebe.git"
+python -m pip install -e ".[dev,bio]"
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
 python -m pip install -e third_party/vla-evaluation-harness
 python -m pip check
+```
+
+Then run the checks from the repository root:
+
+```bash
 ruff check alphaapollo install tests
 ruff format --check alphaapollo install tests
 python -m pytest -q -ra --ignore=tests/contracts/hebe_compatibility tests
@@ -112,119 +129,71 @@ python -m compileall -q alphaapollo install tests
 git diff --check
 ```
 
-The `dev` and `test` extras pin TextGrad 0.1.8 because the CPU suite executes the
-actual improvement provider and durable selection loop. The Bio extra supplies
-the matrix/data dependencies used by the CPU tests. The development and test
-profiles also request Diana's Bio and Robotics extras. For a Diana release
-that distributes these as separate companion wheels, provision its matching
-`alphadiana-bio` and `alphadiana-robotics` wheels in the offline wheelhouse
-before resolving the Apollo extras. The
-pinned evaluation harness supplies RoboCasa adapter contracts without installing
-a simulator. Node.js 24 is also needed for browser and external-agent bridge tests.
-`.[dev]` alone is sufficient only for tests whose optional dependencies are
-already satisfied; it does not provide a whole-repository test environment.
+For a lighter setup, `-e ".[dev-light]"` installs the CLI, GUI, pytest, ruff,
+and the OpenAI client; it is enough for local-inference and workflow tests whose
+optional dependencies it satisfies. Use `-ra` to see skipped tests: a passing
+CPU suite does not exercise real simulators, live models, GPU training, or
+containers. Node.js 24 is needed for browser and external-agent bridge tests.
+Run the CPU Learning contract checks separately on Linux with Python 3.12, and
+the Robotics boundary checks with Python 3.11.
 
-The command above covers non-Learning tests. Run the CPU Learning contract
-checks separately on Linux with Python 3.12 and the Robotics boundary checks
-with Python 3.11. Real simulator, live model, GPU training and container
-checks still require their documented runtimes. Use `-ra` to report skipped tests and
-record those gaps; a passing CPU suite does not certify those integrations.
-Unqualified `python -m pytest -q` still selects every test and requires all of
-the corresponding optional dependencies.
+`install/setup.sh` creates a virtual environment from a local directory of
+sibling-package wheels and runs `pip check` plus an import check; see
+[`install/README.md`](../install/README.md).
 
-`install/setup.sh` verifies dependency consistency with `pip check` and imports
-the base execution API by default. It does not run the whole test suite or
-qualify the selected optional runtime. Add `--verify-fast` with `--extras dev-light`
-(or a provisioned superset) to run the existing offline development checks;
-`--skip-verify` explicitly omits these installation checks.
-For CPU development, pass the verified `--alpha-wheelhouse "$ALPHA_WHEELHOUSE"`,
-keep `PIP_CONSTRAINT` exported, select `--extras dev,bio`, install the pinned
-harness, and run the CPU commands above. Learning and real-provider checks retain
-their separate environments.
+### Wheel check
 
-Run the applicable test and lint checks above before landing. Record the
-candidate revision, operating system, Python version, installation commands,
-results, and unavailable checks.
-
-## Isolated wheel validation
-
-Run this developer check from a Git checkout. The source distribution includes
-the offline Quickstart recipe and inspector, but does not include the repository's
-development scripts, complete domain guides, or provisioned assets. Links to those
-resources require access to the source repository; unpacking the source archive
-alone does not provide the full development setup.
-
-Use explicit locally approved artifacts from the canonical compatibility manifest,
-checking each SHA256 before execution. Set `CORE_WHEEL`, `CLI_WHEEL` and, for
-`--web`, `GUI_WHEEL` to those exact local wheel paths. The checker builds Apollo, installs its
-inference/interaction profile, runs an actual offline Workflow, and separately
-proves base API imports without CLI, GUI, OpenAI, Diana or Hebe:
+`scripts/check_wheel.py` builds AlphaApollo, installs it into a fresh
+environment with local AlphaCore wheels, runs the offline workflow, and checks
+that base API imports work without the CLI, GUI, OpenAI, AlphaDiana, or
+AlphaHebe. Build the sibling wheels from GitHub source first:
 
 ```bash
+python -m pip wheel --no-deps -w wheels \
+  "alphacore @ git+https://github.com/tmlr-group/AlphaCore.git" \
+  "alphacore-cli @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/cli"
 python scripts/check_wheel.py \
-  --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL"
-# Add --web --gui-wheel "$GUI_WHEEL" for installed workbench validation.
+  --core-wheel wheels/alphacore-*.whl --cli-wheel wheels/alphacore_cli-*.whl
+# Add --web --gui-wheel <alphacore_gui wheel> to check the installed Workbench.
 ```
-
-The optional `--live` mode also requires explicit model and server-manifest paths;
-see the Mac and workbench guides. An unexecuted or failed checker is not an
-installed-package acceptance result.
 
 ## Learning
 
-Use a separate Python 3.12 Linux environment for the CPU Learning contract
-checks. These cover the remaining Hebe contracts for offline DPO and the generic HF
-rollout worker.
-
-The `learning`, `dev`, and `test` extras require Core CLI 0.2.2 or later to
-load Hebe through `alphahebe.api`. Older clients target Hebe's removed
-`alphahebe.improvement_service.api` namespace and cannot load its training recipes.
-
-The current pinned verl no longer contains `recipe.spin`; DPO parity uses
-the retained official SPIN float64 loss/gradient vectors and their source
-revision/hash, rather than importing an absent nested recipe. FastAPI/cachetools support the real trainer
-imports, and Megatron Core/Triton support the pretraining registry imports;
-these are separate from the base and general CPU-development environment.
-These checks do not exercise GPU kernels, distributed training, or checkpoints.
-
-The Learning runtime uses the unmodified official verl v0.9.1 release pinned by
-AlphaHebe (`1876b06d0a3e4e71e06230be10af14492ca8a75b` from
-`https://github.com/verl-project/verl.git`); AlphaApollo no longer tracks a
-`third_party/verl` submodule. Use a separate Python 3.12 training environment
-and install verl from AlphaHebe's pinned dependency setup:
+Use a separate Linux Python 3.12 environment for training and the CPU Learning
+contract checks. The `learning` extra requires `alphahebe` and
+`alphacore-cli[training]` 0.2.2 or later:
 
 ```bash
-python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[learning]"
+python -m pip install \
+  "alphacore[memory] @ git+https://github.com/tmlr-group/AlphaCore.git" \
+  "alphacore-cli[training] @ git+https://github.com/tmlr-group/AlphaCore.git#subdirectory=alphacore/interfaces/cli" \
+  "alphahebe @ git+https://github.com/tmlr-group/AlphaHebe.git"
+python -m pip install -e ".[learning]"
 ```
 
-GPU rollout engines such as vLLM or SGLang still follow verl's platform-specific
-installation guide. They remain optional and are imported only on the Learning
-runtime path.
+The training runtime uses the official verl v0.9.1 release pinned by AlphaHebe
+(`1876b06d0a3e4e71e06230be10af14492ca8a75b` from
+`https://github.com/verl-project/verl.git`); install verl through AlphaHebe's
+dependency setup. GPU rollout engines such as vLLM or SGLang follow verl's
+platform-specific installation guide and are imported only on the Learning path.
 
-This is an explicit upgrade from the previous official `74cebc50` pin. The
-release preserves full-precision FSDP weight synchronization, serializes explicit
-false vLLM flags, and permits NumPy 2 required by current vLLM dependencies.
-Hebe's SFT path continues through `verl.trainer.sft_trainer.run_sft`.
+Respect verl's Transformers bound (`>=5.5.3,!=5.6.0,<5.11`). A compatible CUDA
+profile is Torch 2.10.0, vLLM 0.19.1, Transformers 5.10.2, tokenizers 0.22.2,
+PEFT 0.18.1, and NumPy 2.2.6. FlashAttention must be built for that Torch/CUDA
+ABI. Run `python -m pip check` and the actual trainer imports; an editable
+install alone is not a runtime check. The native HF exporter can label FP32
+tensors as BF16, so validate the reload dtype of full-weight checkpoints against
+the saved tensors (AlphaHebe does this at its export boundary).
 
-Respect verl's Transformers bound (`>=5.5.3,!=5.6.0,<5.11`) when resolving the
-environment. A compatible CUDA profile is Torch 2.10.0, vLLM 0.19.1,
-Transformers 5.10.2, tokenizers 0.22.2, PEFT 0.18.1, and NumPy 2.2.6.
-FlashAttention must be built for that Torch/CUDA ABI. Run `python -m pip check`
-and the actual trainer imports; an editable install alone is not a runtime check.
-The native HF exporter can still label FP32 tensors as BF16: consumers publishing
-full-weight checkpoints must validate their reload dtype against the saved
-tensors (Hebe performs this at its export boundary).
+The CPU Learning checks cover the AlphaHebe contracts for offline DPO and the
+generic HF rollout worker. They do not exercise GPU kernels, distributed
+training, or checkpoints.
 
 ## Robotics
 
 RoboDojo is the primary robotics target. Keep three Python environments
 separate: the AlphaApollo client (`robodojo-client` extra plus `openpi_client`
 and `pyarrow`), the RoboDojo/Isaac Sim worker environment, and the OpenPI
-policy server environment. See [examples/robotics/ROBODOJO.md](../examples/robotics/ROBODOJO.md)
-and [docs/domains/robotics/README.md](domains/robotics/README.md) for pinned
-revisions, dataset preparation, sidecars, and launch commands.
-
-Non-RoboDojo development simulators on `main` (LIBERO, LIBERO-Pro, RoboCasa365,
-and VLABench) use separate container-backed harness recipes under `install/`
-(`bash install/install.sh robotics --env <libero|robocasa|vlabench> --root <dir>`)
-and are not part of the base, development, or RoboDojo release extras.
+policy server environment. See the [RoboDojo guide](../examples/robotics/ROBODOJO.md)
+and the [robotics documentation](domains/robotics/README.md) for pinned
+revisions, dataset preparation, and launch commands.

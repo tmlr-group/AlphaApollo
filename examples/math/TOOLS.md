@@ -1,6 +1,6 @@
 # Using Apollo Math tools from Agent harnesses
 
-This guide is the handoff for harness/evolving integrations. Use the shared
+This guide covers harness and evolutionary-search integrations. Use the shared
 Workflow configuration and public tool IDs; do not construct CGAL, MATLAB,
 SageMath, Regina, or Python executors inside a harness.
 

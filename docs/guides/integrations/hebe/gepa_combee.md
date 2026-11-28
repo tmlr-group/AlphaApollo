@@ -146,10 +146,10 @@ across 16 matched search arms executed in frozen AB/BA order, followed by
 independent reevaluation of three checkpoints five times per arm (240 total
 evaluations).
 
-Earlier baseline numbers came from algorithm commit `37d84042` plus an
-experiment-only observability commit `738d2775`, archived outside repository
-history. Running the protocol below replicates the scientific design on the
-current checkout rather than reproducing archived files byte-for-byte; report
+Earlier baseline numbers came from an earlier algorithm revision plus
+experiment-only observability changes that are not part of this repository.
+Running the protocol below replicates the scientific design on the current
+checkout rather than reproducing those files byte-for-byte; report
 outputs as a new experiment and never pool them with earlier results. The helper
 accepts any OpenAI-compatible `/v1/chat/completions` endpoint exposing
 `gpt-5.6-luna` and `gpt-5.6-terra` (historical runs used a loopback Codex CLI

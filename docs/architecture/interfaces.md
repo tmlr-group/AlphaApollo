@@ -14,9 +14,9 @@ formal evaluation, and Hebe owns improvement and training.
 | Apollo native runtime | Callers embedding the Apollo agent runtime | [`alphaapollo.native_runtime` v1](#native-rollouts) |
 | Hebe optimization | Apollo optional optimization binding | [Hebe providers](#optional-diana-and-hebe-providers) |
 
-Use the [installation profiles](../INSTALL.md) and [package combination
-guide](../guides/environments/package-combinations.md) together. An API version
-is a contract check; use it alongside an appropriate package combination.
+Use the [installation profiles](../INSTALL.md) to select compatible package
+versions. An API version is a contract check; use it alongside compatible
+AlphaCore, AlphaDiana and AlphaHebe versions.
 
 ## Public single-problem execution
 

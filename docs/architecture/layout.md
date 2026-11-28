@@ -4,11 +4,8 @@ Apollo owns ordinary task execution. Core owns reusable execution, storage, memo
 model transport, and the independently installed interaction applications. Diana
 owns prepared data and formal evaluation; Hebe owns improvement and training.
 
-This layout defines the physical ownership map without renaming
-wire tool IDs, configuration keys, persisted records, or historical evidence.
-Moving implementation files changes the installed runtime identity: historical
-state must follow the existing explicit completed-history transition, never a
-rewritten digest or automatic replay.
+This layout defines the physical ownership map. It does not rename wire tool
+IDs, configuration keys or persisted records.
 
 | Responsibility | Canonical implementation |
 | --- | --- |
@@ -45,9 +42,8 @@ live with their domain. It is not a second generic execution framework.
 ## Canonical-only boundary
 
 AlphaApollo removes the legacy `common`, `evolving`, `learning`, `data_preprocess`,
-`workbench`, `applications`, `reasoning.runtime`, and `reasoning.robotics` trees.
-Historical migration reports describe their original versions and are not
-current API documentation.
+`workbench`, `applications`, `reasoning.runtime`, and `reasoning.robotics` trees
+of earlier AlphaApollo versions.
 
 Current callers import the implementation owner directly. Core owns generic
 execution and model transport; Diana owns dataset preparation and formal scoring;
@@ -57,19 +53,12 @@ nested legacy aliases. Public package exports may expose their owned contracts;
 they do not recreate removed namespaces or mutate `sys.modules`.
 
 This is a breaking Python and CLI change. Pickles naming removed modules cannot
-be loaded by this version. Preserve the old verified wheel combination and state
-snapshot to read historical artifacts. Do not rewrite stored digests, enable
-hidden import aliases, or automatically resume historical execution in a new
-runtime. Stable wire schemas and scientific inputs retain their existing versions.
+be loaded by this version; use the earlier version to read artifacts that
+reference them. Stable wire schemas and scientific inputs retain their existing
+versions.
 
 Base schema export loads only Core/Apollo resources from their canonical owners.
 Diana's optional schema owners require explicit `--integration diana`.
-Install the coordinated SHA-verified offline wheel bundle;
-never combine this Apollo wheel with old 0.1 provider applications.
-
-## Verification scope
-
-Structural completion, installed compatibility and real runtime qualification are
-separate claims. See the delivery record for exact candidate checks. Existing
-server reports describe their historical wheel bytes. Deferred container, Codex,
-training, ordinary Pi and Hebe numeric profiles are not made passing by this move.
+Install compatible AlphaCore, AlphaDiana and AlphaHebe versions as described in
+[INSTALL.md](../INSTALL.md); do not combine this release with old 0.1 provider
+applications.
