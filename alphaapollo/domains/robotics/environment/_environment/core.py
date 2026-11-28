@@ -41,17 +41,17 @@ from alphaapollo.domains.robotics.environment._environment.lifecycle import (
 from alphaapollo.domains.robotics.environment._environment.setup import (
     TERMINATION_ENVIRONMENT,
     ArtifactLoader,
+    bind_robot_relay,
     build_catalog_setup,
     validate_budget_options,
     validate_core_options,
     wire_feedback_and_prompt_layers,
-    wire_robot_relay,
 )
 from alphaapollo.domains.robotics.environment._environment.step import (
     ProgramActionResult,
     execute_step,
 )
-from alphaapollo.domains.robotics.environment._environment.workspace import bind_workspace
+from alphaapollo.domains.robotics.environment._environment.workspace import build_workspace
 from alphaapollo.domains.robotics.environment._recording import RobotEventRecorder
 from alphaapollo.domains.robotics.environment.feedback_budget import FeedbackBudget
 from alphaapollo.domains.robotics.environment.projection import (
@@ -178,10 +178,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._environment_execution_id = str(uuid4())
         # One relay result per owning workspace call, consumed by the step pipeline.
         self._program_calls: dict[str, ProgramActionResult] = {}
-        self._workspace_runtime, self._tool_bridge, self._catalog = bind_workspace(
+        self._workspace_runtime, self._tool_bridge, self._catalog = build_workspace(
             self._tool_bridge,
             self._catalog,
-            self._environment_execution_id,
             readonly_workspace=readonly_workspace,
             workspace=workspace,
             archive_dir=workspace_archive_dir,
@@ -190,11 +189,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             load_artifact=load_artifact,
             image_frame=image_frame,
         )
-        wire_robot_relay(
-            self,
-            workspace=workspace,
-            executable_catalog=catalogs.executable_catalog,
-        )
+        self._workflow_control = None
+        self._workflow_control_errors = []
+        self._physical_form_routing_config = None
+        self._physical_form_routing_vla_available = False
+        self._physical_form_routing_evidence = None
+        self._robot_relay = getattr(workspace, "robot_relay", None)
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_ledger = ExecutionTurnLedger()
         self._request_sequence = 0
@@ -211,7 +211,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._closed = False
         self._turns_used = 0
         self._steps_used = 0
-        wire_feedback_and_prompt_layers(
+        bind_loader = wire_feedback_and_prompt_layers(
             self,
             toolset=toolset,
             load_artifact=load_artifact,
@@ -224,6 +224,16 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._vla_public_facts = vla_public_facts
         self._feedback: TurnFeedback | None = None
         self._agent_claim: str | None = None
+        # Validate before reserving ownership. A failed loader releases an unused
+        # claim or closes resources it already started, before any relay is bound.
+        with self._workspace_runtime.claim_for_setup(self._environment_execution_id):
+            if bind_loader is not None and load_artifact is not None:
+                bind_loader(load_artifact)
+        bind_robot_relay(
+            self,
+            workspace=workspace,
+            executable_catalog=catalogs.executable_catalog,
+        )
 
     @property
     def execution_evidence(self) -> dict[str, Any]:

@@ -231,7 +231,8 @@ def test_empty_native_catalog_keeps_close_ownership_and_retry(tmp_path):
 
     native = Native()
     w = workspace(tmp_path)
-    routed, catalog = workspace_routes(native, ToolCatalog(()), w, "owner")
+    routed, catalog = workspace_routes(native, ToolCatalog(()), w)
+    w.claim_environment("owner")
     assert len(catalog.list_specs()) == 4
     with pytest.raises(RuntimeError, match="retry cleanup"):
         routed.close()
@@ -250,7 +251,9 @@ def test_empty_native_without_close_remains_compatible(tmp_path):
         def dispatch(self, action, context):
             raise AssertionError("empty catalog must never dispatch")
 
-    routed, _ = workspace_routes(Native(), ToolCatalog(()), workspace(tmp_path), "owner")
+    w = workspace(tmp_path)
+    routed, _ = workspace_routes(Native(), ToolCatalog(()), w)
+    w.claim_environment("owner")
     routed.close()
     assert routed.closed
 
@@ -276,7 +279,8 @@ def test_empty_native_double_cleanup_failure_keeps_first_error(tmp_path, monkeyp
         raise ValueError("first failure")
 
     monkeypatch.setattr(w, "close", close_workspace)
-    routed, _ = workspace_routes(Native(), ToolCatalog(()), w, "owner")
+    routed, _ = workspace_routes(Native(), ToolCatalog(()), w)
+    w.claim_environment("owner")
     with pytest.raises(ValueError, match="first failure"):
         routed.close()
     assert calls == ["workspace", "native"]

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,6 +36,13 @@ class WorkspaceRuntime:
     _archive_dir: str | None
     compaction_guide: str | None
     _observation: Any = None
+
+    def claim_for_setup(self, owner_id: str) -> AbstractContextManager[None]:
+        """Reserve ownership while the environment binds its artifact loader."""
+
+        if self._executor is None:
+            return nullcontext()
+        return self._executor.claim_environment_for_setup(owner_id)
 
     def prepare(self, session: EnvironmentSession, *, timeout_s: float | None) -> None:
         if self._executor is None:
@@ -116,10 +124,9 @@ class WorkspaceRuntime:
         self._journal.report_incomplete()
 
 
-def bind_workspace(
+def build_workspace(
     bridge: ToolBridge,
     catalog: ToolCatalog,
-    owner_id: str,
     *,
     readonly_workspace: PodmanReadOnlyWorkspaceExecutor | None,
     workspace: PodmanReadOnlyWorkspaceExecutor | None,
@@ -129,14 +136,14 @@ def bind_workspace(
     load_artifact: Callable[[Any], bytes] | None,
     image_frame: str,
 ) -> tuple[WorkspaceRuntime, ToolBridge, ToolCatalog]:
-    """Bind routes and journal without mutating the owning RobotEnvironment."""
+    """Build routes and journal while the caller still owns the workspace."""
 
     if readonly_workspace is not None and workspace is not None:
         raise ValueError("supply only one episode workspace")
     evidence_key = "workspace" if workspace is not None else "readonly_workspace"
     executor = readonly_workspace if workspace is None else workspace
     if executor is not None:
-        bridge, catalog = workspace_routes(bridge, catalog, executor, owner_id)
+        bridge, catalog = workspace_routes(bridge, catalog, executor)
     journal = None
     if callable(getattr(workspace, "append", None)):
         from alphaapollo.domains.robotics.environment._harness_journal import HarnessJournal
@@ -203,7 +210,6 @@ def workspace_routes(
     bridge: ToolBridge,
     catalog: ToolCatalog,
     workspace: PodmanReadOnlyWorkspaceExecutor,
-    owner_id: str,
 ) -> tuple[ToolBridge, ToolCatalog]:
     from alphaapollo.tool_execution.tools.readonly_podman import PodmanReadOnlyWorkspaceExecutor
 
@@ -214,7 +220,6 @@ def workspace_routes(
     if {spec.tool_id for spec in native} & {spec.tool_id for spec in readonly}:
         raise ValueError("workspace tool ids collide with the supplied robotics catalog")
     combined = ToolCatalog((*native, *readonly))
-    workspace.claim_environment(owner_id)
     workspace_bridge = _WorkspaceBridge(
         workspace, allowed_tool_ids=tuple(spec.tool_id for spec in readonly)
     )
