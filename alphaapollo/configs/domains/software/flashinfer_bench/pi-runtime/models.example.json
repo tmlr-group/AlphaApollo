@@ -3,7 +3,7 @@
     "flashinfer": {
       "api": "openai-completions",
       "baseUrl": "http://127.0.0.1:19400/v1",
-      "apiKey": "FLASHINFER_API_KEY",
+      "apiKey": "${FLASHINFER_API_KEY}",
       "models": [
         {
           "id": "qwen3.8-27b-fp8",

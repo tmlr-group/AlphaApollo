@@ -1,0 +1,40 @@
+# Ablation, Qwen via Pi: the full AlphaApollo recipe
+# (robodojo_default_toolset_programs_single_view_vla_skills_workflow.yaml) without the VLA.
+# No vla_act tool and no policy deployment; the toolset is the single-view program toolset;
+# rigid_skills and the closed-loop workflow settings are unchanged (the measured run made no
+# vla_act calls). "Ablation: AlphaApollo (w/o VLA)" in the Qwen table of
+# docs/domains/robotics/results.md.
+defaults:
+  - robodojo_default_toolset
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      tools: [observe, locate, move, grasp, release, wait, finish, read, bash, edit, write]
+driver:
+  options:
+    toolset: robodojo_programs_single_view
+    locate_service: ${oc.env:ALPHAAPOLLO_LOCATE_SERVICE_URL,http://127.0.0.1:18990}
+    workspace:
+      robot_cli:
+        max_actions_per_call: 32
+      skills:
+        enabled: true
+        mode: inline
+        names: [rigid_skills]
+    workflow_control:
+      enabled: true
+      empty_carry_guard: false
+      motion_fault_guard: false
+      defer_guard: false
+      empty_transit_guard: false
+      vla_escalation: true
+      active_stall_recovery: false
+      vla_chunk_actions: 100
+      max_escalations: 1
+    physical_form_routing:
+      enabled: true
+      mode: advisory
+execution:
+  run_id: robodojo-default-toolset-programs-single-view-skills-workflow

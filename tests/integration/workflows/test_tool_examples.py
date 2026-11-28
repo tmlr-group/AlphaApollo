@@ -86,6 +86,32 @@ def test_aime26_examples_name_a_model_instead_of_the_placeholder(
     assert raw["runtimes"]["verifier_runtime"]["options"]["model"] == "other-model"
 
 
+def test_aime26_examples_read_the_endpoint_key_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An authenticated endpoint needs a key without putting it on the command line.
+
+    `--set` overrides are not interpolated, so a key can only reach these recipes
+    through the same env indirection as base_url and model.
+    """
+
+    monkeypatch.delenv("ALPHAAPOLLO_API_KEY", raising=False)
+    for name in ("vanilla", "tool", "cli"):
+        raw = compose_config_mapping(
+            _ROOT / "examples" / "math" / "aime" / "configs" / f"aime26_{name}.yaml"
+        )
+        for runtime in raw["runtimes"].values():
+            assert runtime["options"]["backend"]["options"]["api_key"] == "EMPTY"
+
+    monkeypatch.setenv("ALPHAAPOLLO_API_KEY", "test-key")
+    for name in ("vanilla", "tool", "cli"):
+        raw = compose_config_mapping(
+            _ROOT / "examples" / "math" / "aime" / "configs" / f"aime26_{name}.yaml"
+        )
+        for runtime in raw["runtimes"].values():
+            assert runtime["options"]["backend"]["options"]["api_key"] == "test-key"
+
+
 def test_aime26_variants_override_the_general_base_directly() -> None:
     config_dir = _ROOT / "examples" / "math" / "aime" / "configs"
     raw = {
@@ -111,6 +137,23 @@ def test_aime26_variants_override_the_general_base_directly() -> None:
         "_self_",
     ]
     assert list(config_dir.glob("*/*.yaml")) == []
+
+
+def test_aime26_examples_score_against_the_build_they_read() -> None:
+    """The private gold root must be the prepared build the public rows come from.
+
+    `_aime26_common.sh` prepares `aime2026_30` under the repository's `data/`.
+    A `scoring.dataset_root` one level short resolved to `examples/data`, so
+    every documented AIME run stopped before its first cell.
+    """
+
+    prepared = _ROOT / "data"
+    for name in ("vanilla", "tool", "cli"):
+        config = _example(f"aime26_{name}.yaml")
+        assert config.scoring is not None
+        assert config.scoring.dataset_root == prepared
+        build = prepared / config.scoring.source_id / config.scoring.version
+        assert Path(config.dataset.path).is_relative_to(build)
 
 
 def test_cli_override_applies_after_hydra_composition() -> None:

@@ -53,6 +53,8 @@ On the same layouts and RTX 3090 hardware, AlphaApollo nearly doubles Pi Coding 
 
 Non-Zero counts episodes with at least partial tiered progress (`score > 0`).
 
+The Qwen rows use the Qwen recipes, which are the GPT feature recipes above on the Qwen model side of `robodojo_default_toolset.yaml` (thinking `medium`, `thinking_token_budget` 1536, 131,072-token context): `robodojo_default_toolset_programs_single_view_vla.yaml` (AlphaApollo w/o skills & workflow), `robodojo_default_toolset_programs_single_view_vla_skills.yaml` (w/o workflow), `robodojo_default_toolset_programs_single_view_vla_skills_workflow.yaml` (AlphaApollo) and `robodojo_default_toolset_programs_single_view_skills_workflow.yaml` (w/o VLA). Vanilla Model and Pi Coding Agent are AlphaDiana's `robodojo_general_vanilla.yaml` and `robodojo_general_pi_coding.yaml`. All Qwen rows use the `robodojo_fast50_v1` profile with `require_exact_layout: true`, as in the reproduce command below.
+
 | Method | Success | Score | Non-Zero | Turns | Tokens / Ep |
 |---|---:|---:|---:|---:|---:|
 | Direct VLA (`replan=10`, RTX 3090 ref.) | 28.0% (14/50) | 0.358 | — | — | 0 |
@@ -137,6 +139,13 @@ python -m alphaapollo.workflows.robotics \
 # AlphaApollo (GPT) on l0–9
 python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml \
+  --set evaluation_profile.profile_id=robodojo_fast50_v1 \
+  --set evaluation_profile.rollouts_per_task=10 \
+  --set environment.options.backend.options.require_exact_layout=true
+
+# AlphaApollo (Qwen) on l0–9; the other Qwen rows swap in their recipe from the Qwen section
+python -m alphaapollo.workflows.robotics \
+  --config examples/robotics/configs/runs/robodojo_default_toolset_programs_single_view_vla_skills_workflow.yaml \
   --set evaluation_profile.profile_id=robodojo_fast50_v1 \
   --set evaluation_profile.rollouts_per_task=10 \
   --set environment.options.backend.options.require_exact_layout=true
