@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.reasoning.agents.evidence import partial_agent_evidence
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.reasoning.verification.answers import get_grader
 from alphaapollo.records.trajectory.metrics import (
@@ -251,6 +252,7 @@ def _record_execution_failure(
                 traj_path,
                 input_id=workflow_input.input_id,
                 session_id=session_id,
+                failed_invocations=partial_agent_evidence(exc),
             )
         except (OSError, UnicodeError, ValueError) as recovery_exc:
             recovery_error = f"; checkpoint recovery: {recovery_exc}"

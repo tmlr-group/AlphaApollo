@@ -24,6 +24,7 @@ from alphaapollo.reasoning.agents.external.agents import pi as pi_facade
 from alphaapollo.reasoning.agents.external.agents._pi import (
     config,
     events,
+    failure,
     observation,
     options,
     postprocess,
@@ -33,7 +34,17 @@ from alphaapollo.reasoning.agents.external.agents._pi import (
 )
 
 _FACADE = Path(pi_facade.__file__)
-_PRIVATE_MODULES = (config, options, events, stream, probes, observation, postprocess, session)
+_PRIVATE_MODULES = (
+    config,
+    options,
+    events,
+    stream,
+    probes,
+    observation,
+    postprocess,
+    failure,
+    session,
+)
 _PRIVATE_PREFIX = "alphaapollo.reasoning.agents.external.agents._pi."
 
 

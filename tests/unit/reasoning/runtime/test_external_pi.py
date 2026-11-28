@@ -34,6 +34,7 @@ import pytest
 from alphacore.generation.base import SamplingOptions
 
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.evidence import partial_external_outcome
 from alphaapollo.reasoning.agents.external.agents import pi as pi_module
 from alphaapollo.reasoning.agents.external.agents.pi import (
     AUDIT_ENV,
@@ -453,11 +454,51 @@ class TestSessionContinuation:
         try:
             session.run(_task(), workspace=tmp_path)
             recorder.returncode = 1
-            with pytest.raises(RuntimeError, match="Pi conversation round failed.*external_error"):
+            with pytest.raises(
+                RuntimeError, match="Pi conversation round failed.*external_error"
+            ) as failure:
                 session.run(_task(), workspace=tmp_path)
+            # No result, but the rejected round stays available as evidence.
+            rejected = partial_external_outcome(failure.value)
+            assert rejected.termination_reason == "external_error"
+            assert rejected.events
             with pytest.raises(RuntimeError, match="cannot resume a failed Pi conversation"):
                 session.run(_task(), workspace=tmp_path)
             assert recorder.calls == 2
+        finally:
+            session.close()
+
+    def test_failed_round_error_names_the_provider_failure(self, tmp_path: Path) -> None:
+        """A continued round keeps no partial result, so its error must say why."""
+
+        class _ProviderFailure(_ConversationRecorder):
+            def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+                run = super().__call__(argv, **kwargs)
+                if self.calls == 1:
+                    return run
+                header = json.loads(self.stdout.splitlines()[0])
+                self.stdout = _stream(
+                    header,
+                    _assistant_message(
+                        [],
+                        provider="openai",
+                        model="test-model",
+                        stopReason="error",
+                        errorMessage="terminated: upstream closed the stream",
+                    ),
+                )
+                return _Recorder.__call__(self, argv, **kwargs)
+
+        recorder = _ProviderFailure()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            session.run(_task(), workspace=tmp_path)
+            with pytest.raises(RuntimeError) as failure:
+                session.run(_task(), workspace=tmp_path)
+            message = str(failure.value)
+            assert "Pi conversation round failed (external_error" in message
+            assert "provider_error=terminated: upstream closed the stream" in message
+            assert "assistant_stop_reason=error" in message
         finally:
             session.close()
 

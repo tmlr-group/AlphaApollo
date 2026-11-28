@@ -1282,3 +1282,122 @@ class TestExternalRuntimeModelAuthority:
         assert "runtimes.solver.options.model" in message
         assert "'other-model'" in message
         assert "'configured-model'" in message
+
+
+def test_failed_candidate_snapshot_keeps_the_invocation_trajectory(tmp_path: Path) -> None:
+    """A step that fails after model turns keeps those turns as partial evidence."""
+
+    from alphaapollo.records.workflow import ScoredTask
+    from alphaapollo.workflows.run import run_batch
+
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"] = _external_runtime(
+        tool_id="bash",
+        tool_arguments={"command": "ls"},
+        tool_result="nothing written",
+        usage={"input": 11, "output": 7},
+    )
+    raw["runtimes"]["solver"]["options"]["candidate_file"] = "solution.cpp"
+    problem = ScoredTask(id="p", problem="Public problem p.", gold_answer="", metadata={})
+
+    record = run_batch(
+        parse_run_config(raw, base_dir=tmp_path), workdir=tmp_path / "w", problems=[problem]
+    )[0]
+
+    assert record.termination_reason == "error"
+    assert record.metrics_evidence_status == "partial"
+    assert record.solver_tool_calls == 1
+    assert (record.prompt_tokens, record.completion_tokens) == (11, 7)
+    assert any("failed invocation" in gap for gap in record.metrics_evidence_gaps)
+    cell = next((tmp_path / "w").glob("*/p0000/sample-000"))
+    result = json.loads((cell / "result.json").read_text(encoding="utf-8"))
+    assert "could not be opened as a regular file" in result["error"]
+    assert result["solver_tool_calls"] == 1
+    assert result["metrics_evidence_status"] == "partial"
+    assert (cell / "traj.jsonl").stat().st_size
+
+
+def test_failed_invocation_of_another_input_is_not_projected(tmp_path: Path) -> None:
+    from alphaapollo.reasoning.agents import AgentTask
+    from alphaapollo.reasoning.agents.evidence import PartialAgentEvidence
+    from alphaapollo.records.trajectory.metrics import TrajectoryEvidenceError
+    from alphaapollo.workflows._data.projection import write_checkpoint_trajectory_projection
+
+    config = _config(tmp_path)
+    task = AgentTask(
+        task_id="other:branch-0:solve:iteration-1",
+        system="",
+        prompt="",
+        metadata={
+            "workflow_input_id": "other",
+            "workflow_step_id": "solve",
+            "branch_index": 0,
+            "iteration": 1,
+        },
+    )
+    from alphaapollo.reasoning.agents.external import FakeExternalSession
+    from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
+
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(answer="done"),
+        agent="fake",
+        model="test",
+        workspace_root=tmp_path / "ws",
+    )
+    try:
+        (completed,) = runtime.run_batch([task])
+    finally:
+        runtime.close()
+    assert completed.turns
+    foreign = PartialAgentEvidence(task, completed)
+    path = tmp_path / "traj.jsonl"
+    with pytest.raises(TrajectoryEvidenceError, match="does not belong"):
+        write_checkpoint_trajectory_projection(
+            config, path, input_id="t-1", session_id="s", failed_invocations=(foreign,)
+        )
+    assert not path.exists()
+
+
+def test_zero_turn_failure_keeps_the_base_error_and_writes_no_trajectory(tmp_path: Path) -> None:
+    """A failure before any turn adds no evidence, no gap and no error suffix."""
+
+    from alphaapollo.reasoning.agents import AgentResult, AgentTask
+    from alphaapollo.reasoning.agents.evidence import PartialAgentEvidence
+    from alphaapollo.records.workflow import ScoredTask
+    from alphaapollo.workflows._data.projection import write_checkpoint_trajectory_projection
+    from alphaapollo.workflows.run import run_batch
+
+    config = _config(tmp_path)
+    task = AgentTask(
+        task_id="t-1:branch-0:solve:iteration-1",
+        system="",
+        prompt="",
+        metadata={
+            "workflow_input_id": "t-1",
+            "workflow_step_id": "solve",
+            "branch_index": 0,
+            "iteration": 1,
+        },
+    )
+    empty = PartialAgentEvidence(task, AgentResult(task_id=task.task_id, final_text=""))
+    path = tmp_path / "traj.jsonl"
+    assert not write_checkpoint_trajectory_projection(
+        config, path, input_id="t-1", session_id="s", failed_invocations=(empty,)
+    )
+    assert not path.exists()
+
+    # End to end: an agent that returns no turns and writes no candidate.
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"] = _external_runtime(answer="")
+    raw["runtimes"]["solver"]["options"]["candidate_file"] = "solution.cpp"
+    problem = ScoredTask(id="p", problem="Public problem p.", gold_answer="", metadata={})
+    record = run_batch(
+        parse_run_config(raw, base_dir=tmp_path), workdir=tmp_path / "w", problems=[problem]
+    )[0]
+    cell = next((tmp_path / "w").glob("*/p0000/sample-000"))
+    result = json.loads((cell / "result.json").read_text(encoding="utf-8"))
+    assert result["error"] == (
+        "ValueError: candidate file 'solution.cpp' could not be opened as a regular file"
+    )
+    assert record.metrics_evidence_status == "unavailable"
+    assert not (cell / "traj.jsonl").exists() or not (cell / "traj.jsonl").stat().st_size
