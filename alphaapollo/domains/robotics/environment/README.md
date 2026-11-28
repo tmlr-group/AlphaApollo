@@ -12,8 +12,8 @@ it has no backend access. Tool schemas live in
 | --- | --- |
 | `__init__.py` | Package overview and public exports (`RobotEnvironment` and projection entry points). |
 | `environment.py` | Thin stable facade re-exporting `RobotEnvironment` from `_environment/`. |
-| `_environment/core.py` | `RobotEnvironment` class surface, configuration hooks, runtime projection, and session/budget helpers. |
-| `_environment/setup.py` | Construction-time validation and catalog/extension wiring (workspace, harness, relay, prompt layers). |
+| `_environment/robot_environment.py` | `RobotEnvironment` class surface, configuration hooks, runtime projection, and session/budget helpers. |
+| `_environment/construction.py` | Construction-time validation and catalog/extension wiring (workspace, harness, relay, prompt layers). |
 | `_environment/lifecycle.py` | Episode `init()` reset/opening-context assembly, `current_input()` handoff projection, and `close()` cleanup. |
 | `_environment/step.py` | `ProgramActionResult` and the single-turn normalization, budget, dispatch, workflow-control, and terminal pipeline. |
 | `_environment/dispatch.py` | Request authorization, schema/expectation checks, local tool handlers (`read_feedback`, `read_robotics_skill`, observation tools), and bridge dispatch. |
@@ -64,7 +64,7 @@ backend result, while success exactly at the limit remains valid.
 ## Private evaluation outcomes
 
 Model-facing feedback signals episode termination and whether another action is
-required. Its legacy `environment_success` key is always `null`, including after
+required. Its `environment_success` key is always `null`, including after
 native termination, budget exhaustion and an accepted `finish` claim. It does not provide a task-verdict
 query or native score. Identical public observations and step counts produce
 identical feedback when only the private task verdict changes.

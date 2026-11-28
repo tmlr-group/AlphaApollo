@@ -12,6 +12,11 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from alphaapollo.domains.robotics.environment._environment.construction import (
+    TERMINATION_ENVIRONMENT,
+    TERMINATION_STEPS,
+    TERMINATION_TURNS,
+)
 from alphaapollo.domains.robotics.environment._environment.dispatch import (
     execute_bridge_tool,
     execute_local_feedback_or_skill,
@@ -27,11 +32,6 @@ from alphaapollo.domains.robotics.environment._environment.feedback import (
     build_observation_payload,
     record_action_feedback,
     select_step_images,
-)
-from alphaapollo.domains.robotics.environment._environment.setup import (
-    TERMINATION_ENVIRONMENT,
-    TERMINATION_STEPS,
-    TERMINATION_TURNS,
 )
 from alphaapollo.domains.robotics.environment._environment.transitions import (
     build_inactive_session_terminal,

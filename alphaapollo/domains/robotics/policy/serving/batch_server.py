@@ -1,6 +1,7 @@
-"""Compatibility transport; native endpoints delegate to SharedPolicyService.
+"""Batched websocket policy server.
 
-Only callers without a harness endpoint use the historical batching queue.
+With a harness port, serving delegates to :class:`SharedPolicyService`; without one,
+sessions share this server's batching queue.
 """
 
 import asyncio

@@ -183,7 +183,7 @@ def test_worker_exposes_physical_fingers_only_with_diagnostic_depth(
         worker.test_env, "capture_manager", SimpleNamespace(_apollo_projection={}), raising=False
     )
     monkeypatch.setattr(
-        "alphaapollo.domains.robotics.runtime.backends.robodojo.geometry.depth_frames",
+        "alphaapollo.domains.robotics.runtime.backends.robodojo.depth.depth_frames",
         lambda env, vision: {"fixed_camera": (np.ones((4, 5)) if metric_depth else None, {})},
     )
     worker.dispatch("reset", {"seed": 0})

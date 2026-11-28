@@ -35,7 +35,6 @@ from alphaapollo.domains.robotics.environment._projection.observation import (
     agent_observation_payload,
     format_observation,
     observation_payload,
-    observation_to_payload,
 )
 from alphaapollo.domains.robotics.environment._projection.observation import (
     attach_action_feedback as attach_action_feedback,
@@ -73,7 +72,6 @@ __all__ = [
     "is_review_proposal",
     "load_observation_image_blocks",
     "observation_payload",
-    "observation_to_payload",
     "perception_overlay",
     "project_model_action",
     "project_model_response",

@@ -3,11 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Provider-neutral VLA tool contracts and the ``vla_act`` handler.
-
-``VLAResult`` is owned by :mod:`alphaapollo.domains.robotics.policy` and remains
-available here as a compatibility re-export.
-"""
+"""Provider-neutral VLA tool contracts and the ``vla_act`` handler."""
 
 from __future__ import annotations
 
@@ -15,9 +11,7 @@ import json
 import math
 import time
 from dataclasses import KW_ONLY, dataclass, field, replace
-from typing import Any, Protocol, runtime_checkable
-
-from alphacore.generation.vla.result import VLAResult
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
@@ -46,6 +40,9 @@ from alphaapollo.tool_execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
+
+if TYPE_CHECKING:
+    from alphacore.generation.vla.result import VLAResult
 
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
 
@@ -911,7 +908,6 @@ __all__ = [
     "VLAActTool",
     "VLAProvider",
     "VLARequest",
-    "VLAResult",
     "VLAStallPolicy",
     "detect_stall",
 ]

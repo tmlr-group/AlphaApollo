@@ -3,7 +3,7 @@
 Only the final persisted retry is covered. Environment transition projections
 are deliberately ignored: the Agent ledger is the authoritative occurrence set.
 The pipeline validates the execution graph, reconciles actions and service receipts,
-then projects metrics. Controller counts remain available for legacy evidence.
+then projects metrics. Evidence without an execution graph keeps controller counts.
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ def _project(evidence: Mapping[str, Any]) -> dict:
     drivers = evidence["driver_attempts"]
     attempts = evidence["action_attempts"]
     execution = evidence.get("execution")
-    # Preserve the legacy fallback and rejection order: controller shape precedes the graph.
+    # Controller counts are validated before the graph and are the whole result without one.
     metrics = _controller_metrics(drivers, attempts)
     if not isinstance(execution, Mapping) or execution.get("schema_version") != 2:
         return metrics

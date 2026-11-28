@@ -17,14 +17,12 @@ from typing import TYPE_CHECKING, Any
 
 from alphacore.artifacts.schemas import require_json_value
 from alphacore.generation.vla.base import PublicVLAAdapter
+from alphacore.generation.vla.result import VLAResult
 
 from alphaapollo.domains.robotics.runtime import RobotActionLayout
 
 if TYPE_CHECKING:
-    from alphaapollo.domains.robotics.tools.vla import (
-        VLARequest,
-        VLAResult,
-    )
+    from alphaapollo.domains.robotics.tools.vla import VLARequest
 from alphaapollo.domains.robotics.planning.methods._agentic.outcome import _positive_int
 
 
@@ -98,7 +96,6 @@ class AgenticVLAProvider:
         from alphaapollo.domains.robotics.tools.vla import (
             PolicyPredictionError,
             VLARequest,
-            VLAResult,
         )
 
         if not isinstance(request, VLARequest):

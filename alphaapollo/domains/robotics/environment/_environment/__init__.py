@@ -6,7 +6,7 @@
 """Internal implementation modules for :class:`RobotEnvironment`.
 
 Responsibilities are split along the environment lifecycle and step pipeline:
-- ``setup``: constants, construction-time validation, and catalog/extension wiring.
+- ``construction``: constants, construction-time validation, and catalog/extension wiring.
 - ``lifecycle``: episode ``init()``, ``current_input()`` handoff projection, and ``close()``.
 - ``step``: single-turn action normalization, preflight, dispatch routing, and
   post-step terminal decision pipeline.
@@ -19,7 +19,7 @@ Responsibilities are split along the environment lifecycle and step pipeline:
 - ``observation_tools``: bounded episode-local public observation history and read-only
   image inspection requests.
 - ``workspace``: optional rootless Podman workspace routing and lifecycle bridge.
-- ``core``: :class:`RobotEnvironment` public class surface and orchestration.
+- ``robot_environment``: :class:`RobotEnvironment` public class surface and orchestration.
 
 Callers should import from ``alphaapollo.domains.robotics.environment``.
 """

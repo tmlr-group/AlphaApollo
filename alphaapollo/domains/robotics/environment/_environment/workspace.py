@@ -81,7 +81,7 @@ class WorkspaceRuntime:
 
     @property
     def close_evidence(self) -> dict[str, Any]:
-        # CLOSED events historically contain only the executor snapshot.
+        # CLOSED events carry only the executor snapshot.
         if self._executor is None:
             return {}
         return {self._evidence_key: self._executor.execution_evidence}

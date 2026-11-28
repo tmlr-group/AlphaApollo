@@ -311,7 +311,7 @@ def serve(
 
 
 def main(argv=None):
-    """Forward the historical command to its independent Core presentation owner."""
+    """Run the ``robodojo_server`` command through ``alphacore_cli.robodojo_server``."""
     from alphacore_cli.robodojo_server import main as command
 
     return command(argv)

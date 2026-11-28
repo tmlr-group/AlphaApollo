@@ -192,14 +192,21 @@ robotics-services = [
 ]
 # Host-side client, Diana-owned prepared task/action contracts, robotics
 # geometry helpers (SciPy), and vla-evaluation-harness runtime deps used by
-# ``execution.engine: harness`` (Direct VLA). Isaac Sim and the native OpenPI
-# client/server remain in external policy environments.
+# ``execution.engine: harness`` (Direct VLA). The default-toolset agent recipes
+# run Pi, whose bridge starts Apollo's robot MCP server with ``sys.executable``,
+# so the client interpreter also needs MCP. Prepared datasets are Parquet; pyarrow
+# stays below 26 (26 requires NumPy 2, while ``openpi-client`` pins NumPy < 2).
+# Isaac Sim and the native OpenPI client/server remain in external policy
+# environments.
 robodojo-client = [
     "alphacore[robotics-media]>=0.1.4,<0.2",
     "alphadiana[robotics]>=0.2.0,<0.3",
+    "anyio>=4.7,<5",
     "jsonargparse[signatures]>=4.36",
     "lazyregistry>=0.4.0",
+    "mcp>=1.27,<2",
     "msgpack>=1,<2",
+    "pyarrow>=15,<26",
     "rich>=13.0",
     "scipy>=1.11,<2",
     "websockets>=15,<16",

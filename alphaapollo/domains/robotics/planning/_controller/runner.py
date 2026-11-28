@@ -441,8 +441,8 @@ def _preflight_action_capabilities(
     journal: ExecutionJournal,
     episode_execution_id: str,
 ) -> None:
-    # Native capabilities exist only after reset/settling. Legacy third-party
-    # backends without this optional contract retain their existing behavior.
+    # Native capabilities exist only after reset/settling. The caller runs this
+    # check only when both backend and method opt into the capability contract.
     assert callable(validate)
     with (
         execution_scope(journal, episode_execution_id),

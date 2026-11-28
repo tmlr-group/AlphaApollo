@@ -57,11 +57,25 @@ Pinned upstream revisions (AlphaCore `alphacore.environments.robotics.sources.VE
 
 Keep three Python environments separate:
 
-1. The Apollo client: AlphaApollo with the `robodojo-client` extra plus `openpi_client` and `pyarrow`.
+1. The Apollo client: AlphaApollo with the `robodojo-client` extra (it includes the MCP server that Pi's robot bridge starts in this interpreter, and `pyarrow<26`), plus `openpi-client` for VLA recipes. Install them in one command, for example `pip install -e ".[robodojo-client]" openpi-client`: `openpi-client` pins `numpy<2`, so the resolver must pick NumPy-1-compatible `pandas` and `pyarrow` at the same time.
 2. The simulator worker environment: Isaac Sim and RoboDojo installed by RoboDojo's own instructions, plus AlphaApollo and the pinned `vla-evaluation-harness` (see [Worker launcher](#worker-launcher)).
 3. The OpenPI policy environment: the pinned `robodojo-openpi` checkout with JAX on a GPU, plus AlphaApollo and AlphaCore (the server command forwards to `alphacore_cli.robodojo_server`; see [Policy launcher](#policy-launcher)).
 
-Default-toolset agent recipes additionally need rootless Podman, Node.js, and Pi Coding Agent (`@earendil-works/pi-coding-agent`) on the host that runs the evaluator.
+Default-toolset agent recipes additionally need rootless Podman 4.3 or later (the episode workspace uses `--userns=keep-id:uid=…,gid=…`; Podman 3.x fails at workspace setup with `rootless workspace engine operation failed`), Node.js, and Pi Coding Agent (`@earendil-works/pi-coding-agent`) on the host that runs the evaluator. Apollo runs the first `podman` on the evaluator's `PATH`.
+
+For Qwen recipes, define the Pi provider named by `ALPHAAPOLLO_PI_PROVIDER` (default `harness-qwen`) in `models.json` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`), for example:
+
+```json
+{"providers": {"harness-qwen": {
+  "baseUrl": "http://127.0.0.1:8000/v1", "api": "openai-completions",
+  "apiKey": "!cat /path/to/private/key-file", "authHeader": true,
+  "models": [{"id": "qwen3.8-27b-fp8", "reasoning": true, "input": ["text", "image"],
+              "contextWindow": 131072, "maxTokens": 131072,
+              "compat": {"supportsDeveloperRole": false, "supportsReasoningEffort": true,
+                         "supportsStore": false, "maxTokensField": "max_tokens"}}]}}}
+```
+
+Keep the key file private (mode `0600`); the `!command` form keeps the key itself out of `models.json`.
 
 For GPT configs via Pi Coding Agent, sign in on the host before launching (credentials stay in host `auth.json` and are never mounted into episode containers):
 

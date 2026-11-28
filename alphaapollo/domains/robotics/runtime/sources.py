@@ -1,4 +1,4 @@
-"""Core source discovery with the historical Apollo checkout fallback."""
+"""Core source discovery rooted at this checkout's ``third_party`` directory."""
 
 from pathlib import Path
 

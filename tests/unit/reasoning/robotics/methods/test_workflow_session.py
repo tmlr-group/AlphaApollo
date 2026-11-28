@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
+from alphacore.generation.vla.result import VLAResult
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
 from alphaapollo.domains.robotics.planning import (
@@ -27,7 +28,6 @@ from alphaapollo.domains.robotics.runtime import (
     RobotTransition,
 )
 from alphaapollo.domains.robotics.runtime.backends import FakeBackend
-from alphaapollo.domains.robotics.tools import VLAResult
 from alphaapollo.reasoning.agents import (
     AgentResult,
     AgentRuntime,

@@ -1,7 +1,8 @@
 """Explicit episode sampling context, independent of simulator and worker layout.
 
 The evaluator binds stable public episode coordinates. Adapters send them only
-to servers advertising this opt-in protocol; legacy sampling stays unchanged.
+to servers advertising this opt-in protocol; other servers keep connection-scoped
+sampling.
 No run ID, process ID, connection ID or simulator RNG participates.
 """
 

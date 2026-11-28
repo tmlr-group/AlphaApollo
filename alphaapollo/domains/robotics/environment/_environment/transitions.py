@@ -12,16 +12,16 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
+from alphaapollo.domains.robotics.environment._environment.construction import (
+    TERMINATION_ENVIRONMENT,
+    TERMINATION_INTERNAL,
+)
 from alphaapollo.domains.robotics.environment._environment.dispatch import tool_result_validity
 from alphaapollo.domains.robotics.environment._environment.feedback import (
     add_budget_context,
     build_observation_payload,
     format_turn,
     record_action_feedback,
-)
-from alphaapollo.domains.robotics.environment._environment.setup import (
-    TERMINATION_ENVIRONMENT,
-    TERMINATION_INTERNAL,
 )
 from alphaapollo.domains.robotics.environment._recording import (
     capture_tool_error,

@@ -160,7 +160,7 @@ def test_structured_robot_call_ignores_python_tags_in_assistant_content() -> Non
 
 
 def test_agent_observation_payload_is_a_fail_closed_allowlist() -> None:
-    from alphaapollo.domains.robotics.environment.projection import observation_to_payload
+    from alphaapollo.domains.robotics.environment.projection import agent_observation_payload
 
     digest = "a" * 64
     canaries = {
@@ -186,7 +186,7 @@ def test_agent_observation_payload_is_a_fail_closed_allowlist() -> None:
 
     public_observation = to_public_robot_observation(observation)
     assert public_observation.proprioception is not None
-    payload = observation_to_payload(public_observation)
+    payload = agent_observation_payload(public_observation)
 
     assert payload == {"visible_views": ["camera_view_1"]}
     encoded = json.dumps(payload, sort_keys=True)

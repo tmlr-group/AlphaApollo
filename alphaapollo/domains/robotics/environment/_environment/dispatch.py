@@ -14,7 +14,7 @@ from typing import Any
 
 from alphacore.execution.tools.schemas import ToolCallRecord
 
-from alphaapollo.domains.robotics.environment._environment.setup import DEADLINE_MARGIN_S
+from alphaapollo.domains.robotics.environment._environment.construction import DEADLINE_MARGIN_S
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.base import EnvironmentSession
 from alphaapollo.tool_execution.environments.default.bridge import ToolBridgeResult

@@ -4,7 +4,7 @@
 # you may not use this file except in compliance with the License.
 
 
-"""Compatibility execution adapters over the shared episode resource session."""
+"""Execution adapters that run one Agent trajectory per controller interaction."""
 
 from __future__ import annotations
 

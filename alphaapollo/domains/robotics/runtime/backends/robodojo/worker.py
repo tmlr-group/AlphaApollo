@@ -207,7 +207,7 @@ class NativeWorker:
             raise ValueError("Native harness omitted required camera/state")
         capture = getattr(self.benchmark._env, "capture_manager", None)
         if hasattr(capture, "_apollo_projection"):
-            from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import depth_frames
+            from alphaapollo.domains.robotics.runtime.backends.robodojo.depth import depth_frames
 
             self.depth_frames = depth_frames(self.benchmark._env, raw["vision"])
             observation["camera_calibration"] = {
@@ -495,7 +495,7 @@ class NativeWorker:
                     return {"error": "no finite foreground depth at this pixel"}
                 return {"step_id": self.steps, "depth_m": z, **calibration}
             if op == "surface_objects":
-                from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import (
+                from alphaapollo.domains.robotics.runtime.backends.robodojo.depth import (
                     tabletop_objects,
                 )
 
