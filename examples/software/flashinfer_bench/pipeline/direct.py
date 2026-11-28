@@ -12,7 +12,7 @@ from flashinfer_bench.pipeline.direct_config import validate
 from flashinfer_bench.pipeline.direct_generate import extract_code
 from flashinfer_bench.pipeline.direct_outcome import classify
 from flashinfer_bench.pipeline.direct_prompts import history_entry, render
-from flashinfer_bench.pipeline.storage import atomic, digest  # noqa: E402
+from flashinfer_bench.pipeline.storage import atomic, digest, wait_for_answer  # noqa: E402
 
 
 def read(path):
@@ -57,8 +57,7 @@ def score(config, payload, folder):
     queue = Path(config["queue_directory"])
     immutable(queue / "inbox" / f"{key}.json", payload)
     out = queue / "outbox" / f"{key}.json"
-    while not out.exists():
-        time.sleep(3)
+    wait_for_answer(out, config.get("queue_timeout_s"))
     answer = read(out)
     immutable(folder / "queue-response.json", answer)
     if answer.get("status") != "complete":

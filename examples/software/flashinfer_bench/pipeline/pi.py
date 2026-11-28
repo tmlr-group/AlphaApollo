@@ -23,7 +23,7 @@ from flashinfer_bench.pipeline.prompt_profile import (
     render,
     validate_history_window,
 )
-from flashinfer_bench.pipeline.storage import atomic, digest  # noqa: E402
+from flashinfer_bench.pipeline.storage import atomic, digest, wait_for_answer  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -173,8 +173,7 @@ def evaluate(config, task, source, folder, generation):
             raise RuntimeError("Conflicting queue request")
     else:
         atomic(inbox, payload)
-    while not outbox.exists():
-        time.sleep(3)
+    wait_for_answer(outbox, config.get("queue_timeout_s"))
     answer = read_json(outbox)
     atomic(folder / "queue-response.json", answer)
     if answer["status"] != "complete":

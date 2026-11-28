@@ -218,3 +218,50 @@ def test_unserializable_result_is_answered_and_the_task_stays_frozen(tmp_path):
         answer = json.loads((queue / "outbox" / name).read_text())
         assert answer["status"] == "blocked" and "TypeError" in answer["error"]
     assert tasks["k"].metadata == {"flashinfer": BINDING}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"official_config": DEFAULTS}, {"scorable": True}, {"correct": True}],
+)
+def test_format_error_label_alone_does_not_skip_the_settings_check(tmp_path, extra):
+    class Mislabelled(FakeScorer):
+        def score(self, task, response):
+            report = {"category": "candidate_format_error", "candidate_error": "x"}
+            report.update({k: v for k, v in extra.items() if k != "correct"})
+            correct = extra.get("correct", False)
+            return SimpleNamespace(correct=correct, score=0.0, metadata={"flashinfer": report})
+
+    with pytest.raises(RuntimeError, match="GPU evaluation blocked"):
+        run_round(tmp_path, chain_task(), Mislabelled, timing_protocol=TIMING)
+
+
+def test_evaluator_exception_is_reported_not_a_settings_diff(tmp_path):
+    class Raising(FakeScorer):
+        def score(self, task, response):
+            report = {
+                "category": "infrastructure_or_adapter",
+                "exception_type": "RuntimeError",
+                "exception": "CUDA driver unavailable",
+                "scorable": False,
+            }
+            return SimpleNamespace(correct=None, score=None, metadata={"flashinfer": report})
+
+    with pytest.raises(RuntimeError, match="GPU evaluation blocked"):
+        run_round(tmp_path, chain_task(), Raising, timing_protocol=TIMING)
+    answer = json.loads(next((tmp_path / "queue/outbox").glob("*.json")).read_text())
+    assert "CUDA driver unavailable" in answer["error"]
+    assert "Evaluator ran with" not in answer["error"]
+
+
+def test_queue_deadline_stops_waiting_for_an_unanswered_request(tmp_path):
+    folder = tmp_path / "round-01"
+    folder.mkdir()
+    config = {
+        "run_id": "fixture",
+        "queue_directory": str(tmp_path / "queue"),
+        "queue_timeout_s": 0.2,
+    }
+    with pytest.raises(TimeoutError, match="No evaluator answer"):
+        evaluate(config, chain_task(), SOURCE, folder, {"seconds": 1.0})
+    assert list((tmp_path / "queue/inbox").glob("*.json"))

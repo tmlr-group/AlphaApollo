@@ -89,7 +89,9 @@ each candidate, the chain writes `inbox/<key>.json` with `request_id`,
 `task_id`, `answer` (the frozen `main.py` source), `wall_time_sec`, `metadata`
 and the configured `timing_protocol`, `numerical_protocol` and `evidence_encoding`
 (`common.yaml` always sends the 3/100/5 timing protocol). It then polls every
-three seconds, without a deadline, for `outbox/<key>.json`:
+three seconds for `outbox/<key>.json`, without a deadline unless
+`settings.queue_timeout_s` is set (the round then fails with the request still
+queued):
 
 ```json
 {"status": "complete",
@@ -115,11 +117,14 @@ request's timing and numerical protocol and a 60-second per-workload timeout
 against the configuration the evaluator reports, records them under
 `evaluation_policy`, encodes non-finite evidence as strings, and answers
 `blocked` rather than scoring under other settings. A candidate the scorer
-rejects before evaluation (`candidate_format_error`) is answered `complete` with
+rejects before evaluation (`candidate_format_error`, not correct, not scorable and
+no evaluator configuration in the report) is answered `complete` with
 `evaluation_policy.status: not_executed`, so the chain returns that error to the
-model. Infrastructure errors, including a result that cannot be written, are
-answered `blocked`. A lock admits one worker per queue. It does not sandbox candidates or hold a GPU lease; run it only in an
-approved isolated environment and record that with the run.
+model. An evaluator exception is answered `blocked` with that exception, as is
+any other infrastructure error, including a result that cannot be written. A
+lock admits one worker per queue. It does not sandbox candidates or hold a GPU
+lease; run it only in an approved isolated environment and record that with
+the run.
 
 **NCU.** `settings.ncu_config` names the `tools/ncu/ncu_mcp.py` configuration:
 `report_root`, `launcher` (argv ending before the run directory, normally
