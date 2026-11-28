@@ -14,10 +14,10 @@ Run configs live under `examples/robotics/configs/runs/`:
 
 | Config | Description |
 | --- | --- |
-| `robodojo_default_toolset_gpt.yaml` | Default agent: GPT via Pi with the `P1` toolset (`robodojo_default_v1_2_4_programs`, lean JPEG context, up to 32 robot actions per `bash` call) |
-| `robodojo_default_toolset.yaml` | Same `P1` toolset with a self-hosted Qwen model via Pi |
-| `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `P1 + MoGe-2` single-view `locate` + shared π0.5 `vla_act` (needs both sidecars) |
-| `robodojo_default_toolset_v1_2_4_lean_gpt.yaml`, `robodojo_default_toolset_v1_2_4_lean.yaml` | Base `v1.2.4` controls (16-action relay cap, pre-`P1` prompt); the default recipes inherit from them |
+| `robodojo_default_toolset_gpt.yaml` | Default agent: GPT via Pi with the default program toolset (`robodojo_default_v1_2_4_programs`, lean JPEG context, up to 32 robot actions per `bash` call) |
+| `robodojo_default_toolset.yaml` | Same default program toolset with a self-hosted Qwen model via Pi |
+| `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | Default program toolset + MoGe-2 single-view `locate` + shared π0.5 `vla_act` (needs both sidecars) |
+| `robodojo_default_toolset_v1_2_4_lean_gpt.yaml`, `robodojo_default_toolset_v1_2_4_lean.yaml` | Base `v1.2.4` controls (16-action relay cap, base `v1.2.4` prompt); the default recipes inherit from them |
 | `robodojo_pi05_direct.yaml` | Direct π0.5 VLA baseline on the 60-episode panel (no LLM) |
 | `robodojo_pi05_agentic.yaml` | Agentic π0.5 baseline with the native AlphaApollo runtime and an OpenAI-compatible endpoint |
 | `robodojo_official_harness.yaml` | Direct π0.5 under the official RoboDojo protocol, through the pinned harness executor (`robodojo_pi05_harness.yaml`) |
@@ -55,5 +55,3 @@ Module READMEs:
 | --- | --- | --- |
 | MoGe-2 single-view `locate` | `examples/robotics/services/single_view_locate.py` | [ROBODOJO.md](ROBODOJO.md#2-start-optional-sidecars) |
 | Shared RoboDojo π0.5 policy server | `alphaapollo.domains.robotics.policy.serving.robodojo_server` | [ROBODOJO.md](ROBODOJO.md#2-start-optional-sidecars) |
-
-Other robotics benchmarks (LIBERO, LIBERO-Pro, RoboCasa365, VLABench) are maintained only on the AlphaApollo development branch and are not part of this RoboDojo release.

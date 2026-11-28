@@ -117,8 +117,8 @@ external Runtime and Pi configured-default behavior. The optional
 the original positional fields. MathMemory and Robotics memory retain their domain-specific adapters and
 share the same Runtime and resource interfaces. General Workflow defaults stay unchanged. `memory/robotics.py` and `setup/robotics/memory.py`
 retain memory ownership. Source identity continues to cover the entire installed
-package. The standalone LIBERO OpenPI service ships in
-`alphaapollo.domains.robotics.policy.serving.openpi`; `setup/robotics/deployment.py` consumes its
+package. The RoboDojo OpenPI policy server ships in
+`alphaapollo.domains.robotics.policy.serving.robodojo_server`; `setup/robotics/deployment.py` consumes its
 resources and owns the process lifecycle for managed evaluation. The operator's
 separate model checkout is selected by `deployment.options.source_checkout`.
 

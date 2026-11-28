@@ -37,9 +37,7 @@ VLA is optional. The server shows it only when a VLA bundle with a
 `manifest.json` is available: either the `vla` entry registered in
 `bundles/index.json` (skipped when its directory is not checked out) or an
 explicit `--vla-bundle` path. Without one, the VLA page and its navigation entry
-are hidden and the workbench serves MATH and BIO only. Distributions may omit
-the VLA fixture; when present, it is a historical comparison trace whose own
-manifest notice describes its status.
+are hidden and the workbench serves MATH and BIO only.
 
 For BIO, point `--bio-runs` at a tree containing both `demo_run.json` and
 `vc_baseline_run.json`. The adapter compares the Apollo accepted head with the

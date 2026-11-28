@@ -1,17 +1,13 @@
 # Robotics Runtime Backends
 
-Simulator backends and harness adapters for RoboDojo and non-RoboDojo benchmarks.
+Simulator backends and harness adapters for RoboDojo.
 
 `__init__.py` is a lazy facade (`__getattr__`) so selecting one backend does not
-import unrelated benchmark packages. Backends marked below as non-RoboDojo, and
-the dev diagnostics, are maintained on the development branch only and are absent
-from RoboDojo releases; config validation then rejects those backend types early.
+import unrelated optional dependencies.
 
 ## Module map
 
-### RoboDojo Release Core (`robodojo/`)
-
-Included in a RoboDojo release:
+### RoboDojo (`robodojo/`)
 
 | Module | Owns |
 | --- | --- |
@@ -28,29 +24,19 @@ Included in a RoboDojo release:
 | `robodojo/rpc.py` | Socket RPC client for Apollo's serialized native harness worker. |
 | `robodojo/session.py` | Task-scoped worker process lifecycle with per-episode evidence. |
 | `robodojo/worker.py` | Isolated native RoboDojo benchmark worker process serving serial Apollo RPC. |
-| `robodojo/rdsim_launch.py` | Launches the RoboDojo harness worker inside a verified `rd-sim` container environment. |
-| `robodojo/rdsim_hostenv.py`, `rdsim_hostenv.requirements.txt` | Builds and validates the host Python environment for `rd-sim` runs. |
-| `robodojo/rdsim_site/sitecustomize.py` | In-container source attestation hook activated via `RDSIM_ATTEST`. |
+| `robodojo/rdsim_launch.py` | Optional container worker launcher for RoboDojo harness runs. |
+| `robodojo/rdsim_hostenv.py`, `rdsim_hostenv.requirements.txt` | Host Python environment validation helpers for containerized RoboDojo runs. |
+| `robodojo/rdsim_site/sitecustomize.py` | Optional in-container source attestation hook. |
 
-### Shared Framework (kept in RoboDojo release)
+### Shared Framework
 
 | Module | Owns |
 | --- | --- |
-| `__init__.py` | Lazy re-export facade for all benchmark backends and Core remote/recording helpers. |
+| `__init__.py` | Lazy re-export facade for robotics backends and Core remote/recording helpers. |
 | `harness.py` | Shared pinned harness loading and single-owner simulator session lifecycle. |
 | `fake.py` | Deterministic in-memory backend for contract tests and local integration. |
 
-### Dev Diagnostics (`robodojo/` offline parity & replay, development branch only)
-
-Kept on the development branch for offline host parity and deterministic trace replay checks:
-
-| Module | Owns |
-| --- | --- |
-| `robodojo/rdsim_agent_check.py` | Cross-host agent-path parity check replayed through `rd-sim`. |
-| `robodojo/rdsim_agent/rdverify_agent.py`, `agent_replay_v1.json` | In-container agent-path replay entrypoint and trace fixture for `rd-sim replay`. |
-| `robodojo/replay_compare.py` | Step-by-step comparison of two RoboDojo episodes replaying the same native action sequence. |
-
-### Parent `runtime/` modules (kept in RoboDojo release)
+### Parent `runtime/` modules
 
 The parent `alphaapollo/domains/robotics/runtime/` package owns shared episode,
 geometry, and service infrastructure:
@@ -60,15 +46,3 @@ geometry, and service infrastructure:
 | `episode.py`, `evidence.py`, `pose.py` | `RobotEpisode` lifecycle, episode evidence contracts, and pose utilities. |
 | `grasp_geometry.py`, `locate_geometry.py`, `gripper_commands.py` | Shared grasp/locate geometry helpers and boolean gripper-command intent handling. |
 | `services.py`, `_service_supervisor.py`, `sources.py`, `versions.json` | Service/process lifecycle supervision, pinned source verification, and shared runtime version manifest. |
-
-### Non-RoboDojo Benchmarks & Harness Tooling (excluded from RoboDojo release)
-
-Active and tested on `main`, but excluded when cutting a RoboDojo-only release:
-
-| Package / Module | Benchmark | Owns |
-| --- | --- | --- |
-| `libero/` | LIBERO & LIBERO-Pro | Official OpenPI LIBERO/LIBERO-Pro adapter (`adapter`, `control`, `injected`, `observation`, `protocol`, `runtime`, `validation`). |
-| `robocasa/` | RoboCasa365 | Official OpenPI RoboCasa adapter (`adapter`, `control`, `observation`, `protocol`, `runtime`). |
-| `vlabench/` | VLABench | VLABench adapter (`adapter`, `protocol`, `runtime`) with lazy simulator import. |
-| `../body.py` | RoboCasa365 / mobile base | Mobile base and torso command schemas used only by RoboCasa and `control_body`/`review`. |
-| `../containers.py`, `../_containers/` | Non-RoboDojo harness tooling | Stdlib-only container build/exec facade over `_containers/{catalog,recipe,lifecycle,cli}.py` (pinned versions, provider wheel checks, Dockerfile rendering, Podman/Docker lifecycle, and CLI forwarding). |

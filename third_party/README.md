@@ -16,7 +16,7 @@ a dedicated dependency change with licensing and regression evidence.
   `examples/robotics/README.md` for setup and launch commands.
   Model checkpoints and tokenizer assets are downloaded into OpenPI's cache on
   first use and are not vendored here. The server-only path does not initialize
-  OpenPI's nested ALOHA or LIBERO evaluator submodules.
+  OpenPI's nested evaluator submodules.
 
 ## VLA evaluation harness
 
@@ -24,11 +24,8 @@ a dedicated dependency change with licensing and regression evidence.
 `5cf77e86884d3efa2a398c55343338dd6701c748` from
 https://github.com/allenai/vla-evaluation-harness. Initialize it with
 `git submodule update --init third_party/vla-evaluation-harness`.
-RoboDojo is the primary robotics benchmark target; non-RoboDojo development
-simulators on `main` also reuse its benchmark adapters and Dockerfiles, with
-pinned simulator sources installed inside isolated images (for example,
-conflicting simulator packages that share a Python import namespace run in
-separate images). Host-side dataset preparation reads packaged task catalogs
-rather than simulator submodules. Keep the harness submodule clean; AlphaApollo
-protocol adaptation lives outside it.
+AlphaApollo uses its RoboDojo benchmark adapter with pinned simulator sources
+installed in an isolated worker environment. Host-side dataset preparation reads
+packaged task catalogs rather than simulator submodules. Keep the harness
+submodule clean; AlphaApollo protocol adaptation lives outside it.
 See [docs/domains/robotics/README.md](../docs/domains/robotics/README.md) and [examples/robotics/ROBODOJO.md](../examples/robotics/ROBODOJO.md).
