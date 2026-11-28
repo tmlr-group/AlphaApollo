@@ -217,3 +217,65 @@ def test_terminal_session_preserves_cancellation_and_shared_episode(
         assert staged["retry"]["provider"]["maxRetries"] == 0
     trajectory = list((output / "trajectory").glob("workflow-step-*.json"))
     assert trajectory and all("cancelled" in path.read_text() for path in trajectory)
+
+
+@pytest.mark.parametrize("response_failure", [None, "headers", "body"])
+@pytest.mark.parametrize("action", ["finalize", "query_database", "invalid"])
+def test_terminal_cancellation_survives_response_failure(cell, tmp_path, action, response_failure):
+    import io
+    import json
+    import threading
+
+    from alphaapollo.domains.bio.db_on.runtime import _Handler
+
+    episode = Episode(cell, 1, "H1", tmp_path / "episode", live_shape_append)
+    episode.call("query_database", [])
+    episode.call("state_predict", ["A"])
+    episode.lock, episode.attempts = threading.Lock(), 0
+    episode.terminal = threading.Event()
+    owner = SimpleNamespace(
+        token="unit-only-token",
+        episodes={"/test": episode},
+        config=SimpleNamespace(max_tool_attempts=12),
+    )
+
+    class Output(io.BytesIO):
+        def write(self, payload):
+            if response_failure == "body":
+                raise BrokenPipeError("response body disconnected")
+            return super().write(payload)
+
+    def end_headers():
+        if response_failure == "headers":
+            raise BrokenPipeError("response headers disconnected")
+
+    body = json.dumps({"action": action}).encode()
+    handler = _Handler.__new__(_Handler)
+    handler.server = SimpleNamespace(owner=owner)
+    handler.path = "/test"
+    handler.headers = {
+        "Authorization": "Bearer " + owner.token,
+        "Content-Length": str(len(body)),
+    }
+    handler.rfile, handler.wfile = io.BytesIO(body), Output()
+    handler.send_response = lambda *_: None
+    handler.send_header = lambda *_: None
+    handler.end_headers = end_headers
+    if response_failure:
+        with pytest.raises(BrokenPipeError, match=f"response {response_failure} disconnected"):
+            handler.do_POST()
+    else:
+        handler.do_POST()
+        result = json.loads(handler.wfile.getvalue())
+        assert result.get("final", False) is (action == "finalize")
+        assert ("error" in result) is (action == "invalid")
+    assert episode.attempts == 1
+    assert episode.final is (action == "finalize")
+    assert episode.terminal.is_set() is episode.final
+    if episode.final:
+        np.testing.assert_array_equal(
+            read_episode(cell, 1, "H1", episode.output), episode.ranking()
+        )
+    if action == "invalid":
+        error = json.loads((episode.output / "tool-errors.jsonl").read_text())
+        assert error == {"type": "ValueError", "message": "unknown action"}
