@@ -67,7 +67,15 @@ _OFFICIAL_DESCRIPTIONS: dict[str, str] = json.loads(
 )
 
 _P1_RECIPE = "robodojo_default_toolset_gpt.yaml"
-_WORKFLOW_RECIPE = "robodojo_default_toolset_workflow_gpt.yaml"
+_WORKFLOW_RECIPE = "robodojo_default_toolset_workflow_hints_gpt.yaml"
+_RUNS_DIR = Path(__file__).resolve().parents[3] / "examples/robotics/configs/runs"
+
+
+def _skip_unless_shipped(recipe: str) -> None:
+    """The workflow-hints recipes are internal and absent from RoboDojo release cuts."""
+
+    if not (_RUNS_DIR / recipe).is_file():
+        pytest.skip(f"{recipe} is not part of every distribution")
 
 
 def _make_toolset_env(
@@ -132,7 +140,7 @@ def test_workflow_off_matches_p1_baseline_byte_for_byte(
     spec_disabled = _validate(raw_disabled)
 
     # 1a. Effective system prompt is byte-for-byte identical to canonical P1 default_toolset prompt.
-    expected_prompt = dt.system_prompt(dt.TOOLSET_V1_2_4_PROGRAMS_ID, general_tools=True)
+    expected_prompt = dt.system_prompt(dt.TOOLSET_PROGRAMS_ID, general_tools=True)
     expected_digest = hashlib.sha256(expected_prompt.encode("utf-8")).hexdigest()
     assert spec_omitted.system_prompt == expected_prompt
     assert spec_disabled.system_prompt == expected_prompt
@@ -243,13 +251,14 @@ def test_workflow_off_matches_p1_baseline_byte_for_byte(
 
 
 # ---------------------------------------------------------------------------
-# 2. Recipe validation: robodojo_default_toolset_workflow_gpt.yaml
+# 2. Recipe validation: robodojo_default_toolset_workflow_hints_gpt.yaml
 # ---------------------------------------------------------------------------
 
 
 def test_workflow_gpt_recipe_composes_and_preserves_p1_prompt_and_toolset(
     prepared, monkeypatch, tmp_path, integrated
 ) -> None:
+    _skip_unless_shipped(_WORKFLOW_RECIPE)
     base_raw = _compose_v1(monkeypatch, tmp_path, _P1_RECIPE)
     wf_raw = _compose_v1(monkeypatch, tmp_path, _WORKFLOW_RECIPE)
 
@@ -269,7 +278,7 @@ def test_workflow_gpt_recipe_composes_and_preserves_p1_prompt_and_toolset(
         mode="advisory", publish_in_observation=False, allow_vla_fallback=True
     )
     # P1 system prompt and toolset remain byte-for-byte identical.
-    assert wf_spec.toolset == base_spec.toolset == dt.TOOLSET_V1_2_4_PROGRAMS_ID
+    assert wf_spec.toolset == base_spec.toolset == dt.TOOLSET_PROGRAMS_ID
     assert wf_spec.capabilities.runtime_tool_ids == tuple(V1_GRANT)
     assert wf_spec.system_prompt == base_spec.system_prompt
 
@@ -648,29 +657,29 @@ def test_vla_direct_with_adapter_none_and_vla_act_tool_records_vla_unavailable(
     ("recipe_name", "base_recipe", "expected_toolset", "has_vla", "expected_protocol"),
     [
         (
-            "robodojo_default_toolset_programs_single_view_workflow_gpt.yaml",
+            "robodojo_default_toolset_programs_single_view_workflow_hints_gpt.yaml",
             "robodojo_default_toolset_programs_single_view_gpt.yaml",
-            dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+            dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
             False,
-            "workflow_control_v3_2",
+            "workflow_control_hints",
+        ),
+        (
+            "robodojo_default_toolset_programs_single_view_vla_workflow_hints_gpt.yaml",
+            "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
+            dt.TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
+            True,
+            "workflow_control_hints",
         ),
         (
             "robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml",
             "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
-            dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+            dt.TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
             True,
-            "workflow_control_v3_2",
-        ),
-        (
-            "robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml",
-            "robodojo_default_toolset_programs_single_view_vla_gpt.yaml",
-            dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
-            True,
-            "workflow_control_v4",
+            "workflow_control_closed_loop",
         ),
     ],
 )
-def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prompt(
+def test_composed_workflow_recipes_compose_and_preserve_base_toolset_and_prompt(
     prepared,
     monkeypatch,
     tmp_path,
@@ -681,6 +690,7 @@ def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prom
     has_vla: bool,
     expected_protocol: str,
 ) -> None:
+    _skip_unless_shipped(recipe_name)
     if has_vla:
         monkeypatch.setenv("APOLLO_ROBODOJO_CHECKPOINT_SHA256", "d" * 64)
     base_raw = _compose_v1(monkeypatch, tmp_path, base_recipe)
@@ -703,7 +713,7 @@ def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prom
     wf_identity = wf_spec.workflow_control.identity()
     assert wf_identity["protocol"] == expected_protocol
     assert len(wf_identity["implementation_sha256"]) == 16
-    if expected_protocol == "workflow_control_v4":
+    if expected_protocol == "workflow_control_closed_loop":
         assert wf_spec.workflow_control.active_orchestration_enabled is True
         assert wf_spec.workflow_control.vla_escalation is True
         assert wf_spec.workflow_control.active_stall_recovery is False
@@ -719,7 +729,7 @@ def test_composed_workflow_v3_recipes_compose_and_preserve_base_toolset_and_prom
     )
 
 
-def test_composed_skill_v2_workflow_v4_recipe_validates_and_leaves_p1_defaults_untouched(
+def test_composed_skills_workflow_recipe_validates_and_leaves_p1_defaults_untouched(
     prepared,
     monkeypatch,
     tmp_path,
@@ -730,12 +740,12 @@ def test_composed_skill_v2_workflow_v4_recipe_validates_and_leaves_p1_defaults_u
     base_raw = _compose_v1(
         monkeypatch,
         tmp_path,
-        "robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml",
+        "robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml",
     )
     composed_raw = _compose_v1(
         monkeypatch,
         tmp_path,
-        "robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml",
+        "robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml",
     )
 
     assert _changed(base_raw, composed_raw) == {
@@ -748,16 +758,14 @@ def test_composed_skill_v2_workflow_v4_recipe_validates_and_leaves_p1_defaults_u
     base_spec = _validate(base_raw)
     composed_spec = _validate(composed_raw)
 
-    assert (
-        composed_spec.toolset == base_spec.toolset == dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID
-    )
+    assert composed_spec.toolset == base_spec.toolset == dt.TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID
     assert composed_spec.capabilities.runtime_tool_ids == base_spec.capabilities.runtime_tool_ids
     assert composed_spec.workspace["skills"] == {"mode": "inline", "names": ["rigid_skills"]}
     assert "skills" not in base_spec.workspace
     assert dt.is_system_prompt(composed_spec.toolset, composed_spec.system_prompt)
     assert "### rigid_skills" in composed_spec.system_prompt
     assert composed_spec.workflow_control == base_spec.workflow_control
-    assert composed_spec.workflow_control.identity()["protocol"] == "workflow_control_v4"
+    assert composed_spec.workflow_control.identity()["protocol"] == "workflow_control_closed_loop"
     assert composed_spec.physical_form_routing == base_spec.physical_form_routing
 
     for p1_default in ("robodojo_default_toolset.yaml", "robodojo_default_toolset_gpt.yaml"):

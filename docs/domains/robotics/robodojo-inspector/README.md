@@ -1,93 +1,70 @@
-# RoboDojo Harness Inspector
+# RoboDojo inspector
 
-Local read-only web UI for inspecting RoboDojo run and batch directories (`episode.json`, `artifacts/`, `actions.jsonl`, `evaluation_outcome.json`, `CONTEXT.md`, `recipe.yaml`). Uses Python 3.10+ standard library only; if `Pillow` is installed, streamed frames use JPEG (~38 KB) instead of PNG (~400 KB), while lightbox zoom always serves lossless PNG.
+The inspector is a local, read-only web viewer for RoboDojo run and batch directories. Use it to step through an episode: what the planner saw, what it called, and what the robot did.
 
-## Usage
+It needs Python 3.10 or later and nothing else. If Pillow is installed, it streams frames as JPEG instead of PNG, which loads faster. Zoomed frames are always PNG.
+
+## Start it
 
 ```bash
 python3 docs/domains/robotics/robodojo-inspector/server.py \
-  --host 127.0.0.1 \
-  --port 8765 \
+  --host 127.0.0.1 --port 8765 \
   --roots /path/to/robodojo-batches /path/to/another-run
 ```
 
-You can also pass colon-separated scan roots through `ROBODOJO_INSPECTOR_ROOTS`. Directories are scanned recursively up to 6 levels deep on each catalog refresh; arbitrary read-only paths outside `--roots` can be loaded from the top-left path box in the UI.
+Then open `http://127.0.0.1:8765`. Instead of `--roots`, you can set `ROBODOJO_INSPECTOR_ROOTS` to a colon-separated list. The inspector scans each root up to 6 levels deep. You can also load another directory from the path box at the top left of the page.
 
-The path box can read any file the server process can read, so keep `--host 127.0.0.1` and reach it through an SSH tunnel; do not bind the inspector to a public interface.
-
-For remote GPU hosts, forward the loopback port over SSH and open `http://localhost:8765`:
+The path box can read any file the server process can read. Keep the server on `127.0.0.1` and never bind it to a public interface. To view a remote machine, forward the port over SSH and open `http://localhost:8765`:
 
 ```bash
 ssh -fN -L 8765:127.0.0.1:8765 <user>@<gpu-host>
 ```
 
-### Persistent Service (Optional)
+## Keep it running (optional)
 
-To keep the inspector running across SSH disconnects on Linux, wrap `server.py` in a `systemd --user` unit:
+On Linux, a `systemd --user` unit keeps the inspector up after you log out:
 
 ```ini
 # ~/.config/systemd/user/robodojo-inspector.service
 [Unit]
-Description=RoboDojo Harness Inspector (127.0.0.1:8765, read-only)
-After=network.target
+Description=RoboDojo inspector (127.0.0.1:8765, read-only)
 
 [Service]
-Type=simple
-WorkingDirectory=<REPO_DIR>/docs/domains/robotics/robodojo-inspector
 ExecStart=/usr/bin/python3 -I <REPO_DIR>/docs/domains/robotics/robodojo-inspector/server.py \
-  --host 127.0.0.1 --port 8765 \
-  --roots <ROOT_DIR_1> <ROOT_DIR_2>
+  --host 127.0.0.1 --port 8765 --roots <ROOT_DIR_1> <ROOT_DIR_2>
 Restart=always
-RestartSec=1
 
 [Install]
 WantedBy=default.target
 ```
 
-Enable it and check liveness:
-
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now robodojo-inspector.service
 loginctl enable-linger "$USER"
-curl -fsS http://127.0.0.1:8765/api/health
-# {"ok":true,"service":"robodojo-inspector"}
+curl -fsS http://127.0.0.1:8765/api/health   # {"ok":true,"service":"robodojo-inspector"}
 ```
 
-Static frontend files (`web/index.html`, `web/app.js`, `web/styles.css`) are read from disk on each request with `Cache-Control: no-store`, so frontend edits take effect on browser reload.
+## What you see
 
-## HTTP Endpoints
+- Timelines. A strip of planner turns, colored by tool, sits above a scrubber over simulator steps. Red marks show failures such as a failed `locate`, an unreachable or stalled move, a grasp without contact, or a refused relay call.
+- Camera views. You can switch between the simulator frames and the exact frames the planner received. Frames the planner had not refreshed are marked `STALE`. Overlays show `locate` marks and `move` paths.
+- 3D view. It shows the table, both arms, end-effector trails and gripper openings.
+- Side panel. It has four tabs: the selected turn and its result, a filterable list of all turns, the planner context (`CONTEXT.md`, system prompt and messages), and statistics.
 
-- `GET /api/health`: returns `{"ok": true, "service": "robodojo-inspector"}`.
-- `GET /api/catalog`: scans `--roots` and dynamically loaded paths and returns discovered batches and episodes.
-- `GET /api/episode`: parses turn/step timelines, camera overlays, 3D kinematics, planner context, and program telemetry for one episode.
+Keys: `Space` plays or pauses, `←` and `→` step, `[` and `]` jump between turns, `Esc` leaves zoom or widescreen.
 
-## UI Overview & Shortcuts
+## Program statistics
 
-- **Timelines**: top planner turn strip (colored by tool, underlined for robot-driving `bash`/`run_python` turns, red markers for failed `locate`, `unreachable`, `stalled`, `contact=false`, `slip_suspected`, sandbox errors, relay refusals, and early text-only stops) synced with a low-level simulation step scrubber and sub-action loop replay.
-- **Camera views**: switches between live simulation frames (`head`, `left_wrist`, `right_wrist`, `640x480` with pixel readout, zoom, `locate` crosshairs/epipolar lines, and `move` trajectories) and exact planner input frames (flagging unrefreshed views as `STALE`).
-- **3D kinematics & grippers**: tabletop grid (`z = 0.765 m`), dual-arm link/finger skeletons, end-effector trails from `actions.jsonl`, gripper opening meters with the `4 mm` contact line, and `gripwatch` slip indicators.
-- **Right inspector tabs**: Turn Decision & Receipt (including extracted heredoc Python code and clickable relayed sub-actions), All Turns Stream (filterable by tool, keyword, anomalies, or `contact=false`), Planner Context (`CONTEXT.md`, system prompt, and per-turn message stack), and Stats & Diagnostics (direct vs. relayed call counts, `P_consistency`, `S-0..S-3`, `M-5t`, skill usage, and anomaly jumps).
-- **Program metrics** (Stats tab): `P_consistency` checks that every relayed program action has a receipt; `S-0` is the program execution funnel (`bash` / `run_python` calls that started, acted, or were refused); `S-1a` / `S-1b` are the shares of motion actions, and of all robot actions including `observe` / `locate`, executed through programs; `S-2` classifies each program's outcome; `S-3` is the mean number of relayed actions per acting program; `M-5t` is the mean number of model turns per successful rigid-object transport (not computed for `fold_clothes`).
-- **Keyboard shortcuts**: `Space` play/pause, `←` / `→` step backward/forward, `[` / `]` previous/next turn, `Esc` exit widescreen or zoom.
+The statistics tab measures how the agent used programs:
 
-## Module Layout
+| Metric | Meaning |
+|---|---|
+| `P_consistency` | Every robot action run by a program has a receipt |
+| `S-0` | Program calls that started, acted, or were refused |
+| `S-1a`, `S-1b` | Share of motion actions, and of all robot actions, run through programs |
+| `S-2` | Outcome of each program |
+| `S-3` | Mean robot actions per acting program |
+| `M-5t` | Mean model turns per successful rigid-object transport (not for `fold_clothes`) |
 
-`server.py` is the CLI entrypoint and public import facade (works via `python3 server.py`, `python3 -I server.py`, and `importlib.util.spec_from_file_location`). Implementation modules live in `_inspector/`:
-
-```text
-robodojo-inspector/
-├── server.py                      # CLI entrypoint and public facade
-├── _inspector/
-│   ├── constants.py               # Constants, regexes, thresholds, root resolution
-│   ├── kinematics.py              # Quaternion math, skeletons, step entries, rigid transport truth
-│   ├── actions.py                 # Tool summaries, locate overlays, receipt indexing, program parsing
-│   ├── program_metrics.py         # P_consistency, S-0..S-3, and M-5t telemetry
-│   ├── diagnostics.py             # Tool inventory, skill stats, anomaly detection
-│   ├── turn_context.py            # Planner turn message stack reconstruction
-│   ├── loaders.py                 # Read-only loaders for episode, worker, and workspace artifacts
-│   ├── episode_parser.py          # Timeline parsing and /api/episode payload assembly
-│   ├── catalog.py                 # Thread-safe TrajectoryCatalog and mtime-aware LRU cache
-│   └── http_server.py             # HTTP/1.1 handler, routes, gzip JSON, optional Pillow JPEG cache
-└── web/                           # Static frontend (index.html, app.js, styles.css)
-```
+The server code is in `server.py` and `_inspector/`, and the page is in `web/`. The server reads page files on every request, so edits show up on reload.

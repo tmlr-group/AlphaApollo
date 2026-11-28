@@ -1,4 +1,4 @@
-# RoboDojo default toolset v1.2.4 with lean image context, Qwen via Pi.
+# RoboDojo base toolset with lean image context, Qwen via Pi.
 # Robot tools: observe, locate, move, grasp, release, wait, finish. General tools: Pi's own
 # read, bash, edit, write, executed in this episode's container; grep, find and ls are not
 # granted (bash runs them). Programs the model writes call the same robot operations through
@@ -74,7 +74,7 @@ driver:
   type: agent
   options:
     runtime: robot_agent
-    toolset: robodojo_default_v1_2_4
+    toolset: robodojo_base
     model_image_format: jpeg
     # Each robot action, called directly or from a program, may take this long. A bash
     # command is not bound by it: it runs up to workspace.shell.timeout_s, or up to
@@ -105,7 +105,7 @@ driver:
 execution:
   engine: alphaapollo
   scope: diagnostic
-  run_id: robodojo-default-toolset-v1-2-4-lean
+  run_id: robodojo-default-toolset-base
   concurrency: 1
   resume: false
   coverage:

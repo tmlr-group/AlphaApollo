@@ -321,7 +321,7 @@ def _epipolar_suggestion(
 
 
 def outline_from_points(points: Sequence[Sequence[float]]) -> dict[str, Any]:
-    """v1.2.4: the outline of one top face from two to four measured points.
+    """The outline of one top face from two to four measured points.
 
     Two points are the ends of a long object: center between them, long axis along them.
     Three points are corners: the fourth corner completes the parallelogram at the

@@ -871,7 +871,7 @@ def test_program_relayed_subactions_post_cameras_and_metrics(inspector_mod, tmp_
     ep_id = catalog.list_catalog()["batches"][0]["episodes"][0]["id"]
     ep_data = catalog.get_episode_payload(ep_id)
 
-    # 1. Multi-pair v1.2.4 locate overlay & 3D points
+    # 1. Multi-pair locate overlay & 3D points
     t0 = ep_data["turns"][0]
     assert t0["locate_overlay"]["valid"] is True
     assert len(t0["locate_overlay"]["pairs"]) == 2

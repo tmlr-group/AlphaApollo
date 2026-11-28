@@ -32,13 +32,12 @@ from alphaapollo.domains.robotics.tools._default_toolset.constants import (
     REQUIRED_TOOL_IDS_BY_TOOLSET,
     STALL_WINDOW,
     TOOL_IDS_BY_TOOLSET,
-    TOOLSET_GENERAL_V1_2_4_ID,
-    TOOLSET_IDS,
-    TOOLSET_V1_2_4_ID,
-    TOOLSET_V1_2_4_PROGRAMS_ID,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
-    TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+    TOOLSET_BASE_ID,
+    TOOLSET_GENERAL_ID,
+    TOOLSET_PROGRAMS_ID,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
+    TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
+    TOOLSET_PROGRAMS_VLA_ID,
     UNGRANTED_GENERAL_TOOL_IDS,
     VLA_DEFAULT_ACTIONS,
     VLA_HOLD_CHECK_ACTIONS,
@@ -48,11 +47,12 @@ from alphaapollo.domains.robotics.tools._default_toolset.constants import (
     VLA_TOOL_ID,
     WAIT_MAX_STEPS,
     _fmt,
+    check_toolset,
 )
 from alphaapollo.tool_execution.tools.base import ToolRequest, ToolResponse, ToolSpec
 
 # ---------------------------------------------------------------------------
-# Tool descriptions (v1.2.4 canonical contracts)
+# Tool descriptions (canonical contracts)
 # ---------------------------------------------------------------------------
 
 _A = PROFILES["approach"]
@@ -111,7 +111,7 @@ Returns:
 - The same marks on the same images always give the same result; such a repeat is
   reported with repeated and a note."""
 
-_LOCATE_ONE_CAMERA_V1_2_4 = f"""One camera (1 to {2 * LOCATE_MAX_PAIRS} points in the same camera, prefer "head"):
+_LOCATE_ONE_CAMERA = f"""One camera (1 to {2 * LOCATE_MAX_PAIRS} points in the same camera, prefer "head"):
   {{"points": [{{"camera": "head", "x": 430, "y": 290}}, {{"camera": "head", "x": 210, "y": 310}}]}}
 - Depth comes from a monocular depth model on RGB, scaled by the table plane. Always
   prefer "head" (it sees the table plane; zoomed wrist views often lack table surface
@@ -122,7 +122,7 @@ _LOCATE_ONE_CAMERA_V1_2_4 = f"""One camera (1 to {2 * LOCATE_MAX_PAIRS} points i
   destinations, bins, large targets and approach points; use two cameras (with outline
   when needed) for tight grasps on small/thin objects or after a missed grasp (contact: false)."""
 
-_LOCATE_SEVERAL_V1_2_4 = f"""Several points: list up to {LOCATE_MAX_PAIRS} pairs of marks in points (each pair the same
+_LOCATE_SEVERAL = f"""Several points: list up to {LOCATE_MAX_PAIRS} pairs of marks in points (each pair the same
 physical point in two cameras, measured as above). Returns points: one result per
 pair, in order, each with valid, point and, when needed, reason or suggestion.
 
@@ -137,10 +137,8 @@ not the object's long axis.
 The point lies on a visible surface. It is not the centre of the object and it is not
 a grasp pose. Never estimate coordinates from an image by eye."""
 
-LOCATE_DESCRIPTION = f"{_LOCATE_CORE}\n\n{_LOCATE_SEVERAL_V1_2_4}"
-LOCATE_SINGLE_VIEW_DESCRIPTION = (
-    f"{_LOCATE_CORE}\n\n{_LOCATE_ONE_CAMERA_V1_2_4}\n\n{_LOCATE_SEVERAL_V1_2_4}"
-)
+LOCATE_DESCRIPTION = f"{_LOCATE_CORE}\n\n{_LOCATE_SEVERAL}"
+LOCATE_SINGLE_VIEW_DESCRIPTION = f"{_LOCATE_CORE}\n\n{_LOCATE_ONE_CAMERA}\n\n{_LOCATE_SEVERAL}"
 
 MOVE_DESCRIPTION = f"""Move one or both grippers to absolute target poses. The motion is a straight-line
 interpolation with no collision avoidance.
@@ -262,7 +260,7 @@ objects. It does not know your plan and does not report what it achieved: look a
 the images and measure with locate before you continue. In later move calls each
 gripper keeps the open or closed command the policy left it with."""
 
-_V1_SOURCE = "AlphaApollo robotics default toolset v1"
+_TOOL_SOURCE = "AlphaApollo robotics default toolset v1"
 _ARM = {"type": "string", "enum": list(ARMS)}
 _ARMS = {"type": "array", "items": _ARM, "minItems": 1, "maxItems": 2}
 _POSE = {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6}
@@ -315,13 +313,13 @@ TOOL_SPECS = (
                 }
             }
         ),
-        source=_V1_SOURCE,
+        source=_TOOL_SOURCE,
     ),
     ToolSpec(
         tool_id="locate",
         description=LOCATE_DESCRIPTION,
         parameters=_locate_parameters(min_items=2),
-        source=_V1_SOURCE,
+        source=_TOOL_SOURCE,
     ),
     ToolSpec(
         tool_id="move",
@@ -339,13 +337,13 @@ TOOL_SPECS = (
             },
             ("targets",),
         ),
-        source=_V1_SOURCE,
+        source=_TOOL_SOURCE,
     ),
     ToolSpec(
         tool_id="grasp",
         description=GRASP_DESCRIPTION,
         parameters=_schema({"arms": _ARMS, "steps": {"type": "integer"}}, ("arms",)),
-        source=_V1_SOURCE,
+        source=_TOOL_SOURCE,
     ),
     ToolSpec(
         tool_id="release",
@@ -354,13 +352,13 @@ TOOL_SPECS = (
             {"arms": _ARMS, "opening_m": {"type": "number"}, "steps": {"type": "integer"}},
             ("arms",),
         ),
-        source=_V1_SOURCE,
+        source=_TOOL_SOURCE,
     ),
     ToolSpec(
         tool_id="wait",
         description=WAIT_DESCRIPTION,
         parameters=_schema({"steps": {"type": "integer"}}, ("steps",)),
-        source=_V1_SOURCE,
+        source=_TOOL_SOURCE,
     ),
 )
 FINISH_SPEC = ToolSpec(
@@ -373,7 +371,7 @@ FINISH_SPEC = ToolSpec(
         },
         ("status", "summary"),
     ),
-    source=_V1_SOURCE,
+    source=_TOOL_SOURCE,
     adaptations=("Handled by RobotEnvironment, not by a model provider.",),
 )
 SPECS_BY_ID = {spec.tool_id: spec for spec in (*TOOL_SPECS, FINISH_SPEC)}
@@ -382,27 +380,27 @@ VLA_ACT_GATED_SPEC = ToolSpec(
     tool_id=VLA_TOOL_ID,
     description=VLA_ACT_GATED_DESCRIPTION,
     parameters=_schema({"max_actions": {"type": "integer"}}),
-    source=_V1_SOURCE,
+    source=_TOOL_SOURCE,
 )
-_LOCATE_V1_2_4_SINGLE_VIEW_SPEC = ToolSpec(
+_LOCATE_SINGLE_VIEW_SPEC = ToolSpec(
     tool_id="locate",
     description=LOCATE_SINGLE_VIEW_DESCRIPTION,
     parameters=_locate_parameters(min_items=1),
-    source=_V1_SOURCE,
+    source=_TOOL_SOURCE,
 )
 
 SPECS_BY_TOOLSET: dict[str, dict[str, ToolSpec]] = {
-    TOOLSET_V1_2_4_ID: SPECS_BY_ID,
-    TOOLSET_V1_2_4_PROGRAMS_ID: SPECS_BY_ID,
-    TOOLSET_GENERAL_V1_2_4_ID: SPECS_BY_ID,
-    TOOLSET_V1_2_4_PROGRAMS_VLA_ID: {**SPECS_BY_ID, VLA_TOOL_ID: VLA_ACT_GATED_SPEC},
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID: {
+    TOOLSET_BASE_ID: SPECS_BY_ID,
+    TOOLSET_PROGRAMS_ID: SPECS_BY_ID,
+    TOOLSET_GENERAL_ID: SPECS_BY_ID,
+    TOOLSET_PROGRAMS_VLA_ID: {**SPECS_BY_ID, VLA_TOOL_ID: VLA_ACT_GATED_SPEC},
+    TOOLSET_PROGRAMS_SINGLE_VIEW_ID: {
         **SPECS_BY_ID,
-        "locate": _LOCATE_V1_2_4_SINGLE_VIEW_SPEC,
+        "locate": _LOCATE_SINGLE_VIEW_SPEC,
     },
-    TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID: {
+    TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID: {
         **SPECS_BY_ID,
-        "locate": _LOCATE_V1_2_4_SINGLE_VIEW_SPEC,
+        "locate": _LOCATE_SINGLE_VIEW_SPEC,
         VLA_TOOL_ID: VLA_ACT_GATED_SPEC,
     },
 }
@@ -423,8 +421,7 @@ def validate_general_tool_ids(
     partial grant, or one the workspace cannot serve, is refused by name.
     """
 
-    if toolset not in TOOLSET_IDS:
-        raise ValueError(f"toolset {toolset!r} does not own general tools")
+    check_toolset(toolset)
     selected = set(tool_ids)
     ungranted = [tool_id for tool_id in UNGRANTED_GENERAL_TOOL_IDS if tool_id in selected]
     if ungranted:
@@ -454,6 +451,7 @@ def validate_tool_ids(
     selected = tuple(tool_ids)
     if not selected or len(set(selected)) != len(selected):
         raise ValueError("the default toolset grant must be a non-empty list without duplicates")
+    check_toolset(toolset)
     allowed = TOOL_IDS_BY_TOOLSET[toolset]
     unknown = sorted(set(selected) - set(allowed))
     if unknown:

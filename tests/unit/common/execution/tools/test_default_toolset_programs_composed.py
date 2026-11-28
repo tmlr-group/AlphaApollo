@@ -3,6 +3,7 @@
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -38,16 +39,24 @@ class FakePolicy:
         return VLAResult(actions=(action,) * min(4, request.max_actions), provider="fake-vla")
 
 
-P1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
-P1_VLA = dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID
-P1_SV = dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID
-P1_SV_VLA = dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID
+P1 = dt.TOOLSET_PROGRAMS_ID
+P1_VLA = dt.TOOLSET_PROGRAMS_VLA_ID
+P1_SV = dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID
+P1_SV_VLA = dt.TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID
 COMPOSED = (P1_VLA, P1_SV, P1_SV_VLA)
 
-# Byte-for-byte fingerprints of P1 (robodojo_default_v1_2_4_programs) on origin/main (52505cbd6).
+# Recorded P1 fingerprints before the role-name/schema migration remain historical evidence.
 P1_MAIN_IDENTITY_SHA256 = "5100d3732eaaa429af84ec5ec629d61b6a4f1e2f839a4b1eb0b76dbcfebf522a"
 P1_MAIN_IDENTITY_NO_GEN_SHA256 = "127a5ecda6066d68ea6d15213ce8f4aefc43e11a7b3159202a3ff2fc279c9236"
 P1_MAIN_PROMPT_SHA256 = "951d30538822991eda56eb9d2e2347ccb083c5b0c6fa5425a4a39b462baca3e3"
+
+
+def _historical_identity(name):
+    fixture = Path(__file__).with_name("fixtures") / "robotics_identity_before_role_rename.json"
+    record = json.loads(fixture.read_text())["records"][name]
+    assert _sha256(json.dumps(record["payload"], sort_keys=True)) == record["identity"]["sha256"]
+    return record
+
 
 PICK_END = "Choose the motion the task asks for."
 VLA_LINES_GATED = (
@@ -63,34 +72,25 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def test_p1_default_fingerprint_matches_origin_main_byte_for_byte(monkeypatch):
-    # Reconstruct only the historical move example; keep the recorded hashes intact.
+def test_p1_default_fingerprint_matches_origin_main_byte_for_byte():
+    historical = _historical_identity("p1-historical-general")
+    robot_only = _historical_identity("p1-historical-robot")
     move = dt.SPECS_BY_TOOLSET[P1]["move"]
-    old_description = move.description.replace(
-        "[x, y, z, roll, pitch, yaw]}],",
-        "[-0.34, -0.10, 0.94, 0, 1.5708, 1.1]}],",
-        1,
-    ).replace(
-        "Replace each pose symbol with a number grounded in the current observation and\n"
-        "the intended motion; the symbols are not literal JSON values.\n",
-        "",
-        1,
-    )
+    old_description = historical["payload"]["tools"]["move"]
     assert old_description != move.description
-    monkeypatch.setitem(dt.SPECS_BY_TOOLSET[P1], "move", replace(move, description=old_description))
     assert dt.DEFAULT_TOOLSET_ID == P1
     assert _sha256(dt.system_prompt(P1)) == P1_MAIN_PROMPT_SHA256
-    assert dt.toolset_identity(P1) == {
-        "toolset": P1,
+    assert _sha256(historical["payload"]["system_prompt"]) == P1_MAIN_PROMPT_SHA256
+    assert historical["identity"] == {
+        "toolset": "robodojo_default_v1_2_4_programs",
         "version": "v1.2.4",
         "sha256": P1_MAIN_IDENTITY_SHA256,
         "general_tools": ["read", "bash", "edit", "write"],
         "skills": [],
     }
-    assert dt.toolset_identity(P1, general_tools=False)["sha256"] == P1_MAIN_IDENTITY_NO_GEN_SHA256
-    assert dt.SPECS_BY_TOOLSET[P1] == dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_2_4_ID]
-    assert dt.toolset_behavior(P1) == dt.V1_2_4_BEHAVIOR
-    # Strict exclusion: no reviewed / grasp_check flags on ToolBehavior.
+    assert robot_only["identity"]["sha256"] == P1_MAIN_IDENTITY_NO_GEN_SHA256
+    assert dt.SPECS_BY_TOOLSET[P1] == dt.SPECS_BY_TOOLSET[dt.TOOLSET_BASE_ID]
+    assert dt.toolset_behavior(P1) == dt.BASE_BEHAVIOR
     for excluded in (
         "vla_reviewed",
         "vla_review_at_release",
@@ -118,15 +118,43 @@ def test_p1_default_fingerprint_matches_origin_main_byte_for_byte(monkeypatch):
 def test_p1_general_description_has_its_own_identity(
     general_tools, current_sha256, historical_sha256
 ):
-    identity = dt.toolset_identity(P1, general_tools=general_tools)
+    record = _historical_identity("p1-generic-general" if general_tools else "p1-generic-robot")
+    identity = record["identity"]
     assert identity == {
-        "toolset": P1,
+        "toolset": "robodojo_default_v1_2_4_programs",
         "version": "v1.2.4",
         "sha256": current_sha256,
         "general_tools": ["read", "bash", "edit", "write"] if general_tools else [],
         "skills": [],
     }
     assert identity["sha256"] != historical_sha256
+    assert record["payload"]["tools"] == {
+        name: spec.description for name, spec in dt.SPECS_BY_TOOLSET[P1].items()
+    }
+
+
+@pytest.mark.parametrize(
+    "general_tools,expected",
+    [
+        (True, "3dc4726fe4374606f4225768915b57119d67c97bff0ca5172a831821dd41a84c"),
+        (False, "6d948281ea8d0759ce7c6c3e56206b4aed2592f2ce00e4cf6c405d4f6a4c6c78"),
+    ],
+)
+def test_p1_role_identity_uses_new_schema_and_refuses_old_id(general_tools, expected):
+    record = _historical_identity("p1-generic-general" if general_tools else "p1-generic-robot")
+    payload = dict(record["payload"])
+    assert payload.pop("version") == "v1.2.4"
+    assert _sha256(json.dumps(payload, sort_keys=True)) == expected
+    assert dt.toolset_identity(P1, general_tools=general_tools) == {
+        "toolset": "robodojo_programs",
+        "sha256": expected,
+        "general_tools": ["read", "bash", "edit", "write"] if general_tools else [],
+        "skills": [],
+    }
+    assert expected != record["identity"]["sha256"]
+    assert dt.system_prompt(P1, general_tools=general_tools) == payload["system_prompt"]
+    with pytest.raises(ValueError, match="was renamed to 'robodojo_programs'"):
+        dt.toolset_identity("robodojo_default_v1_2_4_programs", general_tools=general_tools)
 
 
 def test_public_toolset_classification_aliases_preserve_imports_and_identity():
@@ -153,11 +181,10 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
         assert toolset in dt.TOOLSET_IDS
         assert toolset in dt.V1_FAMILY_TOOLSET_IDS
         assert toolset in dt.V1_2_1_TOOLSET_IDS
-        assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
+        assert toolset in dt.PROGRAMS_TOOLSET_IDS
         assert toolset in dt.PROGRAM_STOP_TOOLSET_IDS
         assert toolset in dt.TOOL_IDS_BY_TOOLSET
         assert toolset in dt.REQUIRED_TOOL_IDS_BY_TOOLSET
-        assert dt.V1_2_1_VERSION_BY_TOOLSET[toolset] == "v1.2.4"
         assert toolset in dt.SPECS_BY_TOOLSET
         assert toolset in dt.BEHAVIOR_BY_TOOLSET
 
@@ -180,7 +207,7 @@ def test_composed_ids_appear_in_every_table_without_duplicates():
         assert "outline" in locate_spec.parameters["properties"]
 
     expected_vla_behavior = replace(
-        dt.V1_2_4_BEHAVIOR,
+        dt.BASE_BEHAVIOR,
         vla_keep_policy_grip=True,
     )
     for vla in (P1_VLA, P1_SV_VLA):
@@ -207,8 +234,8 @@ def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skill
     for toolset in (P1_VLA, P1_SV_VLA):
         prompt = dt.system_prompt(toolset, general_tools=general_tools, skills=skills)
         assert prompt == expected_vla
-        assert prompt == dt.build_system_prompt_v1_2_4_programs(
-            skills, general_tools=general_tools, vla=VLA_LINES_GATED
+        assert prompt == dt.build_programs_system_prompt(
+            skills, general_tools=general_tools, vla_lines=VLA_LINES_GATED
         )
         if general_tools:
             # Must keep P1's heredoc / programs guidance.
@@ -219,7 +246,7 @@ def test_composed_prompts_are_p1_prompt_plus_only_new_lines(general_tools, skill
         assert not dt.is_system_prompt(P1, prompt)
 
 
-def test_b2_single_view_locate_spec_keeps_v1_2_4_features_and_single_view():
+def test_b2_single_view_locate_spec_keeps_base_features_and_single_view():
     for sv in (P1_SV, P1_SV_VLA):
         spec = dt.SPECS_BY_TOOLSET[sv]["locate"]
         assert f"One camera (1 to {2 * dt.LOCATE_MAX_PAIRS} points" in spec.description
@@ -237,7 +264,7 @@ def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
 ):
     import numpy as np
 
-    from tests.unit.common.execution.tools.test_default_toolset_v1_2_1 import _two_view_rig
+    from tests.unit.common.execution.tools.test_default_toolset_base import _two_view_rig
 
     calls = []
 
@@ -318,7 +345,7 @@ def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
         resp, receipt = call(tools, "locate", points=marks_of(point))
         assert resp.exit_code == 0 and receipt["valid"] is True and receipt["method"] == "two_view"
 
-        # 4 marks + outline=True -> v1.2.4 multi-point outline still works (and labels two_view)
+        # 4 marks + outline=True -> the base multi-point outline still works (and labels two_view)
         ends = [point, point + np.asarray([0.06, 0.0, 0.0])]
         marks = [m for end in ends for m in marks_of(end)]
         resp, receipt = call(tools, "locate", points=marks, outline=True)
@@ -377,7 +404,7 @@ def test_b2_single_view_locate_supports_one_mark_batch_pairs_outline_and_faults(
         assert tools.single_view_audit["not_measured"] - before_audit["not_measured"] == 1
         assert tools.single_view_audit["service_faults"] - before_audit["service_faults"] == 1
         # With locate_several=False, 2 marks in the same camera are still rejected.
-        tools.behavior = replace(dt.V1_2_4_BEHAVIOR, locate_several=False)
+        tools.behavior = replace(dt.BASE_BEHAVIOR, locate_several=False)
         resp, receipt = call(
             tools,
             "locate",
@@ -573,7 +600,7 @@ def test_vla_phase_interrupts_does_not_report_holding_on_empty_close(rig):
 @pytest.mark.parametrize("keep", [True, False])
 def test_vla_keep_policy_grip_preserves_partial_close_across_handoff_to_move(rig, keep):
     rpc, _, _ = rig
-    behavior = replace(dt.V1_2_4_VLA_GATED_BEHAVIOR, vla_keep_policy_grip=keep)
+    behavior = replace(dt.VLA_GATED_BEHAVIOR, vla_keep_policy_grip=keep)
     tools = _gated_tools(rig, _PartialGripPolicy(), behavior=behavior)
     call(tools, "vla_act", max_actions=10)
     if keep:

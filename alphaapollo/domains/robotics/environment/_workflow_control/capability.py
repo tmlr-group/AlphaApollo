@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Capability-driven two-axis task profiling for Workflow V4 closed-loop orchestration.
+"""Capability-driven two-axis task profiling for closed-loop workflow orchestration.
 
 Replaces rigid-vs-deformable lockouts with an executor-capability taxonomy along two
 orthogonal axes derived purely from natural-language task requirements (no task names
@@ -43,7 +43,7 @@ from alphaapollo.domains.robotics.environment.physical_form_routing import (
     classify_opening_physical_form,
 )
 
-CAPABILITY_ROUTER_VERSION = "capability_profile_v4"
+CAPABILITY_ROUTER_PROTOCOL = "capability_profile"
 
 PROFILE_OPENING_VLA = "opening_vla"
 PROFILE_PRECISION_CONTACT_HYBRID = "precision_contact_hybrid"
@@ -126,7 +126,7 @@ class CapabilityProfile:
     requires_symbolic_reasoning: bool
     symbolic_cues: tuple[str, ...]
     precision_contact_cues: tuple[str, ...]
-    version: str = CAPABILITY_ROUTER_VERSION
+    version: str = CAPABILITY_ROUTER_PROTOCOL
 
     @property
     def escalation_eligible(self) -> bool:

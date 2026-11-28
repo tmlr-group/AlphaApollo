@@ -1,7 +1,9 @@
-"""robodojo_default_v1_2_1: v1.1 with execution changes M1, M2, G1, L1 and v1.2's text B."""
+"""robodojo_base: execution refinements (M1, M2, G1, L1, ...), prompts and identity."""
 
+import json
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,6 +13,7 @@ from alphaapollo.domains.robotics.runtime import BackendRobotEpisode, EpisodeRes
 from alphaapollo.domains.robotics.runtime.backends.robodojo import RoboDojoBackend
 from alphaapollo.domains.robotics.runtime.locate_geometry import _ray, project_point
 from alphaapollo.domains.robotics.tools import default_toolset as dt
+from alphaapollo.domains.robotics.tools._default_toolset.prompts import _SKILLS_INTRO
 from alphaapollo.tool_execution.workspace import ArtifactStore
 from tests.unit.common.execution.robotics.test_robodojo_backend import task
 from tests.unit.common.execution.tools.test_default_toolset import (
@@ -21,7 +24,7 @@ from tests.unit.common.execution.tools.test_default_toolset import (
     call,
 )
 
-V1_2_4 = dt.TOOLSET_V1_2_4_ID
+BASE = dt.TOOLSET_BASE_ID
 _LEGACY_OFF = dt.ToolBehavior(
     move_distance_budget=False,
     move_slowdown=False,
@@ -33,7 +36,7 @@ _LEGACY_OFF = dt.ToolBehavior(
     move_depart_after_release=False,
     locate_several=False,
 )
-_V1_2_1_FLAGS = replace(
+_REFINEMENT_FLAGS = replace(
     _LEGACY_OFF,
     move_distance_budget=True,
     move_slowdown=True,
@@ -42,7 +45,7 @@ _V1_2_1_FLAGS = replace(
 )
 
 
-@pytest.fixture(params=[False, True], ids=["flags_off", "v1_2_1_flags"])
+@pytest.fixture(params=[False, True], ids=["flags_off", "refinement_flags"])
 def rig(request, tmp_path):
     rpc = GripperRPC()
     backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
@@ -50,35 +53,35 @@ def rig(request, tmp_path):
         backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
     )
     episode.reset()
-    behavior = _V1_2_1_FLAGS if request.param else _LEGACY_OFF
+    behavior = _REFINEMENT_FLAGS if request.param else _LEGACY_OFF
     tools = dt.DefaultToolset(episode, behavior=behavior)
     yield rpc, episode, tools, request.param
     episode.close()
 
 
-def test_v1_2_4_ids_grants_and_behaviour():
+def test_base_ids_grants_and_behaviour():
     assert dt.TOOLSET_IDS == (
-        "robodojo_default_v1_2_4",
-        "robodojo_default_v1_2_4_programs",
-        "robodojo_default_v1_2_4_programs_vla",
-        "robodojo_default_v1_2_4_programs_single_view",
-        "robodojo_default_v1_2_4_programs_single_view_vla",
-        "robodojo_general_v1_2_4",
+        "robodojo_base",
+        "robodojo_programs",
+        "robodojo_programs_vla",
+        "robodojo_programs_single_view",
+        "robodojo_programs_single_view_vla",
+        "robodojo_general",
     )
-    assert V1_2_4 in dt.TOOLSET_IDS
+    assert BASE in dt.TOOLSET_IDS
     assert dt.V1_2_1_TOOLSET_IDS is dt.TOOLSET_IDS
-    assert V1_2_4 in dt.V1_FAMILY_TOOLSET_IDS
-    assert V1_2_4 in dt.PROGRAM_STOP_TOOLSET_IDS
-    assert V1_2_4 not in dt.SINGLE_VIEW_TOOLSET_IDS
-    assert dt.TOOL_IDS_BY_TOOLSET[V1_2_4] == dt.TOOL_IDS
-    assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[V1_2_4] == ()
-    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_V1_2_4_PROGRAMS_ID
-    assert dt.toolset_behavior(V1_2_4) == dt.V1_2_4_BEHAVIOR
-    assert dt.toolset_identity(V1_2_4)["version"] == "v1.2.4"
+    assert BASE in dt.V1_FAMILY_TOOLSET_IDS
+    assert BASE in dt.PROGRAM_STOP_TOOLSET_IDS
+    assert BASE not in dt.SINGLE_VIEW_TOOLSET_IDS
+    assert dt.TOOL_IDS_BY_TOOLSET[BASE] == dt.TOOL_IDS
+    assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[BASE] == ()
+    assert dt.DEFAULT_TOOLSET_ID == dt.TOOLSET_PROGRAMS_ID
+    assert dt.toolset_behavior(BASE) == dt.BASE_BEHAVIOR
+    assert "version" not in dt.toolset_identity(BASE)
 
 
-def test_v1_2_4_descriptions_include_m1_m2_g1_l1_depart_and_outline():
-    specs = dt.SPECS_BY_TOOLSET[V1_2_4]
+def test_base_descriptions_include_m1_m2_g1_l1_depart_and_outline():
+    specs = dt.SPECS_BY_TOOLSET[BASE]
     move = specs["move"].description
     assert f"1 to {dt.MOVE_DISTANCE_MAX_STEPS}" in move and "plus 6" in move
     assert "0.03 m and 0.15 rad" in move and "arrives within 0.005 m" in move
@@ -239,10 +242,10 @@ def test_gripper_settle_waits_for_moving_fingers(tmp_path):
     )
     episode.reset()
     try:
-        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(V1_2_4))
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(BASE))
         rpc.object_width_m["left"] = 0.03
         _, receipt = call(tools, "grasp", arms=["left"])
-        # 0.088 -> 0.030 at 14 mm per step takes 5 steps; two more show it settled under v1.2.4.
+        # 0.088 -> 0.030 at 14 mm per step takes 5 steps; two more show it settled.
         assert (receipt["stop_reason"], receipt["steps_used"]) == ("settled", 7)
         assert receipt["arms"]["left"]["contact"] is True
     finally:
@@ -315,7 +318,7 @@ def test_locate_reports_a_corrected_mark(rig, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# v1.2.4: reach limit, release fall wait, two steady grasp steps, departure
+# Base execution: reach limit, release fall wait, two steady grasp steps, departure
 # ---------------------------------------------------------------------------
 
 
@@ -345,7 +348,7 @@ def test_reach_limit_turns_a_predicted_stop_into_reached(tmp_path, reach_error, 
     )
     episode.reset()
     try:
-        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(V1_2_4))
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(BASE))
         _, start = call(tools, "observe")
         pose = start["arms"]["left"]["pose"]
         goal = [*pose[:2], pose[2] - 0.10, *pose[3:]]
@@ -380,10 +383,10 @@ def test_release_waits_and_grasp_needs_two_steady_steps(tmp_path):
     )
     episode.reset()
     try:
-        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(V1_2_4))
+        tools = dt.DefaultToolset(episode, behavior=dt.toolset_behavior(BASE))
         rpc.object_width_m["left"] = 0.03
         _, receipt = call(tools, "grasp", arms=["left"])
-        # 5 moving steps, then two steady ones (v1.2.1 stops after one: 6).
+        # 5 moving steps, then two steady ones (one steady step would stop after 6).
         assert (receipt["stop_reason"], receipt["steps_used"]) == ("settled", 7)
         _, receipt = call(tools, "release", arms=["left"])
         assert (receipt["stop_reason"], receipt["steps_used"]) == ("settled", dt.RELEASE_MIN_STEPS)
@@ -438,9 +441,7 @@ def _depart_case(tmp_path, behavior, *, release, side_m):
 
 
 def test_move_after_release_backs_out_before_going_sideways(tmp_path):
-    receipt, track, axis, side = _depart_case(
-        tmp_path, dt.V1_2_4_BEHAVIOR, release=True, side_m=0.10
-    )
+    receipt, track, axis, side = _depart_case(tmp_path, dt.BASE_BEHAVIOR, release=True, side_m=0.10)
     left = receipt["arms"]["left"]
     assert receipt["stop_reason"] == "reached" and left["pose_reached"]
     # The back-out point only needs clearing: it ends within the approach tolerance.
@@ -477,7 +478,7 @@ def test_a_blocked_back_out_still_goes_on_to_the_target(tmp_path):
     )
     episode.reset()
     try:
-        tools = dt.DefaultToolset(episode, behavior=dt.V1_2_4_BEHAVIOR)
+        tools = dt.DefaultToolset(episode, behavior=dt.BASE_BEHAVIOR)
         _, first = call(tools, "observe")
         here = first["arms"]["left"]["pose"]
         # Fingers straight down, then let go.
@@ -525,7 +526,7 @@ def test_a_back_out_beyond_the_reach_edge_is_shortened_or_dropped(tmp_path, edge
     )
     episode.reset()
     try:
-        tools = dt.DefaultToolset(episode, behavior=dt.V1_2_4_BEHAVIOR)
+        tools = dt.DefaultToolset(episode, behavior=dt.BASE_BEHAVIOR)
         call(tools, "release", arms=["left"])
         _, start = call(tools, "observe")
         pose = start["arms"]["left"]["pose"]
@@ -549,9 +550,9 @@ def test_a_back_out_beyond_the_reach_edge_is_shortened_or_dropped(tmp_path, edge
 @pytest.mark.parametrize(
     ("behavior", "release", "side_m"),
     [
-        (replace(dt.V1_2_4_BEHAVIOR, move_depart_after_release=False), True, 0.10),
-        (dt.V1_2_4_BEHAVIOR, False, 0.10),
-        (dt.V1_2_4_BEHAVIOR, True, 0.0),
+        (replace(dt.BASE_BEHAVIOR, move_depart_after_release=False), True, 0.10),
+        (dt.BASE_BEHAVIOR, False, 0.10),
+        (dt.BASE_BEHAVIOR, True, 0.0),
     ],
     ids=["flag-off", "no-release", "straight-back"],
 )
@@ -568,7 +569,7 @@ def test_within_reach_handles_missing_and_erroring_reach_check():
     pose = [-0.3, -0.1, 0.9, 0.0, 1.5708, 0.0]
 
     # Without a reach_check method the back-out is allowed optimistically.
-    assert dt.DefaultToolset(SimpleNamespace(), behavior=dt.V1_2_4_BEHAVIOR)._within_reach(
+    assert dt.DefaultToolset(SimpleNamespace(), behavior=dt.BASE_BEHAVIOR)._within_reach(
         "left", pose
     )
 
@@ -576,19 +577,19 @@ def test_within_reach_handles_missing_and_erroring_reach_check():
         raise RuntimeError("no reach check on backend")
 
     assert dt.DefaultToolset(
-        SimpleNamespace(reach_check=raise_runtime), behavior=dt.V1_2_4_BEHAVIOR
+        SimpleNamespace(reach_check=raise_runtime), behavior=dt.BASE_BEHAVIOR
     )._within_reach("left", pose)
 
     def raise_value(**kwargs):
         raise ValueError("ik_plan error")
 
     assert not dt.DefaultToolset(
-        SimpleNamespace(reach_check=raise_value), behavior=dt.V1_2_4_BEHAVIOR
+        SimpleNamespace(reach_check=raise_value), behavior=dt.BASE_BEHAVIOR
     )._within_reach("left", pose)
 
 
 # ---------------------------------------------------------------------------
-# v1.2.4: several pairs per locate call and an outline on request
+# Base locate: several pairs per locate call and an outline on request
 # ---------------------------------------------------------------------------
 
 
@@ -671,7 +672,7 @@ def _two_view_rig(tmp_path, monkeypatch, toolset):
 
 
 def test_locate_measures_several_pairs_and_an_outline(tmp_path, monkeypatch):
-    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_4)
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, BASE)
     try:
         ends = [point, point + np.asarray([0.06, 0.0, 0.0])]
         marks = [m for end in ends for m in marks_of(end)]
@@ -686,7 +687,7 @@ def test_locate_measures_several_pairs_and_an_outline(tmp_path, monkeypatch):
         tall = [m for end in (point, point + np.asarray([0.06, 0.0, 0.05])) for m in marks_of(end)]
         _, receipt = call(tools, "locate", points=tall, outline=True)
         assert "outline" not in receipt and "in height" in receipt["outline_error"]
-        # One pair: the v1.2.3 result, unchanged.
+        # One pair: the single-pair result, unchanged.
         _, single = call(tools, "locate", points=marks[:2])
         assert single["valid"] is True and "points" not in single
         _, receipt = call(tools, "locate", points=marks[:2], outline=True)
@@ -700,7 +701,7 @@ def test_locate_measures_several_pairs_and_an_outline(tmp_path, monkeypatch):
 
 
 def test_an_invalid_pair_gives_no_outline(tmp_path, monkeypatch):
-    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_4)
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, BASE)
     try:
         good = marks_of(point)
         bad = marks_of(point + np.asarray([0.06, 0.0, 0.0]))
@@ -714,8 +715,8 @@ def test_an_invalid_pair_gives_no_outline(tmp_path, monkeypatch):
 
 
 def test_locate_several_false_keeps_two_marks(tmp_path, monkeypatch):
-    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_4)
-    tools.behavior = replace(dt.V1_2_4_BEHAVIOR, locate_several=False)
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, BASE)
+    tools.behavior = replace(dt.BASE_BEHAVIOR, locate_several=False)
     try:
         marks = marks_of(point) + marks_of(point + np.asarray([0.06, 0.0, 0.0]))
         _, receipt = call(tools, "locate", points=marks)
@@ -752,7 +753,7 @@ def test_outline_from_points_handles_degenerate_and_vertical_inputs():
 def test_locate_pairs_rejects_same_camera_in_first_pair_and_accepts_four_pairs(
     tmp_path, monkeypatch
 ):
-    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, V1_2_4)
+    episode, tools, point, marks_of = _two_view_rig(tmp_path, monkeypatch, BASE)
     try:
         pair0 = marks_of(point)
         pair1 = marks_of(point + np.asarray([0.06, 0.0, 0.0]))
@@ -775,17 +776,22 @@ def test_locate_pairs_rejects_same_camera_in_first_pair_and_accepts_four_pairs(
 
 
 # ---------------------------------------------------------------------------
-# P1 programs on v1.2.4 (robodojo_default_v1_2_4_programs)
+# P1 programs on the base toolset (robodojo_programs)
 # ---------------------------------------------------------------------------
 
-V1_2_4_PROGRAMS = dt.TOOLSET_V1_2_4_PROGRAMS_ID
-# sha256 of v1.2.4's prompts on main.
-V1_2_4_PROMPT_SHA256 = {
+PROGRAMS = dt.TOOLSET_PROGRAMS_ID
+# sha256 of the base toolset's prompts (unchanged by the version-marker rename).
+BASE_PROMPT_SHA256 = {
     "general_tools": "662693b01652119105f63cf622418b44a300d319e189cc862ffb3ca67f413c01",
     "robot_tools_only": "0d6a40e08ad4a2c991def1dc707de2be179f56348fcf1dccf8c6b651daa55be9",
     "skills": "7ed9a2d2b53b8b5e3605b3e37a0adfdefd308b57ac2a362df678d83f43ae6ca7",
 }
 V1_2_4_IDENTITY_SHA256 = "1080e573e2b8e1c151f999a455430958a00dd05f7cd569c9e21bddb5c167bf1c"
+V1_2_4_GENERAL_IDENTITY_SHA256 = "1619ab6a16f249a09db0b8ec891823fbe30f6b6aab0f2052422eaed3e0228e1f"
+BASE_RENAMED_HISTORICAL_IDENTITY_SHA256 = (
+    "2574d1a65674fc54b854aa597e5dd21aa1cb7b5a17c481efbbbe7fc22f30da86"
+)
+BASE_IDENTITY_SHA256 = "8561d71591be11ff1bbfbbd53a307bb8da07357030081a401a93f37c02788dc8"
 PROGRAMS_WORKSPACE = """## Workspace and programs
 - The working directory is /workspace. You can write only under notes/ and
   scripts/. There is no network.
@@ -820,7 +826,7 @@ PROGRAMS_WORKSPACE = """## Workspace and programs
   than 1.5 cm from its target; then look at the images and measure again.
 - Call the tools directly when the next step depends on what you will see."""
 PICK_LINE = "Steps 1 to 4 fit one program and steps 5 and 6 another (see Workspace and programs)."
-V1_2_4_WORKSPACE = """## Workspace and programs
+BASE_WORKSPACE = """## Workspace and programs
 - The working directory is /workspace. You can write only under notes/ and
   scripts/. There is no network.
 - Use read to examine files instead of cat or sed.
@@ -859,92 +865,100 @@ def _replace_once(text, old, new):
     return text.replace(old, new)
 
 
-def _programs_from_v1_2_4(prompt, workspace):
-    """v1.2.4's prompt with the section replaced and the pick line inserted."""
+def _programs_from_base(prompt, workspace):
+    """The base prompt with the section replaced and the pick line inserted."""
 
-    prompt = _replace_once(prompt, V1_2_4_WORKSPACE, workspace)
+    prompt = _replace_once(prompt, BASE_WORKSPACE, workspace)
     build = "\nBuild the grasp pose from a located point yourself:"
     return _replace_once(prompt, build, f"\n{PICK_LINE}{build}")
 
 
-def test_v1_2_4_prompt_is_unchanged_and_general_description_has_its_own_identity(monkeypatch):
-    assert _sha256(dt.system_prompt(V1_2_4)) == V1_2_4_PROMPT_SHA256["general_tools"]
+def test_base_prompt_and_historical_identities_preserve_the_migration_boundary():
+    assert _sha256(dt.system_prompt(BASE)) == BASE_PROMPT_SHA256["general_tools"]
     assert (
-        _sha256(dt.system_prompt(V1_2_4, general_tools=False))
-        == V1_2_4_PROMPT_SHA256["robot_tools_only"]
+        _sha256(dt.system_prompt(BASE, general_tools=False))
+        == BASE_PROMPT_SHA256["robot_tools_only"]
     )
-    assert _sha256(dt.system_prompt(V1_2_4, skills=SKILLS)) == V1_2_4_PROMPT_SHA256["skills"]
-    assert (
-        dt.toolset_identity(V1_2_4)["sha256"]
-        == "1619ab6a16f249a09db0b8ec891823fbe30f6b6aab0f2052422eaed3e0228e1f"
-    )
-    assert dt.toolset_identity(V1_2_4)["sha256"] != V1_2_4_IDENTITY_SHA256
-    assert V1_2_4_WORKSPACE in dt.system_prompt(V1_2_4)
-
-    # The prior description must still reproduce its original recorded identity.
-    move = dt.SPECS_BY_TOOLSET[V1_2_4]["move"]
-    old_description = move.description.replace(
-        "[x, y, z, roll, pitch, yaw]}],",
-        "[-0.34, -0.10, 0.94, 0, 1.5708, 1.1]}],",
-    ).replace(
-        "Replace each pose symbol with a number grounded in the current observation and\n"
-        "the intended motion; the symbols are not literal JSON values.\n",
-        "",
-    )
-    monkeypatch.setitem(
-        dt.SPECS_BY_TOOLSET[V1_2_4], "move", replace(move, description=old_description)
-    )
-    assert dt.toolset_identity(V1_2_4)["sha256"] == V1_2_4_IDENTITY_SHA256
+    assert _sha256(dt.system_prompt(BASE, skills=SKILLS)) == BASE_PROMPT_SHA256["skills"]
+    assert dt.toolset_identity(BASE)["sha256"] == BASE_IDENTITY_SHA256
+    assert BASE_WORKSPACE in dt.system_prompt(BASE)
+    fixture = Path(__file__).with_name("fixtures") / "robotics_identity_before_role_rename.json"
+    records = json.loads(fixture.read_text())["records"]
+    historical, generic = records["base-historical"], records["base-generic"]
+    for record, expected in (
+        (historical, V1_2_4_IDENTITY_SHA256),
+        (generic, V1_2_4_GENERAL_IDENTITY_SHA256),
+    ):
+        assert record["payload"]["version"] == "v1.2.4"
+        assert record["identity"]["toolset"] == "robodojo_default_v1_2_4"
+        assert _sha256(json.dumps(record["payload"], sort_keys=True)) == expected
+        assert record["identity"]["sha256"] == expected
+        payload = {key: value for key, value in record["payload"].items() if key != "version"}
+        expected_new = (
+            BASE_RENAMED_HISTORICAL_IDENTITY_SHA256
+            if record is historical
+            else BASE_IDENTITY_SHA256
+        )
+        assert _sha256(json.dumps(payload, sort_keys=True)) == expected_new
+    assert generic["identity"]["sha256"] != historical["identity"]["sha256"]
+    assert generic["payload"]["tools"] == {
+        name: spec.description for name, spec in dt.SPECS_BY_TOOLSET[BASE].items()
+    }
+    assert generic["payload"]["system_prompt"] == dt.system_prompt(BASE)
+    assert historical["payload"]["tools"]["move"] != generic["payload"]["tools"]["move"]
+    assert BASE_IDENTITY_SHA256 not in (V1_2_4_IDENTITY_SHA256, V1_2_4_GENERAL_IDENTITY_SHA256)
+    with pytest.raises(ValueError, match="was renamed to 'robodojo_base'"):
+        dt.toolset_identity("robodojo_default_v1_2_4")
 
 
 def test_programs_changes_only_the_prompt():
-    toolset = V1_2_4_PROGRAMS
+    toolset = PROGRAMS
     assert toolset in dt.TOOLSET_IDS
     assert toolset in dt.V1_2_1_TOOLSET_IDS
-    assert toolset in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
+    assert toolset in dt.PROGRAMS_TOOLSET_IDS
     assert toolset in dt.V1_FAMILY_TOOLSET_IDS and toolset in dt.PROGRAM_STOP_TOOLSET_IDS
     assert toolset not in dt.SINGLE_VIEW_TOOLSET_IDS
-    assert dt.DEFAULT_TOOLSET_ID == V1_2_4_PROGRAMS
-    assert dt.TOOL_IDS_BY_TOOLSET[toolset] == dt.TOOL_IDS_BY_TOOLSET[V1_2_4]
+    assert dt.DEFAULT_TOOLSET_ID == PROGRAMS
+    assert dt.TOOL_IDS_BY_TOOLSET[toolset] == dt.TOOL_IDS_BY_TOOLSET[BASE]
     assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[toolset] == ()
-    assert dt.SPECS_BY_TOOLSET[toolset] == dt.SPECS_BY_TOOLSET[V1_2_4]
-    assert dt.toolset_behavior(toolset) == dt.toolset_behavior(V1_2_4)
+    assert dt.SPECS_BY_TOOLSET[toolset] == dt.SPECS_BY_TOOLSET[BASE]
+    assert dt.toolset_behavior(toolset) == dt.toolset_behavior(BASE)
     identity = dt.toolset_identity(toolset)
-    assert identity["toolset"] == toolset and identity["version"] == "v1.2.4"
-    assert identity["sha256"] != dt.toolset_identity(V1_2_4)["sha256"]
+    assert identity["toolset"] == toolset
+    assert identity["sha256"] != dt.toolset_identity(BASE)["sha256"]
 
 
-def test_programs_prompt_is_v1_2_4_with_the_p1_section_and_pick_line():
-    prompt = dt.system_prompt(V1_2_4_PROGRAMS)
-    assert prompt == _programs_from_v1_2_4(dt.system_prompt(V1_2_4), PROGRAMS_WORKSPACE)
-    assert prompt == dt.build_system_prompt_v1_2_4_programs()
+def test_programs_prompt_is_base_with_the_p1_section_and_pick_line():
+    prompt = dt.system_prompt(PROGRAMS)
+    assert prompt == _programs_from_base(dt.system_prompt(BASE), PROGRAMS_WORKSPACE)
+    assert prompt == dt.build_programs_system_prompt()
     assert f"\n\n{PROGRAMS_WORKSPACE}\n\n## Pick, carry, place\n" in prompt
     assert (
         "   object stayed in place.\n"
         f"{PICK_LINE}\n"
         "Build the grasp pose from a located point yourself: the height to hold the object\n"
     ) in prompt
-    assert dt.system_prompt(V1_2_4_PROGRAMS, skills=SKILLS) == _programs_from_v1_2_4(
-        dt.system_prompt(V1_2_4, skills=SKILLS), PROGRAMS_WORKSPACE
+    assert dt.system_prompt(PROGRAMS, skills=SKILLS) == _programs_from_base(
+        dt.system_prompt(BASE, skills=SKILLS), PROGRAMS_WORKSPACE
     )
 
 
 def test_programs_prompts_are_checked_against_their_toolset():
-    toolset = V1_2_4_PROGRAMS
+    toolset = PROGRAMS
     assert dt.is_system_prompt(toolset, dt.system_prompt(toolset))
     assert dt.is_system_prompt(toolset, dt.system_prompt(toolset, skills=SKILLS))
-    assert not dt.is_system_prompt(toolset, dt.system_prompt(V1_2_4))
-    assert not dt.is_system_prompt(V1_2_4, dt.system_prompt(toolset))
+    assert not dt.is_system_prompt(toolset, dt.system_prompt(BASE))
+    assert not dt.is_system_prompt(BASE, dt.system_prompt(toolset))
     robot_only = dt.system_prompt(toolset, general_tools=False)
-    assert robot_only == dt.system_prompt(V1_2_4, general_tools=False)
+    assert robot_only == dt.system_prompt(BASE, general_tools=False)
     assert dt.is_system_prompt(toolset, robot_only)
 
 
 # ---------------------------------------------------------------------------
-# General baselines on P1 (robodojo_general_v1_2_4)
+# General baselines on P1 (robodojo_general)
 # ---------------------------------------------------------------------------
 
-GENERAL = dt.TOOLSET_GENERAL_V1_2_4_ID
+GENERAL = dt.TOOLSET_GENERAL_ID
 # P1's "Workspace and programs" with only what says how the workspace works.
 GENERAL_WORKSPACE = """## Workspace and programs
 - The working directory is /workspace. You can write only under notes/ and
@@ -979,20 +993,20 @@ def test_general_toolset_is_p1_apart_from_the_prompt():
     assert GENERAL in dt.TOOLSET_IDS
     assert GENERAL in dt.V1_2_1_TOOLSET_IDS
     assert GENERAL in dt.V1_FAMILY_TOOLSET_IDS and GENERAL in dt.PROGRAM_STOP_TOOLSET_IDS
-    assert GENERAL not in dt.V1_2_4_PROGRAMS_TOOLSET_IDS
+    assert GENERAL not in dt.PROGRAMS_TOOLSET_IDS
     assert GENERAL not in dt.SINGLE_VIEW_TOOLSET_IDS and GENERAL not in dt.VLA_TOOLSET_IDS
-    assert dt.DEFAULT_TOOLSET_ID == V1_2_4_PROGRAMS
-    assert dt.TOOL_IDS_BY_TOOLSET[GENERAL] == dt.TOOL_IDS_BY_TOOLSET[V1_2_4_PROGRAMS]
+    assert dt.DEFAULT_TOOLSET_ID == PROGRAMS
+    assert dt.TOOL_IDS_BY_TOOLSET[GENERAL] == dt.TOOL_IDS_BY_TOOLSET[PROGRAMS]
     assert dt.REQUIRED_TOOL_IDS_BY_TOOLSET[GENERAL] == ()
-    assert dt.SPECS_BY_TOOLSET[GENERAL] == dt.SPECS_BY_TOOLSET[V1_2_4_PROGRAMS]
-    assert dt.toolset_behavior(GENERAL) == dt.toolset_behavior(V1_2_4_PROGRAMS)
+    assert dt.SPECS_BY_TOOLSET[GENERAL] == dt.SPECS_BY_TOOLSET[PROGRAMS]
+    assert dt.toolset_behavior(GENERAL) == dt.toolset_behavior(PROGRAMS)
     identity = dt.toolset_identity(GENERAL)
-    assert identity["toolset"] == GENERAL and identity["version"] == "v1.2.4"
-    assert identity["sha256"] != dt.toolset_identity(V1_2_4_PROGRAMS)["sha256"]
+    assert identity["toolset"] == GENERAL
+    assert identity["sha256"] != dt.toolset_identity(PROGRAMS)["sha256"]
 
 
 def test_general_prompt_is_p1_without_the_workflow():
-    p1 = dt.system_prompt(V1_2_4_PROGRAMS)
+    p1 = dt.system_prompt(PROGRAMS)
     prompt = dt.system_prompt(GENERAL)
     assert prompt == dt.build_system_prompt_general()
     pick = p1[p1.index("\n\n## Pick, carry, place\n") : p1.index("\n\n## Recover\n")]
@@ -1013,11 +1027,11 @@ def test_general_prompt_is_p1_without_the_workflow():
     assert "One of your turns" not in prompt
 
 
-def test_general_prompt_without_the_general_tools_is_v1_2_4_without_the_pick_steps():
-    v1_2_4 = dt.system_prompt(V1_2_4, general_tools=False)
+def test_general_prompt_without_the_general_tools_is_base_without_the_pick_steps():
+    base = dt.system_prompt(BASE, general_tools=False)
     prompt = dt.system_prompt(GENERAL, general_tools=False)
-    pick = v1_2_4[v1_2_4.index("\n\n## Pick, carry, place\n") : v1_2_4.index("\n\n## Recover\n")]
-    assert prompt == _replace_once(v1_2_4, pick, "")
+    pick = base[base.index("\n\n## Pick, carry, place\n") : base.index("\n\n## Recover\n")]
+    assert prompt == _replace_once(base, pick, "")
     assert _sections(prompt)[1:] == [
         "Robot and scene",
         "Work from evidence",
@@ -1032,17 +1046,15 @@ def test_general_prompts_are_checked_against_their_toolset():
     for general_tools in (True, False):
         prompt = dt.system_prompt(GENERAL, general_tools=general_tools)
         assert dt.is_system_prompt(GENERAL, prompt)
-        assert not dt.is_system_prompt(V1_2_4_PROGRAMS, prompt) and not dt.is_system_prompt(
-            V1_2_4, prompt
-        )
+        assert not dt.is_system_prompt(PROGRAMS, prompt) and not dt.is_system_prompt(BASE, prompt)
         assert not dt.is_system_prompt(
-            GENERAL, dt.system_prompt(V1_2_4_PROGRAMS, general_tools=general_tools)
+            GENERAL, dt.system_prompt(PROGRAMS, general_tools=general_tools)
         )
     # Skills belong to the method: the general toolset lists none.
     with pytest.raises(ValueError, match="has no skills"):
         dt.system_prompt(GENERAL, skills=SKILLS)
     prompt_with_skills = dt.system_prompt(GENERAL).replace(
         "\n\n## Recover",
-        f"\n\n{dt._V1_SKILLS}\n{dt.skills_text(SKILLS)}\n\n## Recover",
+        f"\n\n{_SKILLS_INTRO}\n{dt.skills_text(SKILLS)}\n\n## Recover",
     )
     assert not dt.is_system_prompt(GENERAL, prompt_with_skills)

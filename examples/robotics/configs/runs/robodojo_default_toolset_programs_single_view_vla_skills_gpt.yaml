@@ -1,4 +1,4 @@
-# Opt-in Skill V2 (executable parametric rigid_skills) on top of the
+# Opt-in rigid skills (executable parametric rigid_skills) on top of the
 # program toolset + MoGe-2 (single-view) + VLA recipe (GPT via Pi).
 # Inherits the exact toolset ID, relay limits, MoGe-2 locate service, and pi0.5 VLA
 # deployment without adding a toolset ID or modifying the base recipe.
@@ -14,4 +14,4 @@ driver:
         mode: inline
         names: [rigid_skills]
 execution:
-  run_id: robodojo-default-toolset-programs-single-view-vla-skill-v2-gpt
+  run_id: robodojo-default-toolset-programs-single-view-vla-skills-gpt

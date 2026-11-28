@@ -397,7 +397,7 @@ def execute_step(
     origin = scope.get("origin") if isinstance(scope, Mapping) else None
     via = origin.get("via") if isinstance(origin, Mapping) else None
     is_relayed = via == "bash"
-    is_orchestrated = via == "workflow_v4"
+    is_orchestrated = via == "workflow_closed_loop"
 
     try:
         projected = project_model_action(action)

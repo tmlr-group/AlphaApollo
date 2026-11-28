@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Pure observation parsing, displacement, and transition-merging helpers for Workflow V4."""
+"""Pure observation parsing, displacement, and transition merging for closed-loop control."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ from dataclasses import replace
 from typing import Any
 
 from alphaapollo.domains.robotics.environment._workflow_control.config import (
-    V4_ESCALATION_SAFE_CLEAR_DZ_M,
-    V4_ESCALATION_SAFE_CLEAR_Z_FLOOR_M,
-    V4_RECOVERY_LIFT_DZ_M,
+    STALL_RECOVERY_LIFT_DZ_M,
+    VLA_ESCALATION_SAFE_CLEAR_DZ_M,
+    VLA_ESCALATION_SAFE_CLEAR_Z_FLOOR_M,
 )
 from alphaapollo.domains.robotics.environment.projection import format_observation
 from alphaapollo.tool_execution.environments import EnvironmentTransition
@@ -109,12 +109,12 @@ def merge_terminal_transition(
             environment_terminated=True,
             environment_success=None,
             next_action_required=False,
-            workflow_v4=deepcopy(dict(summary)),
+            workflow_closed_loop=deepcopy(dict(summary)),
         )
 
     obs_dict = parse_json_obs(last_transition.observation)
     if obs_dict is not None:
-        obs_dict["workflow_v4"] = deepcopy(dict(summary))
+        obs_dict["workflow_closed_loop"] = deepcopy(dict(summary))
         obs_text = format_observation(obs_dict)
     else:
         obs_text = last_transition.observation
@@ -126,7 +126,7 @@ def merge_terminal_transition(
     metadata.update(
         observation=payload,
         termination_reason=last_transition.termination_reason,
-        workflow_v4=deepcopy(dict(summary)),
+        workflow_closed_loop=deepcopy(dict(summary)),
     )
     return EnvironmentTransition(
         observation=obs_text,
@@ -156,21 +156,20 @@ def merge_handback_transition(
             for key in _HANDBACK_SYNC_KEYS:
                 if key in latest_obs:
                     base_obs[key] = deepcopy(latest_obs[key])
-        base_obs["workflow_v4"] = deepcopy(dict(summary))
+        base_obs["workflow_closed_loop"] = deepcopy(dict(summary))
         merged_text = format_observation(base_obs)
     elif trigger_transition.observation and trigger_transition.observation.strip():
         # Preserve non-JSON triggering tool output (e.g. bash/programs stdout) verbatim
-        # and append fresh post-orchestration state + workflow_v4 summary.
-        footer: dict[str, Any] = {"workflow_v4": deepcopy(dict(summary))}
+        # and append fresh post-orchestration state + workflow_closed_loop summary.
+        footer: dict[str, Any] = {"workflow_closed_loop": deepcopy(dict(summary))}
         if latest_obs is not None:
             for key in _HANDBACK_SYNC_KEYS:
                 if key in latest_obs:
                     footer[key] = deepcopy(latest_obs[key])
-        merged_text = (
-            f"{trigger_transition.observation}\n\n[workflow_v4]\n{format_observation(footer)}"
-        )
+        footer_text = format_observation(footer)
+        merged_text = f"{trigger_transition.observation}\n\n[workflow_closed_loop]\n{footer_text}"
     elif latest_obs is not None:
-        latest_obs["workflow_v4"] = deepcopy(dict(summary))
+        latest_obs["workflow_closed_loop"] = deepcopy(dict(summary))
         merged_text = format_observation(latest_obs)
     else:
         merged_text = last_transition.observation
@@ -193,8 +192,8 @@ def merge_handback_transition(
             for key in ("remaining_steps", "episode_steps_used", "remaining_time_s"):
                 if key in last_meta_obs:
                     metadata["observation"][key] = deepcopy(last_meta_obs[key])
-        metadata["observation"]["workflow_v4"] = deepcopy(dict(summary))
-    metadata["workflow_v4"] = deepcopy(dict(summary))
+        metadata["observation"]["workflow_closed_loop"] = deepcopy(dict(summary))
+    metadata["workflow_closed_loop"] = deepcopy(dict(summary))
     return replace(trigger_transition, observation=merged_text, metadata=metadata)
 
 
@@ -208,12 +207,12 @@ def build_clear_targets(arms_info: Mapping[str, Mapping[str, Any]]) -> list[dict
         if pose is None:
             continue
         clear_floor = (
-            home[2] - V4_ESCALATION_SAFE_CLEAR_DZ_M
+            home[2] - VLA_ESCALATION_SAFE_CLEAR_DZ_M
             if home is not None
-            else V4_ESCALATION_SAFE_CLEAR_Z_FLOOR_M
+            else VLA_ESCALATION_SAFE_CLEAR_Z_FLOOR_M
         )
         if pose[2] < clear_floor:
-            target_z = pose[2] + V4_ESCALATION_SAFE_CLEAR_DZ_M
+            target_z = pose[2] + VLA_ESCALATION_SAFE_CLEAR_DZ_M
             if home is not None:
                 target_z = min(target_z, home[2])
             if target_z > pose[2] + 0.015:
@@ -232,7 +231,7 @@ def build_stall_recovery_target(plan: Mapping[str, Any]) -> tuple[str, list[floa
         return mode, list(home_pose)
     if mode == "home_reset" and isinstance(home, list) and len(home) >= 3:
         return mode, [home[0], home[1], home[2], pose[3], pose[4], pose[5]]
-    target_z = pose[2] + V4_RECOVERY_LIFT_DZ_M
+    target_z = pose[2] + STALL_RECOVERY_LIFT_DZ_M
     if isinstance(home, list) and len(home) >= 3:
         target_z = min(target_z, home[2] + 0.05)
     return "vertical_lift", [pose[0], pose[1], target_z, pose[3], pose[4], pose[5]]

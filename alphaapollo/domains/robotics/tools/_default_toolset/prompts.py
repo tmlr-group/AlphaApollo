@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -18,12 +18,12 @@ from alphaapollo.domains.robotics.tools._default_toolset.constants import (
     GRIPPER_MAX_OPENING_M,
     IMAGE_HEIGHT,
     IMAGE_WIDTH,
-    TOOLSET_GENERAL_V1_2_4_ID,
-    TOOLSET_V1_2_4_ID,
-    V1_2_1_VERSION_BY_TOOLSET,
-    V1_2_4_PROGRAMS_TOOLSET_IDS,
+    PROGRAMS_TOOLSET_IDS,
+    TOOLSET_BASE_ID,
+    TOOLSET_GENERAL_ID,
     VLA_TOOLSET_IDS,
     _fmt,
+    check_toolset,
 )
 from alphaapollo.domains.robotics.tools._default_toolset.specs import SPECS_BY_TOOLSET
 from alphaapollo.prompts import load_prompt_bundle
@@ -36,9 +36,9 @@ _PROMPT_TEXT = load_prompt_bundle("domains.robotics.default_toolset")
 
 TASK_PREFIX = _PROMPT_TEXT["task_prefix"]
 
-_V1_OPENING = _PROMPT_TEXT["v1_opening"]
+_OPENING = _PROMPT_TEXT["opening"]
 
-_V1_ROBOT_AND_SCENE = _PROMPT_TEXT["v1_robot_and_scene"].format(
+_ROBOT_AND_SCENE = _PROMPT_TEXT["robot_and_scene"].format(
     left_arm_base_x_m=ARM_BASE_X_M["left"],
     right_arm_base_x_m=ARM_BASE_X_M["right"],
     gripper_opening=_fmt(GRIPPER_MAX_OPENING_M),
@@ -46,35 +46,35 @@ _V1_ROBOT_AND_SCENE = _PROMPT_TEXT["v1_robot_and_scene"].format(
     image_height=IMAGE_HEIGHT,
 )
 
-_V1_EVIDENCE = _PROMPT_TEXT["v1_evidence"]
-_V1_EVIDENCE_RULES = _PROMPT_TEXT["v1_evidence_rules"]
+_EVIDENCE = _PROMPT_TEXT["evidence"]
+_EVIDENCE_RULES = _PROMPT_TEXT["evidence_rules"]
 # With a workspace the record stays in workspace scripts/notes; without one it stays in replies.
-_V1_RECORD = _PROMPT_TEXT["v1_record"]
+_RECORD = _PROMPT_TEXT["record"]
 
-_V1_LOCATE = _PROMPT_TEXT["v1_locate"]
-_V1_LOCATE_RULES = _PROMPT_TEXT["v1_locate_rules"]
+_LOCATE = _PROMPT_TEXT["locate"]
+_LOCATE_RULES = _PROMPT_TEXT["locate_rules"]
 
-_V1_1_WORKSPACE = _PROMPT_TEXT["v1_1_workspace"]
+_BASE_WORKSPACE = _PROMPT_TEXT["base_workspace"]
 
-_V1_SKILLS = _PROMPT_TEXT["v1_skills"]
+_SKILLS_INTRO = _PROMPT_TEXT["skills_intro"]
 
-_V1_SKILLS_INLINE = _PROMPT_TEXT["v1_skills_inline"]
+_SKILLS_INLINE_INTRO = _PROMPT_TEXT["skills_inline_intro"]
 
-_V1_2_1_PICK = _PROMPT_TEXT["v1_2_1_pick"]
+_BASE_PICK = _PROMPT_TEXT["base_pick"]
 
-# Programs toolsets on v1.2.4 (V1_2_4_PROGRAMS_TOOLSET_IDS; P1 is the default).
-_V1_2_4_PROGRAMS_WORKSPACE = _PROMPT_TEXT["v1_2_4_programs_workspace"]
+# Programs toolsets on the base toolset (PROGRAMS_TOOLSET_IDS; P1 is the default).
+_PROGRAMS_WORKSPACE = _PROMPT_TEXT["programs_workspace"]
 
-_V1_2_4_PROGRAMS_PICK = _PROMPT_TEXT["v1_2_4_programs_pick"]
+_PROGRAMS_PICK = _PROMPT_TEXT["programs_pick"]
 
-# General baselines' "Workspace and programs" (TOOLSET_GENERAL_V1_2_4_ID).
+# General baselines' "Workspace and programs" (TOOLSET_GENERAL_ID).
 _GENERAL_WORKSPACE = _PROMPT_TEXT["general_workspace"]
 
 _VLA_LINES_GATED = _PROMPT_TEXT["vla_lines_gated"]
 
-_V1_RECOVER = _PROMPT_TEXT["v1_recover"]
+_RECOVER = _PROMPT_TEXT["recover"]
 
-_V1_FINISH = _PROMPT_TEXT["v1_finish"]
+_FINISH = _PROMPT_TEXT["finish"]
 
 # Where the episode workspace mounts the read-only skills (relative to /workspace).
 SKILLS_DIRECTORY = "skills"
@@ -168,36 +168,36 @@ def skills_text(skills: Sequence[SkillSpec]) -> str:
     )
 
 
-def build_system_prompt_v1_2_1(
+def build_base_system_prompt(
     skills: Sequence[SkillSpec] | None = None,
     *,
     general_tools: bool = True,
 ) -> str:
-    """The base v1.2.4 control system prompt (the builder kept its v1.2.1 name)."""
+    """The base control system prompt (``TOOLSET_BASE_ID``)."""
 
-    return _build_prompt(_V1_1_WORKSPACE, skills, general_tools, pick=_V1_2_1_PICK)
+    return _build_prompt(_BASE_WORKSPACE, skills, general_tools, pick=_BASE_PICK)
 
 
-def build_system_prompt_v1_2_4_programs(
+def build_programs_system_prompt(
     skills: Sequence[SkillSpec] | None = None,
     *,
     general_tools: bool = True,
-    vla: bool | str = False,
+    vla_lines: str = "",
 ) -> str:
     """The P1 programs system prompt (and its composed VLA / single-view variants).
 
-    Without the general tools there are no programs, so the prompt uses v1.2.4's
-    pick steps (plus the vla_act lines when ``vla`` is set).
+    Without the general tools there are no programs, so the prompt uses the base
+    pick steps. ``vla_lines`` (the gated vla_act lines of a VLA toolset) follow them.
     """
 
     if general_tools is False:
-        return _build_prompt(_V1_1_WORKSPACE, skills, False, vla=vla, pick=_V1_2_1_PICK)
+        return _build_prompt(_BASE_WORKSPACE, skills, False, vla_lines=vla_lines, pick=_BASE_PICK)
     return _build_prompt(
-        _V1_2_4_PROGRAMS_WORKSPACE,
+        _PROGRAMS_WORKSPACE,
         skills,
         general_tools,
-        vla=vla,
-        pick=_V1_2_4_PROGRAMS_PICK,
+        vla_lines=vla_lines,
+        pick=_PROGRAMS_PICK,
     )
 
 
@@ -206,7 +206,7 @@ def build_system_prompt_general(
     *,
     general_tools: bool = True,
 ) -> str:
-    """The prompt of the general baselines (``TOOLSET_GENERAL_V1_2_4_ID``).
+    """The prompt of the general baselines (``TOOLSET_GENERAL_ID``).
 
     P1's prompt for this grant without the method's workflow: no "Pick, carry, place"
     section, and with the general tools _GENERAL_WORKSPACE instead of P1's "Workspace and
@@ -214,12 +214,8 @@ def build_system_prompt_general(
     """
 
     if skills:
-        raise ValueError(f"toolset {TOOLSET_GENERAL_V1_2_4_ID!r} has no skills")
+        raise ValueError(f"toolset {TOOLSET_GENERAL_ID!r} has no skills")
     return _build_prompt(_GENERAL_WORKSPACE, None, general_tools, pick=None)
-
-
-def _vla_lines(toolset: str) -> str | bool:
-    return _VLA_LINES_GATED if toolset in VLA_TOOLSET_IDS else False
 
 
 def _build_prompt(
@@ -227,43 +223,51 @@ def _build_prompt(
     skills: Sequence[SkillSpec] | None,
     general_tools: bool,
     *,
-    vla: bool | str = False,
-    pick: str | None = _V1_2_1_PICK,
+    vla_lines: str = "",
+    pick: str | None = _BASE_PICK,
 ) -> str:
     if type(general_tools) is not bool:
         raise TypeError("general_tools must be a boolean")
-    if isinstance(vla, str):
-        if not vla.strip() or vla != vla.strip():
-            raise ValueError("vla lines must be non-empty without padding")
-        vla_text = vla
-    elif type(vla) is bool:
-        vla_text = _VLA_LINES_GATED if vla else ""
-    else:
-        raise TypeError("vla must be a boolean or a non-empty string")
+    if not isinstance(vla_lines, str):
+        raise TypeError("vla_lines must be a string")
+    if vla_lines != vla_lines.strip():
+        raise ValueError("vla lines must not be padded")
     normalized = normalize_skills(skills)
     listed = skills_text(normalized)
     if listed and not general_tools:
         raise ValueError("skills are read and run with the general tools; grant them too")
     sections = [
-        _V1_OPENING[general_tools],
-        _V1_ROBOT_AND_SCENE,
+        _OPENING[general_tools],
+        _ROBOT_AND_SCENE,
         "\n".join(
-            [_V1_EVIDENCE[general_tools], _V1_EVIDENCE_RULES]
-            + ([] if general_tools else [_V1_RECORD])
+            [_EVIDENCE[general_tools], _EVIDENCE_RULES] + ([] if general_tools else [_RECORD])
         ),
-        f"{_V1_LOCATE[general_tools]}\n{_V1_LOCATE_RULES}",
+        f"{_LOCATE[general_tools]}\n{_LOCATE_RULES}",
     ]
     if general_tools:
         sections.append(workspace)
     if listed:
         if isinstance(normalized[0], InlineSkill):
-            sections.append(f"{_V1_SKILLS_INLINE}\n\n{listed}")
+            sections.append(f"{_SKILLS_INLINE_INTRO}\n\n{listed}")
         else:
-            sections.append(f"{_V1_SKILLS}\n{listed}")
+            sections.append(f"{_SKILLS_INTRO}\n{listed}")
     if pick is not None:
-        sections.append(f"{pick}\n{vla_text}" if vla_text else pick)
-    sections += [_V1_RECOVER, _V1_FINISH]
+        sections.append(f"{pick}\n{vla_lines}" if vla_lines else pick)
+    sections += [_RECOVER, _FINISH]
     return "\n\n".join(sections)
+
+
+def _prompt_builder(toolset: str) -> Callable[..., str]:
+    """The prompt builder of one toolset (the grant is applied by the caller)."""
+
+    check_toolset(toolset)
+    if toolset == TOOLSET_GENERAL_ID:
+        return build_system_prompt_general
+    if toolset in PROGRAMS_TOOLSET_IDS:
+        vla_lines = _VLA_LINES_GATED if toolset in VLA_TOOLSET_IDS else ""
+        return partial(build_programs_system_prompt, vla_lines=vla_lines)
+    assert toolset == TOOLSET_BASE_ID
+    return build_base_system_prompt
 
 
 def system_prompt(
@@ -274,22 +278,12 @@ def system_prompt(
 ) -> str:
     """The system prompt of one toolset under one grant."""
 
-    if toolset == TOOLSET_GENERAL_V1_2_4_ID:
-        return build_system_prompt_general(skills, general_tools=general_tools)
-    if toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
-        return build_system_prompt_v1_2_4_programs(
-            skills,
-            general_tools=general_tools,
-            vla=_vla_lines(toolset),
-        )
-    if toolset == TOOLSET_V1_2_4_ID:
-        return build_system_prompt_v1_2_1(skills, general_tools=general_tools)
-    raise KeyError(toolset)
+    return _prompt_builder(toolset)(skills, general_tools=general_tools)
 
 
-_SKILLS_SECTION = re.compile(re.escape(_V1_SKILLS) + r"(?:\n- [^\n]+)+\n\n")
+_SKILLS_SECTION = re.compile(re.escape(_SKILLS_INTRO) + r"(?:\n- [^\n]+)+\n\n")
 _INLINE_SKILLS_SECTION = re.compile(
-    re.escape(_V1_SKILLS_INLINE)
+    re.escape(_SKILLS_INLINE_INTRO)
     + r"\n\n### [^\n]+(?:(?!\n## )[\s\S])*\n\n(?=## Pick, carry, place)"
 )
 
@@ -301,18 +295,11 @@ def is_system_prompt(toolset: str, text: str) -> bool:
     configuration; this check is how it refuses any other text.
     """
 
-    if toolset == TOOLSET_GENERAL_V1_2_4_ID:
-        build = build_system_prompt_general
-    elif toolset in V1_2_4_PROGRAMS_TOOLSET_IDS:
-        build = partial(build_system_prompt_v1_2_4_programs, vla=_vla_lines(toolset))
-    elif toolset == TOOLSET_V1_2_4_ID:
-        build = build_system_prompt_v1_2_1
-    else:
-        raise KeyError(toolset)
+    build = _prompt_builder(toolset)
     if text == build(general_tools=False):
         return True
     base = build()
-    if toolset == TOOLSET_GENERAL_V1_2_4_ID:
+    if toolset == TOOLSET_GENERAL_ID:
         return text == base
     # Any pull or inline skill list is accepted: the skills live outside this module.
     if _SKILLS_SECTION.sub("", text, count=1) == base:
@@ -334,8 +321,9 @@ def toolset_identity(
     general_tools: bool = True,
     skills: Sequence[SkillSpec] | None = None,
 ) -> dict[str, Any]:
-    """Method identity: the exact descriptions, prompt, grant and version a run used."""
+    """Method identity: the exact descriptions, prompt and grant a run used."""
 
+    check_toolset(toolset)
     texts = {tool_id: spec.description for tool_id, spec in SPECS_BY_TOOLSET[toolset].items()}
     prompt = system_prompt(toolset, general_tools=general_tools, skills=skills)
     granted = list(GENERAL_TOOL_IDS) if general_tools else []
@@ -354,18 +342,15 @@ def toolset_identity(
     skill_names = [
         entry.name if isinstance(entry, InlineSkill) else entry[0] for entry in normalized
     ]
-    version = V1_2_1_VERSION_BY_TOOLSET[toolset]
     content = {
         "tools": texts,
         "system_prompt": prompt,
         "general_tools": granted,
         "skills": listed,
-        "version": version,
     }
     blob = json.dumps(content, sort_keys=True)
     return {
         "toolset": toolset,
-        "version": version,
         "sha256": hashlib.sha256(blob.encode()).hexdigest(),
         "general_tools": granted,
         "skills": skill_names,

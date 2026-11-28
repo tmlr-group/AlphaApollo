@@ -1,4 +1,4 @@
-"""RoboDojo default-toolset release recipes: lean v1.2.4, P1 defaults, composed & general."""
+"""RoboDojo default-toolset release recipes: base (lean images), P1 defaults, composed & general."""
 
 from copy import deepcopy
 from pathlib import Path
@@ -15,8 +15,8 @@ from alphaapollo.workflows.setup.robotics.resources import validate_composition_
 from tests.integration.workflows.test_robodojo_evaluation import prepared as prepared
 
 RUNS = Path("examples/robotics/configs/runs")
-LEAN = "robodojo_default_toolset_v1_2_4_lean.yaml"
-LEAN_GPT = "robodojo_default_toolset_v1_2_4_lean_gpt.yaml"
+LEAN = "robodojo_default_toolset_base.yaml"
+LEAN_GPT = "robodojo_default_toolset_base_gpt.yaml"
 DEFAULT = "robodojo_default_toolset.yaml"
 DEFAULT_GPT = "robodojo_default_toolset_gpt.yaml"
 V1_IMAGE = "sha256:84fe93d4ba808ed65ec0fb10ce15d82c271ee2cffa87ec640009e4948901afb2"
@@ -131,7 +131,7 @@ def health_service():
     server.server_close()
 
 
-def _single_view_raw(prepared, url, toolset=default_toolset.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID):
+def _single_view_raw(prepared, url, toolset=default_toolset.TOOLSET_PROGRAMS_SINGLE_VIEW_ID):
     raw = deepcopy(prepared.raw)
     raw["deployment"] = None
     raw["environment"]["options"]["backend"]["options"]["enable_calibration"] = True
@@ -157,9 +157,7 @@ def _single_view_raw(prepared, url, toolset=default_toolset.TOOLSET_V1_2_4_PROGR
 
 
 def _vla_agent_raw(prepared):
-    vla_grant = list(
-        default_toolset.TOOL_IDS_BY_TOOLSET[default_toolset.TOOLSET_V1_2_4_PROGRAMS_VLA_ID]
-    )
+    vla_grant = list(default_toolset.TOOL_IDS_BY_TOOLSET[default_toolset.TOOLSET_PROGRAMS_VLA_ID])
     raw = deepcopy(prepared.raw)
     raw["deployment"] = {
         "type": "robodojo_native",
@@ -176,7 +174,7 @@ def _vla_agent_raw(prepared):
         "type": "agent",
         "options": {
             "runtime": "robot_agent",
-            "toolset": default_toolset.TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
+            "toolset": default_toolset.TOOLSET_PROGRAMS_VLA_ID,
         },
     }
     raw["runtimes"] = {
@@ -192,9 +190,7 @@ def _vla_agent_raw(prepared):
     return raw
 
 
-def test_lean_v1_2_4_recipe_is_self_contained_control_base(
-    prepared, monkeypatch, tmp_path, integrated
-):
+def test_base_recipe_is_self_contained_control_base(prepared, monkeypatch, tmp_path, integrated):
     from alphaapollo.reasoning.agents.external.agents.pi import PI_DEFAULT_COMPACTION
 
     raw = _compose_v1(monkeypatch, tmp_path, LEAN)
@@ -213,7 +209,7 @@ def test_lean_v1_2_4_recipe_is_self_contained_control_base(
     assert session["compaction"] == PI_DEFAULT_COMPACTION
     assert session["sampling"]["thinking_token_budget"] == 1536
     driver = raw["driver"]["options"]
-    assert driver["toolset"] == default_toolset.TOOLSET_V1_2_4_ID
+    assert driver["toolset"] == default_toolset.TOOLSET_BASE_ID
     assert driver["model_image_format"] == "jpeg"
     assert "system_prompt" not in driver and "locate_service" not in driver
     workspace = driver["workspace"]
@@ -232,8 +228,8 @@ def test_lean_v1_2_4_recipe_is_self_contained_control_base(
     assert raw.get("deployment") is None and raw.get("policy") is None
     assert raw["evaluation_profile"]["episode_timeout_s"] == 6000
     spec = _validate(raw)
-    assert spec.toolset == default_toolset.TOOLSET_V1_2_4_ID
-    assert spec.system_prompt == default_toolset.build_system_prompt_v1_2_1()
+    assert spec.toolset == default_toolset.TOOLSET_BASE_ID
+    assert spec.system_prompt == default_toolset.build_base_system_prompt()
     assert default_toolset.is_system_prompt(spec.toolset, spec.system_prompt)
 
 
@@ -247,7 +243,7 @@ def test_lean_gpt_changes_only_the_model_side(prepared, monkeypatch, tmp_path, i
     for key in ("sampling", "context_limit", "audit_directory"):
         assert key in session and session[key] is None, key
     spec = _validate(raw)
-    assert spec.toolset == default_toolset.TOOLSET_V1_2_4_ID
+    assert spec.toolset == default_toolset.TOOLSET_BASE_ID
     assert spec.runtime_spec.session_options["continue_limit"] == 2
 
 
@@ -258,7 +254,7 @@ def test_lean_gpt_changes_only_the_model_side(prepared, monkeypatch, tmp_path, i
         (DEFAULT_GPT, LEAN_GPT, "robodojo-default-toolset-gpt"),
     ],
 )
-def test_default_recipes_are_p1_programs_on_the_lean_v1_2_4_recipe(
+def test_default_recipes_are_p1_programs_on_the_base_recipe(
     prepared, monkeypatch, tmp_path, integrated, alias, lean, run_id
 ):
     from alphaapollo.workflows.setup.robotics import methods
@@ -268,11 +264,9 @@ def test_default_recipes_are_p1_programs_on_the_lean_v1_2_4_recipe(
     assert _changed(expected, actual) == {"execution.run_id", *PROGRAMS_CHANGES}
     assert actual["execution"]["run_id"] == run_id
     assert actual["driver"]["options"]["toolset"] == default_toolset.DEFAULT_TOOLSET_ID
-    assert default_toolset.DEFAULT_TOOLSET_ID == default_toolset.TOOLSET_V1_2_4_PROGRAMS_ID
+    assert default_toolset.DEFAULT_TOOLSET_ID == default_toolset.TOOLSET_PROGRAMS_ID
     spec = _validate(actual)
-    assert spec.system_prompt == default_toolset.system_prompt(
-        default_toolset.TOOLSET_V1_2_4_PROGRAMS_ID
-    )
+    assert spec.system_prompt == default_toolset.system_prompt(default_toolset.TOOLSET_PROGRAMS_ID)
     assert spec.workspace["robot_cli"] == {
         "bash_timeout_s": 600,
         "max_actions_per_call": 32,
@@ -288,7 +282,7 @@ def test_default_recipes_are_p1_programs_on_the_lean_v1_2_4_recipe(
         pi_runner_version=None,
     )
     assert identity["toolset"] == default_toolset.toolset_identity(
-        default_toolset.TOOLSET_V1_2_4_PROGRAMS_ID
+        default_toolset.TOOLSET_PROGRAMS_ID
     )
     assert identity["model_image_format"] == "jpeg"
     assert identity["image_history_messages"] == 2
@@ -363,6 +357,20 @@ def test_toolset_refuses_clashing_options_and_invalid_grants(
     null_toolset["driver"]["options"]["toolset"] = None
     with pytest.raises(ConfigError, match=r"missing required keys: \['system_prompt'\]"):
         _validate(null_toolset)
+
+
+def test_a_former_toolset_id_is_refused_with_its_new_name(
+    prepared, monkeypatch, tmp_path, integrated
+):
+    from alphaapollo.domains.robotics.tools._default_toolset.constants import (
+        RENAMED_TOOLSET_IDS,
+    )
+
+    (former,) = [old for old, new in RENAMED_TOOLSET_IDS.items() if new == "robodojo_programs"]
+    raw = deepcopy(_compose_v1(monkeypatch, tmp_path, DEFAULT_GPT))
+    raw["driver"]["options"]["toolset"] = former
+    with pytest.raises(ConfigError, match="was renamed to 'robodojo_programs'"):
+        _validate(raw)
 
 
 def test_model_image_format_is_a_validated_part_of_the_method(
@@ -567,9 +575,7 @@ def test_vla_run_checks_the_shared_service_before_any_episode(prepared, monkeypa
 
     monkeypatch.setattr(runtime_resources, "_build_runtime", capture)
     raw = _vla_agent_raw(prepared)
-    vla_grant = list(
-        default_toolset.TOOL_IDS_BY_TOOLSET[default_toolset.TOOLSET_V1_2_4_PROGRAMS_VLA_ID]
-    )
+    vla_grant = list(default_toolset.TOOL_IDS_BY_TOOLSET[default_toolset.TOOLSET_PROGRAMS_VLA_ID])
     with compose_robotics_evaluation_resources(parse_robotics_run_config(raw)) as resources:
         names = [tool["function"]["name"] for tool in published[0]]
         assert names == vla_grant
@@ -578,7 +584,7 @@ def test_vla_run_checks_the_shared_service_before_any_episode(prepared, monkeypa
         identity = resources.method_identity
         assert identity["vla_service"] == {"lifecycle": "external", **_VLA_REPORTED}
         assert identity["toolset"] == default_toolset.toolset_identity(
-            default_toolset.TOOLSET_V1_2_4_PROGRAMS_VLA_ID, general_tools=False
+            default_toolset.TOOLSET_PROGRAMS_VLA_ID, general_tools=False
         )
         assert resources.deployment_identity["type"] == "task_worker_shared_policy"
     assert probes == [(18830, "a" * 64)]
@@ -703,7 +709,7 @@ def test_general_toolset_on_the_default_recipe(
 ):
     from alphaapollo.workflows.setup.robotics import methods
 
-    general = default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+    general = default_toolset.TOOLSET_GENERAL_ID
     raw = deepcopy(_compose_v1(monkeypatch, tmp_path, recipe))
     raw["driver"]["options"]["toolset"] = general
     if not general_tools:
@@ -757,7 +763,7 @@ def test_general_toolset_refuses_workspace_skills(prepared, monkeypatch, tmp_pat
 
     from alphaapollo.domains.robotics.planning.methods._agentic.session import AgentEpisodeSession
 
-    general = default_toolset.TOOLSET_GENERAL_V1_2_4_ID
+    general = default_toolset.TOOLSET_GENERAL_ID
     raw = deepcopy(_compose_v1(monkeypatch, tmp_path, DEFAULT_GPT))
     raw["driver"]["options"]["toolset"] = general
     raw["driver"]["options"]["workspace"]["skills"] = {"enabled": True}

@@ -1,4 +1,4 @@
-"""Unit, relay-enforcing mock-robot, and Hydra composition tests for Skill V2 (rigid_skills)."""
+"""Unit, relay-enforcing mock-robot, and Hydra composition tests for rigid_skills."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ SKILL_DIR = SKILLS_ROOT / "rigid_skills"
 SCRIPTS_DIR = SKILL_DIR / "scripts"
 FAKE_ROBOT_DIR = Path(__file__).resolve().parent / "skill_fakes"
 RUNS_DIR = Path("examples/robotics/configs/runs")
-SKILL_V2_RECIPE = "robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml"
+RIGID_SKILLS_RECIPE = "robodojo_default_toolset_programs_single_view_vla_skills_gpt.yaml"
 CHAMPION_RECIPE = "robodojo_default_toolset_programs_single_view_vla_gpt.yaml"
 
 # Faithful relay-enforcing fake robot wrapper (S11): enforces max_actions_per_call and
@@ -964,14 +964,14 @@ def test_rigid_skills_reach_envelope_clamp_skip_carry_up_and_far_reach_retract(t
     ]
 
 
-def test_skill_v2_composed_recipe_validates_and_preserves_champion_invariants(
+def test_rigid_skills_composed_recipe_validates_and_preserves_champion_invariants(
     prepared, monkeypatch, tmp_path
 ):
     from alphaapollo.workflows.setup.robotics import methods
 
     monkeypatch.setattr(method_workspace, "PiFileTools", lambda node, package: None)
     monkeypatch.setenv("APOLLO_ROBODOJO_CHECKPOINT_SHA256", "e" * 64)
-    raw_yaml = yaml.safe_load((RUNS_DIR / SKILL_V2_RECIPE).read_text(encoding="utf-8"))
+    raw_yaml = yaml.safe_load((RUNS_DIR / RIGID_SKILLS_RECIPE).read_text(encoding="utf-8"))
     assert raw_yaml["driver"]["options"]["workspace"]["skills"] == {
         "enabled": True,
         "mode": "inline",
@@ -982,7 +982,7 @@ def test_skill_v2_composed_recipe_validates_and_preserves_champion_invariants(
     ctrl_dir = tmp_path / "ctrl"
     cand_dir.mkdir(parents=True, exist_ok=True)
     ctrl_dir.mkdir(parents=True, exist_ok=True)
-    raw_cand = _compose_v1(monkeypatch, cand_dir, SKILL_V2_RECIPE)
+    raw_cand = _compose_v1(monkeypatch, cand_dir, RIGID_SKILLS_RECIPE)
     raw_ctrl = _compose_v1(monkeypatch, ctrl_dir, CHAMPION_RECIPE)
 
     cfg_cand = parse_robotics_run_config(raw_cand)
@@ -993,7 +993,7 @@ def test_skill_v2_composed_recipe_validates_and_preserves_champion_invariants(
     validate_composition_config(cfg_ctrl)
     spec_ctrl = _validate(raw_ctrl)
 
-    assert spec_cand.toolset == spec_ctrl.toolset == dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID
+    assert spec_cand.toolset == spec_ctrl.toolset == dt.TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID
     assert spec_cand.capabilities.runtime_tool_ids == spec_ctrl.capabilities.runtime_tool_ids
     assert spec_cand.workspace["robot_cli"] == spec_ctrl.workspace["robot_cli"]
     assert spec_cand.workspace["skills"] == {"mode": "inline", "names": ["rigid_skills"]}

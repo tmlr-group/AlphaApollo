@@ -15,7 +15,11 @@ from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mappi
 from alphadiana.scorer.bio import load_packaged_bio_grading_config
 
 from alphaapollo.domains.bio.runtime.evolution import RankingStrategy, RevisionEvaluation
-from alphaapollo.domains.bio.tools import PREDICTED_CELLS_ARTIFACT_TYPE, StatePrediction
+from alphaapollo.domains.bio.tools import (
+    PREDICTED_CELLS_ARTIFACT_TYPE,
+    StateBudgetExhausted,
+    StatePrediction,
+)
 from alphaapollo.tool_execution import ExecutionContext, ToolRequest
 from alphaapollo.workflows.config import ConfigError
 from examples.bio import adaptive_vc, gene_discovery
@@ -94,7 +98,7 @@ def test_ledger_charges_failed_calls_and_blocks_budget_overrun(tmp_path) -> None
     ledger.reserve("scout", ("G1", "G2"))
     ledger.fail("scout")
 
-    with pytest.raises(RuntimeError, match="per-candidate"):
+    with pytest.raises(StateBudgetExhausted, match="per-candidate"):
         ledger.reserve("retry", ("G1",))
     assert ledger.snapshot()["budget"]["used_candidate_cells"] == 16
 

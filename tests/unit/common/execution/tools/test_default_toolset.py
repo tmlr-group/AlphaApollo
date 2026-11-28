@@ -17,6 +17,7 @@ from alphaapollo.domains.robotics.runtime.locate_geometry import (
     project_point,
 )
 from alphaapollo.domains.robotics.tools import default_toolset as dt
+from alphaapollo.domains.robotics.tools._default_toolset.geometry import _blocks
 from alphaapollo.tool_execution.tools import ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.workspace import ArtifactStore
 from tests.unit.common.execution.robotics.test_robodojo_backend import task
@@ -741,10 +742,10 @@ def test_other_backend_errors_still_raise(rig, monkeypatch):
 
 def test_a_variant_cannot_be_granted_without_its_own_tool():
     with pytest.raises(ValueError, match="needs the tools \\['vla_act'\\]"):
-        dt.validate_tool_ids(dt.TOOL_IDS, dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID)
+        dt.validate_tool_ids(dt.TOOL_IDS, dt.TOOLSET_PROGRAMS_VLA_ID)
     without_locate = [tool_id for tool_id in dt.TOOL_IDS if tool_id != "locate"]
     with pytest.raises(ValueError, match="needs the tools \\['locate'\\]"):
-        dt.validate_tool_ids(without_locate, dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID)
+        dt.validate_tool_ids(without_locate, dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID)
     # The base toolset keeps accepting any subset of its tools.
     assert dt.validate_tool_ids(without_locate) == tuple(without_locate)
     assert dt.toolset_identity() == dt.toolset_identity(dt.DEFAULT_TOOLSET_ID)
@@ -978,7 +979,7 @@ def test_environment_says_episode_ended_when_the_step_limit_cuts_a_wait_short(tm
 
 
 # ---------------------------------------------------------------------------
-# Active toolsets (v1.2.4 / P1 / general): grants, descriptions, prompt, identity
+# Active toolsets (base / P1 / general): grants, descriptions, prompt, identity
 # ---------------------------------------------------------------------------
 
 SKILLS = (("pick_and_place", "Pick one object and place it at a measured point."),)
@@ -992,15 +993,15 @@ def _sha256(text):
 
 def test_active_toolsets_and_descriptions_match_contract():
     assert dt.TOOLSET_IDS == (
-        "robodojo_default_v1_2_4",
-        "robodojo_default_v1_2_4_programs",
-        "robodojo_default_v1_2_4_programs_vla",
-        "robodojo_default_v1_2_4_programs_single_view",
-        "robodojo_default_v1_2_4_programs_single_view_vla",
-        "robodojo_general_v1_2_4",
+        "robodojo_base",
+        "robodojo_programs",
+        "robodojo_programs_vla",
+        "robodojo_programs_single_view",
+        "robodojo_programs_single_view_vla",
+        "robodojo_general",
     )
     assert dt.GENERAL_TOOL_IDS == ("read", "bash", "edit", "write")
-    single = dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID]["locate"]
+    single = dt.SPECS_BY_TOOLSET[dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID]["locate"]
     assert single.parameters["properties"]["points"]["minItems"] == 1
     for spec in (*dt.SPECS_BY_ID.values(), single, dt.VLA_ACT_GATED_SPEC):
         text = spec.description
@@ -1167,14 +1168,14 @@ def test_identity_differs_per_variant_and_covers_the_grant():
             toolset, general_tools=general_tools, skills=skills
         )
         for toolset in (
-            dt.TOOLSET_V1_2_4_PROGRAMS_ID,
-            dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+            dt.TOOLSET_PROGRAMS_ID,
+            dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
         )
         for general_tools, skills in ((True, None), (False, None), (True, SKILLS))
     }
     hashes = {key: identity["sha256"] for key, identity in identities.items()}
     assert len(set(hashes.values())) == 6
-    p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
+    p1 = dt.TOOLSET_PROGRAMS_ID
     assert dt.toolset_identity(p1) == identities[p1, True, None]
     assert identities[p1, False, None]["general_tools"] == []
     assert identities[p1, True, SKILLS]["skills"] == ["pick_and_place"]
@@ -1200,21 +1201,21 @@ def test_grant_is_the_seven_tools_plus_all_or_none_of_the_general_tools():
     for tool_id in dt.UNGRANTED_GENERAL_TOOL_IDS:
         with pytest.raises(ValueError, match=rf"does not grant \['{tool_id}'\]"):
             dt.validate_general_tool_ids([*grant, tool_id], p1, available=with_shell)
-    with pytest.raises(ValueError, match="does not own general tools"):
+    with pytest.raises(ValueError, match="unknown robotics toolset 'unknown_toolset'"):
         dt.validate_general_tool_ids(grant, "unknown_toolset", available=with_shell)
     with pytest.raises(ValueError, match="has no tools"):
         dt.validate_tool_ids(grant, p1)
     without_locate = [tool_id for tool_id in robot if tool_id != "locate"]
     assert dt.validate_tool_ids(without_locate, p1) == tuple(without_locate)
     with pytest.raises(ValueError, match="needs the tools \\['locate'\\]"):
-        dt.validate_tool_ids(without_locate, dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID)
+        dt.validate_tool_ids(without_locate, dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID)
 
 
 def test_session_prompt_must_be_one_the_toolset_builds():
     for toolset in (
-        dt.TOOLSET_V1_2_4_ID,
-        dt.TOOLSET_V1_2_4_PROGRAMS_ID,
-        dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
+        dt.TOOLSET_BASE_ID,
+        dt.TOOLSET_PROGRAMS_ID,
+        dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
     ):
         for prompt in (
             dt.system_prompt(toolset),
@@ -1265,10 +1266,10 @@ def test_images_reach_the_model_as_jpeg_on_request():
     buffer = BytesIO()
     Image.fromarray(pixels).save(buffer, format="PNG")
     png = buffer.getvalue()
-    (_, plain) = dt._blocks("HEAD", png)
+    (_, plain) = _blocks("HEAD", png)
     expected_png = f"data:image/png;base64,{base64.b64encode(png).decode('ascii')}"
     assert plain["image_url"]["url"] == expected_png
-    (label, jpeg) = dt._blocks("HEAD", png, "jpeg")
+    (label, jpeg) = _blocks("HEAD", png, "jpeg")
     assert label == {"type": "text", "text": "HEAD"}
     head, _, data = jpeg["image_url"]["url"].partition(",")
     assert head == "data:image/jpeg;base64"
@@ -1279,7 +1280,7 @@ def test_images_reach_the_model_as_jpeg_on_request():
     for mode, color in [("RGBA", (10, 20, 30, 128)), ("P", 7)]:
         buf = BytesIO()
         Image.new(mode, (32, 24), color).save(buf, format="PNG")
-        (_, converted) = dt._blocks("HEAD", buf.getvalue(), "jpeg")
+        (_, converted) = _blocks("HEAD", buf.getvalue(), "jpeg")
         conv_head, _, conv_data = converted["image_url"]["url"].partition(",")
         assert conv_head == "data:image/jpeg;base64"
         conv_raw = base64.b64decode(conv_data)
@@ -1288,3 +1289,31 @@ def test_images_reach_the_model_as_jpeg_on_request():
             assert (decoded.mode, decoded.size) == ("RGB", (32, 24))
     with pytest.raises(ValueError, match="image_format must be one of"):
         dt.DefaultToolset(object(), image_format="webp")
+
+
+def test_former_toolset_ids_are_refused_with_their_new_names():
+    from alphaapollo.domains.robotics.tools._default_toolset.constants import (
+        RENAMED_TOOLSET_IDS,
+    )
+
+    assert sorted(RENAMED_TOOLSET_IDS.values()) == sorted(dt.TOOLSET_IDS)
+    assert not set(RENAMED_TOOLSET_IDS) & set(dt.TOOLSET_IDS)
+    for old, new in RENAMED_TOOLSET_IDS.items():
+        message = f"robotics toolset '{old}' was renamed to '{new}'"
+        with pytest.raises(ValueError, match=message):
+            dt.check_toolset(old)
+        with pytest.raises(ValueError, match=message):
+            dt.system_prompt(old)
+        with pytest.raises(ValueError, match=message):
+            dt.is_system_prompt(old, dt.system_prompt(new))
+        with pytest.raises(ValueError, match=message):
+            dt.toolset_identity(old)
+        with pytest.raises(ValueError, match=message):
+            dt.validate_tool_ids(dt.TOOL_IDS, old)
+    unknown = "robotics toolset 'unknown_toolset'; expected one of"
+    with pytest.raises(ValueError, match=unknown):
+        dt.system_prompt("unknown_toolset")
+    with pytest.raises(ValueError, match=unknown):
+        dt.is_system_prompt("unknown_toolset", "")
+    with pytest.raises(ValueError, match=unknown):
+        dt.toolset_identity("unknown_toolset")

@@ -870,7 +870,7 @@
 
     if (!state.showOverlay || !turn) return;
 
-    // 1. Locate marks & epipolar geometry (supports single-pair & v1.2.4 multi-pair + relayed locate)
+    // 1. Locate marks & epipolar geometry (supports single-pair & multi-pair + relayed locate)
     const activeSub = getActiveSubAction(turn, state.stepIndex, ep);
     const loc =
       state.camMode === "planner_in"

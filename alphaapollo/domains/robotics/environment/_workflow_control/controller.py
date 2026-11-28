@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Episode-scoped deterministic workflow telemetry & V4 orchestration controller."""
+"""Episode-scoped deterministic workflow telemetry & closed-loop orchestration controller."""
 
 from __future__ import annotations
 
@@ -17,11 +17,11 @@ from alphaapollo.domains.robotics.environment._workflow_control.capability impor
 )
 from alphaapollo.domains.robotics.environment._workflow_control.clusters import RegionFaultTracker
 from alphaapollo.domains.robotics.environment._workflow_control.config import (
+    CLOSED_LOOP_DEFAULT_EPISODE_STEP_BUDGET,
     CONSEC_UNREACH_COOLDOWN_ACTIONS,
     CONSEC_UNREACH_COOLDOWN_STEPS,
     EMPTY_TRANSIT_COOLDOWN_STEPS,
     GRASP_HOLD_MIN_OPENING_M,
-    V4_DEFAULT_EPISODE_STEP_BUDGET,
     WORKFLOW_CONTROL_IMPLEMENTATION_SHA256,
     WorkflowControlConfig,
 )
@@ -66,16 +66,16 @@ _COUNT_KEYS = (
     "empty_transit_pushes",
     "cluster_progress_resets",
     "vla_bypassed",
-    "v4_vla_escalations",
-    "v4_vla_chunks",
-    "v4_vla_handbacks",
-    "v4_stall_recoveries",
-    "v4_home_resets",
+    "vla_escalations",
+    "vla_escalation_chunks",
+    "vla_handbacks",
+    "stall_recoveries",
+    "home_resets",
 )
 
 
 class WorkflowTelemetryController:
-    """Per-episode workflow state machine (V3.2 telemetry + V4 orchestration planning)."""
+    """Per-episode workflow state machine (hint telemetry + closed-loop orchestration planning)."""
 
     def __init__(self, config: WorkflowControlConfig) -> None:
         self._config = config
@@ -117,7 +117,7 @@ class WorkflowTelemetryController:
         return self._capability_profile
 
     def set_step_budget(self, max_episode_steps: int | None) -> None:
-        """Bind episode step horizon for budget-proportional V4 orchestration thresholds."""
+        """Bind the episode step horizon for budget-proportional closed-loop thresholds."""
 
         self._max_episode_steps = (
             int(max_episode_steps)
@@ -164,7 +164,7 @@ class WorkflowTelemetryController:
 
     def snapshot(self) -> dict[str, Any]:
         snap: dict[str, Any] = {
-            "version": self._config.protocol_version,
+            "version": self._config.protocol,
             "implementation_sha256": WORKFLOW_CONTROL_IMPLEMENTATION_SHA256,
             "config": self._config.identity(),
             "deformable_regime": self._deformable_regime,
@@ -224,14 +224,14 @@ class WorkflowTelemetryController:
         )
 
     # ------------------------------------------------------------------
-    # V4 active closed-loop orchestration planning & accounting
+    # Active closed-loop orchestration planning & accounting
     # ------------------------------------------------------------------
     def _effective_step_budget(self, steps_used: int, remaining_steps: int | None) -> int:
         if self._max_episode_steps is not None and self._max_episode_steps > 0:
             return self._max_episode_steps
         if remaining_steps is not None and remaining_steps >= 0:
             return max(1, steps_used + remaining_steps)
-        return V4_DEFAULT_EPISODE_STEP_BUDGET
+        return CLOSED_LOOP_DEFAULT_EPISODE_STEP_BUDGET
 
     def plan_active_orchestration(
         self,
@@ -240,7 +240,7 @@ class WorkflowTelemetryController:
         remaining_steps: int | None,
         vla_available: bool,
     ) -> dict[str, Any] | None:
-        """Return the next V4 closed-loop action to execute after a turn, or ``None``."""
+        """Return the next closed-loop action to execute after a turn, or ``None``."""
 
         return _plan_active_orchestration(
             self,
@@ -250,7 +250,7 @@ class WorkflowTelemetryController:
         )
 
     def arm_handoff_state(self) -> dict[str, dict[str, Any]]:
-        """Expose current arm poses/holding/opening for V4 safe handoff preparation."""
+        """Expose current arm poses/holding/opening for safe closed-loop handoff preparation."""
 
         return _arm_handoff_state(self)
 
@@ -287,7 +287,7 @@ class WorkflowTelemetryController:
         )
 
     # ------------------------------------------------------------------
-    # Pre-dispatch hook (V3+: strictly non-blocking, zero ToolError rejections)
+    # Pre-dispatch hook (strictly non-blocking, zero ToolError rejections)
     # ------------------------------------------------------------------
     def before_tool(
         self,
@@ -349,7 +349,7 @@ class WorkflowTelemetryController:
         if isinstance(arms_block, Mapping):
             ingest_arms(self._arms, arms_block)
 
-        # Synthetic internal V4 actions only resync telemetry; they never emit recursive pushes.
+        # Synthetic closed-loop actions only resync telemetry; they never emit recursive pushes.
         if is_orchestrated:
             if tool_id == "release":
                 for arm in parse_grasp_arms(arguments, self._arms) or list(self._arms):

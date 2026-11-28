@@ -18,6 +18,7 @@ from alphaapollo.domains.robotics.skills import (
     skills_identity,
 )
 from alphaapollo.domains.robotics.tools import default_toolset as dt
+from alphaapollo.domains.robotics.tools._default_toolset.prompts import _SKILLS_INLINE_INTRO
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.setup.robotics import methods
 from alphaapollo.workflows.setup.robotics._methods import workspace as method_workspace
@@ -89,7 +90,7 @@ def test_inline_prompt_rendering_validation_and_identity():
         description="Second residual prior.",
         content="Trigger: tight place.\n```python\nprint(2)\n```",
     )
-    p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
+    p1 = dt.TOOLSET_PROGRAMS_ID
     base_prompt = dt.system_prompt(p1)
     inline_prompt = dt.system_prompt(p1, skills=[card_a, card_b])
     pull_prompt = dt.system_prompt(p1, skills=[("card_a", "First residual prior.")])
@@ -142,7 +143,7 @@ def test_p1_invariants_when_skills_off_and_general_baseline_refuses_inline(
 
     monkeypatch.setattr(method_workspace, "PiFileTools", lambda node, package: None)
     raw_base = _compose_v1(monkeypatch, tmp_path, "robodojo_default_toolset_gpt.yaml")
-    p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
+    p1 = dt.TOOLSET_PROGRAMS_ID
 
     # Skills omitted vs enabled: False vs enabled: False with mode: inline => byte-identical.
     def _validate_raw(raw):
@@ -177,7 +178,7 @@ def test_p1_invariants_when_skills_off_and_general_baseline_refuses_inline(
     assert spec_inline.system_prompt != spec_default.system_prompt
 
     # General Baseline refuses skills in BOTH pull and inline modes.
-    general = dt.TOOLSET_GENERAL_V1_2_4_ID
+    general = dt.TOOLSET_GENERAL_ID
     for skills_cfg in (
         {"enabled": True},
         {"enabled": True, "mode": "inline"},
@@ -257,19 +258,19 @@ def test_inline_skills_fenced_h2_and_identity_validation(tmp_path):
 
 
 def test_is_system_prompt_anchors_inline_skills_before_pick_and_supports_composed_p1():
-    p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
+    p1 = dt.TOOLSET_PROGRAMS_ID
     base = dt.system_prompt(p1)
     injected = base.replace(
         "\n\n## Finish",
-        f"\n\n{dt._V1_SKILLS_INLINE}\n\n### evil\nsmuggled\n\n## Finish",
+        f"\n\n{_SKILLS_INLINE_INTRO}\n\n### evil\nsmuggled\n\n## Finish",
     )
     assert not dt.is_system_prompt(p1, injected)
 
     card = dt.InlineSkill(name="demo", description="d", content="Body line.")
     for composed in (
-        dt.TOOLSET_V1_2_4_PROGRAMS_VLA_ID,
-        dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_ID,
-        dt.TOOLSET_V1_2_4_PROGRAMS_SINGLE_VIEW_VLA_ID,
+        dt.TOOLSET_PROGRAMS_VLA_ID,
+        dt.TOOLSET_PROGRAMS_SINGLE_VIEW_ID,
+        dt.TOOLSET_PROGRAMS_SINGLE_VIEW_VLA_ID,
     ):
         prompt = dt.system_prompt(composed, skills=[card])
         assert dt.is_system_prompt(composed, prompt)
@@ -305,7 +306,7 @@ def test_episode_workspace_shell_env_adds_skill_scripts_only_when_mounted(tmp_pa
 
 def test_p1_default_system_prompt_sha256_matches_origin_main():
     """Guardrail: P1 system prompt & toolset_identity stay byte-identical when skills are off."""
-    p1 = dt.TOOLSET_V1_2_4_PROGRAMS_ID
+    p1 = dt.TOOLSET_PROGRAMS_ID
     identity = dt.toolset_identity(p1)
     assert identity["toolset"] == p1
     assert identity["skills"] == []
@@ -323,7 +324,6 @@ def test_p1_default_system_prompt_sha256_matches_origin_main():
             "system_prompt": prompt,
             "general_tools": list(dt.GENERAL_TOOL_IDS),
             "skills": [],
-            "version": "v1.2.4",
         },
         sort_keys=True,
     )

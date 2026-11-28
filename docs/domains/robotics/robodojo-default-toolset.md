@@ -1,96 +1,93 @@
-# RoboDojo Default Toolset
+# RoboDojo default toolset
 
-Reference for the RoboDojo default agent toolset (`alphaapollo/domains/robotics/tools/_default_toolset/`) and its run configs under `examples/robotics/configs/runs/robodojo_default_toolset*.yaml`.
+The default toolset is the set of robot tools and prompts the AlphaApollo agent uses in RoboDojo. Read this page to choose a toolset and recipe, or to see what each tool does. The code is in `alphaapollo/domains/robotics/tools/_default_toolset/`.
 
-## Interface & Observations
+## Robot, cameras and coordinates
 
-The toolset gives a coding agent (Pi Coding Agent) a calibrated, task-independent interface to the dual-arm ARX X5 robot in RoboDojo:
+The agent controls the dual-arm ARX X5 robot. It sees RGB images and calibration from three 640x480 cameras: `head`, `left_wrist` and `right_wrist`. Simulator depth is off.
 
-- Coordinates are in the world frame (`environment_origin`, meters): `+x` right, `+y` forward, `+z` up, table surface at `z = 0.765 m`, left arm base at `x = -0.30 m`, right arm base at `x = +0.30 m`.
-- Poses control the grasp site (finger-pad midpoint, `0.1493 m` ahead of `link6`) as `[x, y, z, roll, pitch, yaw]` using fixed-axis XYZ Euler angles (`pitch = 1.5708` points straight down). Gripper opening ranges from `0` to `0.088 m`.
-- Observations use RGB and camera calibration only (`enable_calibration: true`, simulator depth off) from three upright `640x480` cameras: `head` (`fixed_camera`), `left_wrist` (`left_wrist_camera`), and `right_wrist` (`right_wrist_camera`).
-- The system prompt and tool schemas depend only on the selected toolset ID and tool grant, never on the task. The user message is the official RoboDojo Detail Description verbatim (`task_message()`). `toolset_identity()` hashes the prompt, tool descriptions, granted general tools, skills, and version (`v1.2.4`).
-- Default configs send JPEG images to the model (`model_image_format: jpeg`, quality 90; archived images stay PNG) and keep a sliding window (`image_history_messages: 2`, `image_history_slack: 6`) that grows to 8 image messages before dropping back to the latest 2 to preserve prefix cache hits.
+- Positions are world coordinates in meters: `+x` right, `+y` forward, `+z` up.
+- The table surface is at `z = 0.765`. The left arm base is at `x = -0.30`, the right at `x = +0.30`.
+- A pose is `[x, y, z, roll, pitch, yaw]` for the grasp site, the point between the finger pads. Angles are fixed-axis XYZ Euler angles. `pitch = 1.5708` points the gripper straight down.
+- The gripper opens from 0 to 0.088 m.
 
-## Robot Tools
+The prompt and tool descriptions depend only on the toolset and the granted tools, never on the task. The first user message is the official Detail Description.
 
-| Tool | Control Steps | Behavior |
+## Robot tools
+
+| Tool | Control steps | What it does |
 |---|---:|---|
-| `observe` | 0 | Captures requested cameras (default all three) and returns arm poses, `opening_m`, `home_pose`, `steps_remaining`, and `seconds_remaining`. Action tools already return `head` and active wrist views. |
-| `locate` | 0 | Estimates 3D world points from calibrated RGB. Supports two-view triangulation (up to 4 pixel pairs per call, `<= 3.0 px` reprojection error, epipolar snap within `0.01 m`, optional `outline: true`). Single-view variants also accept `1–8` points in one camera (preferring `head`), scaled to the `z = 0.765 m` table plane via a MoGe-2 service. |
-| `move` | up to 96 | Straight-line 6-DOF grasp-site motion for one or both arms (no obstacle avoidance). `approach` (default) steps at `0.04 m / 0.20 rad` and slows to `0.01 m / 0.05 rad` in the final `0.03 m / 0.15 rad` to settle within `5 mm / 0.05 rad`; `precision` uses fine steps throughout. Reports `at_reach_limit` and backs out straight up to `0.05 m` after a release. |
-| `grasp` | 3–12 (default max 10) | Closes one or both grippers in place until two consecutive steps stay within `0.2 mm`. Reports `opening_m` and `contact` (`true` when settled opening `> 4 mm`). |
-| `release` | 7–12 (default max 10) | Opens one or both grippers fully or to `opening_m`, waiting at least `7` steps (`RELEASE_MIN_STEPS`) so released objects settle. |
-| `wait` | 1–40 | Holds robot position while moving objects settle and returns `head`. |
-| `finish` | 0 | Signals episode end (`success`, `failure`, or `stuck` plus summary). Never exposes ground-truth scores to the agent. |
-| `vla_act` (opt-in) | 1–100 (default 50) | Included only in VLA toolsets. Runs RoboDojo π0.5 with the task's native short instruction in 10-step chunks, stopping early on `holding` (`>= 4 cm` lift with closed grip) or `no_motion` (3 still chunks), and keeps partial policy grip (`vla_keep_policy_grip`) for follow-up `move` calls. |
+| `observe` | 0 | Returns camera images (all three by default), arm poses, gripper openings, and the steps and seconds left. |
+| `locate` | 0 | Turns pixel marks into 3D world points. Mark the same point in two cameras, up to 4 pairs per call. Single-view toolsets also accept 1–8 points in one camera. |
+| `move` | up to 96 | Moves one or both grasp sites in a straight line. `approach` slows down near the target; `precision` uses small steps throughout. |
+| `grasp` | 3–12 | Closes the gripper until it stops. Reports `contact: true` if the fingers stopped more than 4 mm apart. |
+| `release` | 7–12 | Opens the gripper and waits long enough for a dropped object to land. |
+| `wait` | 1–40 | Holds the arms still and returns the `head` image. |
+| `finish` | 0 | Ends the episode with `success`, `failure` or `stuck` and a summary. |
+| `vla_act` | 1–100 | VLA toolsets only. Runs the π0.5 policy, 50 steps by default. Stops early once an object is lifted or the arms stop moving. |
 
-## Container Workspace & `robot` Relay
+Action tools return the `head` image and the wrist images of the arms that moved. Single-view `locate` gets depth from a MoGe-2 service; use the `head` camera for it.
 
-The `robodojo_default_v1_2_4_programs*` toolsets add four workspace tools (`read`, `bash`, `edit`, `write`) inside a per-episode rootless Podman container (see [episode-workspace.md](episode-workspace.md)). The container runs with `--network=none`, read-only rootfs, `cap-drop=ALL`, `noexec` mounts, 128 PIDs, 2 GB RAM, 2 CPUs, and a Python environment with `numpy`, `scipy`, `Pillow`, and `opencv-python-headless`.
+## Programs
 
-Short Python scripts run through `bash` can import `observe`, `locate`, `move`, `grasp`, `release`, `wait` and geometry helpers (`above`, `distance`, `top_down_pose`) from `robot` (`finish` is not exposed to scripts). Calls travel over `/run/robot.sock` through the same `RobotEnvironment.step` accounting as direct tool calls. Default program configs set `robot_cli.max_actions_per_call: 32` (`16` in base `v1.2.4`), `bash_timeout_s: 600` (`120 s` idle), and `stop_after_failure: true` (halting a script right after the first no-contact `grasp`, `unreachable` `move`, or `move` stalling `> 1.5 cm` from target).
+All released recipes add four tools, `read`, `bash`, `edit` and `write`, that run in the per-episode [workspace](episode-workspace.md) container. A Python script started with `bash` can call every robot tool except `finish` through the `robot` module. Each action counts the same as a direct tool call. One `bash` call may run at most 32 actions in the default recipes and 16 in the base recipes. With `stop_after_failure: true`, which all released recipes set, a script stops after its first failed grasp or move.
 
 ## Toolset IDs
 
-Registered in `alphaapollo/domains/robotics/tools/_default_toolset/constants.py`:
+A recipe picks the toolset with `driver.options.toolset`.
 
-| Toolset ID | Tools | Single-view `locate` | `vla_act` | Notes |
+| Toolset ID | Robot tools | Single-view `locate` | `vla_act` | Use |
 |---|---:|:---:|:---:|---|
-| `robodojo_default_v1_2_4_programs` (default) | 7 | no | no | Default program toolset (`v1.2.4` + program prompt) |
-| `robodojo_default_v1_2_4_programs_single_view_vla` | 8 | MoGe-2 | yes | Default program toolset + MoGe-2 + VLA |
-| `robodojo_default_v1_2_4_programs_single_view` | 7 | MoGe-2 | no | Default program toolset + MoGe-2 ablation |
-| `robodojo_default_v1_2_4_programs_vla` | 8 | no | yes | Default program toolset + VLA ablation (two-view `locate` only) |
-| `robodojo_default_v1_2_4` | 7 | no | no | Base `v1.2.4` (16-action relay cap, base `v1.2.4` prompt) |
-| `robodojo_general_v1_2_4` | 7 | no | no | General baseline without the pick/carry/place prompt or skills |
+| `robodojo_programs` | 7 | no | no | Default. The prompt asks the agent to batch measured steps into short programs. |
+| `robodojo_programs_single_view` | 7 | yes | no | Default + single-view `locate` |
+| `robodojo_programs_vla` | 8 | no | yes | Default + VLA. No released recipe. |
+| `robodojo_programs_single_view_vla` | 8 | yes | yes | Default + single-view `locate` + VLA |
+| `robodojo_base` | 7 | no | no | Base toolset. Its prompt uses programs only for repeated operations. |
+| `robodojo_general` | 7 | no | no | General baselines. The prompt has no pick, carry and place guidance, and skills are not allowed. |
 
-## Opt-In Composed Layers (`rigid_skills` & Workflow V4.3)
+## Optional layers
 
-[results.md](results.md) calls these layers **skills** and **workflow**: "AlphaApollo (w/o skills & workflow)" is `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`, and "AlphaApollo" is the full composed recipe below. "Skill V2" and "Workflow V4.3" are the layer versions recorded in method identity.
+Two layers can be added on top of `robodojo_programs_single_view_vla` without changing the toolset ID. In [results.md](results.md), "AlphaApollo" uses both and "AlphaApollo (w/o skills & workflow)" uses neither.
 
-Two opt-in layers compose cleanly on top of `robodojo_default_v1_2_4_programs_single_view_vla` without modifying the default recipes or introducing new toolset IDs:
+### Rigid skills
 
-- **Skill V2 (`rigid_skills`)**: Enabled via `driver.options.workspace.skills: {enabled: true, mode: inline, names: [rigid_skills]}` (included in `toolset_identity()`). Places `alphaapollo/domains/robotics/skills/rigid_skills/scripts/rigid_skills.py` on `PYTHONPATH` inside the episode container so workspace scripts can call `from rigid_skills import pick, place, pick_and_place`. Built directly on `robot` (`observe`, `move`, `grasp`, `release`), each helper validates arguments before motion, uses `profile="precision"` on contact-critical descend/lift/set steps, tracks measured `bottom_offset` across `pick` and `place`, stays within the 32-action per-bash relay cap (~8–10 actions per `pick_and_place`), and returns structured `{"ok": bool, ...}` results rather than raising on physical failures.
-- **Workflow V4.3 (`workflow_control` + advisory `physical_form_routing`)**: Enabled via `driver.options.workflow_control` (`enabled: true`, `vla_escalation: true`, `vla_chunk_actions: 100`, `max_escalations: 1`, with passive receipt guards and `active_stall_recovery` disabled) together with `driver.options.physical_form_routing` (`enabled: true`, `mode: advisory`). Wraps `RobotEnvironment` with `WorkflowV4Environment`, which performs capability-level closed-loop `vla_act` escalation and progress-gated safe handback on contact-rich or continuous tasks while leaving symbolic rigid-manipulation turns unchanged. All orchestration hooks sit behind a fail-open circuit breaker that records errors and disables orchestration for the remainder of the episode without corrupting robot state.
-- **Full Composed Recipe**: `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` inherits `robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml` (which builds on `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`) and enables inline `rigid_skills`, combining the default program toolset, MoGe-2 single-view `locate`, shared π0.5 `vla_act`, `rigid_skills`, and Workflow V4.3 in a single GPT-via-Pi recipe.
+Scripts can call `from rigid_skills import pick, place, pick_and_place`. The helpers check arguments before moving, use precision moves for contact steps, and return `{"ok": ...}` instead of raising on a failed grasp or place. One `pick_and_place` takes about 8–10 actions. The recipes enable it in inline mode; [Skills](episode-workspace.md#skills-opt-in) shows the setting.
 
-## Run Configs
+### Closed-loop workflow
 
-All configs live in `examples/robotics/configs/runs/`:
+At the start of each episode, the harness classifies the task from its instruction text. Tasks that need symbolic reasoning or memory stay with the agent. For the others, the harness can hand control to `vla_act` once per episode (`max_escalations: 1` in the recipe):
 
-| Config | Toolset ID | Sidecars | Role |
+- Precision-contact tasks, such as stacking, go to the policy at the start, before the agent moves the robot.
+- Deformable tasks go to the policy after the agent's first moves stall or fail, or after a set share of the step budget.
+- Other tasks go to the policy only when the agent's moves both fail and stall.
+
+The policy runs in 100-action chunks, and control returns to the agent as soon as it stops making progress. Deformable and precision-contact tasks get a longer VLA run than plain rigid pick-and-place.
+
+The settings are under `driver.options.workflow_control` and `driver.options.physical_form_routing` in `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml`.
+
+## Run configs
+
+Recipes live in `examples/robotics/configs/runs/`. Recipes that end in `_gpt.yaml` use GPT through Pi; the others use Qwen.
+
+| Recipe | Toolset ID | Sidecars | Role |
 |---|---|---|---|
-| `robodojo_default_toolset_gpt.yaml` | `robodojo_default_v1_2_4_programs` | none | Default GPT baseline (program toolset) |
-| `robodojo_default_toolset.yaml` | `robodojo_default_v1_2_4_programs` | none | Default Qwen baseline (program toolset) |
-| `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Primary single-view + VLA config (GPT) |
-| `robodojo_default_toolset_programs_single_view_vla_skill_v2_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Single-view + VLA + inline `rigid_skills` (Skill V2, GPT) |
-| `robodojo_default_toolset_programs_single_view_vla_workflow_v4_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Single-view + VLA + Workflow V4.3 closed-loop orchestration (GPT) |
-| `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view_vla` | MoGe-2 + π0.5 | Full composed recipe: program toolset + MoGe-2 + shared π0.5 VLA + `rigid_skills` + Workflow V4.3 (GPT) |
-| `robodojo_default_toolset_programs_single_view_gpt.yaml` | `robodojo_default_v1_2_4_programs_single_view` | MoGe-2 | Single-view MoGe-2 control for the Workflow recipes (GPT) |
-| `robodojo_default_toolset_v1_2_4_lean_gpt.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (GPT, 16-action cap) |
-| `robodojo_default_toolset_v1_2_4_lean.yaml` | `robodojo_default_v1_2_4` | none | Base `v1.2.4` control (Qwen, `context_limit: 131072`, `thinking_token_budget: 1536`) |
+| `robodojo_default_toolset_gpt.yaml` | `robodojo_programs` | none | Default agent (GPT) |
+| `robodojo_default_toolset.yaml` | `robodojo_programs` | none | Default agent (Qwen) |
+| `robodojo_default_toolset_programs_single_view_gpt.yaml` | `robodojo_programs_single_view` | MoGe-2 | Single-view, no VLA |
+| `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` | `robodojo_programs_single_view_vla` | MoGe-2, π0.5 | Single-view + VLA |
+| `robodojo_default_toolset_programs_single_view_vla_skills_gpt.yaml` | `robodojo_programs_single_view_vla` | MoGe-2, π0.5 | + rigid skills |
+| `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml` | `robodojo_programs_single_view_vla` | MoGe-2, π0.5 | + closed-loop workflow |
+| `robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml` | `robodojo_programs_single_view_vla` | MoGe-2, π0.5 | + both layers (full AlphaApollo) |
+| `robodojo_default_toolset_base_gpt.yaml` | `robodojo_base` | none | Base toolset (GPT) |
+| `robodojo_default_toolset_base.yaml` | `robodojo_base` | none | Base toolset (Qwen). All other recipes inherit from it. |
 
-Three telemetry-only workflow configs (`robodojo_default_toolset_workflow_gpt.yaml`, `robodojo_default_toolset_programs_single_view_workflow_gpt.yaml`, and `robodojo_default_toolset_programs_single_view_vla_workflow_gpt.yaml`) add an earlier `workflow_control` version that only emits non-blocking hints (no VLA escalation), plus advisory `physical_form_routing`, on top of their matching controls.
+All recipes run Fast-10 by default. For Fast-50 or Fast-100, set `evaluation_profile.profile_id` and use a matching dataset; see [eval_setting.md](eval_setting.md) and the [launch commands](../../../examples/robotics/ROBODOJO.md#preparation-and-launch).
 
-The `robodojo_default_v1_2_4_programs_vla` (program + VLA) ablation toolset has no standalone recipe: derive one from `robodojo_default_toolset_programs_single_view_vla_gpt.yaml` by setting `driver.options.toolset` and keeping only the tools and sidecars that toolset uses (see the table above).
-
-### Evaluation Profiles
-
-All `robodojo_default_toolset*.yaml` recipes default to `robodojo/fast10_v1` (layout group 1, layouts `0–1`, 6,000 s per episode). For larger paired comparisons across the same five Fast tasks (T3, T5, T6, T8, T10), opt into `alphaapollo/configs/domains/robotics/profiles/robodojo/fast50_v1.yaml` (`robodojo_fast50_v1`, layouts `0–9`) or `alphaapollo/configs/domains/robotics/profiles/robodojo/fast100_v1.yaml` (`robodojo_fast100_v1`, layouts `0–19`, with layouts `10–19` reserved as an unseen confirmation split, keeping 50/10 decoding and the 6,000 s clock) via Hydra defaults (`override /domains/robotics/profiles@evaluation_profile: robodojo/fast100_v1`) or CLI `--set` overrides against a matching prepared dataset.
-
-### Sidecar Services
-
-Configs using MoGe-2 single-view `locate` (`ALPHAAPOLLO_LOCATE_SERVICE_URL`, default `http://127.0.0.1:18990`) or `vla_act` (shared π0.5 server, `APOLLO_ROBODOJO_POLICY_PORT`, default `18830`) expect their sidecars on loopback; start commands are in [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#2-start-optional-sidecars). The MoGe-2 service's `GET /health` returns the model, weights, and code SHA-256 recorded in method identity.
+Single-view recipes need the MoGe-2 sidecar, and VLA recipes the shared π0.5 server. [ROBODOJO.md](../../../examples/robotics/ROBODOJO.md#2-start-optional-sidecars) shows how to start them.
 
 ## Limitations
 
-- The `vla_act` routing wording in the VLA toolset was written for the RoboDojo Fast-5 task family (delegating deformable/drawer interactions to `vla_act` and keeping rigid pick-and-place, sorting, stacking, and covering on geometric tools). Routing generality on unseen task families has not been evaluated.
-- `move` interpolates straight lines in world coordinates without collision avoidance; lifting to safe carry clearance is up to the agent.
-- Single-view `locate` anchors MoGe-2 depth scale by fitting the dominant horizontal table plane to `z = 0.765 m`. Views that do not see enough of the table (such as zoomed-in wrist frames) can fail scale fitting; use `head` for single-view calls and two-view triangulation for small or thin objects.
-- The default program toolset was tuned primarily with GPT via Pi. `robodojo_default_toolset.yaml` mirrors the same toolset and relay limits for Qwen without separate Qwen prompt tuning.
-
-## See Also
-
-- [examples/robotics/ROBODOJO.md](../../../examples/robotics/ROBODOJO.md): setup, dataset preparation, sidecars, and launch commands
-- [eval_setting.md](eval_setting.md): evaluation tiers, metrics, and Agent Track protocol rules
-- [episode-workspace.md](episode-workspace.md): container workspace and `robot` relay details
+- The prompt's `vla_act` guidance was written for the five Fast tasks: deformable and drawer work goes to `vla_act`, rigid pick-and-place does not. It is untested on other tasks.
+- `move` has no collision avoidance. The agent must lift objects high enough before it carries them.
+- Single-view `locate` fits the table plane to set the depth scale, so views with little table, such as close wrist views, can fail. Use two-view marks for small or thin objects.
+- The program toolset was tuned mainly with GPT. The Qwen recipe uses the same toolset and limits without separate tuning.

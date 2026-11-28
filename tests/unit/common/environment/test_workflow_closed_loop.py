@@ -1,4 +1,4 @@
-"""Unit and integration tests for Workflow V4 capability-level closed-loop orchestration."""
+"""Unit and integration tests for capability-level closed-loop workflow orchestration."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from alphaapollo.domains.robotics.environment.workflow_control import (
     PROFILE_PRECISION_CONTACT_HYBRID,
     PROFILE_RIGID_SEVERE_FALLBACK,
     PROFILE_SYMBOLIC_P1_ONLY,
-    WORKFLOW_CONTROL_V4_VERSION,
-    WORKFLOW_CONTROL_VERSION,
+    WORKFLOW_CLOSED_LOOP_PROTOCOL,
+    WORKFLOW_HINTS_PROTOCOL,
+    ClosedLoopWorkflowEnvironment,
     WorkflowControlConfig,
     WorkflowTelemetryController,
-    WorkflowV4Environment,
     classify_task_capability,
     parse_workflow_control_config,
 )
@@ -170,18 +170,18 @@ def test_capability_profile_ood_bidirectional_and_adversarial(
 
 
 # ---------------------------------------------------------------------------
-# 2. V4 config parsing & V3.2 backwards-compatibility
+# 2. Closed-loop config parsing & workflow-hints compatibility
 # ---------------------------------------------------------------------------
 
 
-def test_workflow_v4_config_parsing_and_v32_backwards_compat() -> None:
-    v3_cfg = parse_workflow_control_config({"enabled": True})
-    assert v3_cfg == WorkflowControlConfig()
-    assert v3_cfg.active_orchestration_enabled is False
-    assert v3_cfg.protocol_version == WORKFLOW_CONTROL_VERSION
-    assert "vla_escalation" not in v3_cfg.identity()
+def test_workflow_config_parsing_closed_loop_and_hints() -> None:
+    hints_cfg = parse_workflow_control_config({"enabled": True})
+    assert hints_cfg == WorkflowControlConfig()
+    assert hints_cfg.active_orchestration_enabled is False
+    assert hints_cfg.protocol == WORKFLOW_HINTS_PROTOCOL
+    assert "vla_escalation" not in hints_cfg.identity()
 
-    v4_cfg = parse_workflow_control_config(
+    closed_loop_cfg = parse_workflow_control_config(
         {
             "enabled": True,
             "vla_escalation": True,
@@ -191,11 +191,11 @@ def test_workflow_v4_config_parsing_and_v32_backwards_compat() -> None:
             "max_stall_recoveries": 3,
         }
     )
-    assert v4_cfg is not None
-    assert v4_cfg.active_orchestration_enabled is True
-    assert v4_cfg.protocol_version == WORKFLOW_CONTROL_V4_VERSION
-    ident = v4_cfg.identity()
-    assert ident["protocol"] == WORKFLOW_CONTROL_V4_VERSION
+    assert closed_loop_cfg is not None
+    assert closed_loop_cfg.active_orchestration_enabled is True
+    assert closed_loop_cfg.protocol == WORKFLOW_CLOSED_LOOP_PROTOCOL
+    ident = closed_loop_cfg.identity()
+    assert ident["protocol"] == WORKFLOW_CLOSED_LOOP_PROTOCOL
     assert ident["vla_escalation"] is True
     assert ident["active_stall_recovery"] is True
     assert ident["vla_chunk_actions"] == 80
@@ -213,7 +213,7 @@ def test_workflow_v4_config_parsing_and_v32_backwards_compat() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. Helpers for live RobotEnvironment + WorkflowV4Environment tests
+# 3. Helpers for live RobotEnvironment + ClosedLoopWorkflowEnvironment tests
 # ---------------------------------------------------------------------------
 
 
@@ -279,7 +279,7 @@ class _ScriptedVLAExecutor:
         )
 
 
-def _make_v4_env(
+def _make_closed_loop_env(
     tmp_path: Path,
     *,
     task_id: str,
@@ -289,7 +289,7 @@ def _make_v4_env(
     max_episode_steps: int = 400,
     max_turns: int | None = 20,
     load_artifact: Any | None = None,
-) -> tuple[WorkflowV4Environment, RobotEnvironment, Any]:
+) -> tuple[ClosedLoopWorkflowEnvironment, RobotEnvironment, Any]:
     _rpc, episode = _scripted(tmp_path)
     toolset = dt.DefaultToolset(
         episode,
@@ -321,7 +321,7 @@ def _make_v4_env(
         toolset_finish_spec=dt.FINISH_SPEC,
     )
     robot.configure_workflow_control(config)
-    wrapped = WorkflowV4Environment(robot, robot=robot)
+    wrapped = ClosedLoopWorkflowEnvironment(robot, robot=robot)
     return wrapped, robot, episode
 
 
@@ -330,7 +330,7 @@ def _make_v4_env(
 # ---------------------------------------------------------------------------
 
 
-def test_v4_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> None:
+def test_closed_loop_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> None:
     """On precision_contact_hybrid (OOD stack_blocks), repeated open-loop faults trigger
     safe release/clear -> bounded vla_act -> clean handback with fresh images & preserved call_id.
     """
@@ -369,11 +369,11 @@ def test_v4_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> N
         toolset_finish_spec=dt.FINISH_SPEC,
     )
     robot.configure_workflow_control(cfg)
-    env = WorkflowV4Environment(robot, robot=robot)
+    env = ClosedLoopWorkflowEnvironment(robot, robot=robot)
     try:
         env.init(
             EnvironmentContext(
-                session_id="v4-handback",
+                session_id="closed-loop-handback",
                 actor="solver",
                 task_id="stack_blocks",
                 user_prompt=dt.task_message(instruction),
@@ -397,7 +397,7 @@ def test_v4_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> N
 
         assert last_tr is not None
         assert last_tr.done is False
-        # Agent turns stayed strictly at 4 (synthetic V4 prep + vla_act used consume_turn=False!).
+        # Agent turns stayed at 4 (synthetic closed-loop prep + vla_act use consume_turn=False).
         assert robot._turns_used == 4
         # VLA ran 1 chunk and stopped immediately on no_motion; DefaultToolset accepted
         # the gated vla_act schema (no extra instruction arg) and injected its own instruction.
@@ -405,16 +405,16 @@ def test_v4_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> N
         assert vla.calls[0]["instruction"] == "stack blocks"
 
         obs = json.loads(last_tr.observation)
-        assert obs["workflow_v4"]["action"] == "vla_escalation_handback"
-        assert obs["workflow_v4"]["stop_reason"] == "vla_no_motion"
-        assert obs["workflow_v4"]["chunks"] == 1
+        assert obs["workflow_closed_loop"]["action"] == "vla_escalation_handback"
+        assert obs["workflow_closed_loop"]["stop_reason"] == "vla_no_motion"
+        assert obs["workflow_closed_loop"]["chunks"] == 1
         # DefaultToolset budget projection stays fresh after handback (not pre-escalation!).
         assert obs["steps_remaining"] == robot._remaining_steps()
-        assert last_tr.metadata["observation"]["workflow_v4"]["action"] == (
+        assert last_tr.metadata["observation"]["workflow_closed_loop"]["action"] == (
             "vla_escalation_handback"
         )
         # Safe release opened the closed gripper before calling vla_act!
-        assert any(p.startswith("release(") for p in obs["workflow_v4"]["prep"])
+        assert any(p.startswith("release(") for p in obs["workflow_closed_loop"]["prep"])
 
         # Continuation feedback stays bound to the Agent's exact triggering call_id!
         assert robot._feedback is not None
@@ -422,11 +422,11 @@ def test_v4_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> N
         assert len(robot._feedback.image_blocks) > 0
 
         wc_ev = robot.execution_evidence["workflow_control"]
-        assert wc_ev["version"] == WORKFLOW_CONTROL_V4_VERSION
-        assert wc_ev["counts"]["v4_vla_escalations"] == 1
-        assert wc_ev["counts"]["v4_vla_chunks"] == 1
-        assert wc_ev["counts"]["v4_vla_handbacks"] == 1
-        # Orchestrated vla_act chunks are counted in v4_vla_chunks, not vla_bypassed.
+        assert wc_ev["version"] == WORKFLOW_CLOSED_LOOP_PROTOCOL
+        assert wc_ev["counts"]["vla_escalations"] == 1
+        assert wc_ev["counts"]["vla_escalation_chunks"] == 1
+        assert wc_ev["counts"]["vla_handbacks"] == 1
+        # Orchestrated vla_act chunks are counted in vla_escalation_chunks, not vla_bypassed.
         assert wc_ev["counts"]["vla_bypassed"] == 0
         assert wc_ev["capability_profile"]["profile"] == PROFILE_PRECISION_CONTACT_HYBRID
     finally:
@@ -434,7 +434,7 @@ def test_v4_precision_contact_safe_handoff_and_vla_handback(tmp_path: Path) -> N
         episode.close()
 
 
-def test_v4_symbolic_task_never_triggers_vla_escalation(tmp_path: Path) -> None:
+def test_closed_loop_symbolic_task_never_triggers_vla_escalation(tmp_path: Path) -> None:
     """Symbolic tasks (T3/T5/T10) MUST NEVER escalate to blind whole-task vla_act."""
 
     cfg = WorkflowControlConfig(
@@ -469,7 +469,7 @@ def test_v4_symbolic_task_never_triggers_vla_escalation(tmp_path: Path) -> None:
             toolset_finish_spec=dt.FINISH_SPEC,
         )
         robot.configure_workflow_control(cfg)
-        env = WorkflowV4Environment(robot, robot=robot)
+        env = ClosedLoopWorkflowEnvironment(robot, robot=robot)
         try:
             env.init(
                 EnvironmentContext(
@@ -489,9 +489,9 @@ def test_v4_symbolic_task_never_triggers_vla_escalation(tmp_path: Path) -> None:
                         "function": {"name": "grasp", "arguments": json.dumps({"arms": ["right"]})},
                     }
                 )
-                assert "workflow_v4" not in json.loads(tr.observation)
+                assert "workflow_closed_loop" not in json.loads(tr.observation)
             assert len(vla.calls) == 0
-            assert robot.execution_evidence["workflow_control"]["counts"]["v4_vla_escalations"] == 0
+            assert robot.execution_evidence["workflow_control"]["counts"]["vla_escalations"] == 0
         finally:
             env.close()
             episode.close()
@@ -502,7 +502,7 @@ def test_v4_symbolic_task_never_triggers_vla_escalation(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_v4_active_stall_recovery_vertical_lift_and_home_reset_escalation() -> None:
+def test_closed_loop_active_stall_recovery_vertical_lift_and_home_reset_escalation() -> None:
     """Controller plans vertical_lift on 2 severe stalls, then home_reset if empty arm stalls
     again within the recovery window, and ignores closed-jaw button pressing (W6).
     """
@@ -594,8 +594,8 @@ def test_v4_active_stall_recovery_vertical_lift_and_home_reset_escalation() -> N
     )
 
     snap = ctrl.snapshot()
-    assert snap["counts"]["v4_stall_recoveries"] == 2
-    assert snap["counts"]["v4_home_resets"] == 1
+    assert snap["counts"]["stall_recoveries"] == 2
+    assert snap["counts"]["home_resets"] == 1
 
     # W6 guard: closed-jaw pressing (opening_m=0.001, not holding) MUST NOT trigger recovery!
     ctrl_press = WorkflowTelemetryController(cfg)
@@ -683,7 +683,7 @@ def test_v4_active_stall_recovery_vertical_lift_and_home_reset_escalation() -> N
 
 
 @pytest.mark.parametrize("fail_after_motion", [False, True])
-def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
+def test_closed_loop_live_stall_recovery_executes_move_without_consuming_agent_turn(
     tmp_path: Path, monkeypatch, fail_after_motion
 ) -> None:
     import base64
@@ -698,7 +698,7 @@ def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
         return buffer.getvalue()
 
     cfg = WorkflowControlConfig(vla_escalation=False, active_stall_recovery=True)
-    env, robot, episode = _make_v4_env(
+    env, robot, episode = _make_closed_loop_env(
         tmp_path,
         task_id="classify_objects",
         instruction=_OFFICIAL_DESCRIPTIONS["classify_objects"],
@@ -711,7 +711,7 @@ def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
     try:
         env.init(
             EnvironmentContext(
-                session_id="v4-stall-live",
+                session_id="closed-loop-stall-live",
                 actor="solver",
                 task_id="classify_objects",
                 user_prompt=dt.task_message(_OFFICIAL_DESCRIPTIONS["classify_objects"]),
@@ -757,14 +757,14 @@ def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
                 assert image.getpixel((0, 0)) == (robot._steps_used,) * 3
         evidence = robot.execution_evidence["workflow_control"]
         if fail_after_motion:
-            assert obs["workflow_v4"]["action"] == "v4_fail_open_handback"
+            assert obs["workflow_closed_loop"]["action"] == "closed_loop_fail_open_handback"
             assert robot._workflow_control is None
             assert evidence["disabled_after_error"] is True
-            assert evidence["errors"][0]["stage"] == "v4_orchestrator"
+            assert evidence["errors"][0]["stage"] == "closed_loop_orchestrator"
         else:
-            assert obs["workflow_v4"]["action"] == "stall_vertical_lift"
-            assert obs["workflow_v4"]["arm"] == "right"
-            assert evidence["counts"]["v4_stall_recoveries"] == 1
+            assert obs["workflow_closed_loop"]["action"] == "stall_vertical_lift"
+            assert obs["workflow_closed_loop"]["arm"] == "right"
+            assert evidence["counts"]["stall_recoveries"] == 1
         # Arm pose is finite & updated after lift.
         assert len(obs["arms"]["right"]["pose"]) == 6
         assert pose is not None
@@ -774,15 +774,15 @@ def test_v4_live_stall_recovery_executes_move_without_consuming_agent_turn(
 
 
 # ---------------------------------------------------------------------------
-# 6. W7 Fail-Open safety on WorkflowV4Environment
+# 6. W7 Fail-Open safety on ClosedLoopWorkflowEnvironment
 # ---------------------------------------------------------------------------
 
 
-def test_v4_orchestrator_fails_open_and_disables_control_plane_on_exception(
+def test_closed_loop_orchestrator_fails_open_and_disables_control_plane_on_exception(
     tmp_path: Path, monkeypatch
 ) -> None:
     cfg = WorkflowControlConfig(vla_escalation=True, active_stall_recovery=True)
-    env, robot, episode = _make_v4_env(
+    env, robot, episode = _make_closed_loop_env(
         tmp_path,
         task_id="build_tower",
         instruction=_OFFICIAL_DESCRIPTIONS["build_tower"],
@@ -792,7 +792,7 @@ def test_v4_orchestrator_fails_open_and_disables_control_plane_on_exception(
     try:
         env.init(
             EnvironmentContext(
-                session_id="v4-fail-open",
+                session_id="closed-loop-fail-open",
                 actor="solver",
                 task_id="build_tower",
                 user_prompt=dt.task_message(_OFFICIAL_DESCRIPTIONS["build_tower"]),
@@ -825,7 +825,7 @@ def test_v4_orchestrator_fails_open_and_disables_control_plane_on_exception(
         assert robot._workflow_control is None
         wc_ev = robot.execution_evidence["workflow_control"]
         assert wc_ev["disabled_after_error"] is True
-        assert wc_ev["errors"][0]["stage"] == "v4_orchestrator"
+        assert wc_ev["errors"][0]["stage"] == "closed_loop_orchestrator"
         assert wc_ev["errors"][0]["type"] == "RuntimeError"
     finally:
         env.close()
@@ -833,13 +833,13 @@ def test_v4_orchestrator_fails_open_and_disables_control_plane_on_exception(
 
 
 # ---------------------------------------------------------------------------
-# 7. Additional V4 edge cases: terminal VLA success, low-motion handback,
+# 7. Additional closed-loop edge cases: terminal VLA success, low-motion handback,
 #    budget+release-cycle trigger, and builder wrapping contract
 # ---------------------------------------------------------------------------
 
 
-def test_v4_vla_escalation_terminal_success_merges_outcome(tmp_path: Path) -> None:
-    """When closed-loop vla_act solves the task, WorkflowV4Environment merges terminal
+def test_closed_loop_vla_escalation_terminal_success_merges_outcome(tmp_path: Path) -> None:
+    """When closed-loop vla_act solves the task, ClosedLoopWorkflowEnvironment merges terminal
     done=True, success=True cleanly onto the Agent's triggering transition.
     """
     cfg = WorkflowControlConfig(
@@ -894,11 +894,11 @@ def test_v4_vla_escalation_terminal_success_merges_outcome(tmp_path: Path) -> No
         toolset_finish_spec=dt.FINISH_SPEC,
     )
     robot.configure_workflow_control(cfg)
-    env = WorkflowV4Environment(robot, robot=robot)
+    env = ClosedLoopWorkflowEnvironment(robot, robot=robot)
     try:
         env.init(
             EnvironmentContext(
-                session_id="v4-term-success",
+                session_id="closed-loop-term-success",
                 actor="solver",
                 task_id="build_tower",
                 user_prompt=dt.task_message(instruction),
@@ -919,17 +919,17 @@ def test_v4_vla_escalation_terminal_success_merges_outcome(tmp_path: Path) -> No
         assert last_tr.success is True
         assert robot._turns_used == 4
         obs = json.loads(last_tr.observation)
-        assert obs["workflow_v4"]["action"] == "vla_escalation_completed"
-        assert obs["workflow_v4"]["stop_reason"] == "episode_ended"
+        assert obs["workflow_closed_loop"]["action"] == "vla_escalation_completed"
+        assert obs["workflow_closed_loop"]["stop_reason"] == "episode_ended"
         wc_ev = robot.execution_evidence["workflow_control"]
-        assert wc_ev["counts"]["v4_vla_escalations"] == 1
-        assert wc_ev["counts"]["v4_vla_handbacks"] == 0
+        assert wc_ev["counts"]["vla_escalations"] == 1
+        assert wc_ev["counts"]["vla_handbacks"] == 0
     finally:
         env.close()
         episode.close()
 
 
-def test_v4_vla_escalation_low_displacement_hands_back_after_two_chunks(
+def test_closed_loop_vla_escalation_low_displacement_hands_back_after_two_chunks(
     tmp_path: Path,
 ) -> None:
     """Two consecutive low-displacement (<2.5cm) VLA chunks stop early and hand back to P1."""
@@ -968,11 +968,11 @@ def test_v4_vla_escalation_low_displacement_hands_back_after_two_chunks(
         toolset_finish_spec=dt.FINISH_SPEC,
     )
     robot.configure_workflow_control(cfg)
-    env = WorkflowV4Environment(robot, robot=robot)
+    env = ClosedLoopWorkflowEnvironment(robot, robot=robot)
     try:
         env.init(
             EnvironmentContext(
-                session_id="v4-low-disp",
+                session_id="closed-loop-low-disp",
                 actor="solver",
                 task_id="stack_blocks",
                 user_prompt=dt.task_message(instruction),
@@ -991,9 +991,9 @@ def test_v4_vla_escalation_low_displacement_hands_back_after_two_chunks(
         assert last_tr is not None
         assert last_tr.done is False
         obs = json.loads(last_tr.observation)
-        assert obs["workflow_v4"]["action"] == "vla_escalation_handback"
-        assert obs["workflow_v4"]["stop_reason"] == "vla_low_progress"
-        assert obs["workflow_v4"]["chunks"] == 2
+        assert obs["workflow_closed_loop"]["action"] == "vla_escalation_handback"
+        assert obs["workflow_closed_loop"]["stop_reason"] == "vla_low_progress"
+        assert obs["workflow_closed_loop"]["chunks"] == 2
         assert robot._feedback is not None
         assert robot._feedback.call_id == "disp-call-4"
     finally:
@@ -1001,7 +1001,7 @@ def test_v4_vla_escalation_low_displacement_hands_back_after_two_chunks(
         episode.close()
 
 
-def test_v4_budget_release_cycle_trigger_catches_low_stall_topple_loop() -> None:
+def test_closed_loop_budget_release_cycle_trigger_catches_low_stall_topple_loop() -> None:
     """Precision-contact tasks cycling >=5 grasp/releases past 50% budget escalate at 0 stalls,
     while 3 clean placements at 35% budget (e.g. stack_blocks) are NEVER hijacked.
     """
@@ -1064,7 +1064,7 @@ def test_v4_budget_release_cycle_trigger_catches_low_stall_topple_loop() -> None
     assert plan["profile"] == PROFILE_PRECISION_CONTACT_HYBRID
     assert plan["allow_vla_completion"] is True
 
-    # Insufficient remaining steps (< V4_ESCALATION_MIN_REMAINING_STEPS=120) must NOT escalate.
+    # Insufficient remaining steps (< VLA_ESCALATION_MIN_REMAINING_STEPS=120) must NOT escalate.
     assert (
         ctrl.plan_active_orchestration(steps_used=950, remaining_steps=100, vla_available=True)
         is None
@@ -1096,7 +1096,7 @@ def test_v4_budget_release_cycle_trigger_catches_low_stall_topple_loop() -> None
     assert plan_rigid["allow_vla_completion"] is False
 
 
-def test_v4_vla_escalation_survives_holding_interrupts_and_stops_on_timeout(
+def test_closed_loop_vla_escalation_survives_holding_interrupts_and_stops_on_timeout(
     tmp_path: Path,
 ) -> None:
     """Short DefaultToolset 'holding' stops consume step budget (not raw chunk count),
@@ -1145,11 +1145,11 @@ def test_v4_vla_escalation_survives_holding_interrupts_and_stops_on_timeout(
         toolset_finish_spec=dt.FINISH_SPEC,
     )
     robot.configure_workflow_control(cfg)
-    env = WorkflowV4Environment(robot, robot=robot)
+    env = ClosedLoopWorkflowEnvironment(robot, robot=robot)
     try:
         env.init(
             EnvironmentContext(
-                session_id="v4-holding-loop",
+                session_id="closed-loop-holding-loop",
                 actor="solver",
                 task_id="build_tower",
                 user_prompt=dt.task_message(instruction),
@@ -1168,18 +1168,18 @@ def test_v4_vla_escalation_survives_holding_interrupts_and_stops_on_timeout(
         assert last_tr is not None
         assert last_tr.done is False
         obs = json.loads(last_tr.observation)
-        assert obs["workflow_v4"]["chunks"] == 6
-        assert obs["workflow_v4"]["stop_reason"] == "vla_timeout"
+        assert obs["workflow_closed_loop"]["chunks"] == 6
+        assert obs["workflow_closed_loop"]["stop_reason"] == "vla_timeout"
         assert obs["steps_remaining"] == robot._remaining_steps()
     finally:
         env.close()
         episode.close()
 
 
-def test_v4_fail_open_preserves_terminal_transition_after_synthetic_termination(
+def test_closed_loop_fail_open_preserves_terminal_transition_after_synthetic_termination(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """If a synthetic V4 step terminates the episode and a post-step hook raises, W7 fail-open
+    """If a synthetic closed-loop step ends the episode and a post-step hook raises, W7 fail-open
     MUST return done=True (never a stale done=False transition on a terminated RobotEnvironment).
     """
     cfg = WorkflowControlConfig(
@@ -1230,11 +1230,11 @@ def test_v4_fail_open_preserves_terminal_transition_after_synthetic_termination(
         toolset_finish_spec=dt.FINISH_SPEC,
     )
     robot.configure_workflow_control(cfg)
-    env = WorkflowV4Environment(robot, robot=robot)
+    env = ClosedLoopWorkflowEnvironment(robot, robot=robot)
     try:
         env.init(
             EnvironmentContext(
-                session_id="v4-fail-open-term",
+                session_id="closed-loop-fail-open-term",
                 actor="solver",
                 task_id="build_tower",
                 user_prompt=dt.task_message(instruction),
@@ -1263,13 +1263,13 @@ def test_v4_fail_open_preserves_terminal_transition_after_synthetic_termination(
         assert env.agent_exited("finished") is None
         wc_ev = robot.execution_evidence["workflow_control"]
         assert wc_ev["disabled_after_error"] is True
-        assert wc_ev["errors"][0]["stage"] == "v4_orchestrator"
+        assert wc_ev["errors"][0]["stage"] == "closed_loop_orchestrator"
     finally:
         env.close()
         episode.close()
 
 
-def test_v4_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path) -> None:
+def test_closed_loop_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path) -> None:
     """On precision_contact_hybrid, a zero-step Turn 1 (e.g. locate) launches VLA from the
     untouched initial scene: solves in 1 turn when VLA succeeds, or immediately hands back
     to P1 with ~full budget when VLA reports no_motion on an unseen OOD task.
@@ -1322,11 +1322,11 @@ def test_v4_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path)
         toolset_finish_spec=dt.FINISH_SPEC,
     )
     robot_a.configure_workflow_control(cfg)
-    env_a = WorkflowV4Environment(robot_a, robot=robot_a)
+    env_a = ClosedLoopWorkflowEnvironment(robot_a, robot=robot_a)
     try:
         env_a.init(
             EnvironmentContext(
-                session_id="v4-clean-ok",
+                session_id="closed-loop-clean-ok",
                 actor="solver",
                 task_id="build_tower",
                 user_prompt=dt.task_message(instruction),
@@ -1345,8 +1345,8 @@ def test_v4_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path)
         assert tr_a.success is True
         assert robot_a._turns_used == 1
         obs_a = json.loads(tr_a.observation)
-        assert obs_a["workflow_v4"]["trigger"] == "precision_contact_clean_opening_vla"
-        assert obs_a["workflow_v4"]["prep"] == []  # Arms already open & at home!
+        assert obs_a["workflow_closed_loop"]["trigger"] == "precision_contact_clean_opening_vla"
+        assert obs_a["workflow_closed_loop"]["prep"] == []  # Arms already open & at home!
     finally:
         env_a.close()
         ep_a.close()
@@ -1379,11 +1379,11 @@ def test_v4_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path)
         toolset_finish_spec=dt.FINISH_SPEC,
     )
     robot_b.configure_workflow_control(cfg)
-    env_b = WorkflowV4Environment(robot_b, robot=robot_b)
+    env_b = ClosedLoopWorkflowEnvironment(robot_b, robot=robot_b)
     try:
         env_b.init(
             EnvironmentContext(
-                session_id="v4-clean-ood-hb",
+                session_id="closed-loop-clean-ood-hb",
                 actor="solver",
                 task_id="ood_insert_peg",
                 user_prompt=dt.task_message(ood_inst),
@@ -1400,8 +1400,8 @@ def test_v4_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path)
         assert tr_b.done is False
         assert robot_b._turns_used == 1
         obs_b = json.loads(tr_b.observation)
-        assert obs_b["workflow_v4"]["action"] == "vla_escalation_handback"
-        assert obs_b["workflow_v4"]["stop_reason"] == "vla_no_motion"
+        assert obs_b["workflow_closed_loop"]["action"] == "vla_escalation_handback"
+        assert obs_b["workflow_closed_loop"]["stop_reason"] == "vla_no_motion"
         assert obs_b["steps_remaining"] >= 590  # Virtually full budget returned to P1!
         assert robot_b._feedback is not None
         assert robot_b._feedback.call_id == "ood-call-1"
@@ -1410,12 +1410,12 @@ def test_v4_precision_contact_clean_opening_vla_and_ood_handback(tmp_path: Path)
         ep_b.close()
 
 
-def test_v43_symbolic_tasks_match_baseline_byte_for_byte(tmp_path: Path) -> None:
-    """Workflow V4.3 (vla_escalation=True, passive guards=False, active_stall_recovery=False)
+def test_closed_loop_symbolic_tasks_match_baseline_byte_for_byte(tmp_path: Path) -> None:
+    """Closed loop (vla_escalation=True, passive guards=False, active_stall_recovery=False)
     produces byte-for-byte identical observations on symbolic tasks (T3/T5/T10) compared to
     Workflow OFF baseline: 0 pushes, 0 unrequested moves, 0 vla_act calls.
     """
-    v43_cfg = parse_workflow_control_config(
+    closed_loop_cfg = parse_workflow_control_config(
         {
             "enabled": True,
             "empty_carry_guard": False,
@@ -1428,14 +1428,14 @@ def test_v43_symbolic_tasks_match_baseline_byte_for_byte(tmp_path: Path) -> None
             "max_escalations": 1,
         }
     )
-    assert v43_cfg is not None
-    assert v43_cfg.active_orchestration_enabled is True
-    assert v43_cfg.protocol_version == WORKFLOW_CONTROL_V4_VERSION
+    assert closed_loop_cfg is not None
+    assert closed_loop_cfg.active_orchestration_enabled is True
+    assert closed_loop_cfg.protocol == WORKFLOW_CLOSED_LOOP_PROTOCOL
 
     for task_id in ("arrange_largest_number", "classify_objects", "cover_blocks"):
         instruction = _OFFICIAL_DESCRIPTIONS[task_id]
-        obs_by_mode: dict[str, list[str]] = {"off": [], "v43": []}
-        for mode in ("off", "v43"):
+        obs_by_mode: dict[str, list[str]] = {"off": [], "closed_loop": []}
+        for mode in ("off", "closed_loop"):
             sub = tmp_path / f"parity_{task_id}_{mode}"
             sub.mkdir()
             _rpc, episode = _scripted(sub)
@@ -1461,9 +1461,9 @@ def test_v43_symbolic_tasks_match_baseline_byte_for_byte(tmp_path: Path) -> None
                 toolset_finish_spec=dt.FINISH_SPEC,
             )
             env: Any = robot
-            if mode == "v43":
-                robot.configure_workflow_control(v43_cfg)
-                env = WorkflowV4Environment(robot, robot=robot)
+            if mode == "closed_loop":
+                robot.configure_workflow_control(closed_loop_cfg)
+                env = ClosedLoopWorkflowEnvironment(robot, robot=robot)
             try:
                 env.init(
                     EnvironmentContext(
@@ -1475,7 +1475,7 @@ def test_v43_symbolic_tasks_match_baseline_byte_for_byte(tmp_path: Path) -> None
                     )
                 )
                 # Exercise missed grasps, empty carries, releases, and waits that previously
-                # triggered V3.2 passive pushes or V4.2 active stall recovery.
+                # triggered workflow-hint pushes or active stall recovery.
                 actions = [
                     ("grasp", {"arms": ["right"]}),
                     ("grasp", {"arms": ["right"]}),
@@ -1493,25 +1493,25 @@ def test_v43_symbolic_tasks_match_baseline_byte_for_byte(tmp_path: Path) -> None
                     )
                     obs_by_mode[mode].append(tr.observation)
                 assert len(vla.calls) == 0
-                if mode == "v43":
+                if mode == "closed_loop":
                     wc = robot.execution_evidence["workflow_control"]
                     assert wc["counts"]["push_hints"] == 0
-                    assert wc["counts"]["v4_vla_escalations"] == 0
-                    assert wc["counts"]["v4_stall_recoveries"] == 0
+                    assert wc["counts"]["vla_escalations"] == 0
+                    assert wc["counts"]["stall_recoveries"] == 0
             finally:
                 env.close()
                 episode.close()
-        assert obs_by_mode["v43"] == obs_by_mode["off"], task_id
+        assert obs_by_mode["closed_loop"] == obs_by_mode["off"], task_id
 
 
-def test_v43_merge_handback_preserves_non_json_bash_stdout(tmp_path: Path) -> None:
+def test_closed_loop_merge_handback_preserves_non_json_bash_stdout(tmp_path: Path) -> None:
     """When handback runs after a plain-text (non-JSON) turn such as bash/programs stdout,
     _merge_handback preserves the triggering stdout verbatim instead of overwriting it.
     """
     from alphaapollo.tool_execution.environments import EnvironmentTransition
 
     cfg = WorkflowControlConfig(vla_escalation=True, active_stall_recovery=False)
-    env, robot, episode = _make_v4_env(
+    env, robot, episode = _make_closed_loop_env(
         tmp_path / "bash_hb",
         task_id="build_tower",
         instruction=_OFFICIAL_DESCRIPTIONS["build_tower"],
@@ -1521,7 +1521,7 @@ def test_v43_merge_handback_preserves_non_json_bash_stdout(tmp_path: Path) -> No
     try:
         env.init(
             EnvironmentContext(
-                session_id="v43-bash-hb",
+                session_id="closed-loop-bash-hb",
                 actor="solver",
                 task_id="build_tower",
                 user_prompt=dt.task_message(_OFFICIAL_DESCRIPTIONS["build_tower"]),
@@ -1556,14 +1556,14 @@ def test_v43_merge_handback_preserves_non_json_bash_stdout(tmp_path: Path) -> No
             summary={"action": "vla_escalation_handback", "stop_reason": "vla_no_motion"},
         )
         assert bash_stdout in merged.observation
-        assert "[workflow_v4]" in merged.observation
+        assert "[workflow_closed_loop]" in merged.observation
         assert "900" in merged.observation
     finally:
         env.close()
         episode.close()
 
 
-def test_v4_orchestrator_has_no_cross_private_environment_imports() -> None:
+def test_closed_loop_orchestrator_has_no_cross_private_environment_imports() -> None:
     """Enforce package boundary encapsulation: _workflow_control must not import _environment.*."""
     import ast
 
@@ -1580,10 +1580,10 @@ def test_v4_orchestrator_has_no_cross_private_environment_imports() -> None:
                 assert "._environment" not in alias.name, alias.name
 
 
-def test_v4_wrap_environment_factory_wraps_only_when_active_orchestration_enabled(
+def test_closed_loop_wrap_environment_factory_wraps_only_when_active_orchestration_enabled(
     tmp_path: Path,
 ) -> None:
-    """_wrap_environment_factory leaves OFF and V3.2 passive unwrapped and wraps V4 active."""
+    """_wrap_environment_factory wraps only active closed loop (not OFF or passive hints)."""
     from types import SimpleNamespace
 
     from alphaapollo.workflows.setup.robotics._methods.builder import _wrap_environment_factory
@@ -1615,9 +1615,9 @@ def test_v4_wrap_environment_factory_wraps_only_when_active_orchestration_enable
 
     for label, wf_cfg, expect_wrapped in (
         ("off", None, False),
-        ("v32_passive", WorkflowControlConfig(), False),
+        ("hints_passive", WorkflowControlConfig(), False),
         (
-            "v4_active",
+            "closed_loop_active",
             WorkflowControlConfig(vla_escalation=True, active_stall_recovery=True),
             True,
         ),
@@ -1636,7 +1636,7 @@ def test_v4_wrap_environment_factory_wraps_only_when_active_orchestration_enable
                 tool_ids=("move", "grasp", "release", "vla_act"),
             )
             env = factory(object())
-            assert isinstance(env, WorkflowV4Environment) is expect_wrapped, label
+            assert isinstance(env, ClosedLoopWorkflowEnvironment) is expect_wrapped, label
         finally:
             robot.close()
             episode.close()

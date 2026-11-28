@@ -78,8 +78,11 @@ IFS=$'\t' read -r state_version python_version torch_backend torch_version model
 if [[ ! -f "$runtime/pyvenv.cfg" ]]; then
   uv venv --python "$python_version" "$runtime"
 fi
+# arc-state 0.11.1 only requires transformers>=4.52.3. Transformers 5 validates
+# LlamaConfig strictly and rejects the released checkpoint (hidden size 328,
+# 12 heads), so keep the transformers 4.x series.
 uv pip install --python "$runtime/bin/python" --torch-backend="$torch_backend" \
-  "torch==$torch_version" "arc-state==$state_version"
+  "torch==$torch_version" "arc-state==$state_version" "transformers>=4.52.3,<5"
 uv pip check --python "$runtime/bin/python"
 uv pip freeze --python "$runtime/bin/python" > "$work/arc-state-versions.txt"
 

@@ -12,6 +12,7 @@ from alphaapollo.domains.bio.tools import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
     BioScientificToolExecutor,
+    StateBudgetExhausted,
     StatePrediction,
     bio_tool_catalog,
 )
@@ -282,6 +283,29 @@ def test_strict_inputs_allowlist_grants_and_backend_failure_are_typed(tmp_path) 
     assert response.tool_id == "state_predict"
     assert json.loads(response.stderr) == {"error": {"code": "backend_failure"}}
     assert "secret" not in response.stderr
+
+
+def test_spent_state_budget_is_a_typed_non_retryable_error(tmp_path) -> None:
+    store, basal_ref, _, _, _, context = _setup(tmp_path)
+    spent = BioScientificToolExecutor(
+        artifact_store=store,
+        state_predictor=lambda **_: (_ for _ in ()).throw(
+            StateBudgetExhausted("STATE call budget is exhausted")
+        ),
+        benchmark_validator=lambda **_: {},
+        state_revision="state@frozen",
+        benchmark_revision="benchmark@frozen",
+        state_basal_artifact=basal_ref,
+        frozen_candidate_ids=("G1",),
+    )
+    response = spent.execute(_request("state_predict", {"candidate_ids": ["G1"]}), context)
+    assert response.exit_code == 2
+    assert json.loads(response.stderr) == {
+        "error": {
+            "code": "state_budget_exhausted",
+            "details": {"reason": "STATE call budget is exhausted"},
+        }
+    }
 
 
 def test_artifact_get_has_no_host_path_and_bridge_enforces_budget(tmp_path) -> None:

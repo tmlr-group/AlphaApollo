@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Focused V4 active orchestration planners (VLA escalation and empty-arm stall recovery)."""
+"""Closed-loop orchestration planners (VLA escalation and empty-arm stall recovery)."""
 
 from __future__ import annotations
 
@@ -14,13 +14,13 @@ from alphaapollo.domains.robotics.environment._workflow_control.capability impor
     PROFILE_PRECISION_CONTACT_HYBRID,
 )
 from alphaapollo.domains.robotics.environment._workflow_control.config import (
-    V4_ESCALATION_MIN_RELEASE_CYCLES,
-    V4_ESCALATION_MIN_REMAINING_STEPS,
-    V4_RECOVERY_COOLDOWN_STEPS,
-    V4_RECOVERY_HOME_RESET_WINDOW_STEPS,
-    V4_RECOVERY_MIN_REMAINING_STEPS,
-    V4_RECOVERY_SEVERE_STALL_TRIGGER,
-    V4_RECOVERY_STALL_RECENCY_STEPS,
+    STALL_RECOVERY_COOLDOWN_STEPS,
+    STALL_RECOVERY_HOME_RESET_WINDOW_STEPS,
+    STALL_RECOVERY_MIN_REMAINING_STEPS,
+    STALL_RECOVERY_SEVERE_STALL_TRIGGER,
+    STALL_RECOVERY_STALL_RECENCY_STEPS,
+    VLA_ESCALATION_MIN_RELEASE_CYCLES,
+    VLA_ESCALATION_MIN_REMAINING_STEPS,
     handback_reserve_steps,
 )
 
@@ -45,7 +45,7 @@ def plan_vla_escalation(
         if profile.allow_vla_completion
         else handback_reserve_steps(budget, has_step_budget=remaining_steps is not None)
     )
-    min_remaining = max(V4_ESCALATION_MIN_REMAINING_STEPS, reserve + 40)
+    min_remaining = max(VLA_ESCALATION_MIN_REMAINING_STEPS, reserve + 40)
     if (
         not profile.escalation_eligible
         or ctrl._escalations_used >= ctrl._config.max_escalations
@@ -90,7 +90,7 @@ def plan_vla_escalation(
     elif (
         profile.budget_cycle_fraction_trigger is not None
         and steps_used >= int(budget * profile.budget_cycle_fraction_trigger)
-        and ctrl._open_loop_release_cycles >= V4_ESCALATION_MIN_RELEASE_CYCLES
+        and ctrl._open_loop_release_cycles >= VLA_ESCALATION_MIN_RELEASE_CYCLES
     ):
         trigger = "precision_contact_budget_cycle_stall"
 
@@ -121,7 +121,7 @@ def plan_stall_recovery(
     if (
         ctrl._deformable_regime
         or ctrl._stall_recoveries_used >= ctrl._config.max_stall_recoveries
-        or (remaining_steps is not None and remaining_steps < V4_RECOVERY_MIN_REMAINING_STEPS)
+        or (remaining_steps is not None and remaining_steps < STALL_RECOVERY_MIN_REMAINING_STEPS)
     ):
         return None
     for arm_name in ("left", "right"):
@@ -130,16 +130,16 @@ def plan_stall_recovery(
         # covering contact stalls); only recover empty arms stuck in singularity.
         if state.holding or state.holding_thin:
             continue
-        if state.consecutive_severe_stalls < V4_RECOVERY_SEVERE_STALL_TRIGGER:
+        if state.consecutive_severe_stalls < STALL_RECOVERY_SEVERE_STALL_TRIGGER:
             continue
-        if (steps_used - state.last_severe_stall_step) > V4_RECOVERY_STALL_RECENCY_STEPS:
+        if (steps_used - state.last_severe_stall_step) > STALL_RECOVERY_STALL_RECENCY_STEPS:
             continue
         if state.pose is None:
             continue
-        if (steps_used - state.last_recovery_step) < V4_RECOVERY_COOLDOWN_STEPS:
+        if (steps_used - state.last_recovery_step) < STALL_RECOVERY_COOLDOWN_STEPS:
             continue
         recently_lifted = (
-            steps_used - state.last_vertical_recovery_step <= V4_RECOVERY_HOME_RESET_WINDOW_STEPS
+            steps_used - state.last_vertical_recovery_step <= STALL_RECOVERY_HOME_RESET_WINDOW_STEPS
         )
         has_home = state.home_pose is not None or state.home_xyz is not None
         mode = "home_reset" if (recently_lifted and has_home) else "vertical_lift"
@@ -162,7 +162,7 @@ def plan_active_orchestration(
     remaining_steps: int | None,
     vla_available: bool,
 ) -> dict[str, Any] | None:
-    """Return the next V4 closed-loop action to execute after a turn, or ``None``."""
+    """Return the next closed-loop action to execute after a turn, or ``None``."""
 
     if not ctrl._config.active_orchestration_enabled:
         return None
@@ -179,7 +179,7 @@ def plan_active_orchestration(
 
 
 def arm_handoff_state(ctrl: WorkflowTelemetryController) -> dict[str, dict[str, Any]]:
-    """Expose current arm poses/holding/opening for V4 safe handoff preparation."""
+    """Expose current arm poses/holding/opening for safe closed-loop handoff preparation."""
 
     return {
         name: {
@@ -207,12 +207,12 @@ def record_vla_escalation(
     ctrl._open_loop_fault_score = 0
     ctrl._open_loop_stall_steps = 0
     ctrl._open_loop_release_cycles = 0
-    ctrl._counts["v4_vla_escalations"] += 1
-    ctrl._counts["v4_vla_chunks"] += max(0, int(chunks))
+    ctrl._counts["vla_escalations"] += 1
+    ctrl._counts["vla_escalation_chunks"] += max(0, int(chunks))
     if handed_back:
-        ctrl._counts["v4_vla_handbacks"] += 1
+        ctrl._counts["vla_handbacks"] += 1
     ctrl._record_event(
-        "v4_vla_escalation",
+        "vla_escalation",
         {
             "trigger": trigger,
             "profile": ctrl._capability_profile.profile,
@@ -233,9 +233,9 @@ def record_stall_recovery(
     stop_reason: str,
 ) -> None:
     ctrl._stall_recoveries_used += 1
-    ctrl._counts["v4_stall_recoveries"] += 1
+    ctrl._counts["stall_recoveries"] += 1
     if mode == "home_reset":
-        ctrl._counts["v4_home_resets"] += 1
+        ctrl._counts["home_resets"] += 1
     state = ctrl._arms.get(arm)
     if state is not None:
         state.consecutive_severe_stalls = 0
@@ -245,6 +245,6 @@ def record_stall_recovery(
         if mode == "vertical_lift":
             state.last_vertical_recovery_step = steps_used
     ctrl._record_event(
-        "v4_stall_recovery",
+        "stall_recovery",
         {"arm": arm, "mode": mode, "stop_reason": stop_reason},
     )

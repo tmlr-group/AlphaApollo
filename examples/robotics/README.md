@@ -15,7 +15,7 @@ Run configs live under `examples/robotics/configs/runs/`. [ROBODOJO.md](ROBODOJO
 - `robodojo_fast10_direct.yaml`: smoke test, Direct π0.5 on the 10 Fast-10 scenes (no LLM).
 - `robodojo_default_toolset_gpt.yaml` / `robodojo_default_toolset.yaml`: the default agent (GPT or self-hosted Qwen via Pi Coding Agent).
 - `robodojo_default_toolset_programs_single_view_vla_gpt.yaml`: AlphaApollo without skills and workflow (adds MoGe-2 single-view `locate` and π0.5 `vla_act`).
-- `robodojo_default_toolset_programs_single_view_vla_skill_v2_workflow_v4_gpt.yaml`: full AlphaApollo (adds `rigid_skills` and the closed-loop workflow).
+- `robodojo_default_toolset_programs_single_view_vla_skills_workflow_gpt.yaml`: full AlphaApollo (adds `rigid_skills` and the closed-loop workflow).
 
 Launch any config with:
 
