@@ -9,8 +9,7 @@
   <a href="https://alphaapollo.org/">Website</a> ·
   <a href="https://arxiv.org/abs/2510.06261">Paper</a> ·
   <a href="#results">Results</a> ·
-  <a href="docs/INSTALL.md">Installation</a> ·
-  <a href="#quickstart">Quickstart</a> ·
+  <a href="#install">Installation</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -46,6 +45,8 @@ Full reports: [Math](docs/domains/math/results.md) · [Software](docs/domains/so
 
 ## How it fits together
 
+![AlphaApollo architecture and execution workflow: compose task and config, run the multi-turn Agent Runtime, Domain Layer, and Verify & Control loop on AlphaCore, and record trajectories for AlphaDiana benchmarking and AlphaHebe optimization.](docs/assets/alphaapollo-architecture.svg)
+
 AlphaApollo is one of four packages. Install only what your workload needs.
 
 | Package | Role | Needed for |
@@ -77,14 +78,16 @@ See [cross-repository interfaces](docs/architecture/interfaces.md) and the
 
 ## Install
 
-AlphaApollo needs Python 3.10+ and the AlphaCore runtime. Install AlphaCore and
-its command-line package from GitHub, then install AlphaApollo from a checkout:
+AlphaApollo uses Conda with **Python 3.10+** (**3.12** shown below) and the
+AlphaCore runtime. Create a Conda environment, install AlphaCore and its CLI
+from GitHub, then install AlphaApollo from a checkout:
 
 ```bash
+conda create -n alphaapollo python=3.12 pip -y
+conda activate alphaapollo
+
 git clone https://github.com/tmlr-group/AlphaApollo.git
 cd AlphaApollo
-python3 -m venv .venv
-source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install \
   "alphacore[memory] @ git+https://github.com/tmlr-group/AlphaCore.git" \
@@ -94,37 +97,8 @@ python -m pip install -e ".[cli]"
 
 Live model endpoints, scored benchmarks (AlphaDiana), the browser Workbench,
 harness or model improvement (AlphaHebe), and development setups need further
-extras. The [installation guide](docs/INSTALL.md) lists each profile.
-
-## Quickstart
-
-Run one arithmetic task offline from the checkout. A built-in scripted backend
-supplies the model response, so you need no model credentials, dataset download,
-or simulator.
-
-```sh
-run_dir="$(mktemp -d)/apollo"
-alpha-workflow \
-  --config examples/basic/local_inference/workflow.yaml \
-  --set 'runtimes.solver.options.backend={type: fake, options: {text: "5"}}' \
-  --workdir "$run_dir" &&
-python -I examples/basic/local_inference/inspect_results.py "$run_dir" \
-  --inputs examples/basic/local_inference/single.jsonl
-```
-
-The inspector reports `result_count: 1`, `trajectory_count: 1`,
-`exact_text_matches: 1`, and an empty `execution_issues` list. The row for
-`arithmetic-001` is `completed` with text `5`.
-
-| File in `$run_dir` | What it shows |
-| --- | --- |
-| `workflow_results.jsonl` | The result for `arithmetic-001` and its trajectory reference. |
-| `trajectories.jsonl` | The generation request and response from the scripted backend. |
-| `workflow-step-000001.json` | The completed solver step and its persisted output. |
-
-Next, point the same workflow at a real model, run a scored AIME task, or open
-the browser Workbench: see the [full Quickstart](docs/guides/quickstart.md) and
-the [example catalog](examples/README.md).
+extras. The [installation guide](docs/INSTALL.md) lists each profile, and the
+[Quickstart guide](docs/guides/quickstart.md) walks through your first run.
 
 ## Repository layout
 
