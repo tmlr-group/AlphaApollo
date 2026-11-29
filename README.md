@@ -19,7 +19,7 @@ It unifies foundation models, domain tools and skills, specialist models, and
 verifiable closed-loop workflows into a single execution architecture — spanning
 scientific computation, GPU kernel optimization, virtual-cell perturbation
 modeling, and robotic manipulation with VLA policies — across both native
-runtimes and external agents (such as Pi and Codex). Every run captures
+runtimes and external agents (such as Pi Coding Agent and Codex). Every run captures
 structured trajectories, tool artifacts, and execution evidence for inspection,
 reproducible benchmarking ([AlphaDiana](https://github.com/tmlr-group/AlphaDiana)),
 and automated harness or model optimization ([AlphaHebe](https://github.com/tmlr-group/AlphaHebe)).
@@ -64,7 +64,7 @@ A run goes through four stages:
    [`execute_problem()`](alphaapollo/execution.py) API, and the task service used
    by the Workbench. [Workflow reference](alphaapollo/workflows/README.md)
 2. **Execute.** The native runtime runs each role turn by turn and routes tool
-   calls through configured tool grants. External agents such as Codex and Pi
+   calls through configured tool grants. External agents such as Pi Coding Agent and Codex
    can run the loop instead. [Runtime and workflows](docs/guides/reasoning/runtime-and-workflows.md)
 3. **Verify and select.** Feedback can route a candidate to revision, a
    deterministic checker can certify it, and selection policies pick the final
