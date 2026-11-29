@@ -10,6 +10,7 @@
   <a href="https://arxiv.org/abs/2510.06261">Paper</a> ·
   <a href="docs/INSTALL.md">Installation</a> ·
   <a href="#quickstart">Quickstart</a> ·
+  <a href="#results">Results</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -113,6 +114,23 @@ See [cross-repository interfaces](docs/architecture/interfaces.md) and the
 | **Software** | A task workspace, file and command tools, and executable repair checks. | [Software examples](examples/software/README.md) · [Results](docs/domains/software/results.md) |
 | **Biology** | Public biological evidence, gene and pathway tools, and optional STATE perturbation models. | [Bio examples](examples/bio/README.md) · [Results](docs/domains/bio/results.md) |
 | **Robotics** | Typed observations and actions in bounded episodes, with planning, calibrated geometric tools, and VLA policy components. RoboDojo is the primary benchmark. | [Robotics docs](docs/domains/robotics/README.md) · [Results](docs/domains/robotics/results.md) |
+
+## Results
+
+Headline benchmarks across all four domains. Full per-task breakdowns,
+ablations, error bars, and evaluation protocols live in each domain's results
+page.
+
+| Domain | Benchmark & Setup | Baseline(s) | **AlphaApollo** | Key Takeaway | Report |
+| --- | --- | --- | --- | --- | --- |
+| **Math** | ALE-Bench Lite (10 heuristic optimization tasks) | Direct `1,179.8` · Pi `1,674.3` | **`1,906.7`** mean Performance | Highest on **9/10** tasks (up to `+834` over Pi on AHC026) | [Math results](docs/domains/math/results.md) |
+| **Software** | FlashInfer-Bench (3 GPU kernels, Qwen3.8-27B-FP8 on A100, 3 seeds) | Direct `1.009×` · Pi `1.056×` | **`1.201×`** mean (`1.232×` best) | Beats Direct & Pi on **3/3** kernels (GEMM `0.822× → 1.070×`) | [Software results](docs/domains/software/results.md) |
+| **Biology** | PerturbHD (4 cell lines × 150 TEST tasks, 3 splits, Pi + Qwen3.8-27B-FP8 + STATE) | Virtual Cell (STATE-only) `28.5–34.1%` · Pi + Qwen `7.3–11.7%` | **`35.3–40.7%`** Recall@5% (`7.4–13.2%` @FDR20%) | Exceeds STATE-only on **4/4** cell lines (`+4.0` to `+6.8 pp` Recall@5%) | [Bio results](docs/domains/bio/results.md) |
+| **Robotics** | RoboDojo 5-task subset (`l0–9`, 50 eps/method, GPT-6.1 Terra low, RTX 3090) | Direct VLA `28.0%` · Vanilla `24.0%` · Pi `30.0%` | **`58.0%`** (`29/50`; rigid `57.5%`) | **`+28.0 pp`** vs Pi with **`-70%`** turns and **`-76%`** tokens | [Robotics results](docs/domains/robotics/results.md) |
+
+Robotics ablations on 50 held-out layouts (`l10–19`) across 5 GPU classes (RTX
+3090, RTX 4090, A100-80G, A800-80G, L40S-48G) and Qwen3.8-27B-FP8 results are
+reported in [docs/domains/robotics/results.md](docs/domains/robotics/results.md).
 
 ## Repository layout
 
