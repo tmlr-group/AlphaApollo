@@ -8,21 +8,72 @@
 <p align="center">
   <a href="https://alphaapollo.org/">Website</a> ·
   <a href="https://arxiv.org/abs/2510.06261">Paper</a> ·
+  <a href="#results">Results</a> ·
   <a href="docs/INSTALL.md">Installation</a> ·
   <a href="#quickstart">Quickstart</a> ·
-  <a href="#results">Results</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-AlphaApollo runs **multi-turn agents inside configurable reasoning workflows**.
-A solver agent can run code, inspect a repository, query a biological tool, or
-act in a robot environment, and each observation informs its next turn. The
-workflow can send a candidate to a verifier, ask for a revision, keep a
-population of candidates for search, or select among samples. Every run records
-the answer together with the trajectory that produced it, so you can inspect
-failures, compare configurations, score runs on benchmarks, and export
-trajectories for harness search or model training.
+**AlphaApollo** is an open system for **deep agentic reasoning** across math,
+software, biology, and robotics. Rather than relying on raw prompting or generic
+coding shells alone, it equips native and external agents (such as Pi and Codex)
+with **domain tools, reusable skills, specialist models, and closed-loop
+workflows** — spanning scientific computation, GPU kernel profiling, virtual-cell
+perturbation models, and calibrated robot perception with VLA policies. Every
+run records structured trajectories, tool artifacts, and execution evidence for
+inspection, reproducible benchmarking ([AlphaDiana](https://github.com/tmlr-group/AlphaDiana)),
+and automated harness or model optimization ([AlphaHebe](https://github.com/tmlr-group/AlphaHebe)).
+
+## Domains
+
+| Domain | What the agent works with | Start here |
+| --- | --- | --- |
+| **Math** | Problem statements, scientific computation tools (Python, CGAL, SageMath, Regina, MATLAB), and evaluators for construction and search tasks such as Circle Packing. | [Math examples](examples/math/README.md) · [Results](docs/domains/math/results.md) |
+| **Software** | A task workspace, file and command tools, and executable repair checks. | [Software examples](examples/software/README.md) · [Results](docs/domains/software/results.md) |
+| **Biology** | Public biological evidence, gene and pathway tools, and optional STATE perturbation models. | [Bio examples](examples/bio/README.md) · [Results](docs/domains/bio/results.md) |
+| **Robotics** | Typed observations and actions in bounded episodes, with planning, calibrated geometric tools, and VLA policy components. RoboDojo is the primary benchmark. | [Robotics docs](docs/domains/robotics/README.md) · [Results](docs/domains/robotics/results.md) |
+
+## Results
+
+Headline benchmarks across all four domains. Full per-task breakdowns,
+ablations, error bars, and evaluation protocols live in each domain's results
+page.
+
+![AlphaApollo cross-domain benchmark results across Math (ALE-Bench Lite), Software (FlashInfer-Bench), Biology (PerturbHD Recall@5%), and Robotics (RoboDojo Fast-50).](docs/assets/results-overview.png)
+
+Full reports: [Math](docs/domains/math/results.md) · [Software](docs/domains/software/results.md) · [Biology](docs/domains/bio/results.md) · [Robotics](docs/domains/robotics/results.md) (including 50 held-out `l10–19` layouts across 5 GPU classes and Qwen3.8-27B-FP8).
+
+## How it fits together
+
+AlphaApollo is one of four packages. Install only what your workload needs.
+
+| Package | Role | Needed for |
+| --- | --- | --- |
+| **AlphaApollo** (this repository) | Workflows, native and external agent loops, verifiers, selection, domain tools, and run records. | Every run. |
+| [AlphaCore](https://github.com/tmlr-group/AlphaCore) | Model adapters, sandboxed tool execution, and shared runtime contracts. Ships the `alpha-workflow` / `alpha` CLI (`alphacore-cli`) and the browser Workbench (`alphacore-gui`). | Every run. |
+| [AlphaDiana](https://github.com/tmlr-group/AlphaDiana) | Benchmark datasets and graders. Private reference answers stay on the grading side. | Scored benchmark runs. |
+| [AlphaHebe](https://github.com/tmlr-group/AlphaHebe) | Harness search (prompt and workflow optimization) and model training. | Improving a harness or a model. |
+
+A run goes through four stages:
+
+1. **Compose.** `WorkflowConfig` defines roles, agent and verifier steps, and
+   routes; `RunConfig` binds them to models, tools, inputs, budgets, and output
+   storage. Entry points are `alpha-workflow`, the Python
+   [`execute_problem()`](alphaapollo/execution.py) API, and the task service used
+   by the Workbench. [Workflow reference](alphaapollo/workflows/README.md)
+2. **Execute.** The native runtime runs each role turn by turn and routes tool
+   calls through configured tool grants. External agents such as Codex and Pi
+   can run the loop instead. [Runtime and workflows](docs/guides/reasoning/runtime-and-workflows.md)
+3. **Verify and select.** Feedback can route a candidate to revision, a
+   deterministic checker can certify it, and selection policies pick the final
+   output. [Reasoning contract](alphaapollo/reasoning/README.md)
+4. **Record.** Results, trajectories, and step checkpoints are written to the
+   run directory for inspection, resume, replay, and export.
+   [Replay a recorded run](examples/basic/replay/README.md)
+
+See [cross-repository interfaces](docs/architecture/interfaces.md) and the
+[implementation map](docs/architecture/layout.md) for details.
 
 ## Install
 
@@ -74,56 +125,6 @@ The inspector reports `result_count: 1`, `trajectory_count: 1`,
 Next, point the same workflow at a real model, run a scored AIME task, or open
 the browser Workbench: see the [full Quickstart](docs/guides/quickstart.md) and
 the [example catalog](examples/README.md).
-
-## How it fits together
-
-AlphaApollo is one of four packages. Install only what your workload needs.
-
-| Package | Role | Needed for |
-| --- | --- | --- |
-| [AlphaCore](https://github.com/tmlr-group/AlphaCore) | Model adapters, sandboxed tool execution, and shared runtime contracts. Ships the `alpha-workflow` / `alpha` CLI (`alphacore-cli`) and the browser Workbench (`alphacore-gui`). | Every run. |
-| **AlphaApollo** (this repository) | Workflows, native and external agent loops, verifiers, selection, domain tools, and run records. | Every run. |
-| [AlphaDiana](https://github.com/tmlr-group/AlphaDiana) | Benchmark datasets and graders. Private reference answers stay on the grading side. | Scored benchmark runs. |
-| [AlphaHebe](https://github.com/tmlr-group/AlphaHebe) | Harness search (prompt and workflow optimization) and model training. | Improving a harness or a model. |
-
-A run goes through four stages:
-
-1. **Compose.** `WorkflowConfig` defines roles, agent and verifier steps, and
-   routes; `RunConfig` binds them to models, tools, inputs, budgets, and output
-   storage. Entry points are `alpha-workflow`, the Python
-   [`execute_problem()`](alphaapollo/execution.py) API, and the task service used
-   by the Workbench. [Workflow reference](alphaapollo/workflows/README.md)
-2. **Execute.** The native runtime runs each role turn by turn and routes tool
-   calls through configured tool grants. External agents such as Codex and Pi
-   can run the loop instead. [Runtime and workflows](docs/guides/reasoning/runtime-and-workflows.md)
-3. **Verify and select.** Feedback can route a candidate to revision, a
-   deterministic checker can certify it, and selection policies pick the final
-   output. [Reasoning contract](alphaapollo/reasoning/README.md)
-4. **Record.** Results, trajectories, and step checkpoints are written to the
-   run directory for inspection, resume, replay, and export.
-   [Replay a recorded run](examples/basic/replay/README.md)
-
-See [cross-repository interfaces](docs/architecture/interfaces.md) and the
-[implementation map](docs/architecture/layout.md) for details.
-
-## Domains
-
-| Domain | What the agent works with | Start here |
-| --- | --- | --- |
-| **Math** | Problem statements, scientific computation tools (Python, CGAL, SageMath, Regina, MATLAB), and evaluators for construction and search tasks such as Circle Packing. | [Math examples](examples/math/README.md) · [Results](docs/domains/math/results.md) |
-| **Software** | A task workspace, file and command tools, and executable repair checks. | [Software examples](examples/software/README.md) · [Results](docs/domains/software/results.md) |
-| **Biology** | Public biological evidence, gene and pathway tools, and optional STATE perturbation models. | [Bio examples](examples/bio/README.md) · [Results](docs/domains/bio/results.md) |
-| **Robotics** | Typed observations and actions in bounded episodes, with planning, calibrated geometric tools, and VLA policy components. RoboDojo is the primary benchmark. | [Robotics docs](docs/domains/robotics/README.md) · [Results](docs/domains/robotics/results.md) |
-
-## Results
-
-Headline benchmarks across all four domains. Full per-task breakdowns,
-ablations, error bars, and evaluation protocols live in each domain's results
-page.
-
-![AlphaApollo cross-domain benchmark results across Math (ALE-Bench Lite), Software (FlashInfer-Bench), Biology (PerturbHD Recall@5%), and Robotics (RoboDojo Fast-50).](docs/assets/results-overview.png)
-
-Full reports: [Math](docs/domains/math/results.md) · [Software](docs/domains/software/results.md) · [Biology](docs/domains/bio/results.md) · [Robotics](docs/domains/robotics/results.md) (including 50 held-out `l10–19` layouts across 5 GPU classes and Qwen3.8-27B-FP8).
 
 ## Repository layout
 
