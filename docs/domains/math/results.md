@@ -72,7 +72,7 @@ For release integration checks, use the
 It runs a bounded public-only check with Pi 1.5.0 and an explicitly supplied
 deployment; this is separate from the ALE-Bench Lite results above.
 
-The [historical 40-task campaign](archive/ale-fp8-256k/results.md) used
+The historical 40-task campaign used
 **256K / Pi 1.3.0 / native Apollo**, with five public cases per revision. The current
 [evaluation protocol](ale.md) uses **131K / Pi 1.5.0 / Apollo + Pi**, with all
 50 public cases. Running the current recipe produces a new experiment; it does
