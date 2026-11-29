@@ -149,6 +149,19 @@ def test_teardown_bound_matches_the_launcher():
     assert hostenv.LAUNCHER_TEARDOWN_S == rdsim_launch.KILL_AFTER_S + rdsim_launch.STRAGGLER_WAIT_S
 
 
+def test_default_managed_robodojo_deployment_clears_default_rdsim_teardown_bound():
+    import yaml
+
+    deployment = yaml.safe_load(
+        (
+            Path(hostenv.SOURCE_ROOT)
+            / "alphaapollo/configs/domains/robotics/deployment/openpi/robodojo_native.yaml"
+        ).read_text(encoding="utf-8")
+    )
+    timeout_s = deployment["options"]["shutdown_timeout_s"]
+    hostenv.check_shutdown_timeout(LAUNCH, timeout_s, {})
+
+
 def test_module_style_launcher_counts_as_rd_sim_mode():
     assert hostenv.uses_launcher(
         ["python3", "-m", "alphaapollo.domains.robotics.runtime.backends.robodojo.rdsim_launch"]

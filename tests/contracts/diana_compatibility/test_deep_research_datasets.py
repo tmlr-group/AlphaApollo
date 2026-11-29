@@ -26,7 +26,7 @@ def inputs(tmp_path, request):
     benchmark = request.param
     query = tmp_path / "queries.jsonl"
     if benchmark == "deepresearchgym":
-        query.write_text(json.dumps({"id": 7, "query": "研究问题"}) + "\n")
+        query.write_text(json.dumps({"id": 7, "query": "研究问题"}) + "\n", encoding="utf-8")
         reference = tmp_path / "key_point"
         reference.mkdir()
         (reference / "7_aggregated.json").write_text(
@@ -41,7 +41,8 @@ def inputs(tmp_path, request):
                         }
                     ],
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     else:
         query = tmp_path / "queries.csv"
@@ -95,7 +96,8 @@ def test_changed_reference_requires_refresh(inputs):
     if path.is_dir():
         path = path / "7_aggregated.json"
     path.write_text(
-        path.read_text(encoding="utf-8-sig").replace("Private evidence", "New evidence")
+        path.read_text(encoding="utf-8-sig").replace("Private evidence", "New evidence"),
+        encoding="utf-8",
     )
     with pytest.raises(ValueError):
         prepare(**inputs)
@@ -103,7 +105,10 @@ def test_changed_reference_requires_refresh(inputs):
 
 
 def test_empty_queries_do_not_publish(inputs):
-    inputs["input_path"].write_text("query\n" if inputs["benchmark"] == "deepconsult" else "")
+    inputs["input_path"].write_text(
+        "query\n" if inputs["benchmark"] == "deepconsult" else "",
+        encoding="utf-8",
+    )
     with pytest.raises(ValueError):
         prepare(**inputs)
     assert not list(inputs["output_root"].rglob("manifest.json"))
@@ -112,7 +117,7 @@ def test_empty_queries_do_not_publish(inputs):
 def test_duplicate_queries_do_not_publish(inputs):
     path = inputs["input_path"]
     if inputs["benchmark"] == "deepresearchgym":
-        path.write_text(path.read_text() * 2)
+        path.write_text(path.read_text(encoding="utf-8") * 2, encoding="utf-8")
     else:
         write_csv(path, ["query"], [{"query": "same"}, {"query": "same"}])
         write_csv(

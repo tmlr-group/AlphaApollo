@@ -1681,6 +1681,23 @@ def test_file_snapshot_is_scored_verbatim_without_markdown_extraction() -> None:
         verifier.close()
 
 
+def _compiler_supports_cpp20(compiler: str) -> bool:
+    import subprocess
+
+    try:
+        probe = subprocess.run(
+            [compiler, "-std=c++20", "-x", "c++", "-fsyntax-only", "-"],
+            input="",
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
 def test_file_submission_workflow_compiles_frozen_cpp(tmp_path: Path) -> None:
     """Constructed judge boundary, but real C++ compilation and execution."""
     import shutil
@@ -1694,6 +1711,8 @@ def test_file_submission_workflow_compiles_frozen_cpp(tmp_path: Path) -> None:
     compiler = shutil.which("g++")
     if compiler is None:
         pytest.skip("g++ is unavailable")
+    if not _compiler_supports_cpp20(compiler):
+        pytest.skip("g++ does not support -std=c++20")
     source = "#include <iostream>\nint main() { std::cout << 42; }\n"
 
     class WritingAgent(FakeExternalSession):

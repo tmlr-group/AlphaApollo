@@ -47,7 +47,7 @@ class RoboDojoPolicy:
         self.lifecycle = options.get("lifecycle", "managed")
         self._load = load_artifact
         self._processes = ManagedProcesses(
-            shutdown_timeout_s=options.get("shutdown_timeout_s", 20.0)
+            shutdown_timeout_s=options.get("shutdown_timeout_s", 30.0)
         )
         self._client = self._adapter = None
         self.metadata = None

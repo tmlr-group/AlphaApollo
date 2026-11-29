@@ -518,7 +518,7 @@ def test_canonical_train_preserves_only_exact_tie_permutations(tmp_path, monkeyp
     original = before + "gene,effect_size,is_hit\n" + "\n".join(lines) + "\n\n" + after
     prompt = tmp_path / "assets/prompts" / f"{phenotype}.txt"
     prompt.parent.mkdir(parents=True)
-    prompt.write_text(original)
+    prompt.write_text(original, encoding="utf-8")
     expected = hashlib.sha256(original.encode()).hexdigest()
     monkeypatch.setattr(
         assets,
@@ -536,7 +536,7 @@ def test_canonical_train_preserves_only_exact_tie_permutations(tmp_path, monkeyp
     train.loc[train.pert == lines[-1].split(",")[0], "mean_diff"] = 0.000001
     with pytest.raises(ValueError, match="TRAIN export differs"):
         audit.canonical_train(train, tmp_path / "assets")
-    assert prompt.read_text() == original
+    assert prompt.read_text(encoding="utf-8") == original
 
 
 def test_runtime_identity_covers_canonical_apollo_owners():

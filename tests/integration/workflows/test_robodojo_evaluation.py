@@ -5,6 +5,7 @@ the same entry point with the pinned native worker and checkpoint.
 """
 
 import copy
+import importlib.util
 import json
 import os
 import socket
@@ -780,7 +781,12 @@ def test_agent_recipe_publishes_dual_arm_tools_and_rejects_single_arm_review(pre
     validate_composition_config(parse_run_config(raw))
     runtime["tools"] = ["control_arm", "vla_act"]
     raw["driver"]["options"]["vla_review"] = True
-    with pytest.raises(ConfigError, match="single-arm reviewed"):
+    expected_error = (
+        "single-arm reviewed"
+        if importlib.util.find_spec("alphaapollo.domains.robotics.tools.review") is not None
+        else "not included in this AlphaApollo distribution"
+    )
+    with pytest.raises(ConfigError, match=expected_error):
         validate_composition_config(parse_run_config(raw))
 
 

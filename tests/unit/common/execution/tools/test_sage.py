@@ -132,6 +132,47 @@ def test_sage_uses_one_deadline_for_version_and_execution(tmp_path: Path) -> Non
     assert time.monotonic() - started < 0.17
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_sage_execute_unreadable_path_dir_still_reports_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root bypasses directory mode 000 permission checks")
+    blocked = tmp_path / "blocked-bin"
+    blocked.mkdir()
+    blocked.chmod(0o000)
+    non_exec_dir = tmp_path / "readable-bin"
+    non_exec_dir.mkdir()
+    non_exec = non_exec_dir / "non-exec-sage"
+    non_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    non_exec.chmod(0o644)
+    context = ExecutionContext(session_id="sage-path-test", timeout_s=2.0)
+    try:
+        monkeypatch.setenv(
+            "PATH",
+            os.pathsep.join([str(blocked), str(non_exec_dir), os.environ.get("PATH", "")]),
+        )
+        missing = SageExecuteTool(sage_command="missing-sage-alphaapollo").execute(
+            _request(code="print(1)"), context
+        )
+        assert missing.exit_code == 127
+        assert "not found" in missing.stderr
+
+        denied_explicit = SageExecuteTool(sage_command=non_exec).execute(
+            _request(code="print(1)"), context
+        )
+        assert denied_explicit.exit_code == 1
+        assert "failed to start" in denied_explicit.stderr
+
+        denied_on_path = SageExecuteTool(sage_command="non-exec-sage").execute(
+            _request(code="print(1)"), context
+        )
+        assert denied_on_path.exit_code == 1
+        assert "failed to start" in denied_on_path.stderr
+    finally:
+        blocked.chmod(0o700)
+
+
 def _process_exists(pid: int) -> bool:
     try:
         os.kill(pid, 0)

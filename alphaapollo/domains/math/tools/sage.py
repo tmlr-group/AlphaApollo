@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -137,6 +139,16 @@ class SageExecuteTool:
                 stderr=f"SageMath executable not found: {self._command}",
                 exit_code=127,
             )
+        except PermissionError as exc:
+            if _command_is_missing_on_path(
+                self._command, self._environment, self._working_directory
+            ):
+                return _response(
+                    request,
+                    stderr=f"SageMath executable not found: {self._command}",
+                    exit_code=127,
+                )
+            return _response(request, stderr=f"SageMath failed to start: {exc}", exit_code=1)
         except TimeoutError as exc:
             return _response(
                 request,
@@ -257,6 +269,23 @@ class SageExecuteTool:
             process = self._active_process
         if process is not None:
             signal_process_group(process, signal.SIGKILL)
+
+
+def _command_is_missing_on_path(
+    command: str,
+    environment: Mapping[str, str] | None,
+    working_directory: Path | None,
+) -> bool:
+    """Return True when PATH lookup hit an unreadable directory for a missing bare command."""
+    if os.path.dirname(command):
+        return False
+    exec_path = os.get_exec_path(environment)
+    if shutil.which(command, path=os.pathsep.join(exec_path)) is not None:
+        return False
+    fallback_dir = "." if working_directory is None else str(working_directory)
+    return not any(
+        os.path.exists(os.path.join(entry or fallback_dir, command)) for entry in exec_path
+    )
 
 
 def _arguments_problem(arguments: dict[str, Any]) -> str | None:

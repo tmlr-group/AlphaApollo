@@ -8,4 +8,4 @@ options:
   port: 18830
   startup_timeout_s: 180
   infer_timeout_s: 300
-  shutdown_timeout_s: 20
+  shutdown_timeout_s: 30

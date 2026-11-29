@@ -316,7 +316,7 @@ def _validate_policy_ports_and_timeouts(config, worker, policy, *, lifecycle):
         (policy, "infer_timeout_s", 300.0),
     ]
     if lifecycle == "managed":
-        timeouts.append((policy, "shutdown_timeout_s", 20.0))
+        timeouts.append((policy, "shutdown_timeout_s", 30.0))
     for values, key, default in timeouts:
         _require_positive_timeout(values, key, default)
 
