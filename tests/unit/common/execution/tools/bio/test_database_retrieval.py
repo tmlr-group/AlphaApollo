@@ -416,3 +416,336 @@ def test_model_receives_source_failure_details(tmp_path, monkeypatch):
     error = json.loads(response.stderr)["error"]
     assert error["code"] == "backend_failure"
     assert error["details"]["results"][0]["error_details"]["stage"] == "read"
+
+
+def test_oversized_bio_database_retrieve_compacts_inline_stdout_and_preserves_artifact(
+    tmp_path, monkeypatch
+):
+    from alphaapollo.domains.bio.tools._scientific.database_projection import (
+        MAX_DATABASE_RETRIEVE_STDOUT_BYTES,
+    )
+    from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
+
+    genes = [f"GENE{i}" for i in range(12)]
+    huge_refs = [
+        {"dbId": j, "displayName": f"UniProt:P{j:05d}", "url": f"https://example.org/{j}"}
+        for j in range(120)
+    ]
+
+    def query(client, source, candidate, **kwargs):
+        if source == "reactome":
+            records = [
+                {
+                    "id": f"R-HSA-{candidate}-{k}",
+                    "name": f"Pathway {k} for {candidate}",
+                    "species": "Homo sapiens",
+                    "summary": ["Mechanism summary " * 40],
+                    "events": [{"id": f"E{e}", "name": f"Event {e}"} for e in range(15)],
+                    "participants": [
+                        {"name": f"Participant {p}", "type": "Complex", "references": huge_refs}
+                        for p in range(20)
+                    ],
+                    "participant_count": 20,
+                    "event_count": 15,
+                    "literature_references": [
+                        {"pmid": str(1000 + m), "title": f"Paper {m}"} for m in range(10)
+                    ],
+                }
+                for k in range(5)
+            ]
+        else:
+            records = [
+                {
+                    "id": f"P{candidate}",
+                    "genes": [candidate],
+                    "protein": f"Protein {candidate}",
+                    "function": [{"value": "Biological function " * 30, "evidences": huge_refs}],
+                    "cross_references": huge_refs,
+                }
+            ]
+        return records, [{"http_status": 200, "cache_hit": True}]
+
+    monkeypatch.setattr(retrieval, "query_database", query)
+    store = ArtifactStore(tmp_path / "artifacts")
+    db_config = DatabaseRetrievalConfig(
+        cache_dir=str(tmp_path / "cache"),
+        sources={"reactome": {}, "uniprot": {}},
+    )
+    executor = scientific.BioScientificToolExecutor(
+        artifact_store=store,
+        state_predictor=lambda **kwargs: None,
+        benchmark_validator=lambda **kwargs: None,
+        state_revision="unused",
+        benchmark_revision="unused",
+        frozen_candidate_ids=genes,
+        allowed_tool_ids=["bio_database_retrieve", "artifact_get"],
+        database_retriever=DatabaseRetriever(db_config, ["reactome", "uniprot"]),
+    )
+    context = ExecutionContext(session_id="retrieval-budget", branch_id="main")
+    response = executor.execute(
+        ToolRequest(
+            call_id="oversized-query",
+            tool_id="bio_database_retrieve",
+            source="model",
+            arguments={"candidate_ids": genes, "max_records_per_candidate": 5},
+        ),
+        context,
+    )
+    assert response.exit_code == 0 and response.artifacts
+    assert len(response.stdout.encode("utf-8")) <= MAX_DATABASE_RETRIEVE_STDOUT_BYTES
+    inline = json.loads(response.stdout)
+    assert inline["result"]["inline_compacted"] is True
+    assert inline["result"]["results"]
+    assert all("requests" not in entry for entry in inline["result"]["results"])
+
+    # Full unmodified payload remains intact in the content-addressed artifact store.
+    stored_bytes = store.get(response.artifacts[0])
+    assert len(stored_bytes) > MAX_DATABASE_RETRIEVE_STDOUT_BYTES * 4
+    stored = json.loads(stored_bytes)
+    assert stored["kind"] == "database_retrieval"
+    assert len(stored["data"]["results"][0]["records"][0]["participants"][0]["references"]) == 120
+
+    # artifact_get on the oversized database_retrieval artifact is also bounded.
+    fetched = executor.execute(
+        ToolRequest(
+            call_id="get-oversized",
+            tool_id="artifact_get",
+            source="model",
+            arguments={"artifact_id": response.artifacts[0].id},
+        ),
+        context,
+    )
+    assert fetched.exit_code == 0
+    assert len(fetched.stdout.encode("utf-8")) <= MAX_DATABASE_RETRIEVE_STDOUT_BYTES
+    fetched_payload = json.loads(fetched.stdout)
+    assert fetched_payload["content"]["kind"] == "database_retrieval"
+    assert fetched_payload["content"]["data"]["inline_compacted"] is True
+
+
+def test_bio_database_retrieve_hard_bounds_extreme_payloads():
+    from alphaapollo.domains.bio.tools._scientific.database_projection import (
+        project_database_retrieve_stdout,
+    )
+
+    artifact = {"id": "sha256:abc", "type": "application/vnd.alphaapollo.bio+json"}
+    entries = [
+        {
+            "candidate_id": f"GENE_{i:03d}_" + "X" * 120,
+            "source": "reactome",
+            "status": "ok",
+            "records": [{"id": f"R-{i}-{j}", "name": "N" * 500} for j in range(20)],
+        }
+        for i in range(160)
+    ]
+    budget = 4096
+    stdout = project_database_retrieve_stdout(
+        artifact,
+        {"active_sources": ["reactome"], "mode": "live", "results": entries},
+        max_bytes=budget,
+    )
+    assert len(stdout.encode("utf-8")) <= budget
+    parsed = json.loads(stdout)
+    assert parsed["result"]["inline_compacted"] is True
+    assert parsed["result"]["results_omitted"] > 0
+
+
+def test_compaction_preserves_realistic_provider_schemas_and_immutability():
+    import copy
+    from pathlib import Path
+
+    from alphaapollo.domains.bio.tools._scientific.database_projection import (
+        project_database_retrieve_stdout,
+    )
+
+    fixtures = Path(__file__).parent / "fixtures"
+    uniprot_raw = json.loads((fixtures / "uniprot_tp53.json").read_text())["results"][0]
+    uniprot_record = {
+        "id": uniprot_raw["primaryAccession"],
+        "url": f"https://www.uniprot.org/uniprotkb/{uniprot_raw['primaryAccession']}",
+        "protein": uniprot_raw.get("proteinDescription", {}),
+        "genes": uniprot_raw.get("genes", []),
+        "organism": uniprot_raw.get("organism", {}),
+        "cross_references": uniprot_raw.get("uniProtKBCrossReferences", []),
+        "function": [
+            text
+            for c in uniprot_raw.get("comments", [])
+            if c.get("commentType") == "FUNCTION"
+            for text in c.get("texts", [])
+        ],
+        "subcellular_location": [
+            c
+            for c in uniprot_raw.get("comments", [])
+            if c.get("commentType") == "SUBCELLULAR LOCATION"
+        ],
+    }
+    string_record = {
+        "stringId_A": "9606.ENSP00000269305",
+        "stringId_B": "9606.ENSP00000212015",
+        "preferredName_A": "TP53",
+        "preferredName_B": "SIRT1",
+        "score": 0.999,
+        "url": "https://string-db.org/network/9606.ENSP00000269305",
+        "protein_a": {
+            "symbol": "TP53",
+            "status": "matched",
+            "id": "P04637",
+            "genes": uniprot_record["genes"],
+            "protein": uniprot_record["protein"],
+            "function": uniprot_record["function"],
+            "subcellular_location": uniprot_record["subcellular_location"],
+        },
+        "protein_b": {"symbol": "SIRT1", "status": "unavailable", "error": "network_error"},
+    }
+    ot_record = {
+        "id": "ENSG00000141510",
+        "symbol": "TP53",
+        "name": "tumor protein p53",
+        "url": "https://platform.opentargets.org/target/ENSG00000141510",
+        "disease_associations": [
+            {"score": 0.92, "disease": {"id": "MONDO_0004992", "name": "cancer"}}
+        ],
+    }
+    go_record = {
+        "goId": "GO:0008285",
+        "goName": "negative regulation of cell population proliferation",
+        "qualifier": "involved_in",
+        "goEvidence": "IDA",
+    }
+    hpa_record = {
+        "id": "ENSG00000141510",
+        "symbol": "TP53",
+        "expression_and_location": {"Gene": "TP53", "Subcellular location": ["Nucleoplasm"]},
+        "interpretation": {"glossary": "x" * 20000},
+    }
+    result = {
+        "active_sources": ["uniprot", "string", "opentargets", "go", "hpa"],
+        "mode": "live",
+        "results": [
+            {
+                "candidate_id": "TP53",
+                "source": "uniprot",
+                "status": "ok",
+                "records": [uniprot_record],
+            },
+            {
+                "candidate_id": "TP53",
+                "source": "string",
+                "status": "ok",
+                "records": [string_record],
+            },
+            {
+                "candidate_id": "TP53",
+                "source": "opentargets",
+                "status": "ok",
+                "records": [ot_record],
+            },
+            {"candidate_id": "TP53", "source": "go", "status": "ok", "records": [go_record]},
+            {"candidate_id": "TP53", "source": "hpa", "status": "ok", "records": [hpa_record]},
+        ],
+    }
+    snapshot = copy.deepcopy(result)
+    artifact = {"id": "sha256:test", "type": "application/vnd.alphaapollo.bio+json"}
+
+    # Force stage compaction with a 12 KiB budget while raw payload is >20 KiB.
+    stdout = project_database_retrieve_stdout(artifact, result, max_bytes=12 * 1024)
+    assert result == snapshot  # Caller inputs are never mutated.
+    assert len(stdout.encode("utf-8")) <= 12 * 1024
+    by_src = {
+        entry["source"]: entry["records"][0] for entry in json.loads(stdout)["result"]["results"]
+    }
+
+    assert by_src["uniprot"]["genes"] == ["TP53"]
+    assert "p53" in by_src["uniprot"]["protein"].lower()
+    assert by_src["uniprot"]["subcellular_location"]
+    assert all(isinstance(loc, str) and loc for loc in by_src["uniprot"]["subcellular_location"])
+
+    assert by_src["string"]["preferredName_A"] == "TP53"
+    assert by_src["string"]["preferredName_B"] == "SIRT1"
+    assert by_src["string"]["stringId_A"] == "9606.ENSP00000269305"
+    assert by_src["string"]["protein_a"]["genes"] == ["TP53"]
+    assert by_src["string"]["protein_b"] == {
+        "symbol": "SIRT1",
+        "status": "unavailable",
+        "error": "network_error",
+    }
+
+    assert by_src["opentargets"]["disease_associations"] == [
+        {"score": 0.92, "disease_id": "MONDO_0004992", "disease_name": "cancer"}
+    ]
+    assert "interpretation" not in by_src["hpa"]
+
+    # Tight budget exercises summary stage and preserves GO goId/goName and STRING preferredName_B.
+    summary_stdout = project_database_retrieve_stdout(artifact, result, max_bytes=1600)
+    assert len(summary_stdout.encode("utf-8")) <= 1600
+    summary_entries = {e["source"]: e for e in json.loads(summary_stdout)["result"]["results"]}
+    assert summary_entries["go"]["top_records"][0] == {
+        "id": "GO:0008285",
+        "label": "negative regulation of cell population proliferation",
+    }
+    assert summary_entries["string"]["top_records"][0]["label"] == "SIRT1"
+
+
+def test_projection_edge_cases_small_utf8_malformed_and_artifact_get():
+    from alphaapollo.domains.bio.tools._scientific.database_projection import (
+        project_artifact_get_stdout,
+        project_database_retrieve_stdout,
+    )
+
+    artifact = {"id": "sha256:edge", "type": "application/vnd.alphaapollo.bio+json"}
+
+    # Small <= budget query returns verbatim including requests receipts and no inline_compacted.
+    small = {
+        "active_sources": ["uniprot"],
+        "mode": "live",
+        "results": [
+            {
+                "candidate_id": "TP53",
+                "source": "uniprot",
+                "status": "ok",
+                "requests": [{"http_status": 200}],
+                "records": [],
+            }
+        ],
+    }
+    small_out = json.loads(project_database_retrieve_stdout(artifact, small, max_bytes=4096))
+    assert "inline_compacted" not in small_out["result"]
+    assert small_out["result"]["results"][0]["requests"] == [{"http_status": 200}]
+
+    # Small artifact_get passes through uncompacted; oversized non-DB artifacts pass unmodified.
+    small_art = {"schema_version": 1, "kind": "database_retrieval", "data": small}
+    small_art_out = json.loads(project_artifact_get_stdout(artifact, small_art, max_bytes=4096))
+    assert "inline_compacted" not in small_art_out["content"]["data"]
+
+    non_db = {"schema_version": 1, "kind": "state_response", "data": {"blob": "x" * 5000}}
+    non_db_out = project_artifact_get_stdout(artifact, non_db, max_bytes=1024)
+    assert json.loads(non_db_out)["content"]["data"]["blob"] == "x" * 5000
+
+    # Malformed containers in scalar slots and multi-byte UTF-8 stay within byte budget.
+    utf8_text = "αβγδεζηθικλμνξοπρστυφχψω🧬" * 200
+    malformed = {
+        "active_sources": ["reactome"],
+        "mode": {"bad": "x" * 5000},
+        "results": [
+            {
+                "candidate_id": {"nested": "y" * 5000},
+                "source": "reactome",
+                "status": ["z" * 5000],
+                "records": [
+                    {"id": {"k": "v" * 5000}, "name": utf8_text, "summary": [{"huge": "a" * 5000}]}
+                ],
+            },
+            ["not-a-dict", utf8_text],
+        ],
+    }
+    bounded = project_database_retrieve_stdout(artifact, malformed, max_bytes=1200)
+    assert len(bounded.encode("utf-8")) <= 1200
+    assert json.loads(bounded)["result"]["inline_compacted"] is True
+
+    # Invalid or impossible max_bytes raises ValueError instead of silently violating bounds.
+    for bad_budget in (0, -10, True, False, 32):
+        with pytest.raises(ValueError):
+            project_database_retrieve_stdout(artifact, malformed, max_bytes=bad_budget)
+        with pytest.raises(ValueError):
+            project_artifact_get_stdout(
+                artifact, {"kind": "database_retrieval", "data": malformed}, max_bytes=bad_budget
+            )

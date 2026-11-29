@@ -62,6 +62,9 @@ from alphaapollo.domains.bio.tools._scientific import (
     contracts as scientific_contracts,
 )
 from alphaapollo.domains.bio.tools._scientific import (
+    database_projection as scientific_database_projection,
+)
+from alphaapollo.domains.bio.tools._scientific import (
     executor as scientific_executor,
 )
 from alphaapollo.domains.bio.tools._scientific import (
@@ -79,6 +82,7 @@ _SCIENTIFIC_PRIVATE_PREFIX = "alphaapollo.domains.bio.tools._scientific."
 _SCIENTIFIC_PRIVATE_MODULES = (
     scientific_contracts,
     scientific_catalog,
+    scientific_database_projection,
     scientific_validation,
     scientific_sandbox_handlers,
     scientific_state_handlers,

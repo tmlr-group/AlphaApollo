@@ -26,6 +26,10 @@ from alphaapollo.domains.bio.tools._scientific.contracts import (
     StatePrediction,
     StatePredictor,
 )
+from alphaapollo.domains.bio.tools._scientific.database_projection import (
+    project_artifact_get_stdout,
+    project_database_retrieve_stdout,
+)
 from alphaapollo.domains.bio.tools._scientific.sandbox_handlers import (
     execute_analysis_result,
     execute_bio_retrieve,
@@ -401,11 +405,7 @@ class BioScientificToolExecutor:
     def _artifact_get(self, request: ToolRequest, arguments: BaseModel) -> ToolResponse:
         parsed = ArtifactGetInput.model_validate(arguments)
         ref, payload = self._lookup(parsed.artifact_id)
-        stdout = json.dumps(
-            {"artifact": _artifact_ref_payload(ref), "content": payload},
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        stdout = project_artifact_get_stdout(_artifact_ref_payload(ref), payload)
         return ToolResponse(call_id=request.call_id, tool_id=request.tool_id, stdout=stdout)
 
     def _store_result(
@@ -458,11 +458,14 @@ class BioScientificToolExecutor:
             result["sandbox_receipt"] = sandbox_receipt.model_dump(mode="json")
         if result_artifact_id_field is not None:
             result[result_artifact_id_field] = ref.id
-        stdout = json.dumps(
-            {"artifact": _artifact_ref_payload(ref), "result": result},
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        if kind == "database_retrieval":
+            stdout = project_database_retrieve_stdout(_artifact_ref_payload(ref), result)
+        else:
+            stdout = json.dumps(
+                {"artifact": _artifact_ref_payload(ref), "result": result},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
