@@ -11,8 +11,11 @@
   <a href="#results">Results</a> ·
   <a href="#install">Installation</a> ·
   <a href="docs/README.md">Documentation</a> ·
+  <a href="SAFETY.md">Safety</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
+
+<p align="center">English · <a href="README_zh.md">中文</a></p>
 
 **AlphaApollo** is an open system for **deep agentic reasoning** across domains.
 It unifies foundation models, domain tools and skills, specialist models, and
@@ -123,7 +126,16 @@ extras. The [installation guide](docs/INSTALL.md) lists each profile, and the
   [local model setup](docs/guides/environments/mac-local-development.md)
 - [Contributing](CONTRIBUTING.md), [development guide](docs/DEVELOPMENT.md), and
   [test map](tests/README.md)
-- [Changelog](CHANGELOG.md) and [security policy](SECURITY.md)
+- [Changelog](CHANGELOG.md), [safety and disclaimer](SAFETY.md), and [security policy](SECURITY.md)
+
+## Safety and disclaimer
+
+AlphaApollo is experimental research software that can execute model-generated
+code, shell commands, external agents, and domain tools. Review
+[SAFETY.md](SAFETY.md) ([中文](SAFETY_zh.md)) for sandbox limitations,
+domain-specific cautions (including Biology and Robotics), responsible-use
+practices, and disclaimer of warranty before running untrusted workloads.
+Report security vulnerabilities privately via [SECURITY.md](SECURITY.md).
 
 ## Citation
 
