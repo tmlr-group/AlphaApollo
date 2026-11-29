@@ -121,6 +121,8 @@ Headline benchmarks across all four domains. Full per-task breakdowns,
 ablations, error bars, and evaluation protocols live in each domain's results
 page.
 
+![AlphaApollo cross-domain benchmark results across Math (ALE-Bench Lite), Software (FlashInfer-Bench), Biology (PerturbHD Recall@5%), and Robotics (RoboDojo Fast-50).](docs/assets/results-overview.png)
+
 | Domain | Benchmark & Setup | Baseline(s) | **AlphaApollo** | Key Takeaway | Report |
 | --- | --- | --- | --- | --- | --- |
 | **Math** | ALE-Bench Lite (10 heuristic optimization tasks) | Direct `1,179.8` · Pi `1,674.3` | **`1,906.7`** mean Performance | Highest on **9/10** tasks (up to `+834` over Pi on AHC026) | [Math results](docs/domains/math/results.md) |
