@@ -8,14 +8,21 @@
 // and Kit crashes in librtx.scenedb right after "app ready". This layer lowers
 // maxMemoryAllocationSize in VkPhysicalDeviceMaintenance3Properties and
 // VkPhysicalDeviceVulkan11Properties, as returned by vkGetPhysicalDeviceProperties2[KHR],
-// to ALPHAAPOLLO_VK_MAX_ALLOC bytes (default 0xffe00000) when the driver reports more.
-// Extensions, features, memory heaps and device creation pass through unchanged.
+// to ALPHAAPOLLO_VK_MAX_ALLOC bytes (default 0xffe00000) when the driver reports more. The value
+// is a positive byte count written only with decimal digits, or 0x followed by hexadecimal
+// digits; anything else (a sign, spaces, a suffix such as "4G", zero or overflow) keeps the
+// default. Extensions, features, memory heaps and device creation pass through unchanged.
 //
 // The loader enables it only for processes with ALPHAAPOLLO_VK_CLAMP_MAX_ALLOC=1 (see the
-// manifest). Build: gcc -O2 -shared -fPIC -o libVkLayer_alphaapollo_clamp_max_allocation.so \
-//   clamp_max_allocation_layer.c -lpthread
+// manifest). Build (install.sh does this):
+//   gcc -O2 -shared -fPIC -o libVkLayer_alphaapollo_clamp_max_allocation.so clamp_max_allocation_layer.c -lpthread
+//
+// Thread safety: each live instance/device owns its dispatch record until vkDestroy*; the lists
+// are only read or updated under one mutex, lookups return copies, and destroy unlinks before
+// invoking downstream callbacks so concurrent or reentrant destruction cannot race.
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,8 +79,27 @@ static int find_device(const void *handle, DeviceRecord *out) {
 static VkDeviceSize limit(void) {
     const char *value = getenv("ALPHAAPOLLO_VK_MAX_ALLOC");
     if (!value || !*value) return DEFAULT_LIMIT;
-    VkDeviceSize parsed = strtoull(value, NULL, 0);
-    return parsed ? parsed : DEFAULT_LIMIT;
+    int base = 10;
+    const char *digits = value;
+    if (value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) {
+        base = 16;
+        digits = value + 2;
+    }
+    // Only digits of the chosen base: no sign, spaces or suffix ("-1", " 5", "+5", "4G"), and
+    // "010" is ten, not octal eight.
+    if (!*digits) return DEFAULT_LIMIT;
+    for (const char *c = digits; *c; c++) {
+        if (base == 10 ? (*c < '0' || *c > '9')
+                       : !((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f') ||
+                           (*c >= 'A' && *c <= 'F')))
+            return DEFAULT_LIMIT;
+    }
+    int saved_errno = errno;
+    errno = 0;
+    unsigned long long parsed = strtoull(digits, NULL, base);
+    int failed = errno != 0 || parsed == 0;
+    errno = saved_errno;
+    return failed ? DEFAULT_LIMIT : (VkDeviceSize)parsed;
 }
 
 static void clamp(void *next) {
@@ -92,7 +118,7 @@ static void clamp(void *next) {
 static VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties2(
     VkPhysicalDevice device, VkPhysicalDeviceProperties2 *properties) {
     InstanceRecord record;
-    if (!find_instance(device, &record) || !record.properties2) return;
+    if (!properties || !find_instance(device, &record) || !record.properties2) return;
     record.properties2(device, properties);
     clamp(properties->pNext);
 }
@@ -100,7 +126,7 @@ static VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties2(
 static VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties2KHR(
     VkPhysicalDevice device, VkPhysicalDeviceProperties2 *properties) {
     InstanceRecord record;
-    if (!find_instance(device, &record)) return;
+    if (!properties || !find_instance(device, &record)) return;
     PFN_vkGetPhysicalDeviceProperties2 next =
         record.properties2_khr ? record.properties2_khr : record.properties2;
     if (!next) return;
@@ -110,6 +136,7 @@ static VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties2KHR(
 
 static VKAPI_ATTR VkResult VKAPI_CALL CreateInstance(
     const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator, VkInstance *out) {
+    if (!info || !out) return VK_ERROR_INITIALIZATION_FAILED;
     VkLayerInstanceCreateInfo *link = (VkLayerInstanceCreateInfo *)info->pNext;
     while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO &&
                      link->function == VK_LAYER_LINK_INFO))
@@ -144,6 +171,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
                                                    VkDevice *out) {
     // Device creation is passed through unchanged; the layer only records the next
     // vkGetDeviceProcAddr so that device functions resolve past it.
+    if (!info || !out) return VK_ERROR_INITIALIZATION_FAILED;
     VkLayerDeviceCreateInfo *link = (VkLayerDeviceCreateInfo *)info->pNext;
     while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO &&
                      link->function == VK_LAYER_LINK_INFO))
@@ -175,6 +203,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyInstance(
     VkInstance instance, const VkAllocationCallbacks *allocator) {
     // Unlink before calling down: destruction can reenter and reuse the key.
     void *key = dispatch_key(instance);
+    if (!key) return;
     InstanceRecord *removed = NULL;
     pthread_mutex_lock(&lock);
     for (InstanceRecord **entry = &instances; *entry; entry = &(*entry)->next) {
@@ -188,7 +217,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyInstance(
     if (!removed) return;
     PFN_vkDestroyInstance next =
         (PFN_vkDestroyInstance)removed->gipa(instance, "vkDestroyInstance");
-    next(instance, allocator);
+    if (next) next(instance, allocator);
     free(removed);
 }
 
@@ -196,6 +225,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyDevice(
     VkDevice device, const VkAllocationCallbacks *allocator) {
     // Never hold our lock across downstream callbacks.
     void *key = dispatch_key(device);
+    if (!key) return;
     DeviceRecord *removed = NULL;
     pthread_mutex_lock(&lock);
     for (DeviceRecord **entry = &devices; *entry; entry = &(*entry)->next) {
@@ -209,7 +239,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyDevice(
     if (!removed) return;
     PFN_vkDestroyDevice next =
         (PFN_vkDestroyDevice)removed->gdpa(device, "vkDestroyDevice");
-    next(device, allocator);
+    if (next) next(device, allocator);
     free(removed);
 }
 
@@ -256,6 +286,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice devic
 
 EXPORT VKAPI_ATTR VkResult VKAPI_CALL
 vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *version) {
+    if (!version) return VK_ERROR_INITIALIZATION_FAILED;
     if (version->loaderLayerInterfaceVersion > 2) version->loaderLayerInterfaceVersion = 2;
     version->pfnGetInstanceProcAddr = GetInstanceProcAddr;
     version->pfnGetDeviceProcAddr = GetDeviceProcAddr;

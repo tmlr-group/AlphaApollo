@@ -202,7 +202,25 @@ static void clamp_limits(void) {
     setenv("ALPHAAPOLLO_VK_MAX_ALLOC", "0x1000", 1); m3.maxMemoryAllocationSize = 32; v11.maxMemoryAllocationSize = 99999;
     ((PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2KHR"))((VkPhysicalDevice)&physical, &properties);
     assert(m3.maxMemoryAllocationSize == 32 && v11.maxMemoryAllocationSize == 4096);
-    assert(property_calls == 2); release_instance(instance); assert(allocations == 0);
+    struct { const char *value; uint64_t expected; } format_cases[] = {
+        {"0x80000000", 0x80000000ull}, {"2147483648", 2147483648ull}, {"010", 10},
+        {"-1", DEFAULT_LIMIT}, {"+5", DEFAULT_LIMIT}, {" 5", DEFAULT_LIMIT},
+        {"4G", DEFAULT_LIMIT}, {"0x", DEFAULT_LIMIT}, {"0", DEFAULT_LIMIT},
+        {"0x1g", DEFAULT_LIMIT}, {"99999999999999999999999", DEFAULT_LIMIT},
+    };
+    PFN_vkGetPhysicalDeviceProperties2 get_props2 =
+        (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2");
+    for (size_t i = 0; i < sizeof(format_cases) / sizeof(format_cases[0]); ++i) {
+        setenv("ALPHAAPOLLO_VK_MAX_ALLOC", format_cases[i].value, 1);
+        m3.maxMemoryAllocationSize = UINT64_MAX;
+        v11.maxMemoryAllocationSize = UINT64_MAX;
+        get_props2((VkPhysicalDevice)&physical, &properties);
+        assert(m3.maxMemoryAllocationSize == format_cases[i].expected);
+        assert(v11.maxMemoryAllocationSize == format_cases[i].expected);
+    }
+    unsetenv("ALPHAAPOLLO_VK_MAX_ALLOC");
+    assert(property_calls == 2 + (int)(sizeof(format_cases) / sizeof(format_cases[0])));
+    release_instance(instance); assert(allocations == 0);
 }
 static void *thread_devices(void *arg) {
     VkInstance instance = arg; Fake physical = physical_for(instance);
