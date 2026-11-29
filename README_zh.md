@@ -34,7 +34,7 @@
 
 ![AlphaApollo cross-domain benchmark results across Math (ALE-Bench Lite), Software (FlashInfer-Bench), Biology (PerturbHD Recall@5%), and Robotics (RoboDojo Fast-50).](docs/assets/results-overview.png)
 
-完整评测报告：[数学](docs/domains/math/results.md) · [软件](docs/domains/software/results.md) · [生物学](docs/domains/bio/results.md) · [机器人](docs/domains/robotics/results.md)（包含 5 类 GPU 及 Qwen3.8-27B-FP8 上 50 个保留测试布局 `l10–19` 的评测）。
+完整评测报告：[数学](docs/domains/math/results.md) · [软件](docs/domains/software/results.md) · [生物学](docs/domains/bio/results.md) · [机器人](docs/domains/robotics/results.md)。
 
 ## 系统架构与协同方式
 

@@ -44,7 +44,7 @@ page.
 
 ![AlphaApollo cross-domain benchmark results across Math (ALE-Bench Lite), Software (FlashInfer-Bench), Biology (PerturbHD Recall@5%), and Robotics (RoboDojo Fast-50).](docs/assets/results-overview.png)
 
-Full reports: [Math](docs/domains/math/results.md) · [Software](docs/domains/software/results.md) · [Biology](docs/domains/bio/results.md) · [Robotics](docs/domains/robotics/results.md) (including 50 held-out `l10–19` layouts across 5 GPU classes and Qwen3.8-27B-FP8).
+Full reports: [Math](docs/domains/math/results.md) · [Software](docs/domains/software/results.md) · [Biology](docs/domains/bio/results.md) · [Robotics](docs/domains/robotics/results.md).
 
 ## How it fits together
 
