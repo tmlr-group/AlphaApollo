@@ -1431,3 +1431,44 @@ def test_default_toolset_vla_act_keeps_the_direct_vla_accounting_parents(tmp_pat
         parent = rows[row["parent_id"]]["kind"] if row["parent_id"] in rows else "root"
         assert parent in _ALLOWED_PARENT_KINDS[row["kind"]], row
     _validate_occurrence_parents(rows, {request})
+
+
+@pytest.mark.parametrize(
+    "arguments", [{"max_actions": 999}, {"max_actions": 0}, {"instruction": "other task"}]
+)
+def test_default_toolset_vla_act_argument_refusal_records_its_handler(tmp_path, arguments):
+    from alphaapollo.domains.robotics.planning.accounting import _validate_occurrence_parents
+    from alphaapollo.domains.robotics.runtime.evidence import ExecutionJournal, execution_scope
+    from alphaapollo.domains.robotics.tools import (
+        RoboticsToolExecutor,
+        build_robotics_tool_executors,
+    )
+
+    _, episode = _scripted(tmp_path)
+    episode.reset()
+    provider = _RoboDojoJointVLA(declares_layout=True)
+    vla = RoboticsToolExecutor(
+        build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("vla_act",),
+            vla_provider=provider,
+            vla_default_max_actions=dt.VLA_DEFAULT_ACTIONS,
+            vla_max_actions_limit=dt.VLA_MAX_ACTIONS,
+            vla_action_receipts=True,
+        ),
+        enforce_action_capabilities=True,
+    )
+    tools = dt.DefaultToolset(episode, vla=vla, vla_task_instruction="fold the clothes")
+    request = "environment/request/1"
+    journal = ExecutionJournal("environment")
+    try:
+        with execution_scope(journal, request):
+            response, receipt = call(tools, "vla_act", **arguments)
+    finally:
+        tools.close()
+    assert response.exit_code == 1 and receipt["executed"] is False
+    assert "bad_argument" in receipt["error"] or "must be" in receipt["error"]
+    (row,) = journal.snapshot()["occurrences"]
+    assert (row["kind"], row["parent_id"], row["exit_code"]) == ("handler", request, 1)
+    assert not provider.requests
+    _validate_occurrence_parents({row["id"]: row}, {request})

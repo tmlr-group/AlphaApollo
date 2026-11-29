@@ -134,12 +134,17 @@ class DefaultToolset:
         if self._closed_flag:
             raise RuntimeError("default toolset is closed")
         if request.tool_id == VLA_TOOL_ID and self._vla is not None:
+            try:
+                max_actions = self._vla_max_actions(request)
+            except _ModelError as error:
+                # Refused here, before the common executor: this toolset is the handler.
+                return self._refuse_vla_arguments(request, context, error=error)
             # The common vla_act executor reads the step and time bounds from the context.
             # It is a handler itself, after its pre-handler action capability check, so the
             # call's accounting parents stay those of a direct vla_act call.
             self._start()
             try:
-                return self._vla_act(request, context)
+                return self._vla_act(request, context, max_actions)
             except _ModelError as error:
                 return ToolsetResponse(
                     request, {"executed": False, "error": str(error)}, failed=True
@@ -301,10 +306,10 @@ class DefaultToolset:
         "timeout": "timeout",
     }
 
-    def _vla_act(self, request: ToolRequest, context: ExecutionContext) -> ToolsetResponse:
+    @staticmethod
+    def _vla_max_actions(request: ToolRequest) -> int:
         args = request.arguments
-        instruction = args.get("instruction")
-        if instruction is not None:
+        if args.get("instruction") is not None:
             raise _ModelError(
                 "bad_argument",
                 "vla_act takes no instruction in this toolset; the policy always gets the "
@@ -316,6 +321,17 @@ class DefaultToolset:
                 "bad_argument",
                 f"max_actions = {max_actions!r} must be an integer from 1 to {VLA_MAX_ACTIONS}",
             )
+        return max_actions
+
+    @record_handler
+    def _refuse_vla_arguments(
+        self, request: ToolRequest, context: ExecutionContext, *, error: _ModelError
+    ) -> ToolsetResponse:
+        return ToolsetResponse(request, {"executed": False, "error": str(error)}, failed=True)
+
+    def _vla_act(
+        self, request: ToolRequest, context: ExecutionContext, max_actions: int
+    ) -> ToolsetResponse:
         assert self._vla_task_instruction is not None
         return self._vla_hold_act(request, context, self._vla_task_instruction, max_actions)
 
