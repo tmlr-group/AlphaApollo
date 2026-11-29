@@ -1472,3 +1472,241 @@ def test_default_toolset_vla_act_argument_refusal_records_its_handler(tmp_path, 
     assert (row["kind"], row["parent_id"], row["exit_code"]) == ("handler", request, 1)
     assert not provider.requests
     _validate_occurrence_parents({row["id"]: row}, {request})
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_reason"),
+    [
+        ("no_steps", "no_steps_left"),
+        ("timeout_attr", "timeout"),
+        ("timeout_method", "timeout"),
+        ("episode_ended", "episode_ended"),
+    ],
+)
+def test_default_toolset_vla_act_zero_segment_boundaries_record_handler_and_keep_grip(
+    tmp_path, case, expected_reason
+):
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.planning.accounting import _validate_occurrence_parents
+    from alphaapollo.domains.robotics.runtime.evidence import ExecutionJournal, execution_scope
+    from alphaapollo.domains.robotics.tools import (
+        RoboticsToolExecutor,
+        build_robotics_tool_executors,
+    )
+
+    _, episode = _scripted(tmp_path, end_at=1 if case == "episode_ended" else None)
+    episode.reset()
+    provider = _RoboDojoJointVLA(declares_layout=True)
+    vla = RoboticsToolExecutor(
+        build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("vla_act",),
+            vla_provider=provider,
+            vla_default_max_actions=dt.VLA_DEFAULT_ACTIONS,
+            vla_max_actions_limit=dt.VLA_MAX_ACTIONS,
+            vla_action_receipts=True,
+        ),
+        enforce_action_capabilities=True,
+    )
+    tools = dt.DefaultToolset(episode, vla=vla, vla_task_instruction="fold the clothes")
+    request = "environment/request/1"
+    journal = ExecutionJournal("environment")
+    try:
+        if case == "episode_ended":
+            call(tools, "wait", steps=1)
+            context = ExecutionContext(session_id="t")
+            partial_before = dict(tools._partial)
+        else:
+            call(tools, "release", arms=["left"], opening_m=0.044, steps=1)
+            partial_before = dict(tools._partial)
+            assert partial_before == {"left": pytest.approx(0.5)}
+            if case == "no_steps":
+                context = SimpleNamespace(
+                    max_steps=0,
+                    effective_max_steps=lambda: 0,
+                    effective_timeout_s=lambda: None,
+                )
+            elif case == "timeout_attr":
+                context = SimpleNamespace(timeout_s=0.0, max_steps=None)
+            else:
+                context = SimpleNamespace(
+                    effective_timeout_s=lambda: 0.0,
+                    effective_max_steps=lambda: None,
+                )
+        with execution_scope(journal, request):
+            response = tools.execute(
+                ToolRequest(call_id="t", tool_id="vla_act", arguments={"max_actions": 10}),
+                context,
+            )
+        receipt = response.public_receipt
+        assert response.exit_code == 0
+        assert receipt["executed"] is False
+        assert receipt["steps_used"] == 0
+        assert receipt["stop_reason"] == expected_reason
+        assert list(response.cameras) == list(dt.CAMERAS)
+        assert not provider.requests
+        assert tools._partial == partial_before
+    finally:
+        tools.close()
+        episode.close()
+    (row,) = journal.snapshot()["occurrences"]
+    assert (row["kind"], row["parent_id"], row["exit_code"]) == ("handler", request, 0)
+    _validate_occurrence_parents({row["id"]: row}, {request})
+
+
+def test_default_toolset_vla_act_handles_missing_stop_reason_and_terminal_precedence(
+    tmp_path, monkeypatch
+):
+    from alphaapollo.tool_execution.tools import ToolResponse
+
+    # Case A: sub-executor omits stop_reason -> continues segments and ends with max_actions.
+    _, episode = _scripted(tmp_path / "missing")
+    episode.reset()
+    seen_segments: list[int] = []
+
+    class _NoStopReasonVLA:
+        def execute(self, sub_req, _sub_ctx):
+            seg = sub_req.arguments["max_actions"]
+            seen_segments.append(seg)
+            return ToolResponse(
+                call_id=sub_req.call_id,
+                tool_id=sub_req.tool_id,
+                stdout=json.dumps({"actions_executed": seg}),
+                exit_code=0,
+            )
+
+    tools = dt.DefaultToolset(
+        episode, vla=_NoStopReasonVLA(), vla_task_instruction="fold the clothes"
+    )
+    try:
+        response, receipt = call(tools, "vla_act", max_actions=15)
+        assert response.exit_code == 0
+        assert seen_segments == [dt.VLA_HOLD_CHECK_ACTIONS, 5]
+        assert receipt["stop_reason"] == "max_actions"
+        assert receipt["steps_used"] == 15
+        assert receipt["executed"] is True
+    finally:
+        tools.close()
+        episode.close()
+
+    # Case B: episode_ended / episode.status().done takes precedence over holding and stops loop.
+    class _TerminalVLA:
+        def __init__(self, ep, reported_reason: str, end_episode: bool) -> None:
+            self._ep = ep
+            self._reported_reason = reported_reason
+            self._end_episode = end_episode
+            self.calls = 0
+
+        def execute(self, sub_req, _sub_ctx):
+            self.calls += 1
+            if self._end_episode:
+                # Advance one step so the episode is actually terminal.
+                ep_tools = dt.DefaultToolset(self._ep)
+                call(ep_tools, "wait", steps=1)
+            return ToolResponse(
+                call_id=sub_req.call_id,
+                tool_id=sub_req.tool_id,
+                stdout=json.dumps(
+                    {
+                        "actions_executed": sub_req.arguments["max_actions"],
+                        "stop_reason": self._reported_reason,
+                    }
+                ),
+                exit_code=0,
+            )
+
+    for reported_reason, end_episode in [("episode_ended", False), ("action_limit", True)]:
+        _, ep = _scripted(tmp_path / f"term_{reported_reason}_{end_episode}", end_at=1)
+        ep.reset()
+        vla = _TerminalVLA(ep, reported_reason, end_episode)
+        t = dt.DefaultToolset(ep, vla=vla, vla_task_instruction="fold the clothes")
+        monkeypatch.setattr(t, "_note_holds", lambda _obs, _lowest: "left")
+        try:
+            response, receipt = call(t, "vla_act", max_actions=30)
+            assert response.exit_code == 0
+            assert vla.calls == 1
+            assert receipt["stop_reason"] == "episode_ended"
+            assert "holding_arm" not in receipt
+        finally:
+            t.close()
+            ep.close()
+
+
+def test_default_toolset_vla_act_failed_zero_step_preserves_grip_and_rejects_bad_step_counts(
+    tmp_path,
+):
+    from alphaapollo.tool_execution.tools import ToolResponse
+
+    _, episode = _scripted(tmp_path)
+    episode.reset()
+    scripted_replies: list[ToolResponse] = []
+
+    class _ScriptedFailVLA:
+        def execute(self, sub_req, _sub_ctx):
+            return scripted_replies.pop(0)
+
+    tools = dt.DefaultToolset(
+        episode, vla=_ScriptedFailVLA(), vla_task_instruction="fold the clothes"
+    )
+    try:
+        call(tools, "release", arms=["left"], opening_m=0.044, steps=1)
+        assert tools._partial == {"left": pytest.approx(0.5)}
+
+        # Confirmed 0-step failure on segment 1 preserves partial gripper intent.
+        scripted_replies.append(
+            ToolResponse(
+                call_id="t",
+                tool_id="vla_act",
+                stdout=json.dumps(
+                    {
+                        "error": "policy unreachable",
+                        "actions_executed": 0,
+                        "progress_uncertain": False,
+                    }
+                ),
+                exit_code=1,
+            )
+        )
+        response, receipt = call(tools, "vla_act", max_actions=10)
+        assert response.exit_code == 1
+        assert receipt["executed"] is False and receipt["steps_used"] == 0
+        assert tools._partial == {"left": pytest.approx(0.5)}
+
+        # Non-int bool or negative step count is treated as unknown progress (and never as 0).
+        for bad_steps in (False, -1):
+            scripted_replies.extend(
+                [
+                    ToolResponse(
+                        call_id="t",
+                        tool_id="vla_act",
+                        stdout=json.dumps(
+                            {
+                                "actions_executed": dt.VLA_HOLD_CHECK_ACTIONS,
+                                "stop_reason": "action_limit",
+                            }
+                        ),
+                        exit_code=0,
+                    ),
+                    ToolResponse(
+                        call_id="t",
+                        tool_id="vla_act",
+                        stdout=json.dumps(
+                            {
+                                "error": "vla_act timeout budget exhausted",
+                                "actions_executed": bad_steps,
+                                "progress_uncertain": False,
+                            }
+                        ),
+                        exit_code=1,
+                    ),
+                ]
+            )
+            response, receipt = call(tools, "vla_act", timeout_s=5.0, max_actions=20)
+            assert response.exit_code == 1
+            assert receipt["executed"] == "unknown"
+            assert "steps_used" not in receipt
+            assert "note" in receipt
+    finally:
+        tools.close()
+        episode.close()

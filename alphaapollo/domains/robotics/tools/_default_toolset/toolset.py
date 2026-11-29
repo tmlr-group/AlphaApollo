@@ -143,12 +143,7 @@ class DefaultToolset:
             # It is a handler itself, after its pre-handler action capability check, so the
             # call's accounting parents stay those of a direct vla_act call.
             self._start()
-            try:
-                return self._vla_act(request, context, max_actions)
-            except _ModelError as error:
-                return ToolsetResponse(
-                    request, {"executed": False, "error": str(error)}, failed=True
-                )
+            return self._vla_act(request, context, max_actions)
         if request.tool_id not in self._HANDLERS:
             raise ValueError(f"the default toolset does not serve {request.tool_id!r}")
         return self._execute_tool(request, context)
@@ -329,6 +324,20 @@ class DefaultToolset:
     ) -> ToolsetResponse:
         return ToolsetResponse(request, {"executed": False, "error": str(error)}, failed=True)
 
+    @record_handler
+    def _finish_vla_without_dispatch(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        *,
+        observation: Any,
+        reason: str,
+    ) -> ToolsetResponse:
+        receipt = self._action_receipt(
+            observation, executed=False, stop_reason=reason, steps_used=0
+        )
+        return ToolsetResponse(request, receipt, cameras=list(CAMERAS))
+
     def _vla_act(
         self, request: ToolRequest, context: ExecutionContext, max_actions: int
     ) -> ToolsetResponse:
@@ -343,7 +352,9 @@ class DefaultToolset:
         max_actions: int,
     ) -> ToolsetResponse:
         total_timeout = (
-            context.effective_timeout_s() if hasattr(context, "effective_timeout_s") else None
+            context.effective_timeout_s()
+            if hasattr(context, "effective_timeout_s")
+            else getattr(context, "timeout_s", None)
         )
         step_budget = (
             context.effective_max_steps()
@@ -351,9 +362,14 @@ class DefaultToolset:
             else getattr(context, "max_steps", None)
         )
         deadline = None if total_timeout is None else time.monotonic() + float(total_timeout)
-        used, reason, holding = 0, "max_actions", None
-        lowest: dict[str, float] = {}
         observation = self.episode.observe()
+        if self._episode_over():
+            return self._finish_vla_without_dispatch(
+                request, context, observation=observation, reason="episode_ended"
+            )
+        used, reason, holding = 0, "max_actions", None
+        dispatched = False
+        lowest: dict[str, float] = {}
         self._note_holds(observation, lowest)
         hands = {arm: tuple(observation.arms[arm].end_effector_position_m) for arm in ARMS}
         still = 0
@@ -381,6 +397,7 @@ class DefaultToolset:
                     timeout_s=rem_timeout if deadline is not None else context.timeout_s,
                     max_steps=rem_steps if step_budget is not None else context.max_steps,
                 )
+            dispatched = True
             response = self._vla.execute(sub, sub_context)
             try:
                 raw = json.loads(response.stdout or "{}")
@@ -389,11 +406,12 @@ class DefaultToolset:
             raw = raw if isinstance(raw, Mapping) else {}
             if response.exit_code != 0:
                 steps = raw.get("actions_executed", raw.get("simulator_steps_executed"))
+                steps_valid = type(steps) is int and steps >= 0
                 error = str(raw.get("error") or "the policy call failed").splitlines()[0][:200]
                 if (
                     used > 0
                     and not raw.get("progress_uncertain")
-                    and (steps is None or steps == 0)
+                    and (steps is None or (steps_valid and steps == 0))
                     and deadline is not None
                     and (
                         "timeout budget exhausted" in error.lower()
@@ -402,18 +420,19 @@ class DefaultToolset:
                 ):
                     reason = "timeout"
                     break
-                self._resync_gripper_intent()
                 observation = self.episode.observe()
                 receipt: dict[str, Any] = {
                     "error": f"policy_failed: {error}",
                     "arms": self._arms_block(observation),
                 }
-                if raw.get("progress_uncertain") or type(steps) is not int:
+                if raw.get("progress_uncertain") or not steps_valid:
                     receipt["executed"] = "unknown"
                     receipt["note"] = "Some policy steps may have run. Observe before acting again."
                 else:
                     receipt["executed"] = used + steps > 0
                     receipt["steps_used"] = used + steps
+                if receipt["executed"] is not False:
+                    self._resync_gripper_intent(observation)
                 return ToolsetResponse(
                     request,
                     receipt,
@@ -421,11 +440,15 @@ class DefaultToolset:
                     cameras=list(CAMERAS),
                     private_error=response.stdout or response.stderr or "",
                 )
-            steps = int(raw.get("actions_executed") or 0)
+            raw_steps = raw.get("actions_executed")
+            steps = raw_steps if type(raw_steps) is int and raw_steps >= 0 else 0
             used += steps
-            sub_reason = str(raw.get("stop_reason"))
+            raw_reason = raw.get("stop_reason")
+            sub_reason = (
+                raw_reason if isinstance(raw_reason, str) and raw_reason else "action_limit"
+            )
             observation = self.episode.observe()
-            if sub_reason == "episode_terminal":
+            if sub_reason in {"episode_terminal", "episode_ended"} or self._episode_over():
                 reason = "episode_ended"
                 break
             holding = self._note_holds(observation, lowest)
@@ -443,8 +466,12 @@ class DefaultToolset:
                 if still >= VLA_STALL_SEGMENTS:
                     reason = "no_motion"
                     break
-        self._resync_gripper_intent()
+        if not dispatched:
+            return self._finish_vla_without_dispatch(
+                request, context, observation=observation, reason=reason
+            )
         observation = self.episode.observe()
+        self._resync_gripper_intent(observation)
         receipt = self._action_receipt(
             observation, executed=used > 0, stop_reason=reason, steps_used=used
         )
@@ -452,14 +479,19 @@ class DefaultToolset:
             receipt["holding_arm"] = holding
         return ToolsetResponse(request, receipt, cameras=list(CAMERAS))
 
-    def _note_holds(self, observation: Any, lowest: dict[str, float]) -> str | None:
-        commands: Mapping[str, float] = {}
-        specs: dict[str, Any] = {}
+    def _native_gripper_state(self) -> tuple[dict[str, float], dict[str, Any]] | None:
         try:
             commands = dict(self.episode.native_gripper_commands())
             specs = {spec.end_effector: spec for spec in self.episode.gripper_command_specs()}
-        except Exception:  # noqa: BLE001 - without commands nothing counts as held
+        except Exception:  # noqa: BLE001 - optional native gripper telemetry
             return None
+        return commands, specs
+
+    def _note_holds(self, observation: Any, lowest: dict[str, float]) -> str | None:
+        state = self._native_gripper_state()
+        if state is None:
+            return None
+        commands, specs = state
         held = None
         for arm in ARMS:
             fraction = self._command_fraction(specs.get(arm), commands.get(arm))
@@ -480,7 +512,7 @@ class DefaultToolset:
         span = spec.raw_open - spec.raw_closed
         return None if span == 0 else (float(value) - spec.raw_closed) / span
 
-    def _resync_gripper_intent(self) -> None:
+    def _resync_gripper_intent(self, observation: Any | None = None) -> None:
         """Keep each gripper as the policy last commanded it, for later move calls.
 
         The last acknowledged native gripper command decides; without one, the
@@ -490,14 +522,10 @@ class DefaultToolset:
         policy.
         """
 
-        commands: Mapping[str, float] = {}
-        specs: dict[str, Any] = {}
-        try:
-            commands = dict(self.episode.native_gripper_commands())
-            specs = {spec.end_effector: spec for spec in self.episode.gripper_command_specs()}
-        except Exception:  # noqa: BLE001 - fall back to the measured opening
-            commands = {}
-        observation = self.episode.observe()
+        state = self._native_gripper_state()
+        commands, specs = state if state is not None else ({}, {})
+        if observation is None:
+            observation = self.episode.observe()
         for arm in ARMS:
             spec, value = specs.get(arm), commands.get(arm)
             if spec is not None and value is not None:
