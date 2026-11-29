@@ -16,11 +16,11 @@
 
 **AlphaApollo** is an open system for **deep agentic reasoning** across domains.
 It unifies foundation models, domain tools and skills, specialist models, and
-verifiable closed-loop workflows into a single execution architecture — spanning
-scientific computation, GPU kernel optimization, virtual-cell perturbation
-modeling, and robotic manipulation with VLA policies — across both native
-runtimes and external agents (such as Pi Coding Agent and Codex). Every run captures
-structured trajectories, tool artifacts, and execution evidence for inspection,
+verifiable closed-loop workflows into a single execution architecture across
+native runtimes and external agents (such as Pi Coding Agent and Codex),
+spanning scientific computation, GPU kernel optimization, virtual-cell
+perturbation modeling, and robotic manipulation. Every run captures structured
+trajectories, tool artifacts, and execution evidence for inspection,
 reproducible benchmarking ([AlphaDiana](https://github.com/tmlr-group/AlphaDiana)),
 and automated harness or model optimization ([AlphaHebe](https://github.com/tmlr-group/AlphaHebe)).
 
