@@ -19,7 +19,8 @@ software, biology, and robotics. Rather than relying on raw prompting or generic
 coding shells alone, it equips native and external agents (such as Pi and Codex)
 with **domain tools, reusable skills, specialist models, and closed-loop
 workflows** — spanning scientific computation, GPU kernel profiling, virtual-cell
-perturbation models, and calibrated robot perception with VLA policies. Every
+perturbation models, and robotic manipulation combining 3D perception, arm-control
+skills, and VLA policies. Every
 run records structured trajectories, tool artifacts, and execution evidence for
 inspection, reproducible benchmarking ([AlphaDiana](https://github.com/tmlr-group/AlphaDiana)),
 and automated harness or model optimization ([AlphaHebe](https://github.com/tmlr-group/AlphaHebe)).
@@ -31,7 +32,7 @@ and automated harness or model optimization ([AlphaHebe](https://github.com/tmlr
 | **Math** | Problem statements, scientific computation tools (Python, CGAL, SageMath, Regina, MATLAB), and evaluators for construction and search tasks such as Circle Packing. | [Math examples](examples/math/README.md) · [Results](docs/domains/math/results.md) |
 | **Software** | A task workspace, file and command tools, and executable repair checks. | [Software examples](examples/software/README.md) · [Results](docs/domains/software/results.md) |
 | **Biology** | Public biological evidence, gene and pathway tools, and optional STATE perturbation models. | [Bio examples](examples/bio/README.md) · [Results](docs/domains/bio/results.md) |
-| **Robotics** | Typed observations and actions in bounded episodes, with planning, calibrated geometric tools, and VLA policy components. RoboDojo is the primary benchmark. | [Robotics docs](docs/domains/robotics/README.md) · [Results](docs/domains/robotics/results.md) |
+| **Robotics** | Multi-view observations and dual-arm control in bounded episodes, combining single-view 3D perception, reusable manipulation skills, and VLA policies. RoboDojo is the primary benchmark. | [Robotics docs](docs/domains/robotics/README.md) · [Results](docs/domains/robotics/results.md) |
 
 ## Results
 
