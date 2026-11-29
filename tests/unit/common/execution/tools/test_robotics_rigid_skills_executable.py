@@ -1034,3 +1034,82 @@ def test_rigid_skills_composed_recipe_validates_and_preserves_champion_invariant
     )
     assert id_cand["toolset"]["sha256"] != id_ctrl["toolset"]["sha256"]
     assert id_cand["toolset"]["skills"] == ["rigid_skills"]
+
+
+def test_rigid_skills_decomposed_modules_staging_packaging_and_import_modes(tmp_path):
+    """Verify sibling helper modules are staged, packaged as package-data, and importable
+    both with scripts/ on PYTHONPATH and directly via importlib or namespace package."""
+
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+
+    from types import SimpleNamespace
+
+    from alphaapollo.tool_execution.tools._episode_workspace.mounts import build_shell_environment
+    from alphaapollo.tool_execution.tools.readonly import (
+        MAX_FILE_BYTES,
+        MAX_FILES,
+        MAX_TOTAL_BYTES,
+    )
+
+    files = skill_files(SKILLS_ROOT, names=["rigid_skills"])
+    expected_scripts = {
+        "skills/rigid_skills/SKILL.md",
+        "skills/rigid_skills/scripts/_rigid_skills_common.py",
+        "skills/rigid_skills/scripts/_rigid_skills_pick.py",
+        "skills/rigid_skills/scripts/_rigid_skills_place.py",
+        "skills/rigid_skills/scripts/_rigid_skills_runner.py",
+        "skills/rigid_skills/scripts/rigid_skills.py",
+    }
+    assert set(files) == expected_scripts
+    assert len(files) < MAX_FILES
+    sizes = [len(text.encode("utf-8")) for text in files.values()]
+    assert max(sizes) <= MAX_FILE_BYTES and sum(sizes) < MAX_TOTAL_BYTES - 16384
+
+    pyproject = Path(__file__).parents[5] / "pyproject.toml"
+    patterns = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["setuptools"][
+        "package-data"
+    ]["alphaapollo.domains.robotics.skills"]
+    for name in files:
+        relative = Path(name).relative_to("skills")
+        assert any(relative.match(pattern) for pattern in patterns), name
+
+    robot_stub = SimpleNamespace(container_environment={"PYTHONPATH": "/opt/robot"})
+    assert build_shell_environment(files, robot_stub) == {
+        "PYTHONPATH": "/opt/robot:/workspace/skills/rigid_skills/scripts"
+    }
+
+    # Direct importlib load without scripts/ on PYTHONPATH must resolve sibling modules & _SESSION.
+    wrapper_dir = tmp_path / "_relay_fake"
+    wrapper_dir.mkdir(exist_ok=True)
+    (wrapper_dir / "robot.py").write_text(_RELAY_ROBOT_PY, encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(wrapper_dir)
+    env["FAKE_ROBOT_BASE"] = str(FAKE_ROBOT_DIR / "robot.py")
+    env["FAKE_ROBOT_SCENARIO"] = json.dumps({"gripper_settles": True})
+    env["FAKE_RELAY_CFG"] = "{}"
+    facade_path = str((SCRIPTS_DIR / "rigid_skills.py").resolve())
+    importlib_code = (
+        "import importlib.util, json\n"
+        f"spec = importlib.util.spec_from_file_location('rigid_skills', {facade_path!r})\n"
+        "rs = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(rs)\n"
+        "res = rs.pick_and_place('left', [-0.15, -0.15, 0.805], [-0.12, -0.10, 0.765])\n"
+        "used = rs._SESSION['actions']\n"
+        "rs.reset_session()\n"
+        "print(json.dumps({'ok': res['ok'], 'used': used, 'after_reset': rs._SESSION['actions'], "
+        "'actions_used': res['actions_used']}))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", importlib_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert parsed["ok"] is True
+    assert parsed["used"] == parsed["actions_used"]
+    assert parsed["after_reset"] == 0
