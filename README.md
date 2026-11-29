@@ -28,10 +28,10 @@ and automated harness or model optimization ([AlphaHebe](https://github.com/tmlr
 
 | Domain | What the agent works with | Start here |
 | --- | --- | --- |
-| **Math** | Problem statements, scientific computation tools (Python, CGAL, SageMath, Regina, MATLAB), and evaluators for construction and search tasks such as Circle Packing. | [Math examples](examples/math/README.md) · [Results](docs/domains/math/results.md) |
-| **Software** | A task workspace, file and command tools, and executable repair checks. | [Software examples](examples/software/README.md) · [Results](docs/domains/software/results.md) |
-| **Biology** | Public biological evidence, gene and pathway tools, and optional STATE perturbation models. | [Bio examples](examples/bio/README.md) · [Results](docs/domains/bio/results.md) |
-| **Robotics** | Multi-view observations and dual-arm control in bounded episodes, combining single-view 3D perception, reusable manipulation skills, and VLA policies. RoboDojo is the primary benchmark. | [Robotics docs](docs/domains/robotics/README.md) · [Results](docs/domains/robotics/results.md) |
+| **Math** | Problem statements, scientific computation tools (Python, CGAL, SageMath, Regina, MATLAB), and evaluators for construction and search tasks such as Circle Packing. | [Examples](examples/math/README.md) · [Results](docs/domains/math/results.md) |
+| **Software** | A task workspace, file and command tools, and executable repair checks. | [Examples](examples/software/README.md) · [Results](docs/domains/software/results.md) |
+| **Biology** | Public biological evidence, gene and pathway tools, and optional STATE perturbation models. | [Examples](examples/bio/README.md) · [Results](docs/domains/bio/results.md) |
+| **Robotics** | Multi-view observations and dual-arm control in bounded episodes, combining single-view 3D perception, reusable manipulation skills, and VLA policies. RoboDojo is the primary benchmark. | [Examples](examples/robotics/README.md) · [Results](docs/domains/robotics/results.md) |
 
 ## Results
 
