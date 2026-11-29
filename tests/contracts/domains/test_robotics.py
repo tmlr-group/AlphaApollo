@@ -19,7 +19,7 @@ from alphaapollo.workflows.setup.domains.robotics import run_mujoco
 
 from ._tools import recipe, use_backend
 
-SCENE = Path(__file__).resolve().parents[3] / "examples/robotics/custom_mujoco/slider.xml"
+SCENE = Path(__file__).resolve().parent / "fixtures/slider.xml"
 
 
 def scene():
