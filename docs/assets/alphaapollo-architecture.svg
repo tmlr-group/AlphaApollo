@@ -65,8 +65,9 @@
     <circle cx="354" cy="215" r="12" fill="#f9e2e6"/>
     <text x="354" y="220" class="step-num">a</text>
     <text x="374" y="221" class="card-title">Agent Runtime</text>
-    <text x="350" y="262" class="body">Native · Pi · Codex</text>
-    <text x="350" y="290" class="body-sm">Sandboxed workspace</text>
+    <text x="350" y="254" class="body">Native Agent · Codex</text>
+    <text x="350" y="276" class="body">Pi Coding Agent</text>
+    <text x="350" y="303" class="body-sm">Sandboxed workspace</text>
 
     <path d="M 550 257 H 578" class="connector-apollo"/>
 
