@@ -14,15 +14,14 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-**AlphaApollo** is an open system for **deep agentic reasoning** across math,
-software, biology, and robotics. Rather than relying on raw prompting or generic
-coding shells alone, it equips native and external agents (such as Pi and Codex)
-with **domain tools, reusable skills, specialist models, and closed-loop
-workflows** — spanning scientific computation, GPU kernel profiling, virtual-cell
-perturbation models, and robotic manipulation combining 3D perception, arm-control
-skills, and VLA policies. Every
-run records structured trajectories, tool artifacts, and execution evidence for
-inspection, reproducible benchmarking ([AlphaDiana](https://github.com/tmlr-group/AlphaDiana)),
+**AlphaApollo** is an open system for **deep agentic reasoning** across domains.
+It unifies foundation models, domain tools and skills, specialist models, and
+verifiable closed-loop workflows into a single execution architecture — spanning
+scientific computation, GPU kernel optimization, virtual-cell perturbation
+modeling, and robotic manipulation with VLA policies — across both native
+runtimes and external agents (such as Pi and Codex). Every run captures
+structured trajectories, tool artifacts, and execution evidence for inspection,
+reproducible benchmarking ([AlphaDiana](https://github.com/tmlr-group/AlphaDiana)),
 and automated harness or model optimization ([AlphaHebe](https://github.com/tmlr-group/AlphaHebe)).
 
 ## Domains
