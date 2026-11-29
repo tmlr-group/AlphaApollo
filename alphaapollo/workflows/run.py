@@ -20,7 +20,6 @@ import json
 import os
 import uuid
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +31,7 @@ from alphaapollo.tool_execution.control import (
     clear_process_interrupt as clear_external_agent_interrupt,
 )
 from alphaapollo.tool_execution.control import interrupt_process_runs as interrupt_external_agents
-from alphaapollo.tool_execution.control import shutdown_pool_on_interrupt
+from alphaapollo.tool_execution.control import map_interruptibly
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -451,13 +450,7 @@ def run_batch(
     workers = min(execution.concurrency, len(cells)) or 1
     if workers == 1:
         return [execute(cell) for cell in cells]
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        try:
-            return list(pool.map(execute, cells))
-        except (KeyboardInterrupt, SystemExit):
-            # Signals reach only this thread; stop the agents on the workers too.
-            shutdown_pool_on_interrupt(pool)
-            raise
+    return map_interruptibly(workers, execute, cells)
 
 
 # Public execution operations consumed by Core's command application.

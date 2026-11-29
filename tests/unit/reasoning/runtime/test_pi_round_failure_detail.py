@@ -312,3 +312,166 @@ def test_oversized_serialized_fallback_cannot_leak_a_partial_quoted_value() -> N
     assert "SYNTHETIC_PRIVATE_WORD" not in detail
     assert "[REDACTED]" in detail
     assert "returncode=23" in detail
+
+
+def test_hyphenated_jwt_lookalikes_stay_linear_and_real_jwts_are_redacted() -> None:
+    import time
+
+    started = time.monotonic()
+    round_failure_detail({"stderr": "eyJ-" * 16380, "provider_error": "eyJ-" * 16380})
+    round_failure_detail({"extension_errors": ["eyJ-" * 16384] * 64})
+    assert time.monotonic() - started < 1
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl"
+    assert jwt not in round_failure_detail({"stderr": f"token was {jwt} (expired)"})
+
+
+def test_structured_fields_are_bounded_in_items_and_size() -> None:
+    from alphaapollo.reasoning.agents.external.agents._pi import failure
+
+    redacted = failure._redacted_value([f"error {index} " + "x" * 10_000 for index in range(500)])
+    assert len(redacted) == failure._NESTED_ITEM_LIMIT + 1
+    assert redacted[-1] == f"... {500 - failure._NESTED_ITEM_LIMIT} more"
+    assert all(len(item) <= failure._NESTED_SCAN_LIMIT for item in redacted)
+    detail = round_failure_detail({"extension_errors": [f"error {index}" for index in range(500)]})
+    assert "error 0" in detail
+
+
+def test_a_token_after_the_tail_scan_cut_never_leaks() -> None:
+    """An oversized stderr is withheld whole so a token near 64 KiB never leaks."""
+
+    import random
+    import string
+
+    from alphaapollo.reasoning.agents.external.agents._pi import failure
+
+    rng = random.Random(3)
+
+    def rnd(size: int) -> str:
+        return "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(size))
+
+    window = failure._REDACTION_SCAN_LIMIT - len(failure._REDACTED)
+    for shift in range(0, 60, 7):
+        token = rnd(40)
+        cookies = "".join(f"Cookie: sid={rnd(3000)}; csrftoken={rnd(200)}\n" for _ in range(19))
+        suffix = token + "\n" + cookies
+        suffix = suffix[:-1] + rnd(window - len(suffix) - shift) + "\n"
+        stderr = "HTTP 401 request headers: Authorization: Bearer " + rnd(shift) + suffix
+        detail = round_failure_detail({"returncode": 1, "stderr": stderr})
+        assert token not in detail, shift
+
+
+def test_long_single_line_stderr_keeps_its_tail_as_str_and_bytes() -> None:
+    line = "x " * 10_000 + "Error: upstream 502 Bad Gateway"
+    for stderr in (line, line.encode()):
+        detail = round_failure_detail({"returncode": 1, "stderr": stderr})
+        assert detail.endswith("Error: upstream 502 Bad Gateway")
+    oversized = "x " * 40_000 + "Error: upstream 502 Bad Gateway"
+    for stderr in (oversized, oversized.encode()):
+        detail = round_failure_detail({"returncode": 1, "stderr": stderr})
+        assert detail == ": returncode=1; stderr=[REDACTED]"
+
+
+def test_a_context_and_value_on_separate_lines_of_a_long_stderr_are_redacted() -> None:
+    token = "Zq8mKp2LxV7nRt4WbY9cHs3JdF6gQe1A"
+    shapes = (
+        "Authorization: Bearer\n{t}",
+        "Bearer\n{t}",
+        "Authorization:\n{t}",
+        "password =\n{t}",
+        "Bearer\r\n{t}",
+        "Bearer\n\n{t}",
+        "Proxy-Authorization:\nDigest {t}",
+        'Proxy-Authorization:\nDigest username="alice", response="{t}"',
+    )
+    for shape in shapes:
+        for prefix in ("x " * 10_000, '{"a":' + '"v",' * 5_000 + "}"):
+            stderr = prefix + " " + shape.format(t=token) + "\nexit 1"
+            detail = round_failure_detail({"returncode": 1, "stderr": stderr})
+            assert token not in detail, shape
+            assert "alice" not in detail, shape
+            assert detail.endswith("exit 1")
+        oversized = "x " * 36_000 + " " + shape.format(t=token) + "\nexit 1"
+        detail = round_failure_detail({"returncode": 1, "stderr": oversized})
+        assert token not in detail, shape
+        assert "alice" not in detail, shape
+
+
+def test_the_scan_window_start_never_leaks_a_value_whatever_the_cut_offset() -> None:
+    """Sweep the 64 KiB boundary across each context and value."""
+
+    import random
+    import string
+
+    from alphaapollo.reasoning.agents.external.agents._pi import failure
+
+    rng = random.Random(5)
+
+    def rnd(size: int) -> str:
+        return "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(size))
+
+    keep = failure._REDACTION_SCAN_LIMIT - len(failure._REDACTED)
+    shapes = (
+        "Authorization: Bearer {t}",
+        "Authorization: Bearer\n{t}",
+        "Bearer\n\n{t}",
+        "Proxy-Authorization:\nDigest {t}",
+        "password =\n{t}",
+        "OPENAI_API_KEY = {t}",
+    )
+    cookies = "".join(f"Cookie: sid={rnd(3000)}\n" for _ in range(21))
+    for shape in shapes:
+        token = rnd(40)
+        core = shape.format(t=token)
+        for start in range(len(core)):
+            body = core[start:] + "\n" + cookies
+            body = body[:-1] + rnd(keep - len(body)) + "\n"
+            stderr = "HEAD " * 2000 + core[:start] + body
+            detail = round_failure_detail({"returncode": 1, "stderr": stderr})
+            for piece in (token[:14], token[13:27], token[-14:]):
+                assert piece not in detail, (shape, start)
+
+
+def test_hugging_face_tokens_dict_keys_and_deep_nesting() -> None:
+    hf = "hf_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z"
+    assert hf not in round_failure_detail({"stderr": f"HF_TOKEN={hf}; hub {hf}"})
+    detail = round_failure_detail(
+        {"provider_error": {f"Bearer\n{hf}": 1, '{"api_key": "SECRETKEY1"}': 2}}
+    )
+    assert hf not in detail and "SECRETKEY1" not in detail
+    nested: dict = {}
+    cursor = nested
+    for _ in range(5000):
+        cursor["a"] = {}
+        cursor = cursor["a"]
+    assert round_failure_detail({"provider_error": nested}).startswith(": provider_error=")
+
+
+def test_secrets_after_a_newline_in_exceptions_and_bytes_are_redacted() -> None:
+    for value in (
+        RuntimeError("oops\nBearer abcdefghijkl123456"),
+        b"oops\nBearer abcdefghijkl123456",
+        [RuntimeError("x\nsk-abcdefghijk12345")],
+    ):
+        detail = round_failure_detail({"provider_error": value})
+        assert "abcdefghijkl123456" not in detail
+        assert "sk-abcdefghijk12345" not in detail
+
+
+def test_cyclic_and_branching_nested_structures_stay_bounded() -> None:
+    import time
+
+    cyclic: list = []
+    cyclic.extend([cyclic] * 4)
+
+    dag: list = ["leaf"]
+    for _ in range(16):
+        dag = [dag] * 32
+
+    huge_key = 'password="' + "SYNTHETIC_PRIVATE_KEY " * 1000 + '"'
+    started = time.monotonic()
+    for payload in (cyclic, dag, {huge_key: "SYNTHETIC_PRIVATE_VAL", "ok": 1}):
+        detail = round_failure_detail({"provider_error": payload})
+        assert detail.startswith(": provider_error=")
+        assert "SYNTHETIC_PRIVATE_KEY" not in detail
+        assert "SYNTHETIC_PRIVATE_VAL" not in detail
+    assert time.monotonic() - started < 1

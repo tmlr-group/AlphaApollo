@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from collections.abc import Mapping
@@ -33,7 +34,15 @@ ROUND_FAILURE_FIELD_LIMIT = 400
 _REDACTED = "[REDACTED]"
 #: Longer strings are withheld whole: cutting before redaction could discard
 #: a credential key or opening quote and expose its unrecognizable remainder.
+#: Every pattern is linear in its input (no unanchored repetition that can
+#: restart at each position), so this only bounds pathological output.
 _REDACTION_SCAN_LIMIT = 64 * 1024
+#: Strings and items inside list/dict fields: only the head of their
+#: serialization is reported, so smaller per-container and total bounds suffice.
+_NESTED_SCAN_LIMIT = 4 * 1024
+_NESTED_ITEM_LIMIT = 32
+_NESTED_DEPTH_LIMIT = 16
+_NESTED_NODE_LIMIT = 256
 #: A credential value, not a word: 8+ characters with a digit or token punctuation.
 _TOKEN_VALUE = r"(?-i:(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=]|[a-z][A-Z])))[A-Za-z0-9._~+/=-]{8,}"
 #: "Bearer" is followed by a credential; "Basic"/"Token" also start ordinary
@@ -41,10 +50,12 @@ _TOKEN_VALUE = r"(?-i:(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=]|[a-z][A-Z])))[A-Za-z0
 _AUTH_SCHEME = re.compile(
     r"(?i)\b(?:(bearer)\s+[A-Za-z0-9._~+/=-]{8,}|(basic|token)\s+" + _TOKEN_VALUE + ")"
 )
+#: A JWT starts where no base64url character precedes it: ``\b`` would also
+#: match after every ``-`` and restart the scan inside one long run.
 _BARE_TOKEN = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}"
-    r"|AIza[0-9A-Za-z_-]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}"
-    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"
+    r"|AIza[0-9A-Za-z_-]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{30,})"
+    r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"
 )
 #: Cookie header values run to the end of the line or the enclosing quote.
 _COOKIE = re.compile(r"(?i)\b((?:set-)?cookie['\"]?\s*:\s*['\"]?)[^\r\n'\"]+")
@@ -58,16 +69,19 @@ _KEYED_SECRET = re.compile(
     r"(?i)\b(" + _SECRET_NAME + r")(['\"]?\s*[:=]\s*)(" + _QUOTED_VALUE + r"|[^\s'\",;&]+)"
 )
 _DIGEST_PARAMETER = r"[a-z0-9_-]+\s*=\s*(?:" + _QUOTED_VALUE + r"|[^\s,;]+)"
-_AUTHORIZATION = re.compile(
-    r"(?i)\b((?:proxy-)?authorization)(['\"]?[ \t]*[:=][ \t]*)("
-    + _QUOTED_VALUE
+_AUTH_VALUE = (
+    _QUOTED_VALUE
     + r"|(?:bearer|basic|token)\s+[^\s'\"]+"
-    + r"|digest\s+"
+    + r"|digest\s+(?:"
     + _DIGEST_PARAMETER
     + r"(?:\s*,\s*"
     + _DIGEST_PARAMETER
-    + r")*"
-    + r"|[^\r\n]+)"
+    + r")*|[^\s'\"]+)"
+)
+_AUTHORIZATION = re.compile(
+    r"(?i)\b((?:proxy-)?authorization)(?:(['\"]?\s*[:=]\s*)("
+    + _AUTH_VALUE
+    + r")|(['\"]?[ \t]*[:=][ \t]*)([^\r\n]+))"
 )
 _QUERY_SECRET = re.compile(
     r"(?i)([?&](?:key|api_?key|token|access_token|sig|signature)=)[^&\s'\"]+"
@@ -81,9 +95,10 @@ _SECRET_KEY = re.compile(r"(?i)^(?:" + _SECRET_NAME + r"|auth)$")
 
 
 def _redact_assignment(match: re.Match[str]) -> str:
-    value = match[3]
+    separator = match[2] if match[2] is not None else match[4]
+    value = match[3] if match[3] is not None else match[5]
     quote = value[0] if value[0] in "\"'" and value.endswith(value[0]) else ""
-    return f"{match[1]}{match[2]}{quote}{_REDACTED}{quote}"
+    return f"{match[1]}{separator}{quote}{_REDACTED}{quote}"
 
 
 def redact_diagnostic(text: str) -> str:
@@ -100,10 +115,10 @@ def redact_diagnostic(text: str) -> str:
     return _HOME_PATH.sub("~", text)
 
 
-def _bounded_redaction(text: str) -> str:
+def _bounded_redaction(text: str, *, limit: int = _REDACTION_SCAN_LIMIT) -> str:
     """Scan complete values only; preserve other short diagnostic fields."""
 
-    if len(text) > _REDACTION_SCAN_LIMIT:
+    if len(text) > limit:
         return _REDACTED
     return redact_diagnostic(text)
 
@@ -136,22 +151,67 @@ def _cut(text: str, size: int, *, tail: bool = False) -> str:
     return kept
 
 
-def _redacted_value(value: Any) -> Any:
+def _as_text(value: Any) -> Any:
+    """Turn bytes, exceptions and other objects into text before any escaping.
+
+    Serializing them first would turn a newline into a literal ``\\n`` that
+    hides the following credential from the word-boundary patterns.
+    """
+
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    if value is None or isinstance(value, (str, int, float, bool, Mapping, list, tuple)):
+        return value
+    return str(value)
+
+
+def _redacted_value(value: Any, depth: int = 0, _budget: list[int] | None = None) -> Any:
     """Redact strings inside structured fields before they are serialized."""
 
+    if _budget is None:
+        _budget = [_NESTED_NODE_LIMIT]
+    if depth >= _NESTED_DEPTH_LIMIT or _budget[0] <= 0:
+        return "..."
+    _budget[0] -= 1
+    value = _as_text(value)
     if isinstance(value, str):
-        return _bounded_redaction(value)
+        return _bounded_redaction(value, limit=_NESTED_SCAN_LIMIT)
     if isinstance(value, Mapping):
-        return {
-            str(key): _REDACTED if _SECRET_KEY.match(str(key)) else _redacted_value(item)
-            for key, item in value.items()
-        }
+        redacted = {}
+        for key, item in itertools.islice(value.items(), _NESTED_ITEM_LIMIT):
+            if _budget[0] <= 0:
+                redacted["..."] = "truncated"
+                break
+            name = str(_as_text(key))
+            if len(name) > _NESTED_SCAN_LIMIT:
+                redacted_key = _REDACTED
+                is_secret_key = True
+            else:
+                redacted_key = redact_diagnostic(name)
+                is_secret_key = bool(_SECRET_KEY.match(name))
+            if is_secret_key:
+                _budget[0] -= 1
+                redacted[redacted_key] = _REDACTED
+            else:
+                redacted[redacted_key] = _redacted_value(item, depth + 1, _budget)
+        if len(value) > _NESTED_ITEM_LIMIT:
+            redacted["..."] = f"{len(value) - _NESTED_ITEM_LIMIT} more"
+        return redacted
     if isinstance(value, (list, tuple)):
-        return [_redacted_value(item) for item in value]
+        redacted_items = []
+        for item in value[:_NESTED_ITEM_LIMIT]:
+            if _budget[0] <= 0:
+                redacted_items.append("...")
+                break
+            redacted_items.append(_redacted_value(item, depth + 1, _budget))
+        if len(value) > _NESTED_ITEM_LIMIT:
+            redacted_items.append(f"... {len(value) - _NESTED_ITEM_LIMIT} more")
+        return redacted_items
     return value
 
 
-def _field_text(value: Any, *, tail: bool = False) -> str:
+def _field_text(value: Any) -> str:
+    value = _as_text(value)
     if isinstance(value, str):
         return _bounded_redaction(value.strip())
     # Serialized fallbacks (default=str) are free text again; redact them too.
@@ -163,7 +223,7 @@ def _is_empty(value: Any) -> bool:
     # Identity, not equality: returncode 0 and timeout_s 0 are diagnostics.
     if value is None or value is False:
         return True
-    return isinstance(value, (str, list, tuple, dict)) and not value
+    return isinstance(value, (str, bytes, bytearray, list, tuple, dict)) and not value
 
 
 def round_failure_detail(metadata: Mapping[str, Any]) -> str:
@@ -180,7 +240,7 @@ def round_failure_detail(metadata: Mapping[str, Any]) -> str:
         value = metadata.get(name)
         if _is_empty(value):
             continue
-        text = _field_text(value, tail=name == "stderr")
+        text = _field_text(value)
         if name == "stderr":
             stderr = text
             continue

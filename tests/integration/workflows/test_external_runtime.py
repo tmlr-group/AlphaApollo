@@ -1466,9 +1466,13 @@ def _claude_stream_agent(path: Path, *, sleep: str) -> Path:
     return path
 
 
-@pytest.mark.parametrize("interrupts", [1, 2])
+@pytest.mark.parametrize(
+    ("interrupts", "gap_s"),
+    [(1, 0.0), (2, 0.0), (2, 0.02)],
+    ids=["once", "twice-0ms", "twice-20ms"],
+)
 def test_interrupted_concurrent_cells_are_retried_on_resume(
-    tmp_path: Path, interrupts: int
+    tmp_path: Path, interrupts: int, gap_s: float
 ) -> None:
     """Cells cut off by Ctrl-C are retryable errors, never finished results.
 
@@ -1483,6 +1487,7 @@ def test_interrupted_concurrent_cells_are_retried_on_resume(
     import time
     from uuid import uuid4
 
+    # A unique sleep duration marks this test's agents (concurrent runs are safe).
     tag = f"96.{uuid4().int}"
     pattern = f"^sleep {re.escape(tag)}$"
     slow = _claude_stream_agent(tmp_path / "slow.sh", sleep=f"sleep {tag}")
@@ -1504,7 +1509,7 @@ def test_interrupted_concurrent_cells_are_retried_on_resume(
         assert len(running) == 2
         child.send_signal(signal.SIGINT)
         if interrupts == 2:
-            time.sleep(0.02)
+            time.sleep(gap_s)
             child.send_signal(signal.SIGINT)
         child.communicate(timeout=30)
         survivor_status = subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode
@@ -1525,7 +1530,12 @@ def test_interrupted_concurrent_cells_are_retried_on_resume(
     # Capture the original check before fallback cleanup; surviving agents still fail.
     assert survivor_status == 1
     results = sorted((tmp_path / "w").glob("*/p000*/sample-000/result.json"))
+    # Every cancelled cell records its error even after a second Ctrl-C: the
+    # pool waits for its workers with SIGINT blocked, so the CPython < 3.13
+    # Thread.join interrupt bug cannot mark a live worker stopped and let the
+    # interpreter exit under it. Writes are atomic: no temporary file remains.
     assert len(results) == 2
+    assert not list((tmp_path / "w").rglob("*.tmp"))
     for path in results:
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["termination_reason"] == "error"

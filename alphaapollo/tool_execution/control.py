@@ -3,9 +3,11 @@
 import contextlib
 import math
 import os
+import signal
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import ContextVar
 
 from alphaapollo.tool_execution.sandbox.base import CancellationToken
@@ -151,6 +153,14 @@ def interrupt_process_runs() -> None:
             pass
 
 
+def _finish_interrupted_fan_out(start_generation: int) -> None:
+    global _interrupt_requested, _interrupt_generation
+    _interrupt_requested = True
+    if _interrupt_generation == start_generation:
+        _interrupt_generation += 1
+    _fan_out_interrupt()
+
+
 def clear_process_interrupt() -> None:
     """Accept new runs without discarding cancellation queued for older listeners."""
 
@@ -183,20 +193,142 @@ def process_stop_listener(event: threading.Event) -> Iterator[None]:
 def interrupted_runs() -> Iterator[None]:
     """Interrupt registered runs while the caller waits for its workers to unwind."""
 
+    start_generation = _interrupt_generation
+    fanned_out = False
     try:
         # Inside the try: a second Ctrl-C here must still reach the clear,
         # or the process would refuse every later run.
         interrupt_process_runs()
         # Outside a signal handler the fan-out can run synchronously.
         _fan_out_interrupt()
+        fanned_out = True
         yield
     finally:
-        clear_process_interrupt()
+        try:
+            if not fanned_out:
+                # A second Ctrl-C cut the setup/fan-out short; finish it before
+                # the clear, or running workers stay uncancelled.
+                _finish_interrupted_fan_out(start_generation)
+        finally:
+            clear_process_interrupt()
+
+
+@contextlib.contextmanager
+def _sigint_blocked() -> Iterator[None]:
+    """Hold Ctrl-C back from this (main) thread while interrupt unwinding runs.
+
+    A KeyboardInterrupt raised inside this code could leave a lock held (an
+    Event's condition lock in the fan-out, the pool's shutdown lock) and
+    deadlock the next acquire. Inside ``Thread.join`` on CPython < 3.13 it
+    also triggers the bpo-45274 handler in ``threading._wait_for_tstate_lock``,
+    which releases the tstate lock of a still-running worker and marks it
+    stopped, so the interpreter can exit under a worker that is writing its
+    record. A Ctrl-C that arrives meanwhile is delivered when this ends.
+    """
+
+    if (
+        not hasattr(signal, "pthread_sigmask")
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield
+        return
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def shutdown_pool_on_interrupt(pool) -> None:
     """Drop queued work, stop running agents, and wait for the workers to unwind."""
 
-    pool.shutdown(wait=False, cancel_futures=True)
-    with interrupted_runs():
-        pool.shutdown(wait=True)
+    with _sigint_blocked():
+        pool.shutdown(wait=False, cancel_futures=True)
+        with interrupted_runs():
+            pool.shutdown(wait=True)
+
+
+class _DeferredSigint:
+    """While installed, Ctrl-C requests a process interrupt instead of raising.
+
+    Raising KeyboardInterrupt while the main thread waits on a pool can land
+    inside a lock-holding block of ``concurrent.futures``/``threading`` (e.g. a
+    second Ctrl-C during ``Future.cancel``) and leave that lock held, so a worker
+    later deadlocks or never records its cell. This handler only sets a flag and
+    makes the lock-free ``interrupt_process_runs`` request; the waiting code
+    raises KeyboardInterrupt itself once the workers have unwound. Only the
+    default handler is replaced, and only from the main thread.
+    """
+
+    def __init__(self) -> None:
+        self.fired = False
+        self._previous = None
+
+    def __enter__(self) -> "_DeferredSigint | None":
+        if (
+            threading.current_thread() is not threading.main_thread()
+            or signal.getsignal(signal.SIGINT) is not signal.default_int_handler
+        ):
+            return None
+        self._previous = signal.signal(signal.SIGINT, self._handle)
+        return self
+
+    def _handle(self, signum, frame) -> None:  # noqa: ARG002 - signal handler signature
+        self.fired = True
+        interrupt_process_runs()
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        if self._previous is None:
+            return
+        with _sigint_blocked():
+            signal.signal(signal.SIGINT, self._previous)
+            if self.fired:
+                # A Ctrl-C after the unwinding's own clear re-requested the
+                # interrupt; the workers are gone, so accept runs again.
+                clear_process_interrupt()
+        if self.fired and exc_type is None:
+            raise KeyboardInterrupt
+
+
+_WAIT_POLL_S = 0.1
+
+
+def map_interruptibly(max_workers: int, function: Callable, items: Iterable) -> list:
+    """``ThreadPoolExecutor.map`` whose Ctrl-C/SIGTERM unwinding stops the workers' agents.
+
+    Signals reach only the calling thread. On Ctrl-C (or KeyboardInterrupt /
+    SystemExit raised by another handler, e.g. SIGTERM) the queued work is
+    dropped, registered runs are cancelled, and the workers are awaited before
+    the interrupt propagates. Results keep ``map`` order; if an item raises,
+    unstarted queued items are cancelled and the first failing item's exception
+    propagates.
+    """
+
+    with _DeferredSigint() as deferred, ThreadPoolExecutor(max_workers=max_workers) as pool:
+        shut_down = False
+        try:
+            futures = []
+            for item in items:
+                if deferred is not None and deferred.fired:
+                    shutdown_pool_on_interrupt(pool)
+                    shut_down = True
+                    raise KeyboardInterrupt
+                futures.append(pool.submit(function, item))
+            results = []
+            for future in futures:
+                while not future.done() and not (deferred is not None and deferred.fired):
+                    wait((future,), timeout=_WAIT_POLL_S)
+                if deferred is not None and deferred.fired:
+                    shutdown_pool_on_interrupt(pool)
+                    shut_down = True
+                    raise KeyboardInterrupt
+                results.append(future.result())
+            return results
+        except (KeyboardInterrupt, SystemExit):
+            if not shut_down:
+                shutdown_pool_on_interrupt(pool)
+                shut_down = True
+            raise
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise

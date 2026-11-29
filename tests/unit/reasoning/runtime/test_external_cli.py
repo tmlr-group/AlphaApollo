@@ -858,6 +858,8 @@ def test_ctrl_c_during_a_concurrent_external_batch_stops_every_agent(tmp_path: P
     import re
     from uuid import uuid4
 
+    # A unique sleep duration marks this test's agents, so concurrent runs on
+    # one machine never see each other's processes.
     tag = f"93.{uuid4().int}"
     pattern = f"^sleep {re.escape(tag)}$"
     process = subprocess.Popen(
@@ -992,3 +994,139 @@ def test_interrupted_runs_clears_even_if_a_second_interrupt_hits_its_setup(
         with control.interrupted_runs():
             pytest.fail("the body must not run")
     assert not control.process_interrupted()
+
+
+def test_a_second_interrupt_during_the_fan_out_still_cancels_running_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.tool_execution import control
+
+    original = control._fan_out_interrupt
+    calls = 0
+
+    def cut_short() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise KeyboardInterrupt  # lands before any listener was set
+        original()
+
+    worker = threading.Event()
+    monkeypatch.setattr(control, "_fan_out_interrupt", cut_short)
+    with control.process_stop_listener(worker):
+        with pytest.raises(KeyboardInterrupt):
+            with control.interrupted_runs():
+                pytest.fail("the body must not run")
+        assert worker.is_set()
+    assert not control.process_interrupted()
+
+
+def test_map_interruptibly_shuts_down_on_sigint_then_sigterm_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A SIGTERM (SystemExit) arriving after deferred SIGINT must still unwind the pool."""
+
+    from alphaapollo.tool_execution import control
+
+    started: list[int] = []
+    first_started = threading.Event()
+    shutdown_calls = 0
+    original_wait = control.wait
+    original_shutdown = control.shutdown_pool_on_interrupt
+
+    def work(item: int) -> int:
+        started.append(item)
+        first_started.set()
+        stop = threading.Event()
+        with control.process_stop_listener(stop):
+            stop.wait(10)
+        return item
+
+    def inject_sigint_then_sigterm(fs, timeout=None):
+        first_started.wait(5)
+        handler = signal.getsignal(signal.SIGINT)
+        handler(signal.SIGINT, None)
+        raise SystemExit(143)
+
+    def track_shutdown(pool) -> None:
+        nonlocal shutdown_calls
+        shutdown_calls += 1
+        original_shutdown(pool)
+
+    monkeypatch.setattr(control, "wait", inject_sigint_then_sigterm)
+    monkeypatch.setattr(control, "shutdown_pool_on_interrupt", track_shutdown)
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            control.map_interruptibly(1, work, [0, 1, 2, 3, 4])
+        assert exc_info.value.code == 143
+        assert shutdown_calls == 1
+        assert started == [0]
+        assert not control.process_interrupted()
+    finally:
+        monkeypatch.setattr(control, "wait", original_wait)
+        control.clear_process_interrupt()
+
+
+def test_map_interruptibly_raises_sigint_arriving_after_wait_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deferred SIGINT arriving after all futures complete must not be swallowed."""
+
+    from alphaapollo.tool_execution import control
+
+    original_executor = control.ThreadPoolExecutor
+
+    class LateSigintExecutor(original_executor):
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            result = super().__exit__(exc_type, exc_val, exc_tb)
+            handler = signal.getsignal(signal.SIGINT)
+            if callable(handler):
+                handler(signal.SIGINT, None)
+            return result
+
+    monkeypatch.setattr(control, "ThreadPoolExecutor", LateSigintExecutor)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            control.map_interruptibly(2, lambda x: x, [1, 2])
+        assert not control.process_interrupted()
+    finally:
+        control.clear_process_interrupt()
+
+
+def test_map_interruptibly_cancels_queued_items_on_worker_failure() -> None:
+    """Fail-fast: queued unstarted items are cancelled once an earlier item fails."""
+
+    from alphaapollo.tool_execution import control
+
+    started: list[int] = []
+
+    def work(item: int) -> int:
+        started.append(item)
+        if item == 0:
+            raise ValueError("boom")
+        time.sleep(0.2)
+        return item
+
+    with pytest.raises(ValueError, match="boom"):
+        control.map_interruptibly(1, work, list(range(10)))
+    assert len(started) <= 2
+
+
+def test_map_interruptibly_works_on_non_main_thread_and_custom_sigint_handler() -> None:
+    from alphaapollo.tool_execution import control
+
+    out: list[list[int]] = []
+
+    def runner() -> None:
+        out.append(control.map_interruptibly(2, lambda x: x * 2, [1, 2, 3]))
+
+    thread = threading.Thread(target=runner)
+    thread.start()
+    thread.join(timeout=10)
+    assert out == [[2, 4, 6]]
+
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        assert control.map_interruptibly(2, lambda x: x + 1, [1, 2, 3]) == [2, 3, 4]
+    finally:
+        signal.signal(signal.SIGINT, previous)
