@@ -3,7 +3,7 @@
 # Shared robotics-evaluation composition root. Runnable leaves provide the
 # prepared dataset, concrete Backend/Driver resources, and output directory.
 defaults:
-  - /domains/robotics/profiles@evaluation_profile: libero/openpi_pi05_v1
+  - /domains/robotics/profiles@evaluation_profile: robodojo/panel60_v1
   - /shared/dataset@dataset: default
   - /shared/environment@environment: none
   - _self_
@@ -25,7 +25,7 @@ execution:
   concurrency: 1
   resume: false
   coverage:
-    suites: [libero_spatial, libero_object, libero_goal, libero_10]
+    suites: [robodojo]
     tasks: all
     rollouts: all
 
