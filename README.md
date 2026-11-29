@@ -156,18 +156,11 @@ the [example catalog](examples/README.md).
 If you use AlphaApollo in your research, please cite:
 
 ```bibtex
-@misc{zhou2026alphaapollodeepagenticreasoning,
-  title = {{AlphaApollo}: A System for Deep Agentic Reasoning},
-  author = {Zhanke Zhou and Chentao Cao and Xiao Feng and Xuan Li and
-            Zongze Li and Xiangyu Lu and Jiangchao Yao and Weikai Huang and
-            Tian Cheng and Jianghangfan Zhang and Tangyu Jiang and
-            Linrui Xu and Yiming Zheng and Brando Miranda and
-            Tongliang Liu and Sanmi Koyejo and Masashi Sugiyama and Bo Han},
-  year = {2026},
-  eprint = {2510.06261},
-  archivePrefix = {arXiv},
-  primaryClass = {cs.AI},
-  url = {https://arxiv.org/abs/2510.06261}
+@article{zhou2025alphaapollo,
+  title   = {{AlphaApollo}: A System for Deep Agentic Reasoning},
+  author  = {Zhou, Zhanke and Cao, Chentao and Feng, Xiao and Li, Xuan and Li, Zongze and Lu, Xiangyu and Yao, Jiangchao and Huang, Weikai and Cheng, Tian and Zhang, Jianghangfan and Jiang, Tangyu and Xu, Linrui and Zheng, Yiming and Miranda, Brando and Liu, Tongliang and Koyejo, Sanmi and Sugiyama, Masashi and Han, Bo},
+  journal = {arXiv preprint arXiv:2510.06261},
+  year    = {2025}
 }
 ```
 

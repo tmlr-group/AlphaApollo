@@ -84,8 +84,8 @@ preferred-citation:
       family-names: Sugiyama
     - given-names: Bo
       family-names: Han
-  year: 2026
-  journal: "arXiv preprint"
+  year: 2025
+  journal: "arXiv preprint arXiv:2510.06261"
   identifiers:
     - type: other
       value: "arXiv:2510.06261"
