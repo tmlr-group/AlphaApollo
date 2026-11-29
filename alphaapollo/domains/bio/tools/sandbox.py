@@ -425,7 +425,10 @@ class BioToolSandbox:
             if record.exit_code != 0:
                 code = "backend_timeout" if record.exit_code == 124 else "backend_failure"
                 response = self._error(
-                    request, code, exit_code=record.exit_code or 1, diagnostic=record.stderr
+                    request,
+                    code,
+                    exit_code=record.exit_code or 1,
+                    diagnostic=bounded_diagnostic(record.stderr, exec_stream=True),
                 )
             else:
                 response = self._publish_success(

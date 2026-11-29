@@ -468,3 +468,303 @@ def test_bounded_diagnostic_redacts_lowercase_and_structured_credentials(
     ):
         assert kept in once, kept
     assert bounded_diagnostic(once) == once
+
+
+def test_bounded_diagnostic_covers_quoted_camel_case_and_flag_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = (
+        'OPENAI_API_KEY="sk quoted value" accessToken=at-secret-1 '
+        '{"secretAccessKey": "sak secret 2"} sessionToken: st-3 apiKey=ak4 '
+        "--password hunter2 --api-key ab1 --token=tk-5 -secret s6 "
+        "kept: maxTokens=8 --token-budget-only --verbose sortKey=name"
+    )
+
+    once = bounded_diagnostic(text)
+
+    for leaked in (
+        "sk quoted value",
+        "quoted value",
+        "at-secret-1",
+        "sak secret 2",
+        "st-3",
+        "ak4",
+        "hunter2",
+        "ab1",
+        "tk-5",
+        "s6",
+    ):
+        assert leaked not in once, leaked
+    for kept in (
+        "OPENAI_API_KEY=<redacted>",
+        "accessToken=<redacted>",
+        '{"secretAccessKey": <redacted>}',
+        "--password <redacted>",
+        "--api-key <redacted>",
+        "maxTokens=8",
+        "--verbose",
+        "sortKey=name",
+    ):
+        assert kept in once, kept
+    assert bounded_diagnostic(once) == once
+
+
+@pytest.mark.parametrize("name", ["user", "host"])
+def test_placeholder_named_user_or_host_stays_idempotent(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("USER", name)
+    monkeypatch.setenv("LOGNAME", name)
+    once = bounded_diagnostic(f"newuidmap failed for user {name} on <host>")
+    assert f" {name} on" not in once
+    assert bounded_diagnostic(once) == once
+    assert "<<" not in once
+
+
+def test_exec_stream_applies_host_policy_only_to_host_tool_lines() -> None:
+    stderr = (
+        "Traceback (most recent call last):\n"
+        '  File "/opt/alphaapollo-bio/state_operation.py", line 214, in run_state\n'
+        "RuntimeError: STATE backend failed\n"
+        "Error: OCI runtime error: crun: cannot open /opt/site-podman/run/x.pid\n"
+        'time=... level=warning msg="podman storage at /models/site/containers"\n'
+    )
+
+    diagnostic = bounded_diagnostic(stderr, exec_stream=True)
+
+    assert '"/opt/alphaapollo-bio/state_operation.py"' in diagnostic
+    assert "/opt/site-podman" not in diagnostic
+    assert "/models/site" not in diagnostic
+    assert bounded_diagnostic(diagnostic) == diagnostic
+
+
+def test_a_nonzero_exec_redacts_host_tool_paths_but_keeps_container_frames(
+    tmp_path: Path,
+) -> None:
+    stderr = (
+        '  File "/opt/alphaapollo-bio/container_entrypoint.py", line 1, in <module>\n'
+        "Error: crun: setns /opt/site/run/netns: permission denied\n"
+    )
+    sandbox, store, _, _ = _sandbox(
+        tmp_path, backend=_NonzeroExitBackend(exit_code=1, stderr=stderr)
+    )
+
+    diagnostic = json.loads(_run_echo(sandbox, store).stderr)["error"]["details"]["diagnostic"]
+
+    assert "/opt/alphaapollo-bio/container_entrypoint.py" in diagnostic
+    assert "/opt/site/run" not in diagnostic
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'time="2026-11-28T00:00:00Z" level=warning msg="cannot read /opt/site/conf '
+        '/usr/local/etc/containers/x"',
+        "WARN[0000] /opt/site/storage.conf /usr/local/etc/containers/y",
+        "ERRO[0001] reading /opt/site/x: /usr/local/z missing",
+    ],
+)
+def test_exec_stream_treats_podman_log_formats_as_host_lines(line: str) -> None:
+    stderr = '  File "/opt/alphaapollo-bio/state_operation.py", line 1\n' + line
+
+    diagnostic = bounded_diagnostic(stderr, exec_stream=True)
+
+    assert '"/opt/alphaapollo-bio/state_operation.py"' in diagnostic
+    for leaked in ("/opt/site", "/usr/local"):
+        assert leaked not in diagnostic, leaked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "--" + "-".join(["token"] * (64 * 1024 // 6)),
+        "-".join(["token"] * (64 * 1024 // 6)),
+        "_".join(["token"] * (64 * 1024 // 6)),
+        "--" + "a-" * (64 * 1024 // 2 - 1),
+        "a" + "Token" * (64 * 1024 // 5),
+        "A" * 65500 + "a=secret",
+        "eyJ-" * 16375,
+        "--password " * (64 * 1024 // 11),
+        'password="' * (64 * 1024 // 10),
+        'password="' + '\\"' * (64 * 1024 // 2 - 10),
+        'password="unterminated\n' * 2800,
+        "token:" * (64 * 1024 // 6),
+        "1:" * (64 * 1024 // 2),
+    ],
+    ids=[
+        "flag-token",
+        "token-dash",
+        "token-underscore",
+        "flag-a",
+        "camel",
+        "upper-name-miss",
+        "jwt-dashes",
+        "flags",
+        "quotes",
+        "escaped-quotes",
+        "unterminated-multiline-quotes",
+        "colons",
+        "ipv6ish",
+    ],
+)
+@pytest.mark.parametrize("exec_stream", [False, True])
+def test_adversarial_64kib_inputs_redact_in_linear_time(text: str, exec_stream: bool) -> None:
+    import time
+
+    started = time.perf_counter()
+    bounded_diagnostic(text, exec_stream=exec_stream)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_pascal_case_passphrase_and_switches_are_classified_by_name() -> None:
+    text = (
+        '{"SecretAccessKey": "wJalrSECRET", "SessionToken": "FQoGSECRET"} '
+        "--passphrase pp-secret passphrase=pp-secret-2 --openai-api-key=sk-1 "
+        "keep: --token-budget 100 --no-auth run.py --auth-method none useAuth: true "
+        "hasPassword: false --max-tokens 512 --tokenizer bert"
+    )
+
+    once = bounded_diagnostic(text)
+
+    for leaked in ("wJalrSECRET", "FQoGSECRET", "pp-secret", "sk-1"):
+        assert leaked not in once, leaked
+    for kept in (
+        '{"SecretAccessKey": <redacted>, "SessionToken": <redacted>}',
+        "--passphrase <redacted>",
+        "--openai-api-key=<redacted>",
+        "--token-budget 100",
+        "--no-auth run.py",
+        "--auth-method none",
+        "useAuth: true",
+        "hasPassword: false",
+        "--max-tokens 512",
+        "--tokenizer bert",
+    ):
+        assert kept in once, kept
+    assert bounded_diagnostic("--token\nnext line") == "--token\nnext line"
+    assert bounded_diagnostic(once) == once
+
+
+@pytest.mark.parametrize("name", ["truncated", "redacted", "user", "host"])
+def test_truncation_marker_and_placeholders_survive_any_user_name(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("USER", name)
+    monkeypatch.setenv("LOGNAME", name)
+    once = bounded_diagnostic("z" * (2 * DIAGNOSTIC_MAX_CHARS) + f" login {name} token=abc")
+    assert once.startswith("[truncated] ")
+    assert once.endswith(" login <user> token=<redacted>")
+    assert bounded_diagnostic(once) == once
+    assert bounded_diagnostic(bounded_diagnostic(once)) == once
+
+
+_SECRET = "Zq9SeCrEt77"
+_LEAK_CASES = [
+    # A non-secret ``name: value`` does not hide a secret inside its value.
+    f"ValueError: token={_SECRET}",
+    f"KeyError: password={_SECRET}",
+    f"ERROR:root:password={_SECRET}",
+    f"WARNING:app.client:api_key={_SECRET}",
+    f"INFO:x:token: {_SECRET}",
+    f"level=error msg=token={_SECRET}",
+    f"x=password={_SECRET}",
+    f"env:API_KEY={_SECRET}",
+    f"https://example.org/x?token={_SECRET}",
+    f"https://example.org/x?access_token={_SECRET}&a=1",
+    # Secret words in any position; environment names with a marker anywhere.
+    f"DB_PASSWORD_PROD={_SECRET}",
+    f"GITHUB_TOKEN_2={_SECRET}",
+    f"SECRET_KEY_BASE={_SECRET}",
+    f"AWS_ACCESS_KEY_ID={_SECRET}",
+    f"SSH_KEY={_SECRET}",
+    f"KEY={_SECRET}",
+    f"OAUTH={_SECRET}",
+    f"NO_AUTH_TOKEN={_SECRET}",
+    f'{{"api_key_v2": "{_SECRET}"}}',
+    f'{{"API_KEY": "{_SECRET}"}}',
+    f'{{"token_value": "{_SECRET}"}}',
+    f'{{"auth_header": "{_SECRET}"}}',
+    f'{{"password_hash": "{_SECRET}"}}',
+    f"oauth_provider_token={_SECRET}",
+    f"auth_provider_secret={_SECRET}",
+    f"--db-password-prod {_SECRET}",
+    f"--token-v2 {_SECRET}",
+    # Environment values run to whitespace; quoted values to the closing quote.
+    f"DB_PASSWORD=a,{_SECRET}",
+    f"OPENAI_API_KEY=a;{_SECRET}",
+    f'API_KEY=ab"{_SECRET}',
+    f'PASSWORD="{_SECRET}',
+    f'PASSWORD="abc"{_SECRET}',
+    f'password="abc"{_SECRET}',
+    f'--password "abc"{_SECRET}',
+    f'--password="abc"{_SECRET}',
+    f'{{"password": "line1\nline2 {_SECRET}"}}',
+    f'PASSWORD="unterminated-1\n{{"api_key": "{_SECRET}"}}',
+    f'PASSWORD="unterminated-1\nRuntimeError: token="{_SECRET}"',
+    'password="' + ("a" * 2000) + "\n" + ("b" * 3000) + f'{_SECRET}"',
+    # Headers, schemes, cookies, URLs, shapes and PEM blocks.
+    f"Proxy-Authorization: {_SECRET}",
+    f"X-Upstream-Authorization: {_SECRET}",
+    f"Authorization: Basic {_SECRET}",
+    f"Authorization: token {_SECRET}",
+    f'Authorization: Digest username="user", response="{_SECRET}"',
+    f"Authorization: {_SECRET} extra-context",
+    f'Authorization: "Basic abc" {_SECRET}',
+    f'Proxy-Authorization: "Basic abc" {_SECRET}',
+    f"AUTH: Bearer {_SECRET}",
+    f"auth: Bearer {_SECRET}",
+    f"AUTH=Bearer {_SECRET}",
+    f"AUTH: Basic {_SECRET}",
+    f'AUTH: Digest username="u", response="{_SECRET}"',
+    f"api_key: Bearer {_SECRET}",
+    f"X-Auth-Token: Bearer {_SECRET}",
+    f"X-API-Key: Token {_SECRET}",
+    f"token=Bearer {_SECRET}",
+    f"--authorization Bearer {_SECRET}",
+    f'Failed with Bearer "{_SECRET}" in header',
+    f"Failed with Bearer '{_SECRET}' in header",
+    f'{{"Authorization": "Basic {_SECRET}", "error": "hook failed"}}',
+    f'{{"Cookie": "session={_SECRET}", "error": "hook failed"}}',
+    f'--password "prefix \\"{_SECRET}\\" suffix"',
+    f"Cookie: session={_SECRET}",
+    f'Cookie: "abc"; session={_SECRET}',
+    f"Set-Cookie: sessionid={_SECRET}; Path=/",
+    f'Set-Cookie: "abc"; session={_SECRET}',
+    f"redis://:{_SECRET}@cache:6379",
+    "AKIAZQ9SECRET0000077",
+    "AIza" + ("Zq9SeCrEt77" * 4)[:35],
+    "glpat-Zq9SeCrEt77Zq9SeCrEt77",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.Zq9SeCrEt77Zq9SeCrEt77",
+    f"-----BEGIN RSA PRIVATE KEY-----\n{_SECRET}\n-----END RSA PRIVATE KEY-----",
+]
+
+
+@pytest.mark.parametrize("text", _LEAK_CASES)
+@pytest.mark.parametrize("exec_stream", [False, True])
+def test_credentials_are_redacted_wherever_they_appear(text: str, exec_stream: bool) -> None:
+    once = bounded_diagnostic(text, exec_stream=exec_stream)
+    assert "Zq9SeCrEt77" not in once and "ZQ9SECRET" not in once, once
+    assert bounded_diagnostic(once, exec_stream=exec_stream) == once
+
+
+def test_header_schemes_and_call_syntax_survive_redaction() -> None:
+    assert (
+        bounded_diagnostic(f"Authorization: Basic {_SECRET}") == "Authorization: Basic <redacted>"
+    )
+    assert (
+        bounded_diagnostic("Authorization: Basic <redacted>, next_field=1")
+        == "Authorization: Basic <redacted>, next_field=1"
+    )
+    assert (
+        bounded_diagnostic(f'{{"Authorization": "Basic {_SECRET}", "error": "hook failed"}}')
+        == '{"Authorization": <redacted>, "error": "hook failed"}'
+    )
+    assert (
+        bounded_diagnostic(f'{{"Cookie": "session={_SECRET}", "error": "hook failed"}}')
+        == '{"Cookie": <redacted>, "error": "hook failed"}'
+    )
+    assert bounded_diagnostic(f'{{"API_KEY": "{_SECRET}"}}') == '{"API_KEY": <redacted>}'
+    assert bounded_diagnostic("auth_provider=okta") == "auth_provider=okta"
+    assert bounded_diagnostic(f"Config(api_key='{_SECRET}')") == "Config(api_key=<redacted>)"
+    assert bounded_diagnostic(f"kwargs(token={_SECRET}, x=1)") == "kwargs(token=<redacted>, x=1)"
+    assert bounded_diagnostic(f"ValueError: token={_SECRET}") == "ValueError: token=<redacted>"
