@@ -1,0 +1,16 @@
+# This schema is consumed by the existing AnalysisToolConfig.
+# Fill in the verified analysis image and the applicable named gene universe for each cell line.
+image: localhost/alphaapollo-bio-analysis@sha256:REPLACE_WITH_64_HEX_DIGEST
+candidate_column: gene
+cell_context_column: cell_line
+control_label: non-targeting
+max_result_bytes: 1048576
+pathway_profile:
+  revision: REPLACE_WITH_FROZEN_PROFILE_REVISION
+  universe_gene_ids: [REPLACE_WITH_REAL_GENE_IDS]
+  gene_sets:
+    REPLACE_WITH_REAL_PATHWAY_ID: [REPLACE_WITH_REAL_MEMBERS]
+  genes_per_direction: 50
+  min_overlap: 1
+# pathway_enrich gene sets are used to interpret model results.
+# Official hit labels and AUCell/mean_diff are still decided by the original benchmark freeze/grader.

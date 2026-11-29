@@ -1,0 +1,38 @@
+# Prepare this recipe with alphaapollo.workflows.prepare_math first.
+version: 1
+workflow: workflow.yaml
+dataset:
+  path: prepared/tasks.jsonl
+  format: jsonl
+  input_key: problem
+  id_key: id
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: Codex CLI default
+      concurrency: 1
+      session:
+        timeout_s: 1800
+        sandbox: workspace-write
+verifiers:
+  benchmark:
+    type: custom
+    options:
+      name: math.horizon_math
+      config:
+        upstream_root: upstream
+        source_revision: a138d4fa960027203efd010824f8cbc53f2396d4
+        required_digits: 20
+        timeout_s: 900
+        allow_unsafe_host_execution: false
+environment:
+  type: none
+output:
+  directory: ../../../runs/math/horizon_math
+  format: jsonl
+execution:
+  samples: 1
+  concurrency: 1
+  resume: false

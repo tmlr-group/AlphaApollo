@@ -1,0 +1,2 @@
+Implement this FlashInfer-Bench definition using {language}.
+Write one complete main.py exporting run. Inputs and outputs follow the definition order; use return-style, not destination-passing. Handle all valid shapes. You may edit and inspect your source. Do not read benchmark datasets, workloads, optimized solutions or evaluator artifacts, or import flashinfer_bench. Official feedback will be supplied between revisions. The reference specifies semantics, not an optimized solution.

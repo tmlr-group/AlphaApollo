@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AlphaApollo Robotics · RoboDojo Harness Inspector</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <!-- Left Sidebar: Batch & Episode Browser -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-bar">
+        <div class="brand-logo">R</div>
+        <div>
+          <div class="brand-title">RoboDojo Inspector</div>
+          <div class="brand-sub">AlphaApollo Harness Visual Debugger</div>
+        </div>
+      </div>
+
+      <form class="path-loader" id="path-form" title="Enter a batch or episode directory path on the server (read-only)">
+        <input
+          id="path-input"
+          type="text"
+          placeholder="Load server path, e.g. /path/to/batch_dir"
+          autocomplete="off"
+        />
+        <button type="submit" id="path-submit">Load</button>
+      </form>
+      <div id="path-msg" class="path-msg" hidden></div>
+
+      <div class="batch-picker-wrap">
+        <div class="batch-label-row">
+          <label for="batch-select" class="field-label">Batch</label>
+          <button type="button" id="btn-refresh-catalog" class="mini-refresh-btn" title="Rescan directories for newly generated batches or episodes">↻ Refresh</button>
+        </div>
+        <select id="batch-select"></select>
+        <div id="batch-summary" class="batch-summary"></div>
+      </div>
+
+      <div class="filter-chips" id="ep-filters">
+        <button type="button" class="chip active" data-filter="all">All</button>
+        <button type="button" class="chip" data-filter="success">Succeeded</button>
+        <button type="button" class="chip" data-filter="early_stop">Early Stop</button>
+        <button type="button" class="chip" data-filter="step_limit">Step Limit</button>
+      </div>
+
+      <div class="episode-list" id="episode-list">
+        <div class="empty-hint">Scanning trajectory directories…</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <!-- Top Header & Dual Timeline Bar -->
+      <header class="top-bar">
+        <div class="ep-header-row">
+          <div class="ep-title-group">
+            <button type="button" id="toggle-sidebar" class="icon-btn" title="Collapse / expand sidebar">☰</button>
+            <h1 id="ep-title">Select an episode from the sidebar</h1>
+            <span id="ep-outcome-badge" class="outcome-badge">—</span>
+            <span id="ep-score-badge" class="score-badge">Score —</span>
+          </div>
+          <div class="ep-kpis" id="ep-kpis"></div>
+        </div>
+
+        <!-- Turn Tape -->
+        <div class="timeline-section">
+          <div class="timeline-label-row">
+            <span class="tl-title">Planner Timeline (Turns)</span>
+            <div class="tl-legend" id="tl-legend">
+              <span><i class="dot observe"></i>observe</span>
+              <span><i class="dot locate"></i>locate</span>
+              <span><i class="dot move"></i>move(approach)</span>
+              <span><i class="dot move-prec"></i>move(precision)</span>
+              <span><i class="dot grasp"></i>grasp</span>
+              <span><i class="dot release"></i>release</span>
+              <span class="legend-warn-wrap" tabindex="0">
+                <i class="dot error"></i>Anomaly / Stop ⓘ
+                <div class="legend-warn-tip">
+                  <b>Red-Dot Anomaly Triggers (6 types)</b>
+                  <ul>
+                    <li><code>text_only</code>: plain-text output without a tool call (ends episode immediately)</li>
+                    <li><code>receipt.error</code>: tool execution or validation error (e.g., stale image / invalid args)</li>
+                    <li><code>move unreachable / stalled</code>: motion target unreachable or stalled</li>
+                    <li><code>locate valid=false</code>: stereo triangulation reprojection error exceeded (&gt; 3.0 px)</li>
+                    <li><code>grasp contact=false / slip</code>: empty grasp (≤ 4.0 mm) or suspected slip</li>
+                    <li><code>bash program / relay fault</code>: sandbox error, non-zero exit, relay refusal, or failed sub-action</li>
+                  </ul>
+                </div>
+              </span>
+            </div>
+          </div>
+          <div class="turn-tape" id="turn-tape"></div>
+        </div>
+
+        <!-- Sim Step Scrubber & Playback Controls -->
+        <div class="transport-bar">
+          <div class="transport-btns">
+            <button type="button" id="btn-prev-turn" class="ctrl-btn" title="Previous turn ( [ )">⏮ Prev Turn</button>
+            <button type="button" id="btn-step-back" class="ctrl-btn" title="Back 1 control step (←)">-1 Step</button>
+            <button type="button" id="btn-play" class="ctrl-btn primary" title="Play / pause simulation steps (Space)">▶ Play</button>
+            <button type="button" id="btn-play-turn" class="ctrl-btn" title="Loop robot motion for the current turn">↻ Loop Turn</button>
+            <button type="button" id="btn-step-fwd" class="ctrl-btn" title="Forward 1 control step (→)">+1 Step</button>
+            <button type="button" id="btn-next-turn" class="ctrl-btn" title="Next turn ( ] )">Next Turn ⏭</button>
+            <select id="play-speed" class="speed-select" title="Playback speed">
+              <option value="8">8 fps (Slow)</option>
+              <option value="16" selected>16 fps (1×)</option>
+              <option value="32">32 fps (2×)</option>
+              <option value="60">60 fps (4×)</option>
+            </select>
+          </div>
+
+          <div class="scrubber-wrap">
+            <span class="step-counter" id="step-readout">Step 0 / 0 · Turn 0</span>
+            <input type="range" id="step-slider" min="0" max="0" value="0" />
+          </div>
+        </div>
+      </header>
+
+      <!-- Center Split: Visual Stage (Left) + Inspector Tabs (Right) -->
+      <div class="work-grid">
+        <!-- Left Visual Stage -->
+        <section class="visual-stage">
+          <!-- Camera Panel -->
+          <div class="card camera-card">
+            <div class="card-head">
+              <div class="card-title-wrap">
+                <h2>Multi-View Camera Observations (640×480 RGB)</h2>
+                <span class="muted-note" id="cam-mode-desc">Live simulation frames · hover for pixel coords, click to zoom</span>
+              </div>
+              <div class="cam-controls">
+                <div class="seg-group" id="cam-view-mode">
+                  <button type="button" class="seg active" data-mode="live">Live Sim Frames</button>
+                  <button type="button" class="seg" data-mode="planner_in">Planner Input Views</button>
+                </div>
+                <label class="chk-label" title="Overlay locate pixels, epipolar lines, triangulated 3D points, and grasp-site / target projections">
+                  <input type="checkbox" id="chk-overlay" checked /> Locate / Target Overlay
+                </label>
+              </div>
+            </div>
+
+            <div class="camera-grid">
+              <div class="cam-box" data-cam="head">
+                <div class="cam-head">
+                  <span><b>head</b> (fixed_camera)</span>
+                  <span class="cam-badges" id="badge-head"></span>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-head" width="640" height="480"></canvas>
+                  <div class="pixel-hud" id="hud-head" hidden>x=0, y=0</div>
+                </div>
+              </div>
+
+              <div class="cam-box" data-cam="left_wrist">
+                <div class="cam-head">
+                  <span><b>left_wrist</b> (Left Wrist)</span>
+                  <span class="cam-badges" id="badge-left_wrist"></span>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-left_wrist" width="640" height="480"></canvas>
+                  <div class="pixel-hud" id="hud-left_wrist" hidden>x=0, y=0</div>
+                </div>
+              </div>
+
+              <div class="cam-box" data-cam="right_wrist">
+                <div class="cam-head">
+                  <span><b>right_wrist</b> (Right Wrist)</span>
+                  <span class="cam-badges" id="badge-right_wrist"></span>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-right_wrist" width="640" height="480"></canvas>
+                  <div class="pixel-hud" id="hud-right_wrist" hidden>x=0, y=0</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3D Dual-Arm Kinematics & Arm State Telemetry -->
+          <div class="kinematics-row">
+            <div class="card canvas3d-card">
+              <div class="card-head">
+                <div>
+                  <h2>Dual-Arm 3D Kinematics &amp; Workspace Trajectory</h2>
+                  <span class="muted-note">Drag to orbit · scroll to zoom · table (z=0.765m), dual-arm skeleton, trails &amp; targets</span>
+                </div>
+                <div class="seg-group" id="view3d-presets">
+                  <button type="button" class="seg active" data-preset="iso">3D Iso</button>
+                  <button type="button" class="seg" data-preset="top">Top XY</button>
+                  <button type="button" class="seg" data-preset="front">Front XZ</button>
+                  <button type="button" class="seg" data-preset="side">Side YZ</button>
+                </div>
+              </div>
+              <div class="canvas3d-wrap">
+                <canvas id="canvas-3d" width="760" height="360"></canvas>
+                <div class="legend-3d">
+                  <span><i class="swatch left-arm"></i>Left Arm (x=-0.30)</span>
+                  <span><i class="swatch right-arm"></i>Right Arm (x=+0.30)</span>
+                  <span><i class="swatch target-pt"></i>Turn Target Pose</span>
+                  <span><i class="swatch locate-pt"></i>locate 3D Point</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card arm-telemetry-card">
+              <div class="card-head">
+                <h2>Dual-Arm Proprioception &amp; Gripper Opening</h2>
+                <span class="muted-note" id="step-score-pill">Native Score: 0.00</span>
+              </div>
+              <div id="arm-cards" class="arm-cards"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Inspector Panel -->
+        <aside class="inspector-panel card" id="inspector-panel">
+          <div class="inspector-header">
+            <nav class="tab-bar" id="inspector-tabs">
+              <button type="button" class="tab active" data-tab="turn">Current Turn</button>
+              <button type="button" class="tab" data-tab="stream">All Turns</button>
+              <button type="button" class="tab" data-tab="context">Planner Context</button>
+              <button type="button" class="tab" data-tab="diag">Diagnostics</button>
+            </nav>
+            <button type="button" id="btn-wide-inspector" class="wide-toggle-btn" title="Toggle wide reading mode for context and diagnostics (Esc to exit)">⛶ Wide View</button>
+          </div>
+
+          <div class="tab-content active" id="tab-turn"></div>
+
+          <div class="tab-content" id="tab-stream">
+            <div class="stream-toolbar">
+              <input type="search" id="stream-search" placeholder="Filter tool / stop_reason / coords…" />
+              <select id="stream-tool-filter">
+                <option value="all">All Tools</option>
+                <option value="locate">locate</option>
+                <option value="move">move</option>
+                <option value="grasp">grasp</option>
+                <option value="release">release</option>
+                <option value="observe">observe</option>
+                <option value="wait">wait</option>
+                <option value="finish">finish</option>
+                <option value="programs">Program Turns (bash relay)</option>
+                <option value="bash">bash</option>
+                <option value="run_python">run_python</option>
+                <option value="read">read</option>
+                <option value="edit">edit</option>
+                <option value="write">write</option>
+                <option value="text_only">text_only</option>
+                <option value="issues">Anomalies / Truncated / No Contact</option>
+              </select>
+            </div>
+            <div id="stream-list" class="stream-list"></div>
+          </div>
+
+          <div class="tab-content" id="tab-context">
+            <div class="ctx-toolbar">
+              <div class="ctx-subtabs" id="ctx-subtabs">
+                <button type="button" class="chip active" data-ctx="task">Task &amp; Score Tiers (CONTEXT.md)</button>
+                <button type="button" class="chip" data-ctx="sys">System Prompt</button>
+                <button type="button" class="chip" data-ctx="messages">Turn Messages</button>
+                <button type="button" class="chip" data-ctx="recipe">Recipe &amp; Version</button>
+              </div>
+              <div class="ctx-actions">
+                <button type="button" id="btn-md-toggle" class="mini-action-btn" title="Toggle between rendered Markdown and raw text">Markdown</button>
+                <button type="button" id="btn-wide-ctx" class="mini-action-btn" title="Toggle wide reading mode">⛶ Wide View</button>
+              </div>
+            </div>
+            <div id="ctx-body" class="ctx-body"></div>
+          </div>
+
+          <div class="tab-content" id="tab-diag"></div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- Wide Inspector Backdrop -->
+  <div class="inspector-backdrop" id="inspector-backdrop" hidden></div>
+
+  <!-- Camera Lightbox Modal -->
+  <div class="lightbox" id="lightbox" hidden>
+    <div class="lightbox-inner">
+      <div class="lightbox-head">
+        <span id="lightbox-title">Camera</span>
+        <span id="lightbox-pixel" class="mono">x=—, y=—</span>
+        <button type="button" id="lightbox-close" class="ctrl-btn">Close (Esc)</button>
+      </div>
+      <canvas id="lightbox-canvas" width="640" height="480"></canvas>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

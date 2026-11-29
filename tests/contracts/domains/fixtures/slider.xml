@@ -1,0 +1,12 @@
+<mujoco model="apollo_custom_slider_v1">
+  <option timestep="0.005" gravity="0 0 0" integrator="RK4"/>
+  <worldbody>
+    <body name="slider">
+      <joint name="slide" type="slide" axis="1 0 0" range="-0.5 0.5" damping="20"/>
+      <geom name="body" type="box" size="0.05 0.05 0.05" mass="1"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="position" joint="slide" kp="100" ctrllimited="true" ctrlrange="-0.5 0.5"/>
+  </actuator>
+</mujoco>

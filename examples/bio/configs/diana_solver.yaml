@@ -1,0 +1,88 @@
+# Solver-only Apollo recipe for public PerturbHD inputs and caller-owned tools.
+#
+# Call execute_problem with an explicit tool_environment_binding. The caller
+# owns provider startup, call admission and evaluator receipts. The identity
+# below must match the caller's binding exactly. Diana's task-owned MCP adapter
+# supplies it when configured with tool_session and matching task grants; use
+# the coordinated adapter wheels described in the Bio examples README.
+#
+# Set OPENAI_BASE_URL (OpenAI-compatible /v1 endpoint) and OPENAI_API_KEY; the
+# model defaults to qwen3.8-27b-fp8 (override with APOLLO_BIO_MODEL). The caller's
+# tool catalog must include every tool listed under the solver role.
+defaults:
+  - _self_
+
+version: 1
+workflow:
+  version: 1
+  name: bio_perturbhd_diana_solver
+  roles:
+    - id: solver
+      target: solver
+      tools: [state_predict]
+      system_prompt: |
+        You rank perturbation candidates for one public PerturbHD task. The user
+        message is a JSON object with the public task, answer_schema,
+        expected_method and an instruction.
+
+        Gather evidence with the granted tools before answering: call
+        state_predict with the task's candidate_ids (use the exact IDs). Use the
+        returned per-candidate effects as evidence; larger means a more positive
+        effect on the target. Do not invent tool results; if a tool fails, say so.
+
+        Your final reply must be exactly one JSON object that validates against
+        answer_schema (protocol bio.candidate_scores.v1), with no text before or
+        after it and no markdown fences. Copy task_digest, candidate_ids and
+        target_ids exactly, copy expected_method exactly as "method", and give one
+        finite hit_score for every (candidate, target) pair in candidate-major
+        order.
+  steps:
+    - id: solve
+      kind: agent
+      role: solver
+      output: true
+  entry_step: solve
+  transitions: []
+# execute_problem receives the public problem; this dataset path is never read.
+dataset:
+  path: unused-public-input.jsonl
+  format: jsonl
+  input_key: problem
+  id_key: id
+environment:
+  type: provided
+  options:
+    identity:
+      provider: alphadiana.mcp_tool_session
+      version: 1
+runtimes:
+  solver:
+    type: alphaapollo
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: ${oc.env:OPENAI_BASE_URL}
+          api_key: ${oc.env:OPENAI_API_KEY,EMPTY}
+          max_retries: 3
+          timeout: 600
+          return_token_ids: false
+          max_concurrency: 1
+      model: ${oc.env:APOLLO_BIO_MODEL,qwen3.8-27b-fp8}
+      max_turns: 6
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        max_tokens: 16384
+        seed: 0
+        tool_choice: null
+        provider_options: {}
+verifiers: {}
+execution:
+  samples: 1
+  seed: 0
+  concurrency: 1
+  resume: false
+output:
+  directory: ../../../runs/bio/diana-solver
+  format: jsonl

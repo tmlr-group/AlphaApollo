@@ -1,0 +1,74 @@
+defaults:
+  - /domains/math/ale_bench@workflow: apollo_pi
+  - _self_
+
+version: 1
+dataset:
+  format: jsonl
+  id_key: id
+  input_key: problem
+  path: prepared/tasks.jsonl
+environment:
+  type: none
+execution:
+  concurrency: 1
+  resume: false
+  samples: 1
+output:
+  directory: ../../../runs/math/ale_bench_apollo_pi
+  format: jsonl
+
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: pi
+      model: qwen3.8-27b-fp8
+      candidate_file: solution.cpp
+      # Required: a local pinned (sha256) image with Python and a C++20 compiler.
+      # The granted file/shell tools run in it with only the task workspace mounted.
+      workspace_tool_image: ${oc.env:ALE_WORKSPACE_TOOL_IMAGE,null}
+      concurrency: 1
+      reuse_workspace: true
+      reuse_session: true
+      max_observation_stream_bytes: 8192
+      tools:
+        - read
+        - write
+        - edit
+        - bash
+        - grep
+        - find
+        - ls
+        - python_execute
+        - cgal_surface_remesh
+        - sage_execute
+        - regina_inspect
+        - regina_propose_or_apply
+      session:
+        isolate_discovery: true
+        tool_mode: no_builtin
+        thinking: medium
+        max_turns: 128
+        timeout_s: null
+        sampling:
+          temperature: 1
+          top_p: 0.95
+          top_k: 20
+          seed: 0
+verifiers:
+  benchmark:
+    type: custom
+    options:
+      name: math.ale_bench
+      config:
+        data_dir: data
+        upstream_root: upstream
+        source_revision: f7d927906dc1dcd860ee086e4560d576438b1354
+        judge_version: "202301"
+        mode: iterative
+        evaluation_split: public
+        revision_budget: 4
+        private_final: true
+        num_workers: 8
+        reuse_containers: true

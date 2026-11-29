@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "domains": {
+    "bio": {
+      "default_run": "apollo-bio-gene-demo-gpt56-issue252-aligned",
+      "root": "bio"
+    },
+    "vla": {
+      "default_run": "exp002",
+      "root": "vla/exp002",
+      "provenance": "historical_reference"
+    },
+    "math": {
+      "default_run": "steiner-scale",
+      "root": "math",
+      "runs": [
+        {
+          "id": "steiner-scale",
+          "path": "steiner-scale/run-data.js"
+        },
+        {
+          "id": "warehouse-mapf",
+          "path": "warehouse-mapf/run-data.js"
+        },
+        {
+          "id": "non-obtuse-mesh",
+          "path": "non-obtuse-mesh/run-data.js"
+        },
+        {
+          "id": "jobshop",
+          "path": "jobshop/run-data.js"
+        },
+        {
+          "id": "cgal-remeshing",
+          "path": "cgal-remeshing/run-data.js"
+        },
+        {
+          "id": "matlab-topology",
+          "path": "matlab-topology/run-data.js"
+        },
+        {
+          "id": "sage-spectral",
+          "path": "sage-spectral/run-data.js"
+        },
+        {
+          "id": "knot-simplification",
+          "path": "knot-simplification/run-data.js"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,15 @@
+# AlphaCore's Quickstart checker still reads the root installation alias.
+include INSTALL.md
+include docs/INSTALL.md
+include docs/architecture/interfaces.md
+include docs/guides/quickstart.md
+include examples/basic/local_inference/workflow.yaml
+include examples/basic/local_inference/single.jsonl
+include examples/basic/local_inference/batch.jsonl
+include examples/basic/local_inference/README.md
+include examples/basic/local_inference/inspect_results.py
+
+# Explicitly prune internal documentation and developer tooling trees so they
+# can never leak into a source distribution archive.
+prune .agents
+prune .github

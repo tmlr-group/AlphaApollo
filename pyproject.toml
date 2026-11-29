@@ -1,90 +1,256 @@
-# -------------------------------
-# build-system
-# -------------------------------
 [build-system]
-requires = [
-    "setuptools>=61.0",
-    "wheel"
-]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
-# -------------------------------
-# project (PEP 621 metadata)
-# -------------------------------
 [project]
-name = "verl"
-# We'll mark the version as "dynamic" because it's read from the file "verl/version/version" 
-# (PEP 621 calls this "dynamic version"). 
-# The actual version is specified in the [tool.setuptools.dynamic] section below.
-dynamic = ["version", "dependencies", "optional-dependencies", "authors", "urls"]
-
-description = "verl: Volcano Engine Reinforcement Learning for LLM"
-license = {file = "LICENSE"}  # or "Apache-2.0", if you prefer an SPDX identifier
+name = "alphaapollo"
+dynamic = ["version"]
+description = "Deep agentic reasoning workflows for math, software, biology, and robotics."
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE.txt"]
 readme = {file = "README.md", content-type = "text/markdown"}
-requires-python = ">=3.8"
-
-# -------------------------------
-# tool.ruff - Linting configuration
-# -------------------------------
-[tool.ruff]
-# Note: While the formatter will attempt to format lines such that they remain within the line-length,
-# it isn't a hard upper bound, and formatted lines may exceed the line-length.
-line-length = 300 # TODO: Reduce this to a more reasonable value
-
-[tool.ruff.lint]
-isort = {known-first-party = ["verl"]}
-# c.f. https://github.com/vllm-project/vllm/blob/ce8d6b75fc0586045df75ee1568a5b5f9957251b/pyproject.toml
-select = [
-    # pycodestyle
-    "E",
-    # Pyflakes
-    "F",
-    # pyupgrade
-    "UP",
-    # flake8-bugbear
-    "B",
-    # isort
-    "I",
-    "G",
+authors = [{name = "AlphaApollo maintainers"}]
+requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-ignore = [
-    # star imports
-    "F405", "F403",
-    # lambda expression assignment
-    "E731",
-    # Loop control variable not used within loop body
-    "B007",
-    # f-string format
-    "UP032",
-    # Can remove once 3.10+ is the minimum Python version
-    "UP007",
-    # `.log()` statement uses f-string
-    "G004",
+dependencies = [
+    "alphacore[memory]>=0.1.5,<0.2",
+    "hydra-core>=1.3",
+    "numpy>=1.24",
+    "omegaconf>=2.3",
+    "pydantic>=2.7,<3",
+    "pyyaml>=6.0",
 ]
 
-# -------------------------------
-# tool.setuptools - Additional config
-# -------------------------------
+[project.optional-dependencies]
+bio-graphrag = ["graphrag==3.3.0; python_version >= '3.11' and python_version < '3.14'"]
+# Interaction commands are independently installable from the inference API.
+cli = ["alphacore-cli>=0.2.1,<0.3"]
+# Prepared dataset contracts and formal integer scoring are owned by Diana.
+evaluation = ["alphadiana[data]>=0.2.0,<0.3"]
+# The public Workflow API belongs to the base package. Commands need ``cli``;
+# ``api`` adds the optional live OpenAI-compatible transport.
+api = ["alphacore[generation]>=0.1.2,<0.2"]
+# The independent interaction package owns browser assets, transport and launcher.
+web = ["openai>=1.0", "alphacore-gui>=0.2.0,<0.3"]
+# Fast local inference development; broad CPU/domain suites keep their own extras.
+dev-light = ["alphacore-cli>=0.2.1,<0.3", "openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2", "alphacore-gui>=0.2.0,<0.3"]
+# Subscription-backed text generation uses the official Codex App Server SDK.
+# It stays separate from ``api`` because it reuses ChatGPT login and intentionally
+# does not expose OpenAI API sampling semantics.
+codex-subscription = ["alphacore[codex-subscription]>=0.1.2,<0.2"]
+# Only the MCP tool bridge needs this: the server process that hands
+# AlphaApollo's own tools to an external coding agent, and any MCP client work
+# built on the same official SDK. Nothing on the native path imports it.
+# The upper bound is load-bearing: mcp 2.0 rewrote the low-level server and
+# dropped the decorator API and mcp.shared.memory that the bridge is built on.
+# Cancellable stdio pipe reads use anyio.wait_readable (introduced in 4.7).
+mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
+test = [
+    "textgrad==0.1.8",  # Actual local improvement and failure/recovery contracts.
+    "alphacore[robotics-media]>=0.1.4,<0.2",
+    "alphacore-cli>=0.2.2,<0.3",
+    "alphacore-gui>=0.2.0,<0.3",
+    "alphadiana[bio,data,robotics]>=0.2.0,<0.3",
+    "alphahebe>=0.2.0,<0.3",
+    "tomli>=2,<3; python_version < '3.11'",
+    "pytest>=7.0",
+    "pillow>=10",
+    "pyarrow>=15,<26",
+    "scipy>=1.11,<2",
+    "sympy>=1.12,<2",
+    "pyyaml>=6.0",
+    "hydra-core>=1.3",
+    "omegaconf>=2.3",
+    "requests>=2.31",
+    "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
+]
+dev = [
+    "textgrad==0.1.8",  # The complete CPU suite executes the real optimizer.
+    "alphacore[robotics-media]>=0.1.4,<0.2",
+    "alphacore-cli>=0.2.2,<0.3",
+    "alphacore-gui>=0.2.0,<0.3",
+    "alphadiana[bio,data,robotics]>=0.2.0,<0.3",
+    "alphahebe>=0.2.0,<0.3",
+    "tomli>=2,<3; python_version < '3.11'",
+    "openai>=1.0",
+    "pytest>=7.0",
+    "pillow>=10",
+    "pyarrow>=15,<26",
+    "scipy>=1.11,<2",
+    "sympy>=1.12,<2",
+    "ruff==0.15.6",
+    "pyyaml>=6.0",
+    "hydra-core>=1.3",
+    "omegaconf>=2.3",
+    "requests>=2.31",
+    "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
+]
+learning = [
+    "alphahebe>=0.2.0,<0.3",
+    "alphacore-cli[training]>=0.2.2,<0.3",
+    "torch>=2.1",
+    "tensordict>=0.10,<=0.10.0",
+    "datasets>=2.16,<6",
+    "hydra-core>=1.3",
+    "omegaconf>=2.3",
+    "ray>=2.10",
+    "transformers>=4.51",
+    "pillow>=10",
+    "requests>=2.31",
+    "openai>=1.23.6",
+    "pyyaml>=6.0",
+]
+# Legacy extra names forward to the independently distributed optimizer owner.
+optimization = ["alphahebe>=0.2.0,<0.3"]
+alphahebe-textgrad = ["alphahebe[textgrad]>=0.2.0,<0.3"]
+alphahebe-gepa = ["alphahebe[gepa]>=0.2.0,<0.3"]
+alphahebe-optimize-anything = ["alphahebe[optimize-anything]>=0.2.0,<0.3"]
+alphahebe-skillopt = ["alphahebe[skillopt]>=0.2.0,<0.3"]
+# Pillow and SciPy are load-bearing here, not incidental: the robotics
+# projection decodes every model-visible frame and the robotics geometry/motion
+# helpers require SciPy's ``Rotation`` at runtime.
+environments = ["omegaconf>=2.3", "requests>=2.31", "pillow>=10", "scipy>=1.11,<2"]
+# Apollo-Bio preparation and runnable examples. anndata carries the .h5ad
+# expression matrices that preparation/calibration read and STATE writes;
+# scanpy joins at S2 for the mini-subset preparation scripts.
+bio = ["anndata>=0.10", "scanpy>=1.10"]
+# Standalone ordinary chemistry and numeric scenes do not need evaluation stacks.
+chemistry = ["rdkit==2025.9.6"]
+robotics-mujoco = ["alphacore[robotics-mujoco]>=0.1.2,<0.2"]
+# Optional deterministic persistent reasoning memory. The adapter always uses
+# infer=False and accepts a caller-owned Memory.from_config document, so model
+# and vector-store choices do not leak into the base runtime.
+memory = [
+    "alphacore[mem0,memory-embeddings]>=0.1.2,<0.2",
+    "chromadb>=1.5.9,<2",
+]
+# Dataset preparation is optional for runtime-only installations.
+#
+# Both upper bounds are the next major after the one the suite is run against,
+# measured in this workspace: datasets 5.0.1 and pyarrow 25.0.1. An open range
+# would promise every future major, and neither project keeps a stable API
+# across one -- ``datasets`` 3.0 changed script-dataset loading and ``pyarrow``
+# bumps its major yearly. Raise a bound only after running ``pytest -q`` against
+# the new major and updating the version recorded here.
+data = ["alphadiana[data]>=0.2.0,<0.3", "datasets>=2.16,<6", "pyarrow>=15,<26"]
+# Reproduces the environment recorded by the pinned PerturbHD Gate A report.
+# The CLI rejects every other version before reading the official archive.
+perturbhd-conformance = ["numpy==2.5.1", "pandas==3.0.5", "pyarrow==25.0.1"]
+# LIBERO and LIBERO-Pro are deliberately not extras. Host-side preparation reads
+# packaged, digest-bound task catalogs; the pinned VLA harness images own the
+# simulator source, MuJoCo, Robosuite and Torch dependency stacks.
+# Symbolic answer grading; integer-answer benchmarks never need it.
+# Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
+math = ["sympy>=1.12,<2"]
+# MATLAB Engine is deliberately not an extra: its package version must match the
+# installed MATLAB release, and MATLAB Runtime alone cannot host the engine.
+# Install it using the release-specific MathWorks instructions in examples/math.
+# The runnable geometry examples use SciPy's triangulation and spatial
+# primitives. The remaining Math Workflows use the base package plus their
+# documented external runtime when applicable.
+math-demo = ["scipy>=1.11,<2"]
+# Exact search-policy implementations used by the opt-in MathMemory adapter.
+# The commit is part of the runtime contract: changing it requires parity tests
+# for all five shipped Math workflows.
+math-evolve = [
+    "jsonschema>=4.20,<5",
+    "skydiscover @ git+https://github.com/skydiscover-ai/skydiscover.git@dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9",
+]
+# Optional low-dimensional-topology engine.  The base package never imports
+# Regina eagerly; the semantic adapter runs the measured 7.x binding in a
+# bounded child process.  Raise the upper bound only after real smoke coverage
+# passes against the next major.
+math-regina = ["regina>=7.4,<8"]
+# Backward-compatible narrow extra for callers that only need local Parquet I/O.
+# Bound must stay identical to the ``data`` extra: one version everywhere.
+data-parquet = ["pyarrow>=15,<26"]
+# Host-side client, Diana-owned prepared task/action contracts, robotics
+# geometry helpers (SciPy), and vla-evaluation-harness runtime deps used by
+# ``execution.engine: harness`` (Direct VLA). The default-toolset agent recipes
+# run Pi, whose bridge starts Apollo's robot MCP server with ``sys.executable``,
+# so the client interpreter also needs MCP. Prepared datasets are Parquet; pyarrow
+# stays below 26 (26 requires NumPy 2, while ``openpi-client`` pins NumPy < 2).
+# Isaac Sim and the native OpenPI client/server remain in external policy
+# environments.
+robodojo-client = [
+    "alphacore[robotics-media]>=0.1.4,<0.2",
+    "alphadiana[robotics]>=0.2.0,<0.3",
+    "anyio>=4.7,<5",
+    "jsonargparse[signatures]>=4.36",
+    "lazyregistry>=0.4.0",
+    "mcp>=1.27,<2",
+    "msgpack>=1,<2",
+    "pyarrow>=15,<26",
+    "rich>=13.0",
+    "scipy>=1.11,<2",
+    "websockets>=15,<16",
+]
+
+[project.urls]
+Homepage = "https://alphaapollo.org/"
+Repository = "https://github.com/tmlr-group/AlphaApollo"
+Documentation = "https://github.com/tmlr-group/AlphaApollo/blob/main/docs/README.md"
+Issues = "https://github.com/tmlr-group/AlphaApollo/issues"
+Changelog = "https://github.com/tmlr-group/AlphaApollo/blob/main/CHANGELOG.md"
+
 [tool.setuptools]
-# True means `setuptools` will attempt to include all relevant files in package_data automatically.
-# This corresponds to `include_package_data=True` in setup.py.
 include-package-data = true
 
-# We read the version from a file in 'verl/version/version'
 [tool.setuptools.dynamic]
-version = {file = "alphaapollo/core/generation/verl/version/version"}
+version = {attr = "alphaapollo.__version__"}
 
-# If you need to mimic `package_dir={'': '.'}`:
-[tool.setuptools.package-dir]
-"" = "alphaapollo/core/generation"
+[tool.setuptools.package-data]
+"alphaapollo.workflows" = ["decision_assets/*.cjs"]
+"alphaapollo.domains.robotics" = ["robodojo_detail_descriptions.json"]
+"alphaapollo.domains.robotics.skills" = ["*/SKILL.md", "*/scripts/*.py"]
+"alphaapollo.domains.robotics.runtime.backends.robodojo" = [
+    "rdsim_hostenv.requirements.txt",
+    "rdsim_site/sitecustomize.py",
+]
+"alphaapollo.configs" = [
+    "**/*.yaml",
+    "domains/robotics/README.md",
+    "domains/software/flashinfer_bench/pi-runtime/*.json",
+]
+"alphaapollo.domains.bio.runtime" = ["json/*.json"]
+"alphaapollo.records.trajectory" = ["schemas/*.json"]
+"alphaapollo.prompts" = [
+    "README.md",
+    "shared/*.yaml",
+    "domains/**/*.yaml",
+    "domains/**/*.txt",
+    "domains/**/SOURCE.md",
+    "domains/**/LICENSE",
+]
+# The pi tool bridge is a TypeScript extension pi loads with -e, not source.
+"alphaapollo.reasoning.agents.external.bridge" = ["*.ts"]
+# Runs Pi's file and shell tools for the episode workspace.
+"alphaapollo.tool_execution.tools" = ["pi_file_tools.mjs", "pi_shell_tools.mjs"]
 
 [tool.setuptools.packages.find]
-where = ["alphaapollo/core/generation"]
+where = ["."]
+include = ["alphaapollo*"]
 
-# If you need to include specific non-Python data (like YAML files or version file):
-# This is the rough equivalent of package_data={'': ['version/*'], 'verl': ['trainer/config/*.yaml']}
-[tool.setuptools.package-data]
-verl = [
-  "version/*",
-  "trainer/config/*.yaml"
-]
+[tool.pytest.ini_options]
+addopts = "--strict-markers"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+isort = {known-first-party = ["alphaapollo"]}
+select = ["E", "F", "B", "I", "UP"]
+

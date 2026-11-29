@@ -1,0 +1,40 @@
+version: 1
+name: ale_bench_one_shot
+
+roles:
+  - id: algorithm_engineer
+    target: solver
+    system_prompt: |
+      Solve the supplied ALE-Bench optimization problem. Write one complete,
+      self-contained C++20 program to solution.cpp in your working directory.
+      Follow the official input, output, and interaction contract. Compile and
+      test the file as needed. The official judge evaluates a frozen snapshot
+      of solution.cpp after your call. Your final reply may be a brief status;
+      do not repeat the source code in the reply.
+    input_template: |
+      {problem}
+
+      The statement above is unmodified. The following public metadata contains
+      the official sample input/output and tools README. Statement image entries
+      name files relative to public_asset_directory. When that directory is present,
+      inspect those public-only files with your filesystem tools. Treat them as part
+      of the task; the original task archive is not available to you.
+      {metadata}
+
+  - id: verifier
+    target: benchmark
+
+steps:
+  - id: solve
+    kind: agent
+    role: algorithm_engineer
+  - id: verify
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: solve
+
+transitions:
+  - source: solve
+    target: verify

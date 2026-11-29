@@ -1,0 +1,18 @@
+# Use run.py; deployment-specific paths can be supplied with --deployment.
+defaults:
+- common
+- /domains/software/flashinfer_bench/variants@settings: direct
+- _self_
+backend: direct
+settings:
+  run_id: flashinfer-direct-example
+  seed: ${settings.sampling.seed}
+  api_base: http://127.0.0.1:19460/v1
+  api_key: keyless
+  temperature: ${settings.sampling.temperature}
+  top_p: ${settings.sampling.top_p}
+  top_k: ${settings.sampling.top_k}
+  generation_argv:
+  - /path/to/operator-generation-sandbox
+  - __ROUND__
+  queue_directory: /path/to/owned-scoring-queue

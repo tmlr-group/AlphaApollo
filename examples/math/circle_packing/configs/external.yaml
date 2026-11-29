@@ -1,0 +1,37 @@
+# Bounded external-agent integration recipe. Live capability status: ../EXTERNAL_AGENTS.md.
+defaults:
+  - /shared/runtime@runtimes.solver: external
+  - domains/math/environment@environment: circle_packing
+  - domains/math/preset@workflow: topk
+  - _self_
+
+version: 1
+dataset: {path: ../instances/tasks.jsonl, format: jsonl, input_key: instruction, id_key: id}
+
+runtimes:
+  solver:
+    options:
+      agent: codex
+      model: ${oc.env:ALPHAAPOLLO_MODEL}
+      environment_mode: final_response
+      concurrency: 1
+      keep_workspaces: false
+      reuse_workspace: false
+      session:
+        timeout_s: 600
+
+verifiers: {}
+memory:
+  adapter: math
+  mode: working
+  profile: semantic
+  options:
+    candidate_budget: 2
+    retry_times: 3
+    initial_program_path: ../initial_program.py
+    num_context_programs: 4
+    random_seed: 0
+    database: {}
+environment: {options: {sandbox_image: alphaapollo-circle-packing:py311, timeout_s: 600}}
+execution: {samples: 1, seed: 0, limit: 1, concurrency: 1, resume: false}
+output: {directory: ../../../../runs/circle_packing_external, format: jsonl}

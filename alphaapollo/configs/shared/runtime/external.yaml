@@ -1,0 +1,10 @@
+# External agent runtimes own their model loop and session. Runnable leaves
+# select the agent/model and provide only that agent's session differences.
+type: external
+options:
+  agent: ???
+  model: ???
+  concurrency: 1
+  # After the Environment ends, allow one brief final reply before cancelling
+  # the external agent process tree. Set to 0 for immediate post-reply stop.
+  # post_termination_grace_s: 30.0

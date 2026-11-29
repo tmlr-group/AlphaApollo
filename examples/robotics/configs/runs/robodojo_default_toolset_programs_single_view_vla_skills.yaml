@@ -1,0 +1,16 @@
+# Inline rigid skills (rigid_skills) on the Qwen program toolset + MoGe-2 + VLA recipe: the
+# Qwen side of robodojo_default_toolset_programs_single_view_vla_skills_gpt.yaml.
+# "AlphaApollo (w/o workflow)" in the Qwen table of docs/domains/robotics/results.md.
+defaults:
+  - robodojo_default_toolset_programs_single_view_vla
+  - _self_
+
+driver:
+  options:
+    workspace:
+      skills:
+        enabled: true
+        mode: inline
+        names: [rigid_skills]
+execution:
+  run_id: robodojo-default-toolset-programs-single-view-vla-skills

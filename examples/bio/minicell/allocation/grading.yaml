@@ -1,0 +1,7 @@
+version: 1
+# Only grade.py consumes these protected paths; the controller does not load this file.
+checkout: ${BIO_CHECKOUT}
+run_root: ${BIO_RUN_ROOT}
+truth: ${BIO_TEST_EFFECTS}
+evaluator: ${BIO_NATIVE_EVALUATOR}
+output_root: ${BIO_GRADING_OUTPUT}

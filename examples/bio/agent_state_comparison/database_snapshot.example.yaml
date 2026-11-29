@@ -1,0 +1,6 @@
+# prepare_database.py writes the same real binding; this template only shows the structure.
+cache:
+  path: database-cache/retrieval.sqlite3
+  sha256: REPLACE_WITH_REAL_SQLITE_SHA256
+sources: [pubmed, opentargets, string, uniprot, reactome, go, hpa]
+species: 9606

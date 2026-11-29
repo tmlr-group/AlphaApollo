@@ -1,0 +1,389 @@
+schema_version: 1
+kind: evaluation_specification
+status: draft
+benchmark: PerturbHD
+
+portability:
+  path_base: directory_containing_each_file
+  reference_manifest: references/manifest.yaml # Canonical digests for checked-in reference files.
+  artifact_layout: artifacts/README.md
+  model_endpoints: operator_supplied_no_host_or_port_default
+  model_access: compatible_API_with_exact_checkpoint_tokenizer_and_chat_template
+  node_executable: resolve_from_PATH
+  gpu_selection: operator_owned_no_fixed_GPU_index
+  scheduling: operator_owned_no_fixed_host_scheduler_or_GPU_count
+  results: runs
+  scientific_settings: identical_across_hardware
+
+# Launchers consume these referenced YAML files with their own schemas.
+runnable_profiles:
+  frozen_ranking_k562:
+    entrypoint: examples.bio.frozen_ranking
+    config: ../../../examples/bio/configs/frozen_ranking_k562.yaml
+    pi_profile: referenced_by_launcher_yaml
+    evidence: frozen_source_bank_and_split_local_TRAIN_mappers
+    prediction: default_or_predict_only_using_public_inputs
+    grading: grade_only_on_protected_host_after_complete_prediction_seal
+  gene_discovery_qwen:
+    entrypoint: examples.bio.run_gene_discovery
+    config: ../../../examples/bio/configs/gene_discovery_qwen.yaml
+    evidence: configured_tools_and_STATE_rounds
+    grading: configured_Diana_protocol
+  agent_only_qwen:
+    entrypoint: examples.bio.run_agent_only
+    config: ../../../examples/bio/configs/agent_only_qwen.yaml
+    evidence: agent_only_task_inputs_and_granted_tools
+    output: validated_solution_json_for_downstream_scoring
+
+data:
+  development_bundle: artifacts/perturbhd-dev10-20261112
+  manifest: references/dev10/dataset.yaml
+  primary_cell: K562
+  datasets:
+    K562: replogle_k562_essential_full
+    RPE1: replogle_rpe1_essential_full
+    HepG2: nadig_hepg2_essential_full
+    Jurkat: nadig_jurkat_essential_full
+  candidate_scope: full_official_test_index_per_dataset_split
+  state_unsupported_candidates: retain_with_missing_evidence_mask
+  split1_counts:
+    K562: {candidates: 502, train_examples_per_hallmark: 1353, state_supported: 332}
+    RPE1: {candidates: 547, train_examples_per_hallmark: 1475, state_supported: 371}
+    HepG2: {candidates: 536, train_examples_per_hallmark: 1446, state_supported: 331}
+    Jurkat: {candidates: 563, train_examples_per_hallmark: 1518, state_supported: 385}
+
+sets:
+  development:
+    id: perturbhd_dev10_20261112
+    cells: [K562, RPE1, HepG2, Jurkat]
+    official_splits: [1]
+    hallmark_manifest: references/dev10/hallmarks.json
+    hallmarks:
+      - HALLMARK_PEROXISOME
+      - HALLMARK_ALLOGRAFT_REJECTION
+      - HALLMARK_INFLAMMATORY_RESPONSE
+      - HALLMARK_HEME_METABOLISM
+      - HALLMARK_MYC_TARGETS_V1
+      - HALLMARK_HEDGEHOG_SIGNALING
+      - HALLMARK_HYPOXIA
+      - HALLMARK_MITOTIC_SPINDLE
+      - HALLMARK_NOTCH_SIGNALING
+      - HALLMARK_PANCREAS_BETA_CELLS
+    selection:
+      source: references/dev10/selection.json
+      fit_data: K562_615_genes_in_common_TRAIN_across_official_splits
+      rule: average_linkage_of_1_minus_Pearson_TRAIN_effect_profiles_then_cluster_medoids
+      tie_break: hallmark_id
+      test_outcomes_used: false
+    episodes_per_method: {K562: 10, RPE1: 10, HepG2: 10, Jurkat: 10, all_four_cells: 40}
+    feedback_use: next_development_configuration
+
+  test:
+    id: perturbhd_full
+    cells: [K562, RPE1, HepG2, Jurkat]
+    official_splits: [1, 2, 3]
+    hallmarks: all_frozen_50
+    dataset_split_units: 12
+    episodes_per_method_per_cell: 150 # 3 splits × 50 Hallmarks × 1 generation seed.
+    episodes_per_method: 600 # 4 cells × 3 splits × 50 Hallmarks × 1 generation seed.
+    development_tasks: included_and_marked_previously_exposed
+    feedback_use: final_report_after_complete_prediction_lock
+
+# Both sets reference one configuration per method. Set selection changes task scope only.
+shared:
+  profile: qwen_weighted_robotics_runtime
+  workflow: train_calibrated_tool_routed_fusion
+  config:
+    path: references/weighted-workflow.yaml
+    comparison_path: references/six-methods.yaml
+    inheritance: specification_reference_only
+    runtime_settings_source: ../robotics/eval_setting.md
+    precedence: shared_model_runtime_settings_override_the_frozen_workflow_source
+    dataset_scope_owner: sets
+    episode_settings: identical_between_development_and_test_for_each_method
+
+  icl:
+    examples: all_current_official_split_TRAIN_genes_per_hallmark
+    columns: [gene, effect_size, is_hit]
+    order: same_canonical_payload_order
+    subsample: false
+    truncate: false
+    prompt_template: same_version_and_sha256_per_method
+    prompt_manifest: references/prompts/manifest.yaml
+    context_compression: preserve_all_ICL_examples_with_the_same_history_compaction_policy_for_both_sets
+    matching_task_requirement: identical_example_ids_values_order_and_payload_sha256
+    held_out_labels_visible: false
+
+  metrics:
+    follow: PerturbHD
+    reference: https://github.com/snap-stanford/perturb-hd/tree/36620ca45f18fb088dd894cea5336744524dff0a
+    implementation: alphadiana.scorer.bio.metrics.evaluate_perturb_hd_details
+    provenance: record_installed_Diana_version_and_scorer_digest_with_results
+    primary:
+      recall_at_budget: 0.05
+      recall_at_fdr: 0.20
+    hit_definition: follow_PerturbHD
+    cutoff_rounding_and_tie_handling: follow_PerturbHD
+    aggregation: follow_PerturbHD
+    full_vs_dev_comparison: same_cell_split_method_generation_seed
+    baseline_common_index: separate_secondary_table_inherit_full_population_hit_labels
+
+  model:
+    id: qwen3.8-27b-fp8
+    checkpoint_repository: Qwen/Qwen3.8-27B-FP8
+    revision_source: serving_deployment_manifest
+    reasoning_effort: medium
+    enable_thinking: true
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+    generation_seeds: [42]
+    logical_context_tokens: 262144
+    output_budget: remaining_context
+    compaction:
+      enabled: true
+      reserve_tokens: 32144
+      keep_recent_tokens: 20000
+      nominal_trigger_tokens: 230000
+      preserve: [task_definition, complete_candidate_axis, all_ICL_examples]
+    request_timeout: remaining_episode_time
+    transient_error_retries: 3
+    sdk_retries: 0
+    pi_version_when_used: "1.5.0"
+
+  per_episode_budget:
+    max_model_requests: 16
+    max_tool_calls: 15
+    max_completion_tokens: 1048576
+    max_wall_seconds: 28800
+    tool_attempts_include_failures: true
+    reserve_final_model_turn: true
+    automatic_episode_rerun: false
+
+  evidence:
+    sources: [database, state, evo2, native_lm]
+    database_providers: [pubmed, opentargets, string, uniprot, reactome, go, hpa]
+    source_assets: frozen_versioned_bundle_lookup
+    database_numeric_binding: prebind_finite_split_TRAIN_calibrated_scores_on_candidate_axis
+    database_candidates_per_query: 64
+    source_excerpts_per_gene_per_query: 1
+    source_excerpt_max_chars: 256
+    source_excerpt_candidate_limit_large_tasks: 8
+    calibration: current_official_split_TRAIN_only
+    task_binding: same_artifact_digests_for_matching_dataset_split_and_method
+    reuse_across_splits: label_independent_raw_source_assets_only
+    missing_source: mask_and_renormalize
+    all_sources_missing: invalid_ranking
+    without_state: disable_STATE_observations_queries_and_source_weight
+    final_score_owner: deterministic_executor_applies_frozen_calibration_and_agent_weights
+    weight_epsilon: 0.001
+    max_abs_source_logit_delta: 4.0
+    preview_after_new_source_evidence: required_before_finalize
+
+  execution:
+    episode_workers: 8
+    max_inflight_per_endpoint: 4
+    parallel_tools_within_episode: false
+    memory_across_episodes: false
+    aggregate_budget: derive_from_episode_count_and_identical_per_episode_caps
+    token_accounting: exact_checkpoint_tokenizer_and_chat_template_including_reasoning_history
+    response_admission: validate_budget_and_response_contract_before_tool_execution
+
+state_preflight:
+  scope: each_dataset_split_all_50_Hallmarks_same_mapper_for_Dev10_and_full_test
+  prediction_checks:
+    - checkpoint_context_candidate_and_ordered_gene_axis_match
+    - expression_units_normalization_and_matched_controls_match
+    - finite_values_expected_shapes_and_explicit_missing_support
+    - signed_target_minus_control_effects_ranges_and_variability_recorded
+  mapper:
+    type: fold_local_StandardScaler_Ridge
+    inputs: signed_STATE_predicted_expression_deltas
+    targets: measured_current_split_TRAIN_Hallmark_mean_diff
+    fit_data: fit_partition_within_current_official_split_TRAIN
+    group: perturbed_gene_across_all_Hallmarks
+    inner_folds: 3
+    selection_folds: 3
+    outer_folds: 3
+    ridge_alpha_grid: [0.1, 1.0, 10.0]
+    scaler_and_head_fit: refit_inside_each_fit_fold
+    mapper_selection: grouped_validation_within_fit_tune_partitions_only
+    held_out_genes: excluded_from_both_fitting_and_mapper_selection
+    diagnostics: [held_out_macro_Spearman, held_out_MSE, fit_TRAIN_mean_baseline_MSE, coverage]
+    admission_rule: matching_task_precheck_spec_frozen_before_held_out_targets_are_opened
+    final_fit: freeze_selected_mapper_before_independent_precheck_reuse_exact_weights_in_TEST
+    state_weights: frozen
+  decision:
+    required: matching_saved_Ready
+    bind: [task, checkpoint, mapper, fit_tune_validation_ids, feature_axis, controls, prediction_sampling, prediction_artifacts, rule]
+    independent_check: reconstruct_mapper_scores_within_the_task_declared_tolerance
+    mapper_or_preprocessing_change: requires_a_new_matching_decision
+    missing_Not_ready_Inconclusive_or_mismatched: block_STATE_enabled_execution
+    preflight_and_grading: verify_saved_decision_and_binding_without_fitting_or_metric_recomputation
+
+budget_accounting:
+  unit: one_dataset_split_hallmark_method_generation_seed_episode
+  model_requests: count_each_dispatched_request_including_failed_or_rejected_responses
+  tool_calls: count_non_finalize_query_and_preview_attempts_including_rejection_and_cache_hits
+  finalize: consumes_model_request_output_tokens_and_wall_time_but_no_nonfinal_tool_slot
+  completion_tokens: sum_provider_completion_tokens_including_generated_reasoning
+  prompt_tokens: report_cumulative_cost_and_check_each_request_context_without_subtracting_from_completion_cap
+  per_request_output_allowance: min_remaining_episode_completion_tokens_262144_minus_prompt_tokens_after_compaction
+  minimum_output_allowance: 1024
+  request_timeout: remaining_episode_wall_seconds_after_queueing_compaction_and_preparation
+  compaction_accounting: include_model_dispatches_output_tokens_and_elapsed_time_in_episode_ledgers
+  retry_accounting: every_attempt_consumes_existing_request_output_and_time_caps
+  episode_clock: starts_before_episode_initialization_includes_queueing_compaction_tools_and_retries
+  unknown_usage: retain_pending_record_and_stop_without_automatic_replay
+  final_turn: must_fit_existing_model_request_output_context_and_time_limits
+  concurrency: scheduling_limit_each_episode_keeps_its_own_budget
+  experimental_selection_budget: follow_PerturbHD_recall_at_5_percent_budget
+
+comparison:
+  vc_definition: STATE
+  methods:
+    - id: qwen_only
+      label: Qwen-only
+      pi: false
+      apollo: false
+      vc: false
+      tools: []
+      final_scores: direct_model_scores
+    - id: qwen_pi
+      label: Qwen-Pi
+      pi: true
+      apollo: false
+      vc: false
+      tools: []
+      final_scores: direct_model_scores
+    - id: qwen_apollo_no_vc
+      label: Qwen-Apollo without STATE
+      pi: false
+      apollo: true
+      vc: false
+      tools: [query_database, query_evo2, preview_fusion, finalize]
+      final_scores: deterministic_train_calibrated_weighted_fusion
+    - id: qwen_apollo_vc
+      label: Qwen-Apollo with STATE
+      pi: false
+      apollo: true
+      vc: true
+      tools: [query_database, query_state, query_evo2, preview_fusion, finalize]
+      final_scores: deterministic_train_calibrated_weighted_fusion
+    - id: qwen_pi_apollo_no_vc
+      label: Qwen-Pi-Apollo without STATE
+      pi: true
+      apollo: true
+      vc: false
+      tools: [query_database, query_evo2, preview_fusion, finalize]
+      final_scores: deterministic_train_calibrated_weighted_fusion
+    - id: qwen_pi_apollo_vc
+      label: Qwen-Pi-Apollo with STATE
+      pi: true
+      apollo: true
+      vc: true
+      tools: [query_database, query_state, query_evo2, preview_fusion, finalize]
+      final_scores: deterministic_train_calibrated_weighted_fusion
+  pi_tool_transport: apollo_action_wraps_the_same_scientific_action_contract
+  pi_native_os_web_and_file_tools: disabled
+  no_state_mixture: refit_available_source_mixture_on_same_TRAIN_and_preserve_native_calibration
+  baseline_methods:
+    - id: train_mean-tabpfn_100pcs
+      label: Mean
+      prediction: TRAIN_mean_gene_response_with_official_PCA_TabPFN_readout
+    - id: genept_linear-tabpfn_100pcs
+      label: GenePT Linear
+      prediction: GenePT_linear_response_with_official_PCA_TabPFN_readout
+    - id: gears-tabpfn_100pcs
+      label: GEARS
+      prediction: GEARS_response_with_official_PCA_TabPFN_readout
+    - id: presage-tabpfn_100pcs
+      label: PRESAGE
+      prediction: PRESAGE_response_with_official_PCA_TabPFN_readout
+    - id: claude_opus_4_6-score-10000
+      label: Claude Opus 4.6
+      prediction: official_direct_score_predictions_with_10000_thinking_tokens
+  experimental_references:
+    - id: replicate-tabpfn_100pcs
+      label: Replicate
+      evidence: independent_replicate_response_with_official_PCA_TabPFN_readout
+    - id: replicate-AUCell
+      label: Replicate Direct
+      evidence: independent_replicate_AUCell_effects
+  baseline_protocol:
+    source: https://github.com/snap-stanford/perturb-hd/blob/36620ca45f18fb088dd894cea5336744524dff0a/analysis/notebooks/fig1_hit_discovery.ipynb
+    execution: replay_official_released_prediction_artifacts
+    artifact_binding: pin_dataset_split_readout_revision_and_prediction_sha256
+    development_scope: same_frozen_Dev10_panel
+    test_scope: all_12_dataset_split_units_and_all_50_Hallmarks
+    metrics: follow_PerturbHD
+    model_and_readout_config: retain_each_baseline_official_recipe_for_both_sets
+    supplementary_readouts: preserve_RidgeCV_suffix_as_separate_method_identity
+    comparison_index: frozen_upstream_common_index_for_all_compared_rows
+    full_axis_workflow_results: retain_separate_table
+    hit_labels: inherit_from_full_official_TEST_population
+    new_model_requests_for_replay: 0
+    generation_cost: original_generation_cost_separate_from_local_replay_cost
+    model_input_visibility: baseline_TEST_predictions_and_replicate_outcomes_grader_only
+  contrasts:
+    state_in_apollo: {treatment: qwen_apollo_vc, control: qwen_apollo_no_vc}
+    state_in_pi_apollo: {treatment: qwen_pi_apollo_vc, control: qwen_pi_apollo_no_vc}
+    pi_without_state: {treatment: qwen_pi_apollo_no_vc, control: qwen_apollo_no_vc}
+    pi_with_state: {treatment: qwen_pi_apollo_vc, control: qwen_apollo_vc}
+    pi_without_apollo: {treatment: qwen_pi, control: qwen_only}
+    apollo_bundle_without_state: {treatment: qwen_apollo_no_vc, control: qwen_only}
+    apollo_bundle_with_state: {treatment: qwen_apollo_vc, control: qwen_only}
+  episodes_qwen_methods: {development_K562: 60, development_four_cells: 240, full_test: 3600}
+  budget_comparison: six_Qwen_methods_have_identical_upper_bounds_baseline_replay_reports_its_own_cost
+  baseline_contrasts: each_Qwen_method_minus_each_prediction_baseline_on_matching_common_index_tasks
+  reference_reporting: experimental_reference_rows_in_the_same_metric_table
+
+# Operator checklist for the draft six-method comparison.
+procedure:
+  - stage: freeze_scope
+    action: select_scope_and_freeze_Qwen_methods_baseline_identities_and_official_comparison_index
+    output: resolved_configuration_task_index_and_config_hashes
+  - stage: prepare
+    action: bind_public_tasks_fit_and_validate_TRAIN_only_STATE_mapper_and_bind_grader_artifacts
+    output: public_payloads_frozen_mapper_prediction_diagnostics_saved_precheck_decision_and_asset_hashes
+  - stage: preflight
+    action: verify_STATE_prediction_evidence_matching_Ready_mapper_decision_and_runtime_bindings
+    output: preflight_receipt_with_STATE_mapper_decision_and_artifact_hashes
+  - stage: run
+    action: run_six_isolated_methods_on_every_declared_task_with_shared_episode_caps
+    output: model_requests_responses_tool_observations_usage_and_terminal_receipts
+  - stage: seal
+    action: validate_Qwen_predictions_verify_baseline_reference_artifacts_and_seal_scoring_inputs
+    output: prediction_seal_baseline_reference_hashes_per_source_coverage_and_retained_failure_records
+  - stage: grade
+    action: grade_Qwen_baselines_and_references_offline_following_PerturbHD_on_the_frozen_common_index
+    output: per_task_metrics_and_grading_receipts_bound_to_the_saved_mapper_decision
+  - stage: report
+    action: report_Qwen_and_baseline_contrasts_reference_rows_completion_cost_and_Dev10_full_agreement
+    output: method_scores_paired_comparisons_and_resource_summary
+
+consistency:
+  matching_task_key: [dataset, official_split, hallmark, method, generation_seed]
+  identical_fields: [metric_config, icl_examples, prompt_template, model_generation, per_episode_budget, tool_schemas, calibration_artifacts, source_artifacts]
+  allowed_changes: [cell_scope, split_scope, hallmark_scope, input_binding_paths, output_paths, aggregate_task_count]
+  artifact_identity: record_resolved_configuration_and_artifact_hashes_before_execution
+  parity_evidence: review_executed_code_paths_and_compare_outputs_on_matching_ordered_inputs
+  prediction_validation: exactly_one_finite_score_per_frozen_candidate
+  ranking_direction: larger_signed_effect_first
+  grading: isolated_after_declared_prediction_batch_is_locked
+  failures: retain_status_cost_and_missing_score_without_zero_imputation
+
+readiness:
+  directly_runnable: false
+  runner_entrypoint: null
+  missing_deliverables:
+    - published_six_method_runner_consuming_this_specification
+    - downloadable_frozen_source_and_calibration_asset_manifest
+    - qualified_aligned_runtime_compaction_retry_and_budget_implementation
+  development_RPE1_HepG2_Jurkat: exact_database_queries_pending
+  state_mapper_admission: require_prediction_sanity_evidence_and_matching_saved_Ready_for_each_STATE_binding
+  robotics_runtime_alignment: qualify_context_compaction_output_allocation_deadline_and_retry_accounting_before_execution
+  full_test: qualify_all_12_units_and_all_50_Hallmarks_with_the_same_shared_profile

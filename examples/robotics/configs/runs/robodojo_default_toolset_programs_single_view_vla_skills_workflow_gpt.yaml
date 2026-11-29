@@ -1,0 +1,17 @@
+# Full AlphaApollo recipe: program toolset + single-view locate (MoGe-2) + pi0.5 VLA
+# + rigid skills (rigid_skills) + closed-loop workflow (capability-level orchestration),
+# GPT via Pi. Inherits robodojo_default_toolset_programs_single_view_vla_workflow_gpt
+# and enables inline rigid_skills without modifying any base recipe.
+defaults:
+  - robodojo_default_toolset_programs_single_view_vla_workflow_gpt
+  - _self_
+
+driver:
+  options:
+    workspace:
+      skills:
+        enabled: true
+        mode: inline
+        names: [rigid_skills]
+execution:
+  run_id: robodojo-default-toolset-programs-single-view-vla-skills-workflow-gpt

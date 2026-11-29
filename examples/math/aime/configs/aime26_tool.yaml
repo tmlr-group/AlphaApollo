@@ -1,0 +1,123 @@
+defaults:
+  - /shared/workflow
+  # `enable_python_code` below opens the internal `<python_code>` entry, which
+  # is `model_visible=False`: no tool schema is sent, so a solver that is not
+  # told the protocol cannot reach it and this condition measures what vanilla
+  # measures. This preset is `vanilla_reasoning` with the four solver roles
+  # told how to write the block.
+  - override /shared/preset@workflow: python_code_reasoning
+  - _self_
+
+dataset:
+  path: ../../../../data/aime2026_30/v1/public/train.parquet
+  format: parquet
+  split: train
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    options:
+      backend:
+        options:
+          base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          api_key: ${oc.env:ALPHAAPOLLO_API_KEY,EMPTY}
+          timeout: 3600
+      # Same env indirection as base_url above. The packaged default is the
+      # placeholder `served-model`: a real server answers 404, every cell fails,
+      # and the report then reads as a score of zero rather than a broken config.
+      model: ${oc.env:ALPHAAPOLLO_MODEL,qwen3.5-27b}
+      sampling:
+        temperature: 0.0
+        # Bounded by the turn budget, not by the prompt. Every turn's output is
+        # retained in the next turn's prompt, and because the solver is told how
+        # to write a `<python_code>` block, so is every tool result:
+        #   base_prompt + max_turns * max_tokens + max_tool_calls * observation
+        #     <= max_model_len
+        #
+        # The observation term is bounded by the same Environment cap the `bash`
+        # sibling documents -- `<python_code>` results are projected through the
+        # same `tool_response_payload`, so each retained stream is truncated at
+        # `MAX_OBSERVATION_STREAM_BYTES` (1,024 bytes) with a visible marker.
+        # Before that cap a 50KB stream was worth up to ~31,000 tokens at the
+        # 1.64 bytes/token these payloads actually tokenize at, and one result
+        # could overrun the context on its own.
+        #
+        # With max_model_len 65,536 and the packaged budgets (max_turns 8,
+        # max_tool_calls 6):
+        #   base prompt reserve        2,500   (measured first turns 387-2,449)
+        #   8 turns * 6,000 tokens    48,000
+        #   6 observations * 1,399     8,394   (2 * 1,024 B at 1.64 B/tok + envelope)
+        #   total                     58,894   of 65,536 -- 10.1% headroom
+        #
+        # 6,000 is the per-reply ceiling, down from 12,000: halving it is what
+        # pays for 4 -> 8 turns and 2 -> 6 tool calls. Measured on the two runs
+        # where the solver is told it holds a tool and actually calls one
+        # (`runs/viz_cli_tools` and `runs/viz_py_tools`, six cells, 34 role-steps,
+        # 17 calls, all correct): the largest *solver* completion was 3,754 tokens
+        # and not one of them was clipped -- `finish_reason: length` appears
+        # exactly once in either run, on the verifier, never on the solver. 6,000
+        # is 1.6x that ceiling, so this buys interaction without trading a rare
+        # overflow for routine truncation.
+        #
+        # Note those runs' per-cell totals (up to 29,258 prompt / 19,961
+        # completion) are sums over independent role-step episodes, not one
+        # request: each solver role opens its own Environment and its own message
+        # list, so the largest single-turn prompt anywhere was 6,009. The bound
+        # below is per episode because that is the unit the server sees.
+        # `tests/unit/common/environment/test_budget_context_bound.py` pins the sum.
+        max_tokens: 6000
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              # Off on purpose. On this 65536-context server a thinking trace
+              # costs more than it returns: one AIME problem burned 25,295
+              # completion tokens and still stated no extractable answer, against
+              # 4,640 tokens and a correct answer with thinking off. The trace is
+              # retained turn to turn, so it also spends the same budget the
+              # max_tokens arithmetic above has to fit. Cost, not correctness --
+              # extraction handles a leaked `</think>` either way -- so the flag
+              # stays per-config for deployments that can afford it.
+              enable_thinking: false
+      max_turns: 8
+  verifier_runtime:
+    options:
+      backend:
+        options:
+          base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          api_key: ${oc.env:ALPHAAPOLLO_API_KEY,EMPTY}
+          timeout: 3600
+      model: ${oc.env:ALPHAAPOLLO_MODEL,qwen3.5-27b}
+      sampling:
+        temperature: 0.0
+        # Deliberately NOT held at the solver's 6,000. The verifier runs a single
+        # turn, so its bound is `base_prompt + 1 * max_tokens` -- 2,449 + 12,000
+        # = 14,449 against 65,536, roughly 4.5x headroom. None of the solver's
+        # turn arithmetic applies, so lowering this buys no context back.
+        #
+        # It is also the one role measured to exhaust its ceiling: across the two
+        # tool runs the verifier returned 190-326 tokens ten times out of eleven
+        # and once ran away and was clipped at 12,000 (`finish_reason: length`).
+        # 12,000 already failed to contain that; halving it could only truncate a
+        # verdict that would otherwise have parsed, for no safety gain.
+        max_tokens: 12000
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              # Off for the same reason as the solver above: a retained trace
+              # spends the shared 65536-token budget and buys nothing here.
+              enable_thinking: false
+
+environment:
+  options:
+    enable_python_code: true
+
+scoring:
+  dataset_root: ../../../../data
+  source_id: aime2026_30
+  version: v1
+  report_name: report.json
+
+output:
+  directory: ../../../../runs/aime26_tool

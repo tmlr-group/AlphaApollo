@@ -1,0 +1,1 @@
+system: ${prompts.base} Return only one complete Python source file.

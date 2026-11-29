@@ -1,0 +1,53 @@
+# A100 reproducible per-checkpoint Bio VC runtime build.
+#
+# The reviewed base image (localhost/alphaapollo-state-apollo:v3) already
+# contains the pinned arc-state 0.11.1 runtime and all eight Replogle
+# checkpoints byte-identical to the canonical checkpoint inventory.  Each build
+# keeps exactly one checkpoint (STATE_RELEASE) at the canonical in-container
+# path /models/state-model and removes the other seven, so one digest-pinned
+# image contains exactly one baked checkpoint.
+ARG STATE_BASE_IMAGE
+FROM ${STATE_BASE_IMAGE}
+
+USER 0
+
+ARG STATE_RELEASE
+ARG STATE_CHECKPOINT_SHA256
+ARG STATE_MODEL_SPEC_DIGEST
+ARG STATE_TOOL_CONTRACT_VERSION
+
+RUN test -n "${STATE_RELEASE}" \
+    && test -d "/models/${STATE_RELEASE}" \
+    && test "$(sha256sum "/models/${STATE_RELEASE}/checkpoints/best.ckpt" | awk '{print $1}')" = "${STATE_CHECKPOINT_SHA256}" \
+    && mv "/models/${STATE_RELEASE}" /models/state-model \
+    && rm -rf /models/fewshot /models/zeroshot \
+    && mkdir -p /opt/arc-state/bin \
+    && ln -sf /root/.local/share/uv/tools/arc-state/bin/python /opt/arc-state/bin/python \
+    && ln -sf /root/.local/share/uv/tools/arc-state/bin/state /opt/arc-state/bin/state \
+    && ln -sf python /opt/arc-state/bin/python3 \
+    && ln -sf python /opt/arc-state/bin/python3.12 \
+    && mkdir -p /usr/local/lib/python3.13/site-packages \
+    && echo "/root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages" > /usr/local/lib/python3.13/site-packages/arc_state.pth
+
+COPY bio_tool/ /opt/alphaapollo-bio/
+COPY identity/ /opt/alphaapollo-bio/
+
+COPY arc_state_patch/state/ /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/
+
+# This fixed image operation calls the copied domain verifier directly;
+# the public command parser lives in Core and is not installed in this image.
+RUN chmod -R a+rX /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state \
+    && /root/.local/share/uv/tools/arc-state/bin/python -m py_compile /opt/alphaapollo-bio/*.py \
+    && /opt/arc-state/bin/python -c 'import runpy; runpy.run_path("/opt/alphaapollo-bio/state_image_identity.py")["verify_state_image_identity"](identity_path="/opt/alphaapollo-bio/state-model-identity.json", mapping_path="/opt/alphaapollo-bio/state-public-mapping.json", model_dir="/models/state-model")' \
+    && /root/.local/share/uv/tools/arc-state/bin/python -m py_compile \
+        /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_predict.py \
+        /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_infer.py \
+    && chown -R 65532:65532 /opt/alphaapollo-bio /workspace /models
+
+LABEL org.opencontainers.image.title="AlphaApollo Bio VC runtime"
+LABEL org.opencontainers.image.state.release="${STATE_RELEASE}"
+LABEL org.opencontainers.image.state.checkpoint.sha256="${STATE_CHECKPOINT_SHA256}"
+LABEL org.opencontainers.image.state.model-spec.sha256="${STATE_MODEL_SPEC_DIGEST}"
+LABEL org.opencontainers.image.state.tool-contract.version="${STATE_TOOL_CONTRACT_VERSION}"
+
+USER 65532

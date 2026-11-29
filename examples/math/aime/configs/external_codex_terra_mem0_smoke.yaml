@@ -1,0 +1,34 @@
+defaults:
+  - external_codex_terra_memory_smoke
+  - _self_
+
+# Live one-problem evidence recipe for the complete persistent path:
+# Codex 5.6 Terra -> verifier-aware Workflow memory -> Mem0 -> local Chroma.
+# Run from the repository root after installing `.[memory]`. The Hugging Face
+# embedder path may be a local directory or a model identifier.
+memory:
+  mode: persistent
+  profile: full
+  top_k: 3
+  persistent_backend: mem0
+  persistent_config:
+    llm:
+      provider: openai
+      config:
+        model: unused-infer-false
+        api_key: unused-infer-false
+    embedder:
+      provider: huggingface
+      config:
+        model: ${oc.env:ALPHAAPOLLO_MEM0_EMBED_MODEL}
+    vector_store:
+      provider: chroma
+      config:
+        collection_name: alphaapollo_aime_terra_smoke
+        path: runs/external_codex_terra_mem0_smoke/chroma
+    history_db_path: runs/external_codex_terra_mem0_smoke/history.db
+    version: v1.1
+
+output:
+  directory: ../../../../runs/external_codex_terra_mem0_smoke
+  format: jsonl

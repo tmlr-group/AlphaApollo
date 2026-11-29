@@ -1,0 +1,252 @@
+"""Opt-in ownership of registered llama.cpp processes, never generation adapters.
+
+Only operator registry files may name executables, weights or endpoints. Browser
+actions select an ID and bounded settings. Immutable serving manifests describe
+configuration; separate receipts describe individual processes and observations.
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import re
+import subprocess
+import threading
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from alphaapollo.reasoning.agents.model.local import file_sha256
+from alphaapollo.task_service.models.config import (
+    DEFAULTS,
+    TRANSITIONAL,
+    backend_environment,
+    validate_settings,
+)
+from alphaapollo.task_service.models.observations import ModelObservations
+from alphaapollo.task_service.models.processes import ModelProcesses
+from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.task_service.tasks.recovery import digest
+
+
+class LocalModels(ModelProcesses, ModelObservations):
+    """One registry, one owner. Persisted PIDs never confer process ownership."""
+
+    def __init__(self, definitions, state):
+        self.root = state / ".models"
+        self.entries = {}
+        self.lock = threading.RLock()
+        self.closed = threading.Event()
+        self.monitor = None
+        if not isinstance(definitions, list):
+            raise ValueError("registry models must be a list")
+        for definition in definitions:
+            allowed = {"id", "name", "executable", "threads", "gpu_layers", "settings"}
+            if not isinstance(definition, dict) or set(definition) - allowed:
+                raise ValueError("Unsupported managed model registry fields.")
+            mid = definition.get("id")
+            if not isinstance(mid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", mid):
+                raise ValueError("Managed model ID must be a safe identifier.")
+            if mid in self.entries:
+                raise ValueError("Managed model IDs must be unique.")
+            executable = Path(definition["executable"]).resolve(strict=True)
+            if not executable.is_file() or not os.access(executable, os.X_OK):
+                raise ValueError("Managed backend must be an executable file.")
+            for key, default, maximum in (("threads", 4, 32), ("gpu_layers", 99, 999)):
+                value = definition.get(key, default)
+                if (
+                    type(value) is not int
+                    or not 0 <= value <= maximum
+                    or (key == "threads" and not value)
+                ):
+                    raise ValueError(f"Invalid managed backend {key}.")
+            settings = validate_settings(definition.get("settings", DEFAULTS))
+            self.root.mkdir(mode=0o700, exist_ok=True)
+            folder = self.root / mid
+            folder.mkdir(mode=0o700, exist_ok=True)
+            if (folder / "settings.json").exists():
+                settings = validate_settings(read_json(folder, "settings.json"))
+            self.entries[mid] = {
+                "id": mid,
+                "name": str(definition.get("name", mid))[:120],
+                "executable": executable,
+                "threads": definition.get("threads", 4),
+                "gpu_layers": definition.get("gpu_layers", 99),
+                "settings": settings,
+                "folder": folder,
+                "process": None,
+                "operation": None,
+                "state": "unloaded",
+                "error": None,
+                "confirmed": None,
+                "profiles": [],
+                "spec": None,
+            }
+
+    def bind(self, mid, recipe):
+        if mid not in self.entries:
+            raise ValueError("Profile names an unregistered managed model.")
+        entry = self.entries[mid]
+        runtime = recipe["runtimes"]["solver"]["options"]
+        backend = runtime["backend"]["options"]
+        local = backend["local_profile"]
+        url = urlsplit(backend["base_url"])
+        if (
+            url.scheme != "http"
+            or url.hostname != "127.0.0.1"
+            or not url.port
+            or url.username
+            or url.password
+            or url.query
+            or url.fragment
+            or url.path != "/v1"
+        ):
+            raise ValueError("Managed models require http://127.0.0.1:<port>/v1.")
+        if local.get("backend") != "llama.cpp":
+            raise ValueError("Managed models support llama.cpp profiles only.")
+        spec = {
+            "artifact": local["artifact"],
+            "artifact_path": local["artifact_path"],
+            "model": local["served_model"],
+            "context": local["context_tokens"],
+            "port": url.port,
+            "sampling": runtime["sampling"],
+            "timeout": backend["timeout"],
+        }
+        if entry["spec"] is not None and entry["spec"] != spec:
+            raise ValueError(
+                "Profiles sharing a managed model must agree on its serving configuration."
+            )
+        if any(
+            other["spec"] and other["spec"]["port"] == url.port and other is not entry
+            for other in self.entries.values()
+        ):
+            raise ValueError("Managed models require distinct loopback ports.")
+        entry["spec"] = copy.deepcopy(spec)
+        entry["endpoint"] = f"http://127.0.0.1:{url.port}"
+        if "backend_version" not in entry:
+            version = subprocess.run(
+                [str(entry["executable"]), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+                env=backend_environment(),
+            )
+            entry["backend_version"] = (version.stdout + version.stderr).strip()[:2000]
+            build = re.search(r"build (\d+), commit ([a-f0-9]+)", entry["backend_version"])
+            entry["build_info"] = f"b{build[1]}-{build[2]}" if build else None
+            help_text = subprocess.run(
+                [str(entry["executable"]), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+                env=backend_environment(),
+            ).stdout
+            if not all(
+                flag in help_text for flag in ("--cache-ram", "--sleep-idle-seconds", "--reasoning")
+            ):
+                raise ValueError(
+                    "Backend lacks cache/sleep/reasoning controls; "
+                    "use the documented llama.cpp build."
+                )
+            entry["backend_sha256"] = file_sha256(entry["executable"])
+        entry["profiles"].append(recipe)
+        self._manifest(entry)
+
+    def _manifest(self, entry):
+        spec = entry["spec"]
+        value = {
+            "version": 1,
+            "kind": "managed_serving_configuration",
+            "backend_version": entry["backend_version"],
+            "backend_sha256": entry["backend_sha256"],
+            "artifact": spec["artifact"],
+            "serving": {
+                "parallel": 1,
+                "ctx_size": spec["context"],
+                "predict": spec["sampling"]["max_tokens"],
+                "threads": entry["threads"],
+                "n_gpu_layers_requested": entry["gpu_layers"],
+                "jinja": True,
+                "reasoning": "off",
+                "cache_ram_mib": entry["settings"]["cache_mib"],
+                "sleep_idle_seconds": entry["settings"]["idle_seconds"] or -1,
+            },
+        }
+        path = entry["folder"] / ("serving-" + digest(value) + ".json")
+        if not path.exists():
+            atomic_json(path, value)
+        elif read_json(path.parent, path.name) != value:
+            raise ValueError("Managed serving manifest has changed; restore its verified contents.")
+        entry["manifest"] = path
+        entry["manifest_sha256"] = file_sha256(path)
+        for recipe in entry["profiles"]:
+            recipe["runtimes"]["solver"]["options"]["backend"]["options"]["local_profile"][
+                "server_manifest"
+            ] = str(path)
+
+    @staticmethod
+    def _verify_manifest(entry):
+        if file_sha256(entry["manifest"]) != entry["manifest_sha256"]:
+            raise ValueError("Managed serving manifest changed; generation/loading refused.")
+
+    def admit(self, mid):
+        with self.lock:
+            entry = self.entries[mid]
+            self._verify_manifest(entry)
+            if entry["state"] in TRANSITIONAL:
+                raise ValueError("Model is changing state; wait until it is loaded or sleeping.")
+            self._observe(entry)
+            if entry["state"] not in {"loaded", "sleeping"}:
+                raise ValueError("Open Local models and load this model before sending a message.")
+            return {
+                **self._view(entry),
+                "pid": entry["process"].pid,
+                "serving_manifest": str(entry["manifest"]),
+            }
+
+    def action(self, mid, action, body):
+        with self.lock:
+            if mid not in self.entries:
+                raise ValueError("Select a registered local model.")
+            entry = self.entries[mid]
+            if self.closed.is_set() or entry["state"] in TRANSITIONAL:
+                raise ValueError("Model operation is already in progress; wait for it to settle.")
+            if action not in {"load", "unload", "settings"}:
+                raise ValueError("Unsupported model action.")
+            chosen = validate_settings(body) if action == "settings" else None
+            if chosen is None and body != {}:
+                raise ValueError("Load and unload require an empty object.")
+            self._observe(entry)
+            if entry["state"] == "external":
+                raise ValueError(
+                    "This port belongs to an external service; "
+                    "Apollo will not stop or reconfigure it."
+                )
+            if chosen is not None:
+                previous = entry["settings"]
+                entry["settings"] = chosen
+                try:
+                    self._manifest(entry)
+                    atomic_json(entry["folder"] / "settings.json", chosen)
+                except Exception:
+                    entry["settings"] = previous
+                    self._manifest(entry)
+                    raise
+            restart = action == "settings" and entry["process"] is not None
+            if (
+                (action == "unload" and entry["process"] is None)
+                or (action == "settings" and not restart)
+                or (action == "load" and entry["state"] == "loaded")
+            ):
+                return self._view(entry)
+            wake = action == "load" and entry["state"] == "sleeping"
+            entry["state"] = "unloading" if action == "unload" else "loading"
+            entry["error"] = None
+            operation = threading.Thread(
+                target=self._operate, args=(entry, action, wake), daemon=True
+            )
+            entry["operation"] = operation
+            operation.start()
+            return self._view(entry)

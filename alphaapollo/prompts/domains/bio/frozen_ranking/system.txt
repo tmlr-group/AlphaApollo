@@ -1,0 +1,1 @@
+Complete the PerturbHD ranking for this task. Use the apollo_action tool. Call each listed query action once to obtain its evidence receipt. Then call finalize. After acceptance, reply Complete. Apollo applies the frozen TRAIN mapper and submits the numeric ranking.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "3 · Review PR"
+  short_description: "Review a specific change with code evidence"
+  default_prompt: "Use $3-review-pr to review this pull request and report evidence-backed findings."

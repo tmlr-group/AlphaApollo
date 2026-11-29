@@ -1,0 +1,21 @@
+# Copy to runtime.yaml and fill in real assets. Paths resolve relative to the directory of runtime.yaml.
+# This file is an asset-binding template; it does not claim that the paths below exist.
+freeze_root: /replace/with/ready-perturbhd-freeze
+bindings_root: /replace/with/eight-reviewed-state-bindings
+review_inventory: /replace/with/state-eligibility-review.json
+unit_assets: unit_assets.yaml
+database_snapshot:
+  path: database_snapshot.yaml
+  sha256: REPLACE_WITH_REAL_FILE_SHA256
+# All trials share a persistent ledger; never replace or delete a consumed TEST scope to rerun.
+evaluator_ledger_root: /replace/with/persistent-protected-test-ledger
+# API base of the provider or a compatible gateway; keep prefixes such as /v1, the script appends /chat/completions.
+api_base: https://your-provider.example/v1
+api_key_env: LLM_API_KEY # Read from the environment; the YAML holds no secret.
+# Execution mode is independent of the scientific budget; native is used when omitted.
+# resident/resident_graph require rebuilding, reviewing, and binding an image digest that includes state_worker.py.
+# Cell lines may share a GPU; each model keeps its own worker, and STATE calls on one GPU run serially.
+state_execution:
+  mode: native # native | resident | resident_graph
+  gpu_memory_limit_gib: 12
+  min_free_gib: 12

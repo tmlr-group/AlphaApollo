@@ -1,0 +1,33 @@
+# Harness host env for rd-sim runs, on top of a base Python 3.11 env that already provides
+# numpy, pydantic, pyyaml, pandas, pyarrow, httpx, anyio and pillow (for example the Pi_05
+# OpenPI venv under RoboDojo's XPolicyLab). Versions match the reference alphaapollo-robotics
+# env (Python 3.11.18). AlphaCore, AlphaDiana and AlphaCore CLI install from their GitHub
+# sources (docs/INSTALL.md), not from PyPI: pass their directories with --site-dir.
+antlr4-python3-runtime==4.9.3
+cffi==2.1.1
+cryptography==50.0.2
+httpcore2==2.16.0
+httpx-sse==0.4.3
+httpx2==2.16.0
+hydra-core==1.3.8
+jiter==0.19.0
+jsonargparse==4.53.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+lazyregistry==0.4.0
+mcp==1.30.0
+omegaconf==2.3.1
+openai==3.51.0
+pycparser==3.12
+pydantic-settings==2.16.3
+PyJWT==2.15.1
+python-dotenv==1.2.4
+python-multipart==0.0.33
+referencing==0.37.0
+rpds-py==2026.9.1
+sniffio==1.3.1
+sse-starlette==3.7.0
+starlette==1.10.0
+truststore==0.10.5
+typeshed_client==2.15.0
+uvicorn==0.54.0

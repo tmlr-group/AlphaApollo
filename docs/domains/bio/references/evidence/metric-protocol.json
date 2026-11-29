@@ -1,0 +1,48 @@
+{
+  "purpose": "K562 Dev10 workflow efficiency and biological ranking quality",
+  "evaluation_kind": "offline development subset; formal full50 benchmark_grade unchanged",
+  "dataset": "replogle_k562_essential_full",
+  "split": 1,
+  "hallmarks": [
+    "HALLMARK_PEROXISOME",
+    "HALLMARK_ALLOGRAFT_REJECTION",
+    "HALLMARK_INFLAMMATORY_RESPONSE",
+    "HALLMARK_HEME_METABOLISM",
+    "HALLMARK_MYC_TARGETS_V1",
+    "HALLMARK_HEDGEHOG_SIGNALING",
+    "HALLMARK_HYPOXIA",
+    "HALLMARK_MITOTIC_SPINDLE",
+    "HALLMARK_NOTCH_SIGNALING",
+    "HALLMARK_PANCREAS_BETA_CELLS"
+  ],
+  "full_candidates": 502,
+  "official_effect_member": "analysis_data/mean_effects_aucell/replogle_k562_essential_full-h.all-all.pq",
+  "hit_definition": "full official TEST signed mean_diff descending top floor(0.02*N); inclusive boundary ties",
+  "metrics": {
+    "recall_at_budget": 0.05,
+    "recall_at_fdr": 0.2,
+    "tie_permutations": 100,
+    "seed": 0
+  },
+  "RF20_definition": "official retrospective last cutoff with empirical FDR <= 20%; TEST truth used offline",
+  "ranking_scores": "N-rank ordinal scores; no probability calibration",
+  "cohorts": [
+    "full official TEST 502 genes/task for workflow and initial STATE ranking",
+    "canonical 12-stream intersection for all baseline comparisons; inherit full-TEST hits"
+  ],
+  "selection": "frozen TRAIN-selected Dev10; no selection or workflow updates after grading",
+  "new_model_calls": 0,
+  "new_STATE_calls": 0,
+  "original_run": "../../artifacts/runs/bio-dev10-live-20261112/K562-003",
+  "compact_run": "../../artifacts/runs/bio-dev10-context-compact-20261112-v2/K562-compact-v2-001",
+  "bundle": "../../artifacts/perturbhd-dev10-20261112",
+  "packages": {
+    "AlphaDiana": "0.2.0",
+    "numpy": "2.5.4",
+    "pandas": "3.1.1",
+    "scipy": "1.18.1"
+  },
+  "metric_sha256": "b67cb9374b291811ab9434b5a48d8b3e7233761ffd8c4b819935bdcfc1053a92",
+  "locked_inputs_sha256": "18858fb9320edb30cafa0c1199ac55cec84c54c141a4f9ccae06f1f1c47683ad",
+  "metric_module": "alphadiana.scorer.bio.metrics"
+}

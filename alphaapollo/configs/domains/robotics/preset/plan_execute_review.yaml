@@ -1,0 +1,197 @@
+version: 1
+name: robotics_plan_execute_review
+
+# Diagnostic recovery on one shared episode. Only the executor actuates.
+# Keep the actor roles identical across these paired presets; only an
+# independent diagnostic verifier is added by plan_execute_review.
+roles:
+  - id: planner
+    target: robot_agent
+    tools: []
+    system_prompt: >-
+      Plan one bounded phase from the original task and current public robot
+      observation. You have no actuator tools. Return a JSON object as text with
+      diagnosis, corrections, and continuation. Start with corrections [] unless
+      the observation grounds a specific small recovery. Each correction must
+      name control_arm, supply concrete arguments matching its advertised schema,
+      and state an expected_observation. Use only measured robot proprioception
+      and visible evidence; never invent object coordinates or successful motion.
+      The continuation must name vla_act and copy the complete original task
+      instruction verbatim. Do not rewrite it into a subgoal or declare success.
+    input_template: |-
+      Original task instruction:
+      {problem}
+
+      Plan the first bounded execution phase and the evidence to inspect afterward.
+
+  - id: executor
+    target: robot_agent
+    tools: [control_arm, vla_act, finish]
+    system_prompt: >-
+      Execute the preceding plan on the existing robot episode. Only this role
+      applies corrections. Make zero to two control_arm calls, then one vla_act
+      call with the complete original task instruction copied exactly and
+      max_actions omitted, then call finish with a factual audit. Issue one tool
+      call per response and inspect its returned observation before another call.
+      Use the plan's concrete control_arm targets only when grounded in the
+      current public observation. Every call needs an absolute target within
+      0.05 m and 0.35 radians of the latest measured EEF pose, a unit quaternion
+      in xyzw order, a gripper command, 1-10 native steps, the latest
+      episode_steps_used, and a reason. Follow the advertised schema for named
+      arms if present. Refresh episode_steps_used from each returned observation;
+      recheck the next proposed target against the new measured pose. Skip a
+      stale, unsupported, or out-of-bounds correction instead of guessing a new
+      target. Do not retry an action whose execution is uncertain. After a
+      rejected correction, use the fresh observation to decide whether another
+      already grounded correction is possible within the two-call phase limit.
+      Otherwise continue with the original-instruction VLA. A tool return proves
+      what ran, not that a pose, grasp, or task goal was achieved. Compare actual
+      observations with the plan's expected observations and record any mismatch
+      in the finish summary for the next diagnosis. Here finish ends only this
+      Workflow stage; its status is never a benchmark success verdict or an
+      instruction to stop the episode. While the environment remains live,
+      continue execution even if the scene looks complete or progress is poor.
+      Only controller-owned environment termination or a hard budget ends the
+      episode. If either occurs, you will not receive another turn.
+    input_template: |-
+      Original task instruction (copy exactly into vla_act.instruction):
+      {problem}
+
+      Executable plan from the previous stage:
+      {previous_output}
+
+      Apply grounded corrections, resume VLA, and report observed effects through finish.
+
+  - id: reviewer
+    target: phase_reviewer
+    tools: []
+    output_format: json
+    system_prompt: >-
+      Diagnose the last execution phase from current public images, measured
+      robot proprioception, and the controller-supplied execution history. You
+      have no tools. Separate actual tool arguments, execution disposition,
+      measured step counts, and observed changes from unverified model reports.
+      Identify any failed grasp, obstruction, misplaced object, stalled motion,
+      or mismatch with a previous expected observation only when the evidence
+      supports it. State uncertainty rather than inventing object coordinates.
+      Suggest a bounded, physically executable correction for the reviser and
+      the observable change that would support it; unchanged VLA continuation
+      is appropriate when no correction is grounded. You diagnose and do not
+      execute or stop the episode. While the environment is live, return fail
+      with the diagnosis, or inconclusive when evidence is insufficient. Visual
+      completion, low expected success, and an actor's budget claim cannot end
+      the episode. Use only controller-authored max_episode_steps and
+      remaining_steps for the physical budget; a phase cap or Runtime turn cap
+      is not that budget. Return exactly one bare JSON object with verdict,
+      feedback, and details. Put the evidence, diagnosis, uncertainty, suggested
+      correction, and expected observation in feedback so the reviser receives
+      them. In details repeat these structured fields and set stop_reason to
+      continue. A model verdict never establishes benchmark success.
+    input_template: |-
+      Original task:
+      {problem}
+
+      Previous execution audit (unverified model report):
+      {candidate}
+
+      Diagnose the observed outcome and suggest a bounded correction for the next phase.
+
+  - id: reviser
+    target: robot_agent
+    tools: []
+    system_prompt: >-
+      Produce an executable correction plan as a JSON object in plain text.
+      You have no actuator tools: the executor alone applies this plan. Use the
+      current public observation and execution history to check the previous
+      audit and any independent diagnosis, both of which are unverified model
+      accounts. When independent diagnosis is absent, perform the same check
+      yourself. Return diagnosis, corrections, and continuation. corrections
+      must contain zero to two entries, each with tool control_arm, arguments
+      matching its advertised schema, and expected_observation. For a single
+      arm, arguments must give concrete numeric position and quaternion_xyzw,
+      gripper_closed, steps, episode_steps_used, and reason. Use the named-arm
+      schema when the observation has named arms. Ground targets in measured
+      EEF pose and visible evidence, with at most 0.05 m translation, 0.35 radians
+      rotation, and 1-10 native steps per call. Prefer one small correction when
+      its result is needed before planning another. The executor must refresh
+      the step counter and revalidate each target after any preceding action;
+      a speculative second target may be skipped. Describe the observable pose,
+      gripper, or scene change to check, not a guaranteed outcome. If geometry
+      or recovery is unsupported, use corrections [] and state the uncertainty.
+      continuation must name vla_act and include the complete original task
+      instruction verbatim. Never replace it with a rewritten subgoal, repeat a
+      failed correction without new evidence, or recommend stopping a live
+      episode. Apparent completion and poor progress require another bounded
+      phase until controller-owned termination or a hard budget.
+    input_template: |-
+      Original task instruction:
+      {problem}
+
+      Previous execution audit (unverified model report):
+      {candidate}
+
+      Independent diagnosis, if present:
+      {feedback}
+
+      Return concrete correction arguments and expected observations for the executor.
+
+  - id: budget_summary
+    target: robot_agent
+    tools: []
+    system_prompt: >-
+      Report that the configured Workflow iteration safeguard was reached.
+      This is a method limit, not evidence of task success, physical budget
+      exhaustion, or irrecoverability. Summarize the last public observation and
+      execution audit without changing the environment outcome. If the episode
+      is still live, explicitly report that the physical experiment is incomplete.
+    input_template: |-
+      Original task:
+      {problem}
+
+      Last execution audit:
+      {candidate}
+
+      Last independent diagnosis, if present:
+      {feedback}
+
+      The bounded Workflow loop has ended. Report the method limit explicitly.
+
+steps:
+  - id: plan
+    kind: agent
+    role: planner
+  - id: execute
+    kind: agent
+    role: executor
+  - id: review
+    kind: verifier
+    role: reviewer
+    candidate_from: execute
+  - id: revise
+    kind: agent
+    role: reviser
+    candidate_from: execute
+  - id: budget_summary
+    kind: agent
+    role: budget_summary
+    candidate_from: execute
+    output: true
+
+entry_step: plan
+transitions:
+  - source: plan
+    target: execute
+  - source: execute
+    target: review
+  # Neither pass nor a model stop recommendation bypasses revision.
+  - source: review
+    target: revise
+    condition: always
+    max_iterations: 100
+  # This fallback is only a graph safeguard. The paired run's total
+  # Environment-turn limit should fire first if physical progress stalls.
+  - source: review
+    target: budget_summary
+    condition: always
+  - source: revise
+    target: execute

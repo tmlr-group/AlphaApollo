@@ -1,0 +1,13 @@
+# Attach each episode to one operator-owned shared RoboDojo policy service.
+# Start it with the Python serve() operation of
+# alphaapollo.domains.robotics.policy.serving.robodojo_server, as shown in
+# examples/robotics/ROBODOJO.md ("Start optional sidecars").
+# Memory60 task-scoped RNG is not supported by this external deployment.
+# Every episode opens its own session; the recipe never spawns or stops the service.
+type: robodojo_native
+options:
+  lifecycle: external
+  checkpoint_sha256: ${oc.env:APOLLO_ROBODOJO_CHECKPOINT_SHA256}
+  port: 18830
+  startup_timeout_s: 180
+  infer_timeout_s: 300

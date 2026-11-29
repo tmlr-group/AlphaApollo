@@ -1,0 +1,6 @@
+
+## Available evidence
+
+Use public TRAIN effects, shared public TRAIN response artifacts and cited database evidence
+to infer TEST candidate rankings. STATE prediction is not available in this method.
+Interpret TRAIN response analysis as evidence about TRAIN perturbations in this cell context.

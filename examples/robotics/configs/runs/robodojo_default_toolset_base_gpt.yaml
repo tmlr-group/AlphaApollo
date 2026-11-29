@@ -1,0 +1,25 @@
+# GPT via Pi Coding Agent: the base toolset with a lean image context. Base recipe and control for
+# the GPT default (robodojo_default_toolset_gpt.yaml) and every composed GPT recipe.
+# Inherits robodojo_default_toolset_base.yaml and switches only the model side to
+# provider: openai (gpt-6.1-terra, thinking: low; sampling, context_limit and
+# audit_directory are null so Pi manages the context window itself).
+# Sign in directly inside Pi Coding Agent on the run host (`pi` -> `/login openai`,
+# verify with `pi auth check --provider openai --json`). No credentials enter the
+# episode container.
+defaults:
+  - robodojo_default_toolset_base
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,gpt-6.1-terra}
+      session:
+        model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,gpt-6.1-terra}
+        provider: openai
+        thinking: ${oc.env:ALPHAAPOLLO_AGENT_EFFORT,low}
+        context_limit: null
+        sampling: null
+        audit_directory: null
+execution:
+  run_id: robodojo-default-toolset-base-gpt

@@ -1,0 +1,58 @@
+FROM docker.io/library/python@sha256:29113dcae7aad06daa8e95260fa09f27d62be33b9687ea3774f771d601a02256
+
+ARG STATE_VERSION
+ARG STATE_CHECKPOINT_SHA256
+ARG STATE_RELEASE
+ARG STATE_MODEL_SPEC_DIGEST
+ARG STATE_TOOL_CONTRACT_VERSION
+
+LABEL org.opencontainers.image.title="AlphaApollo Bio VC runtime"
+LABEL org.opencontainers.image.version="${STATE_VERSION}"
+LABEL org.opencontainers.image.description="Pinned STATE model and fixed AlphaApollo Bio operations"
+LABEL org.opencontainers.image.state.release="${STATE_RELEASE}"
+LABEL org.opencontainers.image.state.checkpoint.sha256="${STATE_CHECKPOINT_SHA256}"
+LABEL org.opencontainers.image.state.model-spec.sha256="${STATE_MODEL_SPEC_DIGEST}"
+LABEL org.opencontainers.image.state.tool-contract.version="${STATE_TOOL_CONTRACT_VERSION}"
+
+ENV VIRTUAL_ENV=/opt/arc-state
+ENV PATH=/opt/arc-state/bin:/usr/local/bin:/usr/bin:/bin
+ENV HOME=/tmp
+ENV XDG_CACHE_HOME=/tmp/.cache
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV WANDB_MODE=disabled
+ENV OMP_NUM_THREADS=1
+ENV OPENBLAS_NUM_THREADS=1
+ENV MKL_NUM_THREADS=1
+ENV NUMEXPR_NUM_THREADS=1
+ENV NUMBA_DISABLE_JIT=1
+
+COPY runtime/ /opt/arc-state/
+COPY model/ /models/state-model/
+COPY bio_tool/ /opt/alphaapollo-bio/
+COPY identity/ /opt/alphaapollo-bio/
+COPY arc_state_patch/state/ /opt/arc-state/lib/python3.12/site-packages/state/
+
+# This fixed image operation calls the copied domain verifier directly;
+# the public command parser lives in Core and is not installed in this image.
+# The staged uv tool uses its host interpreter through an absolute symlink.
+# Bind it to the pinned base image's Python while retaining the tool packages.
+RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bin/python3.12 \
+    && ln -s /usr/local/bin/python /opt/arc-state/bin/python \
+    && ln -s python /opt/arc-state/bin/python3 \
+    && ln -s python /opt/arc-state/bin/python3.12 \
+    && sed -i '1c #!/opt/arc-state/bin/python' /opt/arc-state/bin/state \
+    && test "$(python -c 'import importlib.metadata as m; print(m.version("arc-state"))')" = "${STATE_VERSION}" \
+    && echo "${STATE_CHECKPOINT_SHA256}  /models/state-model/checkpoints/best.ckpt" | sha256sum -c - \
+    && python -c 'import runpy; runpy.run_path("/opt/alphaapollo-bio/state_image_identity.py")["verify_state_image_identity"](identity_path="/opt/alphaapollo-bio/state-model-identity.json", mapping_path="/opt/alphaapollo-bio/state-public-mapping.json", model_dir="/models/state-model")' \
+    && state --help >/dev/null \
+    && python -m py_compile \
+        /opt/alphaapollo-bio/*.py \
+        /opt/arc-state/lib/python3.12/site-packages/state/_cli/_tx/_predict.py \
+        /opt/arc-state/lib/python3.12/site-packages/state/_cli/_tx/_infer.py \
+    && mkdir -p /workspace/inputs /workspace/outputs \
+    && chown -R 65532:65532 /workspace /opt/alphaapollo-bio
+
+WORKDIR /workspace
+USER 65532:65532
+
+CMD ["/opt/arc-state/bin/python", "/opt/alphaapollo-bio/container_entrypoint.py"]

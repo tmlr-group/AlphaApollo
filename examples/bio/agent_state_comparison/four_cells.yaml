@@ -1,0 +1,66 @@
+# Full inference experiment: given a cell line and a Hallmark, rank all TEST perturbation candidates.
+# This YAML is read by run_experiment.py in this directory; do not pass it to the old allocation CLI.
+# Paths and digests of all run assets live in a separate runtime.yaml; keep machine paths out of the experiment definition.
+schema_version: 3
+experiment_id: pr601-four-cells-official-split1
+dataset:
+  cells: [K562, RPE1, HepG2, Jurkat]
+  official_split: 1         # Import official split 1; never randomly split single cells or sgRNAs.
+  hallmarks: all_frozen_50  # Keep all 50 biological-process ranking tasks.
+  candidates: full_frozen_index # No genes removed; the candidate count follows the Ready freeze.
+  repeat_seed: 42          # Computational repeat id, not a new biological data split.
+methods: [agent_only, agent_state] # Two methods, no added ablations.
+agent:
+  model: REPLACE_WITH_MODEL_ID # Use a model ID that the API provider supports for tool calls.
+  output_token_field: max_tokens # Change to max_completion_tokens if the API requires it.
+  request_options: {}        # Optional provider parameters; thinking/reasoning_effort is not sent by default.
+  max_episode_tokens: 120000 # Cumulative input+output usage; repeated context is also counted.
+  max_request_tokens: 60000  # Input+output budget per API request.
+  max_output_tokens: 16384   # Leaves room for the full final JSON of about 500 genes plus model output.
+  max_llm_requests: 51       # Total model request cap; one reply may request several independent tools.
+  timeout_seconds: 600       # Timeouts are not retried automatically; in-flight reservations stay in the local record.
+  train_examples: 20         # Public TRAIN examples per Hallmark, chosen deterministically by gene name.
+execution:
+  episode_workers: 4        # Independent sessions may run concurrently; each uses its own artifacts/ledger.
+  llm_max_inflight: 4        # At most four in-flight API requests.
+  state_max_inflight_per_gpu: 1 # GPU container runs serially; four LLM workers do not mean four times the GPU throughput.
+  parallel_tool_calls: false # The backend executes one at a time; the model may still request several independent tools in one reply.
+tools:
+  max_attempts: 50           # Same for both methods; after the cap only the final output is accepted.
+  count_failures_and_cache_hits: true # Failures, rejections, and cache hits each consume one attempt.
+  max_observation_bytes: 1048576 # Tool output cap; oversized output is an error rather than silently truncated science.
+  analysis_top_n: 5        # DE/enrichment explicitly request top_n<=5; DE keeps only these rows and enrichment uses them.
+  common:                   # Both methods use the same tools and public TRAIN artifacts.
+    - artifact_get
+    - bio_database_retrieve
+    - response_matrix_inspect
+    - feature_lookup
+    - anndata_qc
+    - differential_expression
+    - pathway_enrich
+  state_extra: [state_predict, response_analyze, effect_to_hit_rank] # STATE inference, summary, and full ranking.
+state:
+  train: false              # Load only the reviewed checkpoint; STATE is not trained.
+  basal_cells: 64           # Real non-targeting controls from the same cell line.
+  controls_per_call: 64     # Each prediction keeps paired controls to verify provenance and the expression axis.
+  scout_cells_per_candidate: 64 # The coordinator runs an initial scout on the S candidates STATE supports.
+  append_rounds: 10         # At most ten Agent-initiated append rounds.
+  append_candidates: 5     # At most five perturbations per round, 64 cells each.
+  append_cells_per_candidate: 64
+  readout: frozen_existing_head # A frozen TRAIN-only readout converts predictions into the target Hallmark effect.
+  refit: false             # The readout is not refit; mean change over all genes never replaces the Hallmark score.
+  cache: disabled          # This version really calls the GPU; no caching speedup is implemented or promised.
+  # The scout does not count toward the Agent's 50 tool attempts, but does count in the STATE ledger.
+  # At most 11 STATE calls and 64*S+3200 target cells; the ten append rounds use ten of the 50 tool attempts.
+database:
+  mode: replay             # Public evidence is fetched during preparation; episodes make no database network calls.
+  sources: [pubmed, opentargets, string, uniprot, reactome, go, hpa]
+  max_candidates: 20       # At most twenty candidates per query; still counts as one Agent tool attempt.
+  max_records: 5           # At most five records per candidate per source; the snapshot must cover these exact queries.
+  allow_live_fallback: false # A cache miss never silently falls back to live queries.
+  # KEGG is disabled. Reactome/GO/HPA coverage is tested; the other four sources need preparation and acceptance.
+evaluation:
+  budget_fraction: 0.05     # Official Recall@5% budget.
+  fdr_target: 0.20          # Official Recall@20% FDR.
+  online_calls: 0           # The Agent has no benchmark_validate; TEST feedback is never queried.
+  grade_after_all_predictions_lock: true # Grade only once both methods, all Hallmarks, and all candidates are complete.

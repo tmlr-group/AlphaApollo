@@ -1,0 +1,36 @@
+# One Pi chain. Task selection, seed sweeps and concurrency belong to the run manifest.
+defaults:
+- common
+- /domains/software/flashinfer_bench/variants@settings: pi
+- _self_
+backend: pi
+settings:
+  run_id: official-three-seed
+  bridge_directory: /opt/diana/alphadiana/harness/_native/deploy
+  pi:
+    model: ${settings.model}
+    api_base: http://127.0.0.1:19460/v1
+    api_key: keyless
+    timeout: null
+    context_window: ${settings.context_limit}
+    max_turns: ${settings.max_turns}
+    reasoning: ${settings.thinking}
+    system_prompt: ${settings.system}
+    runtime_settings:
+      context_window: ${settings.context_limit}
+      output_budget: remaining_context
+      sampling:
+        temperature: ${settings.sampling.temperature}
+        top_p: ${settings.sampling.top_p}
+        seed: ${settings.sampling.seed}
+      reasoning: ${settings.thinking}
+      compaction:
+        enabled: true
+        reserve_tokens: 16384
+        keep_recent_tokens: 20000
+      transient_retries: 2
+  transport_sampling:
+    top_k: ${settings.sampling.top_k}
+    reasoning_effort: ${settings.thinking}
+  prompt_profile: official-baseline-pi-3x100x5-v1
+  evidence_encoding: ieee754_nonfinite_strings_v1

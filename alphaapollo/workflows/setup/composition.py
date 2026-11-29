@@ -1,0 +1,545 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Validate and compose resources for the general Workflow application.
+
+Resource families own their validation and construction; this public entry point
+resolves cross-resource bindings before acquisition. Robotics composes its own resources."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from alphaapollo.reasoning.agents.external_agent_runtime import (
+    FINAL_RESPONSE_MODES,
+    ExternalAgentRuntime,
+)
+from alphaapollo.records._json import _thaw_json
+from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig
+from alphaapollo.workflows.environment_binding import (
+    WorkflowEnvironmentBinding,
+    validate_environment_binding,
+)
+from alphaapollo.workflows.generation_binding import WorkflowGenerationBinding
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
+from alphaapollo.workflows.setup import environment as environment_resources
+from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
+from alphaapollo.workflows.setup import runtime as runtime_resources
+from alphaapollo.workflows.setup import verifier as verifier_resources
+from alphaapollo.workflows.setup.lifecycle import ExecutionResources as ExecutionResources
+from alphaapollo.workflows.setup.math import resources as math_resources
+from alphaapollo.workflows.workspace_binding import (
+    WorkflowWorkspaceBinding,
+    validate_workspace_binding,
+)
+
+__all__ = [
+    "ExecutionResources",
+    "WorkflowEnvironmentBinding",
+    "WorkflowGenerationBinding",
+    "WorkflowWorkspaceBinding",
+    "compose_external_runtime",
+    "compose_resources",
+    "validate_composition_config",
+    "validate_external_runtime_config",
+]
+
+
+def _resolve_external_runtime_config(
+    resource: ResourceConfig,
+    *,
+    tool_ids: Sequence[str],
+    environment_backed: bool,
+) -> runtime_resources._ResolvedRuntime:
+    """Resolve and probe one standalone runtime without acquiring its Environment."""
+
+    where = "external runtime"
+    if resource.type != "external":
+        raise ConfigError("compose_external_runtime requires type 'external'")
+    if "workspace_binding_identity" in resource.options:
+        raise ConfigError("workspace binding requires Workflow composition")
+    spec = runtime_resources._validate_external_runtime_resource(resource, where=where)
+    if spec.options.get("tools"):
+        raise ConfigError("catalog tools require compose_resources")
+    if isinstance(tool_ids, (str, bytes)):
+        raise ConfigError("tool_ids must be a sequence of unique names")
+    selected = tuple(tool_ids)
+    if any(not isinstance(tool, str) or not tool.strip() for tool in selected):
+        raise ConfigError("tool_ids must contain nonblank names")
+    if len(set(selected)) != len(selected):
+        raise ConfigError("tool_ids must be a sequence of unique names")
+    if selected and not environment_backed:
+        raise ConfigError("standalone tool grants require an Environment factory")
+    if selected:
+        from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
+            resolve_bridge_tool_specs,
+        )
+
+        try:
+            resolve_bridge_tool_specs(selected, include_bio=environment_backed)
+        except KeyError as exc:
+            raise ConfigError("unknown tool in external Environment grants") from exc
+    return runtime_resources._bind_runtime_tools(
+        "external",
+        spec,
+        selected,
+        environment_backed=environment_backed,
+        where=where,
+    )
+
+
+def validate_external_runtime_config(
+    resource: ResourceConfig, *, tool_ids: Sequence[str] = (), environment_backed: bool = False
+) -> None:
+    """Probe the standalone session contract before a coordinator acquires data."""
+    _resolve_external_runtime_config(
+        resource,
+        tool_ids=tool_ids,
+        environment_backed=environment_backed,
+    )
+
+
+def compose_external_runtime(
+    resource: ResourceConfig, *, tool_ids: Sequence[str] = (), environment_factory: Any = None
+) -> ExternalAgentRuntime:
+    """Build a standalone runtime; its caller owns cleanup and MCP tool policy."""
+    if environment_factory is not None and not callable(environment_factory):
+        raise TypeError("environment_factory must be callable")
+    spec = _resolve_external_runtime_config(
+        resource,
+        tool_ids=tool_ids,
+        environment_backed=environment_factory is not None,
+    )
+    return runtime_resources._build_external_runtime(
+        spec,
+        environment_factory=environment_factory,
+    )
+
+
+# ---- Cross-resource validation --------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedComposition:
+    verifier_specs: dict[str, verifier_resources._AgentVerifierSpec | None]
+    runtimes: Mapping[str, runtime_resources._ResolvedRuntime] = field(default_factory=dict)
+
+
+def _validate_composition_config(
+    config: RunConfig,
+    *,
+    environment_binding: WorkflowEnvironmentBinding | None = None,
+    workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
+) -> dict[str, verifier_resources._AgentVerifierSpec | None]:
+    """Keep the shared validator's Verifier mapping interface."""
+
+    return _resolve_composition_config(
+        config,
+        environment_binding=environment_binding,
+        workspace_binding=workspace_binding,
+        generation_binding=generation_binding,
+    ).verifier_specs
+
+
+def _resolve_composition_config(
+    config: RunConfig,
+    *,
+    environment_binding: WorkflowEnvironmentBinding | None = None,
+    workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
+) -> _ResolvedComposition:
+    if not isinstance(config, RunConfig):
+        raise TypeError("config must be a RunConfig")
+    validate_environment_binding(config, environment_binding)
+    validate_workspace_binding(config, workspace_binding)
+    if config.workflow.parallel is not None and generation_binding is None:
+        raise ConfigError("parallel workflow requires WorkflowGenerationBinding")
+    if config.grading is not None:
+        raise ConfigError(
+            "Generic workflow execution does not support Bio grading. Use a Bio-specific "
+            "entry point such as python -m examples.bio.run_gene_discovery, which consumes "
+            "the grading configuration, or remove grading from the generic run."
+        )
+    runtimes = {
+        name: runtime_resources._validate_runtime_resource(name, resource)
+        for name, resource in config.runtimes.items()
+    }
+    from alphaapollo.workflows.local import validate_local_workflow
+
+    validate_local_workflow(config)
+    math_resources.validate_memory_composition(config)
+    _validate_environment_resource(config.environment)
+    for name, resource in config.verifiers.items():
+        verifier_resources._validate_verifier_resource(name, resource, config)
+
+    resolved = verifier_resources._resolve_verifier_specs(config)
+    # This is a semantic fake-backend ambiguity, so classify it as a config
+    # error before run_workflow creates a backend.
+    verifier_resources._fake_verifier_formats(resolved)
+    _validate_environment_requirement(config, resolved)
+    runtime_resources._validate_external_runtime_role_models(config, resolved)
+    runtimes = _validate_tool_composition(
+        config, resolved, runtimes, environment_binding=environment_binding
+    )
+    if generation_binding is not None:
+        if not isinstance(generation_binding, WorkflowGenerationBinding):
+            raise ConfigError("generation_binding must be a WorkflowGenerationBinding")
+        generation_binding.validate(config, runtimes)
+    return _ResolvedComposition(verifier_specs=resolved, runtimes=runtimes)
+
+
+def _validate_environment_requirement(
+    config: RunConfig,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+) -> None:
+    """Reject a missing Environment for a native Runtime.
+
+    External runtimes may retain their self-owned tool loop under
+    ``environment.type: none`` or route an exclusive bridge through the
+    configured Runtime-owned Environment.
+    """
+
+    needed = runtime_resources._needed_runtime_keys(config, verifier_specs)
+    for name in needed:
+        resource = config.runtimes[name]
+        if (
+            resource.type != "external"
+            or resource.options.get("environment_mode") not in FINAL_RESPONSE_MODES
+        ):
+            continue
+        if (
+            config.memory is None
+            or config.memory.adapter != "math"
+            or config.environment.type != "circle_packing"
+        ):
+            raise ConfigError(
+                f"runtime {name!r} final_response mode requires MathMemory and "
+                "environment.type='circle_packing'"
+            )
+    alphaapollo_runtimes = sorted(
+        name for name in needed if config.runtimes[name].type == "alphaapollo"
+    )
+    if config.environment.type == "none":
+        if alphaapollo_runtimes:
+            raise ConfigError(
+                "environment.type 'none' requires every referenced runtime to own its loop; "
+                f"these need an Environment: {alphaapollo_runtimes}"
+            )
+        return
+
+
+def _validate_tool_composition(
+    config: RunConfig,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    runtime_specs: Mapping[str, runtime_resources._ResolvedRuntime],
+    *,
+    environment_binding: WorkflowEnvironmentBinding | None = None,
+) -> dict[str, runtime_resources._ResolvedRuntime]:
+    runtime_names = runtime_resources._needed_runtime_keys(config, verifier_specs)
+    native_names = [name for name in runtime_names if config.runtimes[name].type != "external"]
+    schemas_by_runtime = {
+        name: _runtime_tool_schemas(
+            config, verifier_specs, name, environment_binding=environment_binding
+        )
+        for name in runtime_names
+    }
+    if environment_binding is not None:
+        if len(native_names) != len(runtime_names):
+            raise ConfigError("provided environments currently require native AlphaApollo runtimes")
+        for name in native_names:
+            if (
+                runtime_specs[name].options["sampling"].get("tool_choice") is not None
+                and not schemas_by_runtime[name]
+            ):
+                raise ConfigError(
+                    f"runtime {name!r}.options.sampling.tool_choice requires role tools"
+                )
+        return dict(runtime_specs)
+    if config.environment.type in {"circle_packing", "text_only"} and any(
+        schemas_by_runtime[name]
+        for name in runtime_names
+        if not (
+            config.runtimes[name].type == "external"
+            and config.runtimes[name].options.get("environment_mode") == "final_response_with_tools"
+        )
+    ):
+        raise ConfigError("tools require environment.type='default'")
+    if _thaw_json(config.environment.options).get("tool_executor") == "regina":
+        from alphaapollo.domains.math.tools import REGINA_TOOL_SPECS
+
+        allowed = {spec.tool_id for spec in REGINA_TOOL_SPECS}
+        for name in runtime_names:
+            unsupported = sorted(
+                set(runtime_resources._runtime_tool_ids(config, verifier_specs, name)) - allowed
+            )
+            if unsupported:
+                raise ConfigError(
+                    f"runtime {name!r} grants tools unsupported by the Regina executor: "
+                    f"{unsupported}"
+                )
+    else:
+        from alphaapollo.domains.math.tools import MATH_TOOL_DESCRIPTORS
+
+        host_math_ids = {
+            tool_id
+            for tool_id, descriptor in MATH_TOOL_DESCRIPTORS.items()
+            if descriptor.execution_kind != "sandbox"
+        }
+        sandbox_bound_names = runtime_names if config.environment.type != "none" else native_names
+        for name in sandbox_bound_names:
+            resource = config.runtimes[name]
+            if (
+                resource.type == "external"
+                and resource.options.get("environment_mode") == "final_response_with_tools"
+            ):
+                continue
+            unsupported = sorted(
+                set(runtime_resources._runtime_tool_ids(config, verifier_specs, name)).intersection(
+                    host_math_ids
+                )
+            )
+            if unsupported:
+                if config.runtimes[name].type == "external":
+                    raise ConfigError(
+                        f"external runtime {name!r} cannot route host Math tools "
+                        f"{unsupported} through environment.type={config.environment.type!r}; "
+                        "use environment.type='none' for the direct external-Agent MCP "
+                        "bridge or the explicit Regina Environment"
+                    )
+                raise ConfigError(
+                    f"native runtime {name!r} cannot safely execute host Math tools "
+                    f"{unsupported}; use an external Agent MCP bridge or the explicit "
+                    "legacy Regina Environment"
+                )
+    from alphaapollo.tool_execution.tools.web import web_environment
+
+    for name in runtime_names:
+        try:
+            web_environment(runtime_resources._runtime_tool_ids(config, verifier_specs, name))
+        except ValueError as exc:
+            raise ConfigError(f"runtime {name!r} web tools: {exc}") from exc
+    for name in native_names:
+        sampling = runtime_specs[name].options["sampling"]
+        if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:
+            raise ConfigError(f"runtime {name!r}.options.sampling.tool_choice requires role tools")
+    # Bind each validated Runtime once, after role and Verifier grants are known.
+    return {
+        name: runtime_resources._bind_runtime_tools(
+            name,
+            runtime_specs[name],
+            runtime_resources._runtime_tool_ids(config, verifier_specs, name),
+            environment_backed=config.environment.type != "none",
+        )
+        for name in runtime_names
+    }
+
+
+def validate_composition_config(
+    config: RunConfig,
+    *,
+    environment_binding: WorkflowEnvironmentBinding | None = None,
+    workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
+) -> None:
+    """Validate all cross-resource contracts without retaining private specs."""
+
+    _validate_composition_config(
+        config,
+        environment_binding=environment_binding,
+        workspace_binding=workspace_binding,
+        generation_binding=generation_binding,
+    )
+
+
+def compose_resources(
+    config: RunConfig,
+    *,
+    event_observer=None,
+    execution_control=None,
+    environment_binding: WorkflowEnvironmentBinding | None = None,
+    workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
+) -> ExecutionResources:
+    """Resolve one validated config into owned Runtime and Verifier registries."""
+
+    if config.execution.mode != "workflow":
+        raise ConfigError("compose_resources is defined only for Workflow execution")
+    resolved = _resolve_composition_config(
+        config,
+        environment_binding=environment_binding,
+        workspace_binding=workspace_binding,
+        generation_binding=generation_binding,
+    )
+    verifier_specs = resolved.verifier_specs
+    workflow = Workflow.from_config(
+        runtime_resources._effective_workflow_config(config, verifier_specs)
+    )
+    owned: list[object] = []
+    try:
+        generation_session = (
+            None if generation_binding is None else generation_binding.session(execution_control)
+        )
+        if generation_session is not None:
+            owned.append(generation_session)
+        environment_factory = (
+            _environment_factory(config.environment, execution_control)
+            if environment_binding is None
+            else environment_binding.owned_factory(execution_control)
+        )
+        if config.workflow.parallel is not None:
+            from alphaapollo.workflows.parallel import isolated_environment_factory
+
+            environment_factory = isolated_environment_factory(environment_factory)
+        needed_runtime_keys = runtime_resources._needed_runtime_keys(config, verifier_specs)
+        runtimes: dict[str, object] = {}
+        verifier_formats = verifier_resources._fake_verifier_formats(verifier_specs)
+        for name in sorted(needed_runtime_keys):
+            runtime, backend = runtime_resources._build_runtime(
+                resolved.runtimes[name],
+                environment_factory=(
+                    None if config.environment.type == "none" else environment_factory
+                ),
+                verifier_formats=verifier_formats.get(name, {}),
+                tools=_runtime_tool_schemas(
+                    config, verifier_specs, name, environment_binding=environment_binding
+                ),
+                **({"event_observer": event_observer} if event_observer is not None else {}),
+                **(
+                    {"execution_control": execution_control}
+                    if execution_control is not None
+                    else {}
+                ),
+                **(
+                    {"scheduling": generation_binding.scheduling[name]}
+                    if generation_binding is not None and name in generation_binding.scheduling
+                    else {}
+                ),
+                **(
+                    {
+                        "generation_factory": lambda backend, name=name: generation_session.wrap(
+                            name, backend, fake=resolved.runtimes[name].backend.type == "fake"
+                        )
+                    }
+                    if generation_session is not None
+                    and resolved.runtimes[name].resource.type == "alphaapollo"
+                    else {}
+                ),
+            )
+            owned.extend((backend, runtime))
+            runtimes[name] = runtime
+
+        if workspace_binding is not None:
+            workspace_binding.attach(runtimes[workspace_binding.runtime], execution_control)
+
+        verifiers: dict[str, object] = {}
+        for name, spec in verifier_specs.items():
+            resource = config.verifiers[name]
+            verifier, dependencies = verifier_resources._build_verifier(resource, spec, runtimes)
+            owned.extend(dependencies)
+            owned.append(verifier)
+            verifiers[name] = verifier
+    except BaseException:
+        lifecycle_resources._shutdown_resources(owned)
+        raise
+    return ExecutionResources(
+        workflow=workflow,
+        runtimes=runtimes,
+        verifiers=verifiers,
+        environment_factory=environment_factory,
+        _owned=tuple(owned),
+    )
+
+
+def _validate_environment_resource(resource: ResourceConfig) -> None:
+    if resource.type == "provided":
+        # Full admission requires the actual binding, checked by composition.
+        if set(resource.options) != {"identity"}:
+            raise ConfigError("provided environment options must contain only identity")
+        return
+    if resource.type not in {
+        "circle_packing",
+        "default",
+        "text_only",
+        "none",
+        "local_readonly",
+        "local_scoped",
+        "local_python",
+    }:
+        raise ConfigError(
+            "environment.type must be 'circle_packing', 'default', "
+            "'text_only', or 'none', "
+            f"got {resource.type!r}"
+        )
+    environment_resources._validate_environment_resource(resource)
+
+
+def _environment_factory(resource: ResourceConfig, execution_control=None) -> Any:
+    options = _thaw_json(resource.options)
+
+    def create(task: object) -> environment_resources._OwnedEnvironment:
+        environment = environment_resources._build_environment(
+            resource.type,
+            options,
+            task,
+            **({"execution_control": execution_control} if execution_control is not None else {}),
+        )
+        if resource.type == "circle_packing":
+            environment = math_resources.adapt_environment(environment, task)
+        return environment_resources._OwnedEnvironment(environment, execution_control)
+
+    return create
+
+
+def _runtime_tool_schemas(
+    config: RunConfig,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    runtime_name: str,
+    *,
+    environment_binding: WorkflowEnvironmentBinding | None = None,
+) -> tuple[Mapping[str, Any], ...]:
+    """Resolve Workflow tool grants through Common's canonical catalog."""
+
+    from alphaapollo.domains.math.tools import MATH_TOOL_SPECS, REGINA_TOOL_SPECS
+    from alphaapollo.tool_execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.tool_execution.tools.web import WEB_TOOL_SPECS
+
+    common_specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS, *WEB_TOOL_SPECS)
+
+    if environment_binding is not None:
+        catalog = ToolCatalog(environment_binding.tool_specs)
+    elif config.environment.type == "local_python":
+        from alphaapollo.tool_execution.tools.approved_python import PYTHON_SPECS
+
+        catalog = ToolCatalog(PYTHON_SPECS)
+    elif config.environment.type == "local_scoped":
+        from alphaapollo.tool_execution.tools.scoped import SCOPED_SPECS
+
+        catalog = ToolCatalog(SCOPED_SPECS)
+    elif config.environment.type == "local_readonly":
+        from alphaapollo.tool_execution.tools.readonly import READ_ONLY_SPECS
+
+        catalog = ToolCatalog(READ_ONLY_SPECS)
+    elif _thaw_json(config.environment.options).get("tool_executor") == "regina":
+        catalog = ToolCatalog(REGINA_TOOL_SPECS)
+    else:
+        catalog = ToolCatalog(common_specs)
+    return environment_resources._tool_schemas(
+        catalog,
+        runtime_resources._runtime_tool_ids(config, verifier_specs, runtime_name),
+        runtime_name=runtime_name,
+    )

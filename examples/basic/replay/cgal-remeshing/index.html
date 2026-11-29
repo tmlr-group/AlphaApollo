@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AlphaApollo · CGAL Shape-Preserving Remeshing</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><span>A</span><b>AlphaApollo</b><i>/</i><strong>Geometry Lab</strong></div>
+    <div class="heading">
+      <h1>Shape-Preserving Mesh Optimization</h1>
+      <p>How Agent strategies become verifiable geometric improvements through CGAL</p>
+    </div>
+    <div class="run-badge"><span>REAL WORKFLOW</span><b id="run-meta">Loading run data…</b></div>
+  </header>
+
+  <main class="shell">
+    <section class="overview panel">
+      <div class="problem">
+        <span class="eyebrow">OPTIMIZATION OBJECTIVE</span>
+        <h2>Reduce poor triangles with minimum angle &lt; 15°</h2>
+        <p>Mesh: Stanford Armadillo  ·  Fixed size: 50,000 faces  ·  Lower is better</p>
+      </div>
+      <div class="constraints" aria-label="Hard constraints">
+        <span>Surface error does not increase</span><span>Topology unchanged</span><span>No self-intersections</span>
+      </div>
+      <div class="headline-metric" id="total-result">
+        <small>RETAINED BEST</small>
+        <strong><span id="total-start">—</span><i>→</i><span id="total-end">—</span></strong>
+        <b id="total-outcome">Loading</b>
+      </div>
+    </section>
+
+    <section class="analysis-grid">
+      <article class="evolution panel">
+        <div class="panel-head">
+          <div><span class="eyebrow">SOLUTION EVOLUTION</span><h2>Solution and metric evolve together</h2></div>
+          <div class="legend"><span class="surface">Real mesh</span><span class="defect">Poor triangles</span><span class="changed">Changed this round</span></div>
+        </div>
+        <div class="evolution-stage">
+          <section class="solution-view" aria-label="Real CGAL mesh compared round by round">
+            <div class="solution-title">
+              <span>REAL MESH SNAPSHOTS</span>
+              <b id="mesh-source">Loading CGAL output…</b>
+            </div>
+            <canvas id="mesh-preview"></canvas>
+            <div class="mesh-label baseline-label"><small>Start · BASELINE</small><b id="mesh-baseline-score">—</b></div>
+            <div class="mesh-label current-label"><small id="mesh-round-label">Current solution</small><b id="mesh-current-score">—</b></div>
+            <div class="change-chip"><b id="mesh-resolved">—</b><span>poor faces removed</span><i id="mesh-changed">—</i></div>
+          </section>
+          <section class="metric-view">
+            <div class="metric-title"><span>QUALITY METRIC</span><b>&lt;15° triangles · lower is better</b></div>
+            <div class="chart-wrap"><svg id="curve" viewBox="0 0 380 280" role="img" aria-label="Poor triangles per round"></svg></div>
+          </section>
+        </div>
+        <div class="timeline" id="timeline"></div>
+        <div class="controls">
+          <button id="prev" aria-label="Previous round">←</button>
+          <button id="play">▶ Play</button>
+          <button id="next" aria-label="Next round">→</button>
+          <input id="step" type="range" min="0" value="0" aria-label="Round">
+        </div>
+      </article>
+
+      <aside class="round-detail panel">
+        <div class="round-head">
+          <div><span class="eyebrow">SELECTED ITERATION</span><h2 id="round-label">Loading</h2></div>
+          <strong id="round-status">—</strong>
+        </div>
+        <div class="score-flow">
+          <div><small>Round input</small><b id="score-before">—</b></div><i>→</i>
+          <div><small>CGAL candidate</small><b id="score-candidate">—</b></div><i>→</i>
+          <div class="retained"><small>Retained after round</small><b id="score-retained">—</b></div>
+        </div>
+        <div class="decision" id="decision-card"><b id="decision">Loading decision</b><span id="decision-reason">—</span></div>
+
+        <div class="detail-section">
+          <span class="section-label">AGENT STRATEGY</span>
+          <div class="strategy-grid">
+            <div><small>Focus region</small><b id="focus">—</b></div>
+            <div><small>Batch size</small><b id="batch">—</b></div>
+            <div><small>Target edge length</small><b id="scale">—</b></div>
+            <div><small>Placement policy</small><b id="policy">—</b></div>
+          </div>
+        </div>
+
+        <div class="detail-section verification">
+          <span class="section-label">VERIFIER GATES</span>
+          <div class="check-grid">
+            <div><small>Surface error</small><b id="surface-check">—</b></div>
+            <div><small>Topology</small><b id="topology-check">—</b></div>
+            <div><small>Face count</small><b id="face-check">—</b></div>
+            <div><small>Self-intersection</small><b id="intersection-check">—</b></div>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <section class="pipeline panel">
+      <div class="pipeline-title"><span class="eyebrow">EXECUTION PIPELINE</span><b>Strategy vs. execution</b></div>
+      <div class="pipeline-flow">
+        <article><span>01</span><div><small>gpt-5.6-sol · high</small><b>Proposes a bounded strategy</b></div></article><i>→</i>
+        <article class="tool-node"><span>02</span><div><small>CGAL 6.1.1</small><b>Generates a real candidate mesh</b></div></article><i>→</i>
+        <article><span>03</span><div><small>Protected reference</small><b>Independently measures quality and constraints</b></div></article><i>→</i>
+        <article><span>04</span><div><small>Selection gate</small><b>Keeps only better valid solutions</b></div></article>
+      </div>
+      <div class="tool-proof"><b>What only CGAL provides</b><span>Without CGAL, a strategy is only text; with CGAL, it yields a mesh, metrics, and a receipt that can be checked.</span><strong id="run-summary">—</strong></div>
+    </section>
+  </main>
+
+  <script src="../bundles/math/cgal-remeshing/run-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+# Program toolset + single-view locate (MoGe-2) + pi0.5 VLA, GPT via Pi.
+# Explicitly pins the toolset and robot_cli.max_actions_per_call: 32 on top of
+# robodojo_default_toolset_base_gpt.yaml (does not rely on inheriting the default).
+defaults:
+  - robodojo_default_toolset_base_gpt
+  - domains/robotics/deployment/openpi@deployment: robodojo_shared
+  - _self_
+
+deployment:
+  options:
+    port: ${oc.decode:${oc.env:APOLLO_ROBODOJO_POLICY_PORT,18830}}
+runtimes:
+  robot_agent:
+    options:
+      tools: [observe, locate, move, grasp, release, wait, vla_act, finish, read, bash, edit, write]
+driver:
+  options:
+    toolset: robodojo_programs_single_view_vla
+    locate_service: ${oc.env:ALPHAAPOLLO_LOCATE_SERVICE_URL,http://127.0.0.1:18990}
+    workspace:
+      robot_cli:
+        max_actions_per_call: 32
+execution:
+  run_id: robodojo-default-toolset-programs-single-view-vla-gpt

@@ -1,0 +1,55 @@
+# Reference recipe; external resources are staged under ../artifacts/.
+version: 1
+kind: development_six_arm_comparison
+workflow: train_calibrated_tool_routed_fusion
+base_config: weighted-workflow.yaml
+hallmarks:
+- HALLMARK_PEROXISOME
+- HALLMARK_ALLOGRAFT_REJECTION
+- HALLMARK_INFLAMMATORY_RESPONSE
+- HALLMARK_HEME_METABOLISM
+- HALLMARK_MYC_TARGETS_V1
+- HALLMARK_HEDGEHOG_SIGNALING
+- HALLMARK_HYPOXIA
+- HALLMARK_MITOTIC_SPINDLE
+- HALLMARK_NOTCH_SIGNALING
+- HALLMARK_PANCREAS_BETA_CELLS
+official_split: 1
+seed: 42
+arms:
+- id: qwen_only
+  pi: false
+  apollo: false
+  vc: false
+- id: qwen_pi_apollo_no_vc
+  pi: true
+  apollo: true
+  vc: false
+- id: qwen_pi_apollo_vc
+  pi: true
+  apollo: true
+  vc: true
+- id: qwen_apollo_no_vc
+  pi: false
+  apollo: true
+  vc: false
+- id: qwen_apollo_vc
+  pi: false
+  apollo: true
+  vc: true
+- id: qwen_pi
+  pi: true
+  apollo: false
+  vc: false
+expected_episodes: 60
+prepared: ../artifacts/prepared
+source_bundle: ../artifacts/source-bundle
+calibration_run: ../artifacts/calibration
+pi_package: ../artifacts/node_modules/@earendil-works/pi-coding-agent
+pi_version: 0.85.1
+node: node # Resolve the installed executable through PATH.
+budget_policy: reuse exact base-config model/tool/token/time caps; failures retained; no automatic model retry
+vc_ablation: inference STATE observations/queries/source mass disabled; common frozen TRAIN native calibration reused; no-STATE source mixture refit on TRAIN
+grading: offline development subset only after all 60 episodes terminal; official signed TEST hit rule and canonical scorer; no TEST feedback
+asset_generation: reuse frozen real database/STATE/Evo2 features, readouts and TRAIN traces; no new GPU source capture
+output: ../runs/qwen-dev10

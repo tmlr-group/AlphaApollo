@@ -1,0 +1,1485 @@
+// Copyright 2026 TMLR Group
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Give pi the tools an MCP server offers, since pi has no MCP client.
+//
+// The client lives here instead, talking to the same server Claude Code and
+// Codex spawn: MCP stdio is newline-delimited JSON-RPC and needs four methods,
+// which is far less code than a second server would be.
+//
+// Tools register under their plain names, which is why bridging pi is worth
+// doing at all: its seven built-in ids are exactly this repository's
+// PUBLIC_TOOL_IDS, so the model sees `bash`, not `mcp__alphaapollo__bash`.
+//
+// Server declarations arrive as JSON in ALPHAAPOLLO_MCP_SERVERS -- the same
+// `mcpServers` shape the other agents take, written by PiSession, because pi
+// cannot pass arguments to an extension. Stdio only.
+
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { connect } from "node:net";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
+
+import {
+  ImageWindow,
+  hasImages,
+  withoutImages,
+  withoutPiImages,
+  imageEvidenceDetails,
+  restoreInitialObservation,
+  restoreBufferedToolImages,
+  rememberToolImages,
+  imageIsolationFailure,
+  windowReasoningHistory,
+  type PiContent,
+  type ImageIsolationFailureReason,
+} from "./pi_history.ts";
+
+export { ImageWindow, windowReasoningHistory } from "./pi_history.ts";
+
+import { fitContext } from "./pi_context.ts";
+export { estimatePromptTokens, resetTokenizeCalibration, fitContext } from "./pi_context.ts";
+
+import {
+  McpStdioClient,
+  REJECTION_META_KEY,
+  type McpContentBlock,
+  type StdioServer,
+} from "./pi_mcp.ts";
+
+const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
+// Written by the Runtime's environment socket into Pi's working directory.
+const ENVIRONMENT_ENDPOINT = ".alphaapollo-environment.json";
+const COMPACTION_SUMMARY_MAX_CHARS = 65536;
+
+// Send the compaction summary to the Environment, which writes it to the
+// episode workspace's summary.md. Best effort: it never blocks compaction.
+// Only an endpoint that advertises `compaction_summary` is contacted, so runs
+// without an episode workspace make no extra connection.
+function sendCompactionSummary(summary: string): Promise<void> {
+  return new Promise((done) => {
+    let endpoint: { host?: unknown; port?: unknown; token?: unknown; compaction_summary?: unknown };
+    try {
+      endpoint = JSON.parse(readFileSync(resolve(process.cwd(), ENVIRONMENT_ENDPOINT), "utf8"));
+    } catch {
+      done();
+      return;
+    }
+    const { host, port, token, compaction_summary: accepted } = endpoint ?? {};
+    if (accepted !== true || host !== "127.0.0.1" || !Number.isInteger(port) || typeof token !== "string") {
+      done();
+      return;
+    }
+    // Cut by code point so a surrogate pair is never split into invalid UTF-8.
+    const text = Array.from(summary).slice(0, COMPACTION_SUMMARY_MAX_CHARS).join("");
+    const socket = connect({ host, port: port as number });
+    const finish = () => { socket.destroy(); done(); };
+    socket.setTimeout(5000, finish);
+    socket.on("error", finish);
+    socket.on("data", (chunk) => { if (chunk.includes(10)) finish(); });
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({
+        token, method: "record_compaction_summary", summary: text,
+      })}\n`);
+    });
+  });
+}
+// The robot compaction guide an Environment with an episode workspace may
+// advertise in its endpoint file (driver.options.workspace.memory_aids).
+export function endpointCompactionGuide(cwd: string = process.cwd()): string | undefined {
+  try {
+    const endpoint = JSON.parse(readFileSync(resolve(cwd, ENVIRONMENT_ENDPOINT), "utf8"));
+    const guide = endpoint?.compaction_guide;
+    return typeof guide === "string" && guide.trim() ? guide : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type CompactionPreparation = {
+  messagesToSummarize: unknown[];
+  turnPrefixMessages: unknown[];
+  isSplitTurn: boolean;
+  [key: string]: unknown;
+};
+
+// A robot episode is one long turn: a task message, then tool calls. Pi then
+// summarizes the task message alone as "history" (which reads as if nothing
+// had happened yet) and the tool calls as a separate split-turn prefix. With
+// a guide, both parts are summarized together, and the guide is the custom
+// focus Pi appends to its own summary prompt.
+export function robotCompactionInputs(
+  preparation: CompactionPreparation, customInstructions: string | undefined, guide: string | undefined,
+): { preparation: CompactionPreparation; customInstructions: string | undefined; merged: boolean } {
+  if (guide === undefined) return { preparation, customInstructions, merged: false };
+  const merged = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
+  return {
+    preparation: merged
+      ? {
+        ...preparation,
+        messagesToSummarize: [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages],
+        turnPrefixMessages: [],
+        isSplitTurn: false,
+      }
+      : preparation,
+    customInstructions: customInstructions ? `${guide}\n\n${customInstructions}` : guide,
+    merged,
+  };
+}
+const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
+const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
+const IMAGE_HISTORY_SLACK_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_SLACK";
+const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
+const CONTEXT_ENV_KEY = "ALPHAAPOLLO_PI_CONTEXT_LIMIT";
+const TOKENIZE_TIMEOUT_ENV_KEY = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS";
+const AUDIT_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_PATH";
+const MODEL_CALLS_ENV_KEY = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS";
+// Opt-in bound on consecutive follow-ups sent when the model ends a turn
+// without a tool call while the bridged episode is still live.
+const CONTINUE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_CONTINUE_LIMIT";
+// Opt-in: reasoning length (characters) after which a reply is checked for a
+// degenerate repetition loop. A looping reply is stopped and, within the
+// continuation bound, followed by a text-only request for a decision.
+const REPETITION_GUARD_ENV_KEY = "ALPHAAPOLLO_PI_REPETITION_GUARD";
+const REPETITION_PREFIX = "ALPHAAPOLLO_PI_REPETITION:";
+// Opt-in: add wall-clock timing records to the audit file (request sent, first
+// streamed delta, reply complete, tool result), so episode time can be split
+// into model waiting, model generation and tool execution.
+const AUDIT_TIMING_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_TIMING";
+// Fewer missing tokens than this are treated as accounting noise, not a lost answer.
+const LOST_TEXT_MIN_TOKENS = 32;
+// Opt-in: send reasoning only for the most recent assistant messages. Earlier
+// reasoning is dropped from provider requests, never from Pi's session record.
+const REASONING_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_REASONING_HISTORY";
+// Opt-in: after this many consecutive tool results without a simulator step the
+// tools are withdrawn, so the session ends on the model's next reply instead of
+// looping on read-only calls until a wall-clock limit.
+const IDLE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_IDLE_LIMIT";
+const IDLE_LIMIT_PREFIX = "ALPHAAPOLLO_PI_IDLE_LIMIT:";
+// Opt-in, with the idle limit: after this many such results the model is told once
+// per idle streak, steered into the running loop, that nothing has changed.
+const IDLE_NUDGE_ENV_KEY = "ALPHAAPOLLO_PI_IDLE_NUDGE";
+// Pi's own workspace tools: they read or change files, never the robot's scene.
+const WORKSPACE_TOOL_NAMES = new Set(["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"]);
+const IDLE_NUDGE_PREFIX = "ALPHAAPOLLO_PI_IDLE_NUDGE:";
+const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
+// Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
+const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
+const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
+const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
+const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
+const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
+const COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:";
+const COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:";
+const IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:";
+const MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024;
+const MAX_BUFFERED_TOOL_IMAGE_RESULTS = 128;
+const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
+// Set by PiSession: gateways keep requests sharing this header value on one
+// replica, so a conversation reuses its prefix cache. Transport only.
+const CONVERSATION_ID_ENV_KEY = "ALPHAAPOLLO_PI_CONVERSATION_ID";
+const CONVERSATION_HEADER = "X-Conversation-ID";
+const CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:";
+
+/** Whether a model's endpoint is OpenAI's own API (no vLLM-only request fields). */
+export function isOpenAIEndpoint(model: { baseUrl?: string } | undefined): boolean {
+  let host = "";
+  try { host = new URL(model?.baseUrl ?? "").hostname; } catch { /* no usable endpoint */ }
+  return /(^|\.)openai\.com$/i.test(host);
+}
+
+/** Set the routing header for an OpenAI-compatible endpoint; OpenAI's own API never gets it. */
+export function routeConversation(
+  headers: Record<string, string | null>, model: { api?: string; baseUrl?: string } | undefined,
+): boolean {
+  const id = process.env[CONVERSATION_ID_ENV_KEY];
+  if (!id || model?.api !== "openai-completions") return false;
+  let host = "";
+  try { host = new URL(model.baseUrl ?? "").hostname; } catch { /* no usable endpoint */ }
+  if (/(^|\.)openai\.com$/i.test(host)) return false;
+  // Header names are case-insensitive: replace an operator-configured spelling.
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase() === CONVERSATION_HEADER.toLowerCase()) delete headers[name];
+  }
+  headers[CONVERSATION_HEADER] = id;
+  return true;
+}
+
+
+function openAudit(path: string): { record(event: unknown): void; close(): void } {
+  if (!isAbsolute(path) || realpathSync(path) !== path) throw new Error("audit path must be canonical");
+  const before = lstatSync(path);
+  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const current = fstatSync(fd);
+    if (!current.isFile() || current.nlink !== 1 || current.uid !== process.getuid?.() ||
+        current.mode & 0o077 || before.ino !== current.ino || before.dev !== current.dev) {
+      throw new Error("audit path must name an owned private single-link file");
+    }
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  const writtenMessages = new Set<string>();
+  const append = (event: unknown): void => {
+      const buffer = Buffer.from(JSON.stringify(event) + "\n");
+      let offset = 0;
+      while (offset < buffer.length) {
+        const written = writeSync(fd, buffer, offset);
+        if (written === 0) throw new Error("audit write made no progress");
+        offset += written;
+      }
+  };
+  return {
+    record(event) {
+      const record = event as { type?: string; payload?: Record<string, unknown> };
+      if (record?.type === "provider_request" && Array.isArray(record.payload?.messages)) {
+        // A long tool loop repeatedly sends the same history. Store each exact
+        // rendered message once, uncompressed, rather than quadratic copies of
+        // its pixels. The request remains losslessly reconstructible.
+        const references = record.payload.messages.map((message) => {
+          const sha256 = createHash("sha256").update(JSON.stringify(message)).digest("hex");
+          if (!writtenMessages.has(sha256)) {
+            append({ type: "provider_message", sha256, value: message });
+            writtenMessages.add(sha256);
+          }
+          return { sha256 };
+        });
+        append({ ...record, payload_encoding: "message-sha256-v1",
+          payload: { ...record.payload, messages: references } });
+      } else { append(event); }
+    },
+    close() { closeSync(fd); },
+  };
+}
+
+
+
+function isMcpErrorDetails(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    (value as Record<string, unknown>)[MCP_ERROR_DETAILS_KEY] === true
+  );
+}
+
+// Error codes of a bridged tool result that refuse a call because a budget is spent,
+// so no retry can succeed. The server's tool-call budget covers every tool it offers:
+// tool_execution's ToolBridge refuses with a policy error code. A tool budget covers
+// only the tool that reported it: the tool's typed error in its stderr JSON
+// (Apollo-Bio's STATE call budget).
+const SERVER_BUDGET_CODES = new Set(["budget_exhausted", "tool_budget_exhausted"]);
+const TOOL_BUDGET_CODES = new Set(["state_budget_exhausted"]);
+const TOOLS_WITHDRAWN_PREFIX = "ALPHAAPOLLO_PI_TOOLS_WITHDRAWN:";
+
+function errorCode(value: unknown): unknown {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return undefined; }
+  }
+  return value !== null && typeof value === "object"
+    ? (value as { error?: { code?: unknown } }).error?.code : undefined;
+}
+
+/** Which budget a failed tool payload (Apollo's MCP projection) reports spent, if any. */
+export function budgetRefusal(content: unknown): "server" | "tool" | undefined {
+  if (!Array.isArray(content)) return undefined;
+  for (const block of content) {
+    const text = (block as { type?: unknown; text?: unknown })?.type === "text"
+      ? (block as { text?: unknown }).text : undefined;
+    if (typeof text !== "string") continue;
+    let payload: unknown;
+    try { payload = JSON.parse(text); } catch { continue; }
+    if (payload === null || typeof payload !== "object" || (payload as { ok?: unknown }).ok !== false) continue;
+    if (SERVER_BUDGET_CODES.has(errorCode(payload) as string)) return "server";
+    if (TOOL_BUDGET_CODES.has(errorCode((payload as { stderr?: unknown }).stderr) as string)) return "tool";
+  }
+  return undefined;
+}
+
+function isPiContent(block: McpContentBlock): block is PiContent {
+  if (block.type === "text") return typeof block.text === "string";
+  if (block.type === "image") {
+    return typeof block.data === "string" && typeof block.mimeType === "string";
+  }
+  return false;
+}
+
+
+
+/**
+ * True when the tail of a reasoning text is a degenerate loop: fewer than 12% of
+ * its word 12-grams are distinct. On recorded Qwen3.8 RoboDojo replies longer
+ * than 20k characters, replies that went on to a tool call had a median ratio of
+ * 0.90 (1-2 of 92 below 0.12); thinking-only and length-capped replies, 0.19.
+ */
+/**
+ * True when the last `tail` characters of a reasoning text already occur verbatim at
+ * least `times` times earlier in it: a loop whose period is too long for the n-gram
+ * check (recorded Qwen3.8 RoboDojo replies cycled through ~4.5k-character passages
+ * at a constant 0.375 distinct 12-gram ratio for 140k characters). On recorded
+ * replies longer than 20k characters this flagged 161 of 175 that ended without a
+ * tool call and 38 of 279 that ended with one, most of those after long loops.
+ */
+export function repeatsVerbatim(text: string, tail = 1500, times = 2): boolean {
+  if (text.length < tail * (times + 1)) return false;
+  const needle = text.slice(-tail);
+  const earlier = text.slice(0, -tail);
+  let count = 0;
+  for (let index = earlier.indexOf(needle); index >= 0; index = earlier.indexOf(needle, index + 1)) {
+    count += 1;
+    if (count >= times) return true;
+  }
+  return false;
+}
+
+export function isRepetitionLoop(text: string, window = 12000): boolean {
+  const words = text.slice(-window).split(/\s+/).filter(Boolean);
+  const n = 12;
+  if (words.length < 400) return false;
+  const grams = new Set<string>();
+  for (let index = 0; index + n <= words.length; index += 1) grams.add(words.slice(index, index + n).join(" "));
+  return grams.size / (words.length - n + 1) < 0.12;
+}
+
+
+function hasExactKeys(block: Record<string, unknown>, expected: string[]): boolean {
+  const actual = Object.keys(block).sort();
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+}
+
+function parseInitialContent(serialized: string): PiContent[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(serialized);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : error;
+    throw new Error(`AlphaApollo initial content is not valid JSON: ${detail}`);
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("AlphaApollo initial content must be a versioned object");
+  }
+  const envelope = value as Record<string, unknown>;
+  if (
+    !hasExactKeys(envelope, ["content", "version"]) ||
+    envelope.version !== 1 ||
+    !Array.isArray(envelope.content) ||
+    envelope.content.length === 0
+  ) {
+    throw new Error(
+      "AlphaApollo initial content must contain version 1 and a non-empty content array",
+    );
+  }
+
+  return envelope.content.map((block, index): PiContent => {
+    if (block === null || typeof block !== "object" || Array.isArray(block)) {
+      throw new Error(`AlphaApollo initial content block ${index} must be an object`);
+    }
+    const record = block as Record<string, unknown>;
+    if (record.type === "text") {
+      if (!hasExactKeys(record, ["text", "type"]) || typeof record.text !== "string") {
+        throw new Error(`AlphaApollo initial text block ${index} has an invalid shape`);
+      }
+      return { type: "text", text: record.text };
+    }
+    if (record.type === "image") {
+      if (
+        !hasExactKeys(record, ["data", "mimeType", "type"]) ||
+        typeof record.data !== "string" ||
+        record.data.length === 0 ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+          record.data,
+        ) ||
+        typeof record.mimeType !== "string" ||
+        !/^image\/[A-Za-z0-9.+-]+$/.test(record.mimeType)
+      ) {
+        throw new Error(`AlphaApollo initial image block ${index} has an invalid shape`);
+      }
+      return { type: "image", data: record.data, mimeType: record.mimeType };
+    }
+    throw new Error(`AlphaApollo initial content block ${index} has unsupported type`);
+  });
+}
+
+async function consumeInitialContent(path: string, cwd: string): Promise<PiContent[]> {
+  const canonicalCwd = await realpath(cwd);
+  const candidatePath = resolve(canonicalCwd, path);
+  const pathFromCwd = relative(canonicalCwd, candidatePath);
+  if (!pathFromCwd || isAbsolute(pathFromCwd) || dirname(pathFromCwd) !== ".") {
+    throw new Error("AlphaApollo initial content path must be a direct workspace child");
+  }
+
+  const pathMetadata = await lstat(candidatePath);
+  if (pathMetadata.isSymbolicLink() || !pathMetadata.isFile() || pathMetadata.nlink !== 1) {
+    throw new Error("AlphaApollo initial content path must name a single-link regular file");
+  }
+
+  const handle = await open(
+    candidatePath,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    const metadata = await handle.stat();
+    if (
+      !metadata.isFile() ||
+      metadata.nlink !== 1 ||
+      metadata.dev !== pathMetadata.dev ||
+      metadata.ino !== pathMetadata.ino
+    ) {
+      throw new Error("AlphaApollo initial content file changed before it could be opened");
+    }
+    if (metadata.size > MAX_INITIAL_CONTENT_BYTES) {
+      throw new Error(
+        `AlphaApollo initial content exceeds the ${MAX_INITIAL_CONTENT_BYTES}-byte limit`,
+      );
+    }
+
+    const bytes = Buffer.allocUnsafe(MAX_INITIAL_CONTENT_BYTES + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const chunk = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (chunk.bytesRead === 0) break;
+      offset += chunk.bytesRead;
+    }
+    if (offset > MAX_INITIAL_CONTENT_BYTES) {
+      throw new Error(
+        `AlphaApollo initial content exceeds the ${MAX_INITIAL_CONTENT_BYTES}-byte limit`,
+      );
+    }
+    const content = parseInitialContent(bytes.subarray(0, offset).toString("utf8"));
+
+    const currentMetadata = await lstat(candidatePath);
+    if (
+      currentMetadata.isSymbolicLink() ||
+      !currentMetadata.isFile() ||
+      currentMetadata.nlink !== 1 ||
+      currentMetadata.dev !== metadata.dev ||
+      currentMetadata.ino !== metadata.ino
+    ) {
+      throw new Error("AlphaApollo initial content file changed before it could be consumed");
+    }
+    await unlink(candidatePath);
+    return content;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Experimental one-shot continuation. Only bridge-owned public receipts update state. */
+export class PublicLifecycleContinuation {
+  private used = false;
+  private receipt: Record<string, unknown> | undefined;
+  private deadline: number | undefined;
+  constructor(raw?: string) {
+    if (raw === undefined) return;
+    const context = JSON.parse(raw);
+    if (typeof context.deadline_unix_s !== "number" || !Number.isFinite(context.deadline_unix_s)) {
+      throw new Error("public lifecycle continuation requires the original deadline");
+    }
+    this.deadline = context.deadline_unix_s;
+    this.receipt = context.receipt;
+  }
+  observe(content: McpContentBlock[] | undefined): void {
+    if (this.deadline === undefined) return;
+    // A new tool result without a public lifecycle receipt invalidates the old one.
+    this.receipt = undefined;
+    for (const block of content ?? []) {
+      if (block.type !== "text") continue;
+      try {
+        let value = JSON.parse(block.text);
+        // Robotics tool results wrap the receipt as a JSON string under "content".
+        if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+            typeof value.environment_terminated !== "boolean" && typeof value.content === "string") {
+          value = JSON.parse(value.content);
+        }
+        if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+            typeof value.environment_terminated === "boolean") this.receipt = value;
+      } catch { /* ordinary non-robotic tool text is not lifecycle authority */ }
+    }
+  }
+  feedback(stopReason: string | undefined, now = Date.now() / 1000): string | undefined {
+    let r = this.receipt;
+    // Receipts that omit remaining_steps carry the two counters it is derived from.
+    if (r !== undefined && r.remaining_steps === undefined && Number.isSafeInteger(r.max_episode_steps) &&
+        Number.isSafeInteger(r.episode_steps_used)) {
+      r = { ...r, remaining_steps: (r.max_episode_steps as number) - (r.episode_steps_used as number) };
+    }
+    if (this.used || stopReason !== "stop" || this.deadline === undefined ||
+        this.deadline <= now || r?.environment_terminated !== false || r.next_action_required !== true || r.remaining_calls === 0 ||
+        !Number.isSafeInteger(r.remaining_steps) || (r.remaining_steps as number) <= 0 ||
+        !Number.isSafeInteger(r.episode_steps_used) || (r.episode_steps_used as number) < 0 ||
+        !Number.isSafeInteger(r.max_episode_steps) ||
+        r.remaining_steps !== (r.max_episode_steps as number) - (r.episode_steps_used as number)) return;
+    this.used = true;
+    const receipt = { environment_terminated: false, next_action_required: true,
+      episode_steps_used: r.episode_steps_used, max_episode_steps: r.max_episode_steps,
+      remaining_steps: r.remaining_steps, remaining_time_s: Math.floor(this.deadline - now) };
+    return "Public environment lifecycle feedback: " + JSON.stringify(receipt) +
+      "\nThe current environment remains active. Continue this same episode using the available tools if appropriate. This feedback does not assert task success.";
+  }
+}
+
+export default async function (pi: ExtensionAPI) {
+  const lifecycle = new PublicLifecycleContinuation(process.env.ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE);
+  const declared = JSON.parse(process.env[ENV_KEY] ?? "{}") as Record<string, StdioServer>;
+  const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
+  const contextRaw = process.env[CONTEXT_ENV_KEY];
+  const contextLimit = contextRaw === undefined ? undefined : Number(contextRaw);
+  const tokenizeTimeoutRaw = process.env[TOKENIZE_TIMEOUT_ENV_KEY];
+  const tokenizeTimeoutMs = tokenizeTimeoutRaw === undefined ? undefined : Number(tokenizeTimeoutRaw);
+  const auditPath = process.env[AUDIT_ENV_KEY];
+  // Pi reuses these headers for its own retries of the same request.
+  if (process.env[CONVERSATION_ID_ENV_KEY]) {
+    pi.on("before_provider_headers", (event, context) => {
+      if (routeConversation(event.headers, context.model)) process.stderr.write(`${CONVERSATION_HEADER_PREFIX}1\n`);
+    });
+  }
+  let audit: ReturnType<typeof openAudit> | undefined;
+  const reportModelCalls = process.env[MODEL_CALLS_ENV_KEY] === "1";
+  let modelCallOpen = false;
+  // Bracket every model request, from payload preparation (including its
+  // tokenize call) until the response is complete. Writes to a pipe are
+  // synchronous on Linux, so the host sees each marker before the next step.
+  const reportModelCall = (event: "begin" | "end"): void => {
+    if (!reportModelCalls || modelCallOpen === (event === "begin")) return;
+    modelCallOpen = event === "begin";
+    process.stderr.write(`${MODEL_CALL_PREFIX}${event}\n`);
+  };
+  // PiSession validates these options before starting Pi. Keep this opt-in so
+  // configured-default sessions retain the provider's own sampling behavior.
+  const samplingRaw = process.env[SAMPLING_ENV_KEY];
+  let sampling: Record<string, number> | undefined;
+  let samplingFailure: string | undefined;
+  if (contextRaw !== undefined && (!Number.isSafeInteger(contextLimit) || contextLimit! < 1)) {
+    samplingFailure = "invalid context_limit";
+  }
+  if (tokenizeTimeoutRaw !== undefined && (contextLimit === undefined ||
+      !Number.isSafeInteger(tokenizeTimeoutMs) || tokenizeTimeoutMs! < 1 || tokenizeTimeoutMs! > 2147483647)) {
+    samplingFailure = "invalid tokenize_timeout_s";
+  }
+  if (auditPath !== undefined) {
+    try { audit = openAudit(auditPath); }
+    catch { samplingFailure = "invalid audit path"; }
+  }
+  const requestOptionsConfigured = samplingRaw !== undefined || contextRaw !== undefined || auditPath !== undefined || tokenizeTimeoutRaw !== undefined;
+  const recordAudit = (event: unknown, context: { abort(): void }): void => {
+    try { audit?.record(event); }
+    catch (error) {
+      failSampling(context, "audit write failed");
+      throw error;
+    }
+  };
+  if (reportModelCalls) {
+    // The bridge's own message_end hook below records the audit entry.
+    pi.on("message_end", (event) => {
+      if ((event as { message?: { role?: unknown } }).message?.role === "assistant") reportModelCall("end");
+    });
+  }
+  const auditTiming = audit !== undefined && process.env[AUDIT_TIMING_ENV_KEY] === "1";
+  const recordTiming = (point: string, context: { abort(): void }, extra: Record<string, unknown> = {}): void => {
+    if (auditTiming) recordAudit({ type: "alphaapollo_timing", point, at_ms: Date.now(), ...extra }, context);
+  };
+  if (auditTiming) {
+    let streaming = false;
+    pi.on("message_start", (event) => {
+      if ((event as { message?: { role?: unknown } }).message?.role === "assistant") streaming = false;
+    });
+    pi.on("message_update", (_event, context) => {
+      if (streaming) return;
+      streaming = true;
+      recordTiming("first_delta", context);
+    });
+    pi.on("message_end", (event, context) => {
+      const role = (event as { message?: { role?: unknown } }).message?.role;
+      if (role === "assistant") recordTiming("reply_end", context);
+    });
+    pi.on("tool_result", (event, context) => {
+      recordTiming("tool_result", context, { toolCallId: (event as { toolCallId?: unknown }).toolCallId });
+    });
+  }
+  // Budget refusals. A model can keep calling a tool whose budget is spent until a
+  // wall-clock limit ends the session unanswered (observed: 263 refused STATE calls).
+  // The bridge withdraws what is spent instead: the one tool for a tool budget, every
+  // tool for the server's tool-call budget, whose refusal already says to answer now.
+  // Calling a withdrawn tool again withdraws every tool. With none left the model's
+  // next reply is its final answer.
+  const withdrawnTools = new Set<string>();
+  let allToolsWithdrawn = false;
+  const withdrawTools = (
+    scope: "all" | "tool", tool: string | undefined, reason: string, context: { abort(): void },
+  ): string | undefined => {
+    if (allToolsWithdrawn) return undefined;
+    const active = pi.getActiveTools();
+    if (scope === "tool" && (tool === undefined || !active.includes(tool))) return undefined;
+    const remaining = scope === "tool" ? active.filter((name) => name !== tool) : [];
+    const withdrawn = active.filter((name) => !remaining.includes(name));
+    for (const name of withdrawn) withdrawnTools.add(name);
+    pi.setActiveTools(remaining);
+    allToolsWithdrawn = remaining.length === 0;
+    const record = { type: "alphaapollo_tools_withdrawn", reason, tool, withdrawn, remaining };
+    process.stderr.write(`${TOOLS_WITHDRAWN_PREFIX}${JSON.stringify(record)}\n`);
+    recordAudit(record, context);
+    return allToolsWithdrawn
+      ? "No tools remain: the tool budget is spent. Reply now with your final answer as text, " +
+        "using the results you already have."
+      : `The tool ${tool} is withdrawn: its budget is spent, and calling it again withdraws every ` +
+        "tool. Continue with the remaining tools, or give your final answer.";
+  };
+  // With no active tool Pi still sends `tools: []` once the transcript has tool
+  // calls, and OpenAI-compatible servers reject an empty array (HTTP 400). Omit it.
+  // Registered before the request-option hook below, so the audit records what is sent.
+  if (Object.keys(declared).length > 0) {
+    pi.on("before_provider_request", (event, context) => {
+      const payload = event.payload as Record<string, unknown> | null;
+      if (!allToolsWithdrawn || context.model?.api !== "openai-completions" || payload === null ||
+          typeof payload !== "object" || !Array.isArray(payload.tools) || payload.tools.length > 0) return undefined;
+      const { tools: _tools, tool_choice: _choice, ...rest } = payload;
+      return rest;
+    });
+  }
+  // A print-mode invocation is one Workflow round, even when its transcript is resumed.
+  const maxTurnsRaw = process.env.ALPHAAPOLLO_PI_MAX_TURNS;
+  const maxTurns = maxTurnsRaw === undefined ? undefined : Number(maxTurnsRaw);
+  let turns = 0;
+  let turnBudgetStopped = false;
+  if (maxTurns !== undefined) {
+    if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("invalid max_turns");
+    pi.on("turn_start", (_event, context) => {
+      if (turns >= maxTurns) context.abort();
+    });
+    pi.on("turn_end", (event, context) => {
+      if (turns >= maxTurns) return;
+      turns += 1;
+      if (turns === maxTurns && event.message.role === "assistant" &&
+          event.message.stopReason === "toolUse") {
+        turnBudgetStopped = true;
+        context.abort();
+      }
+    });
+    if (!requestOptionsConfigured) {
+      pi.on("session_before_compact", () => turnBudgetStopped ? { cancel: true } : undefined);
+    }
+    pi.on("agent_settled", () => {
+      process.stderr.write(`ALPHAAPOLLO_PI_TURN_BUDGET:${JSON.stringify({
+        max_turns: maxTurns, turns, stopped: turnBudgetStopped,
+      })}\n`);
+    });
+  }
+  pi.on("agent_end", (event, context) => {
+    if ((maxTurns !== undefined && turns >= maxTurns) || allToolsWithdrawn) return;
+    const last = [...event.messages].reverse().find((message) => message.role === "assistant");
+    const feedback = lifecycle.feedback(last?.role === "assistant" ? last.stopReason : undefined);
+    if (feedback === undefined) return;
+    recordAudit({ type: "public_lifecycle_continuation", feedback, pi_run_id: process.env.ALPHAAPOLLO_PI_RUN_ID, session_id: context.sessionManager.getSessionId() }, context);
+    // Queue within this AgentSession, preserving process, run ID, transcript and costs.
+    pi.sendUserMessage(feedback, { deliverAs: "followUp", expandPromptTemplates: false });
+  });
+  // Both native and Apollo-handled compaction end with session_compact.
+  pi.on("session_compact", async (event, context) => {
+    if (audit !== undefined) recordAudit(event, context);
+    const summary = (event as { compactionEntry?: { summary?: unknown } }).compactionEntry?.summary;
+    if (typeof summary === "string" && summary.trim()) await sendCompactionSummary(summary);
+  });
+  if (samplingRaw !== undefined) {
+    try {
+      sampling = JSON.parse(samplingRaw);
+      if (sampling === null || typeof sampling !== "object" || Array.isArray(sampling)) {
+        throw new Error("invalid sampling object");
+      }
+    } catch {
+      samplingFailure = "invalid sampling configuration";
+    }
+  }
+  const failSampling = (context: { abort(): void }, reason: string): void => {
+    samplingFailure = reason;
+    context.abort();
+    pi.setActiveTools([]);
+    process.exitCode = 1;
+    process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
+  };
+  let requestSequence = 0;
+  let generationRequestId: number | undefined;
+  let compactionRequestId: number | undefined;
+  if (requestOptionsConfigured) {
+    const applySampling = (payload: unknown, model?: { baseUrl?: string }): Record<string, unknown> => {
+      if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("sampling requires an object payload");
+      }
+      if (sampling?.thinking_token_budget !== undefined && isOpenAIEndpoint(model)) {
+        throw new Error("thinking_token_budget is for OpenAI-compatible servers, not OpenAI's API");
+      }
+      const result = { ...(payload as Record<string, unknown>), ...sampling };
+      if (sampling?.max_tokens !== undefined && "max_completion_tokens" in result) {
+        result.max_completion_tokens = sampling.max_tokens;
+        delete result.max_tokens;
+      }
+      if (samplingRaw !== undefined) {
+        process.stderr.write(`${SAMPLING_APPLIED_PREFIX}${JSON.stringify(sampling)}\n`);
+      }
+      return result;
+    };
+    const preparePayload = (
+      payload: unknown, context: ExtensionContext, kind: "generation" | "compaction", signal?: AbortSignal,
+    ): Record<string, unknown> | Promise<Record<string, unknown>> => {
+      reportModelCall("begin");
+      const result = applySampling(payload, context.model);
+      const finish = (ready: Record<string, unknown>, budget?: Record<string, unknown>) => {
+        if (audit !== undefined) {
+          const requestId = ++requestSequence;
+          if (kind === "generation") generationRequestId = requestId;
+          else compactionRequestId = requestId;
+          recordAudit({ type: "provider_request", kind, requestId, payload: ready, ...(budget ? { budget } : {}) }, context);
+        }
+        recordTiming("request_sent", context, { kind });
+        if (budget !== undefined) process.stderr.write(`${CONTEXT_BUDGET_PREFIX}${JSON.stringify(budget)}\n`);
+        return ready;
+      };
+      if (contextLimit === undefined) return finish(result);
+      return fitContext(result, context, contextLimit, kind, signal, tokenizeTimeoutMs).then(({ payload, budget }) => finish(payload, budget));
+    };
+    pi.on("before_provider_request", (event, context) => {
+      if (
+        samplingFailure !== undefined ||
+        context.model?.api !== "openai-completions" ||
+        event.payload === null ||
+        typeof event.payload !== "object" ||
+        Array.isArray(event.payload)
+      ) {
+        failSampling(context, samplingFailure ?? "sampling requires openai-completions payloads");
+        return null;
+      }
+      try {
+        const prepared = preparePayload(event.payload, context, "generation", context.signal);
+        if (prepared instanceof Promise) return prepared.catch((error) => {
+          failSampling(context, `request preparation failed: ${String(error)}`);
+          return null;
+        });
+        return prepared;
+      } catch (error) {
+        failSampling(context, `request preparation failed: ${String(error)}`);
+        return null;
+      }
+    });
+    pi.on("session_before_compact", async (event, context) => {
+      if (turnBudgetStopped) return { cancel: true };
+      // Pi 0.80.10's native summarizer bypasses the Agent's onPayload and
+      // message_end hooks. Reuse its compaction algorithm, but account for and
+      // configure every summary request just like an ordinary agent request.
+      try {
+        recordAudit(event, context);
+        if (samplingFailure !== undefined || context.model?.api !== "openai-completions") {
+          throw new Error(samplingFailure ?? "compaction requires openai-completions");
+        }
+        const { compact, SettingsManager } = await import("@earendil-works/pi-coding-agent");
+        const { streamSimple } = await import("@earendil-works/pi-ai/compat");
+        const auth = await context.modelRegistry.getApiKeyAndHeaders(context.model);
+        if (!auth.ok) throw new Error(auth.error);
+        // Read the same native settings as this session. Provider SDK retries
+        // stay disabled below so the native summarization loop owns the budget.
+        const retry = SettingsManager.create(context.cwd, undefined, {
+          projectTrusted: context.isProjectTrusted(),
+        }).getRetrySettings();
+        const recordRetry = (record: Record<string, unknown>): void => {
+          recordAudit({ type: "compaction_retry", event: record }, context);
+          process.stderr.write(`${COMPACTION_RETRY_PREFIX}${JSON.stringify(record)}\n`);
+        };
+        const inputs = robotCompactionInputs(
+          event.preparation as unknown as CompactionPreparation, event.customInstructions,
+          endpointCompactionGuide(context.cwd),
+        );
+        if (inputs.customInstructions !== event.customInstructions) {
+          recordAudit({ type: "compaction_guide", merged_split_turn: inputs.merged }, context);
+        }
+        const headers = { ...auth.headers };
+        routeConversation(headers, context.model);
+        const compaction = await compact(
+          inputs.preparation as any, context.model, auth.apiKey, headers,
+          inputs.customInstructions, event.signal, pi.getThinkingLevel(),
+          async (model, messages, options) => {
+            compactionRequestId = undefined;
+            const stream = streamSimple(model, messages, {
+              ...options, maxRetries: 0,
+              onPayload: (payload) => preparePayload(payload, context, "compaction", event.signal),
+            });
+            let response;
+            try {
+              response = await stream.result();
+            } finally {
+              reportModelCall("end");
+            }
+            if (compactionRequestId !== undefined) {
+              recordAudit({ type: "compaction_response", requestId: compactionRequestId, message: response }, context);
+              compactionRequestId = undefined;
+            }
+            process.stderr.write(`${COMPACTION_USAGE_PREFIX}${JSON.stringify({
+              provider: response.provider, model: response.model, usage: response.usage,
+              stop_reason: response.stopReason,
+            })}\n`);
+            // Native retryAssistantCall must receive error/abort responses to
+            // classify them. Throwing here bypasses its retry policy entirely.
+            if (response.stopReason === "error" || response.stopReason === "aborted") {
+              return stream;
+            }
+            if (response.stopReason !== "stop" || !response.content.some(
+              (block) => block.type === "text" && block.text.trim().length > 0,
+            )) {
+              throw new Error("compaction did not produce a complete non-empty summary");
+            }
+            return stream;
+          }, auth.env, retry, {
+            onRetryScheduled(attempt, maxAttempts, delayMs, errorMessage) {
+              recordRetry({ type: "scheduled", attempt, maxAttempts, delayMs, errorMessage });
+            },
+            onRetryAttemptStart() {
+              recordRetry({ type: "attempt_start" });
+            },
+            onRetryFinished(success, attempt, errorMessage) {
+              recordRetry({ type: "finished", success, attempt, errorMessage });
+            },
+          },
+        );
+        return { compaction };
+      } catch (error) {
+        // Returning cancel is essential: Pi catches handler exceptions and
+        // would otherwise fall back to an unconfigured, unaccounted summary.
+        reportModelCall("end");
+        samplingFailure = `compaction failed: ${String(error)}`;
+        context.abort();
+        pi.setActiveTools([]);
+        process.exitCode = 1;
+        process.stderr.write(`${COMPACTION_FAILURE_PREFIX}${samplingFailure}\n`);
+        return { cancel: true };
+      }
+    });
+  } else if (reportModelCalls) {
+    // Timing alone must not change the provider, payload or compaction path:
+    // observe Pi's own requests and its native summarizer without replacing them.
+    pi.on("before_provider_request", () => { reportModelCall("begin"); return undefined; });
+    pi.on("session_before_compact", () => { reportModelCall("begin"); return undefined; });
+    pi.on("session_compact", () => { reportModelCall("end"); });
+    // A failed native summary emits no session_compact; close it once the run ends.
+    pi.on("agent_end", () => { reportModelCall("end"); });
+  }
+  // Pi appends the host cwd even when --system-prompt is supplied. An isolated
+  // custom-tool agent has no native filesystem tools and must receive only the
+  // caller's declared system text, without host metadata added by the CLI.
+  const exactSystemPrompt = process.env.ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT;
+  if (exactSystemPrompt !== undefined) {
+    pi.on("before_agent_start", () => ({ systemPrompt: exactSystemPrompt }));
+  }
+
+  const clients: McpStdioClient[] = [];
+  const owners = new Map<string, string>();
+  const rejectionOwners = new Map<string, McpStdioClient>();
+  const rejectionClients = new Set<McpStdioClient>();
+  const pendingCalls = new Map<string, {
+    name: string; args: unknown; entered: boolean; owner: McpStdioClient;
+  }>();
+  pi.on("message_end", async (event, context) => {
+    const message = event.message;
+    if (message.role === "assistant" && generationRequestId !== undefined) {
+      recordAudit({ ...event, requestId: generationRequestId }, context);
+      generationRequestId = undefined;
+    } else {
+      recordAudit(event, context);
+    }
+    if (message.role === "assistant") {
+      const called = message.content.flatMap((block) =>
+        block.type === "toolCall" && typeof block.name === "string" ? [block.name.trim()] : []);
+      if (allToolsWithdrawn && called.length > 0) {
+        // The request offered no tools, so the provider ignored that: end the run
+        // rather than refuse calls until a wall-clock limit.
+        const record = { type: "alphaapollo_tools_withdrawn", reason: "tool_call_without_tools", called };
+        process.stderr.write(`${TOOLS_WITHDRAWN_PREFIX}${JSON.stringify(record)}\n`);
+        recordAudit(record, context);
+        context.abort();
+      } else {
+        const repeated = called.find((name) => withdrawnTools.has(name));
+        // Pi refuses the call before any tool hook, so tell the model in the next request.
+        const notice = repeated === undefined
+          ? undefined : withdrawTools("all", repeated, "withdrawn_tool_called", context);
+        if (notice !== undefined) pi.sendUserMessage(notice, { deliverAs: "steer" });
+      }
+      for (const block of message.content) {
+        if (block.type !== "toolCall") continue;
+        const rawName = typeof block.name === "string" ? block.name : "";
+        const name = rawName.trim() || "tool";
+        const owner = rejectionOwners.get(rawName) ?? rejectionOwners.get(name) ??
+          (!owners.has(rawName) && !owners.has(name) && rejectionClients.size === 1
+            ? [...rejectionClients][0]
+            : undefined);
+        if (owner !== undefined) {
+          pendingCalls.set(block.id, {
+            name, args: structuredClone(block.arguments), entered: false, owner,
+          });
+        }
+      }
+    } else if (message.role === "toolResult") {
+      const call = pendingCalls.get(message.toolCallId);
+      pendingCalls.delete(message.toolCallId);
+      if (call && !call.entered && message.isError) {
+        // Pi validates before execute() and before its tool_call/tool_result
+        // hooks. Record that refusal through the owning Environment now, not
+        // by replaying the arguments through the ordinary execution endpoint.
+        try {
+          lifecycle.observe(undefined);
+          const result = await call.owner.callTool(call.name, call.args, true);
+          lifecycle.observe(result.content);
+          if (result.isError !== true) throw new Error("refusal transport returned success");
+        } catch (error) {
+          context.abort();
+          process.exitCode = 1;
+          throw error;
+        }
+      }
+    }
+  });
+  let initialContent: PiContent[] | undefined;
+  let initialContentRejected = false;
+  let initialContentInjected = false;
+  const bufferedToolContent = new Map<string, PiContent[]>();
+  // Buffer pruning is independent from ID uniqueness. Keep a session-scoped
+  // tombstone set so an ID cannot be reused after its pixels leave the bounded
+  // provider window and accidentally restore new pixels into an older result.
+  const seenToolCallIds = new Set<string>();
+  let imageIsolationFailureReason: ImageIsolationFailureReason | undefined;
+  const failImageIsolation = (
+    context: { abort(): void },
+    reason: ImageIsolationFailureReason,
+  ): void => {
+    bufferedToolContent.clear();
+    initialContent = undefined;
+    context.abort();
+    process.exitCode = 1;
+    if (imageIsolationFailureReason === undefined) {
+      imageIsolationFailureReason = reason;
+      try {
+        process.stderr.write(`${IMAGE_ISOLATION_STDERR_PREFIX}${reason}\n`);
+      } catch {
+        // The non-zero exit remains a process-level failure when stderr is gone.
+      }
+    }
+  };
+  const imageHistoryRaw = process.env[IMAGE_HISTORY_ENV_KEY];
+  const imageHistoryMessages = imageHistoryRaw === undefined ? undefined : Number(imageHistoryRaw);
+  if (
+    imageHistoryMessages !== undefined &&
+    (!Number.isSafeInteger(imageHistoryMessages) || imageHistoryMessages < 1)
+  ) {
+    throw new Error(`${IMAGE_HISTORY_ENV_KEY} must be a positive integer`);
+  }
+  const imageHistorySlackRaw = process.env[IMAGE_HISTORY_SLACK_ENV_KEY];
+  if (imageHistorySlackRaw !== undefined && imageHistorySlackRaw.trim() === "") {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} must be a non-negative integer`);
+  }
+  const imageHistorySlack =
+    imageHistorySlackRaw === undefined ? 0 : Number(imageHistorySlackRaw);
+  if (!Number.isSafeInteger(imageHistorySlack) || imageHistorySlack < 0) {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} must be a non-negative integer`);
+  }
+  if (imageHistorySlackRaw !== undefined && imageHistoryMessages === undefined) {
+    throw new Error(`${IMAGE_HISTORY_SLACK_ENV_KEY} requires ${IMAGE_HISTORY_ENV_KEY}`);
+  }
+  const imageWindow =
+    imageHistoryMessages === undefined
+      ? undefined
+      : new ImageWindow(imageHistoryMessages, imageHistorySlack);
+
+  const reasoningHistoryRaw = process.env[REASONING_HISTORY_ENV_KEY];
+  const reasoningHistory =
+    reasoningHistoryRaw === undefined ? undefined : Number(reasoningHistoryRaw);
+  if (
+    reasoningHistory !== undefined &&
+    (!Number.isInteger(reasoningHistory) || reasoningHistory < 0)
+  ) {
+    throw new Error(`${REASONING_HISTORY_ENV_KEY} must be a non-negative integer`);
+  }
+  const withReasoningWindow = (messages: AgentMessage[]): AgentMessage[] =>
+    reasoningHistory === undefined ? messages : windowReasoningHistory(messages, reasoningHistory);
+  if (reasoningHistory !== undefined && imageHistoryMessages === undefined) {
+    pi.on("context", (event) => ({ messages: withReasoningWindow(event.messages) }));
+  }
+
+  if (imageHistoryMessages !== undefined) {
+    pi.on("context", (event, context) => {
+      // Keep Pi's canonical JSONL state pixel-free, then restore only the
+      // bounded recent observations for the provider request.
+      if (imageIsolationFailureReason !== undefined) {
+        context.abort();
+        return {
+          messages: event.messages.map((message) =>
+            hasImages(message) ? withoutImages(message) : message,
+          ),
+        };
+      }
+      try {
+        const withInitialObservation = restoreInitialObservation(
+          event.messages,
+          initialContent,
+        );
+        const window = imageWindow as ImageWindow;
+        const restored = restoreBufferedToolImages(
+          withInitialObservation,
+          bufferedToolContent,
+          window.capacity,
+        );
+        return {
+          messages: withReasoningWindow(window.apply(restored)),
+        };
+      } catch {
+        // Pi otherwise reports and ignores hook failures, which could continue
+        // with unbounded, unsanitized canonical messages.
+        failImageIsolation(context, "internal_image_isolation_error");
+        return {
+          messages: event.messages.map((message) =>
+            hasImages(message) ? withoutImages(message) : message,
+          ),
+        };
+      }
+    });
+  }
+
+  if (initialContentPath !== undefined || requestOptionsConfigured) {
+    // The input hook runs before model validation and _runAgentPrompt.  Pi
+    // catches before_agent_start failures and continues, so sidecar I/O must
+    // happen here to make a malformed observation fail before robot action.
+    pi.on("input", async (_event, context) => {
+      if (requestOptionsConfigured && (
+        samplingFailure !== undefined || context.model?.api !== "openai-completions"
+      )) {
+        failSampling(context, samplingFailure ?? "sampling requires the openai-completions API");
+        return { action: "handled" };
+      }
+      try { recordAudit(_event, context); }
+      catch { return { action: "handled" }; }
+      if (initialContentPath === undefined) return { action: "continue" };
+      if (initialContentRejected) return { action: "handled" };
+      if (initialContent !== undefined) return { action: "continue" };
+      try {
+        initialContent = await consumeInitialContent(initialContentPath, context.cwd);
+        recordAudit({ type: "initial_observation", content: initialContent }, context);
+        return { action: "continue" };
+      } catch {
+        initialContentRejected = true;
+        pi.setActiveTools([]);
+        return { action: "handled" };
+      }
+    });
+
+    pi.on("before_agent_start", () => {
+      if (initialContent === undefined || initialContentInjected) return;
+      initialContentInjected = true;
+      return {
+        message: {
+          customType: "alphaapollo-initial-observation",
+          content:
+            imageHistoryMessages === undefined
+              ? initialContent
+              : withoutPiImages(initialContent),
+          display: false,
+          ...(imageHistoryMessages === undefined
+            ? {}
+            : { details: imageEvidenceDetails(initialContent) }),
+        },
+      };
+    });
+  }
+
+  // Early-stop recovery. A model reply without a tool call would end the Pi
+  // run while the bridged episode is still live. When opted in, queue a bounded
+  // number of consecutive follow-ups carrying the last reported public state.
+  // Nothing is replayed: the follow-up is text only, and the counter resets
+  // only after a tool has actually executed.
+  const continueLimitRaw = process.env[CONTINUE_LIMIT_ENV_KEY];
+  const continueLimit = continueLimitRaw === undefined ? 0 : Number(continueLimitRaw);
+  let consecutiveContinuations = 0;
+  let totalContinuations = 0;
+  const episodeState: {
+    terminated?: boolean; used?: number; limit?: number; remaining?: number; seconds?: number;
+  } = {};
+  const stepsExhausted = (): boolean =>
+    (episodeState.used !== undefined && episodeState.limit !== undefined
+      && episodeState.used >= episodeState.limit)
+    || episodeState.remaining === 0;
+  const budgetText = (): string => {
+    if (episodeState.used !== undefined && episodeState.limit !== undefined) {
+      return ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.`;
+    }
+    if (episodeState.remaining === undefined) return "";
+    return episodeState.seconds === undefined
+      ? ` ${episodeState.remaining} control steps remain.`
+      : ` ${episodeState.remaining} control steps and ${episodeState.seconds} seconds remain.`;
+  };
+  const idleLimitRaw = process.env[IDLE_LIMIT_ENV_KEY];
+  const idleLimit = idleLimitRaw === undefined ? 0 : Number(idleLimitRaw);
+  if (!Number.isSafeInteger(idleLimit) || idleLimit < 0) {
+    throw new Error(`${IDLE_LIMIT_ENV_KEY} must be a non-negative integer`);
+  }
+  const idleNudgeRaw = process.env[IDLE_NUDGE_ENV_KEY];
+  const idleNudge = idleNudgeRaw === undefined ? 0 : Number(idleNudgeRaw);
+  if (!Number.isSafeInteger(idleNudge) || idleNudge < 0) {
+    throw new Error(`${IDLE_NUDGE_ENV_KEY} must be a non-negative integer`);
+  }
+  let idleResults = 0;
+  let idleLimitReached = false;
+  let idleNudged = false;
+  // How far the episode has gone, in whichever form the tool results report it: steps
+  // used, or the steps remaining of the RoboDojo default toolset's state block. With
+  // only the first form read, no result of that toolset ever counted as idle.
+  const progressMark = (): number | undefined =>
+    episodeState.used !== undefined
+      ? episodeState.used
+      : episodeState.remaining === undefined ? undefined : -episodeState.remaining;
+  // Calls made since the episode last advanced, as tool name and arguments. A workspace
+  // tool (reading, writing, running a script) changes nothing in the scene by design:
+  // it counts as idle only when it repeats one of these. Measured (Qwen, T6 l1, set
+  // qs2): a planning phase of read, bash, write and three refused placements at step 0
+  // reached the limit of 12 and ended the episode before its first step.
+  const streakCalls = new Set<string>();
+  const countIdle = (
+    before: number | undefined,
+    context: { abort(): void },
+    call?: { toolName?: unknown; input?: unknown },
+  ): void => {
+    if (idleLimit === 0 || idleLimitReached) return;
+    // After the episode has ended (or its steps are used up) nothing can change the scene:
+    // such results are not idle, and the nudge ("the environment has not terminated") would
+    // be false.
+    if (episodeState.terminated === true || stepsExhausted()) {
+      idleResults = 0;
+      return;
+    }
+    const now = progressMark();
+    if (now === undefined || now !== before) {
+      idleResults = 0;
+      streakCalls.clear();
+    } else {
+      const name = typeof call?.toolName === "string" ? call.toolName : undefined;
+      const key = name === undefined ? undefined : `${name}:${JSON.stringify(call?.input ?? null)}`;
+      const repeated = key !== undefined && streakCalls.has(key);
+      if (key !== undefined) streakCalls.add(key);
+      if (name === undefined || !WORKSPACE_TOOL_NAMES.has(name) || repeated) idleResults += 1;
+    }
+    if (idleResults === 0) idleNudged = false;
+    if (idleNudge > 0 && !idleNudged && idleResults >= idleNudge && idleResults < idleLimit) {
+      idleNudged = true;
+      const budget = budgetText();
+      pi.sendUserMessage(
+        `Your last ${idleResults} tool calls changed nothing in the scene, and the environment has not ` +
+        "terminated: the task is not achieved, however complete it looks." + budget +
+        ` After ${idleLimit - idleResults} more calls without a change the episode ends here, unachieved. ` +
+        "Make the next call one that changes the scene: fix the requirement most likely still unmet " +
+        "(an object off-centre, turned, tilted or only partly on its target, an arm not at its initial " +
+        "pose, a gripper not fully open), then measure again.",
+        { deliverAs: "steer" },
+      );
+      const record = {
+        type: "alphaapollo_idle_nudge",
+        idle_tool_results: idleResults,
+        limit: idleLimit,
+        episode_state: { ...episodeState },
+      };
+      process.stderr.write(`${IDLE_NUDGE_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    }
+    if (idleResults < idleLimit) return;
+    idleLimitReached = true;
+    // End the run here. Withdrawing the tools instead sends a request with an
+    // empty tools array, which OpenAI-compatible servers reject (HTTP 400).
+    context.abort();
+    const record = {
+      type: "alphaapollo_idle_limit",
+      idle_tool_results: idleResults,
+      limit: idleLimit,
+      episode_state: { ...episodeState },
+    };
+    process.stderr.write(`${IDLE_LIMIT_PREFIX}${JSON.stringify(record)}\n`);
+    recordAudit(record, context);
+  };
+  const readEpisodeState = (content: unknown): void => {
+    if (!Array.isArray(content)) return;
+    for (const block of content) {
+      const text = (block as { type?: unknown; text?: unknown }).type === "text"
+        ? String((block as { text?: unknown }).text ?? "") : "";
+      const terminated = /environment_terminated\\*"\s*:\s*(true|false)/.exec(text);
+      if (terminated === null) {
+        // The RoboDojo default toolset's state block: steps_remaining and
+        // seconds_remaining, plus episode_ended (or a recorded finish) once it is over.
+        const remaining = /steps_remaining\\*"\s*:\s*(\d+)/.exec(text);
+        if (remaining === null) continue;
+        episodeState.remaining = Number(remaining[1]);
+        const seconds = /seconds_remaining\\*"\s*:\s*(\d+(?:\.\d+)?)/.exec(text);
+        if (seconds !== null) episodeState.seconds = Math.floor(Number(seconds[1]));
+        episodeState.terminated = /episode_ended\\*"\s*:\s*true/.test(text)
+          || /finish\\*"\s*:\s*\\*"recorded/.test(text);
+        return;
+      }
+      episodeState.terminated = terminated[1] === "true";
+      const used = /episode_steps_used\\*"\s*:\s*(\d+)/.exec(text);
+      const limit = /max_episode_steps\\*"\s*:\s*(\d+)/.exec(text);
+      if (used !== null) episodeState.used = Number(used[1]);
+      if (limit !== null) episodeState.limit = Number(limit[1]);
+      return;
+    }
+  };
+  const repetitionGuardRaw = process.env[REPETITION_GUARD_ENV_KEY];
+  const repetitionGuard = repetitionGuardRaw === undefined ? 0 : Number(repetitionGuardRaw);
+  if (!Number.isSafeInteger(repetitionGuard) || repetitionGuard < 0) {
+    throw new Error(`${REPETITION_GUARD_ENV_KEY} must be a non-negative integer`);
+  }
+  if (repetitionGuard > 0 && Number.isSafeInteger(continueLimit) && continueLimit > 0) {
+    let reasoningChars = 0;
+    let nextCheck = repetitionGuard;
+    let reasoningTail = "";
+    let reasoningText = "";
+    let stoppedLoop: { reasoning_chars: number } | undefined;
+    pi.on("message_start", () => {
+      reasoningChars = 0;
+      nextCheck = repetitionGuard;
+      reasoningTail = "";
+      reasoningText = "";
+    });
+    pi.on("message_update", (event, context) => {
+      const update = (event as { assistantMessageEvent?: { type?: unknown; delta?: unknown } }).assistantMessageEvent;
+      if (update?.type !== "thinking_delta" || typeof update.delta !== "string") return;
+      reasoningChars += update.delta.length;
+      reasoningTail = (reasoningTail + update.delta).slice(-12000);
+      reasoningText += update.delta;
+      if (reasoningChars < nextCheck || stoppedLoop !== undefined) return;
+      nextCheck = reasoningChars + 4000;
+      if (!isRepetitionLoop(reasoningTail) && !repeatsVerbatim(reasoningText)) return;
+      stoppedLoop = { reasoning_chars: reasoningChars };
+      const record = { type: "alphaapollo_repetition_stop", ...stoppedLoop, episode_state: { ...episodeState } };
+      process.stderr.write(`${REPETITION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+      // Pi drops aborted assistant messages from later provider requests.
+      context.abort();
+    });
+    pi.on("agent_end", (_event, context) => {
+      if (stoppedLoop === undefined) return;
+      const stopped = stoppedLoop;
+      stoppedLoop = undefined;
+      const exhausted = stepsExhausted();
+      const record = {
+        type: "alphaapollo_continuation",
+        stop_reason: "repetition_loop",
+        reasoning_chars: stopped.reasoning_chars,
+        episode_state: { ...episodeState },
+        consecutive: consecutiveContinuations,
+        total: totalContinuations,
+        limit: continueLimit,
+        sent: false,
+        skipped: undefined as string | undefined,
+      };
+      if (episodeState.terminated === true) record.skipped = "environment_terminated";
+      else if (exhausted) record.skipped = "step_budget_exhausted";
+      else if (idleLimitReached) record.skipped = "idle_limit";
+      else if (allToolsWithdrawn) record.skipped = "tools_withdrawn";
+      else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
+      else {
+        consecutiveContinuations += 1;
+        totalContinuations += 1;
+        record.sent = true;
+        const budget = budgetText();
+        pi.sendUserMessage(
+          "Your last reply was stopped because its reasoning had started repeating the same text without " +
+          "reaching a decision. The episode is still running." + budget +
+          " Decide the next action from the latest observation with brief reasoning and respond with exactly " +
+          "one tool call.",
+          { deliverAs: "followUp" },
+        );
+      }
+      process.stderr.write(`${CONTINUATION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    });
+  }
+  if (Number.isSafeInteger(continueLimit) && continueLimit > 0) {
+    pi.on("turn_end", (event, context) => {
+      const message = (event as {
+        message?: { role?: unknown; content?: unknown; stopReason?: unknown; usage?: { output?: unknown; reasoning?: unknown } };
+      }).message;
+      if (message?.role !== "assistant") return;
+      const blocks = Array.isArray(message.content) ? message.content as Array<{ type?: unknown }> : [];
+      if (blocks.some((block) => block.type === "toolCall")) return;
+      const stopReason = typeof message.stopReason === "string" ? message.stopReason : "unknown";
+      // Tokens the provider billed as answer text that never arrived. A streaming
+      // server can drop everything after the reasoning (observed with vLLM 0.23:
+      // usage reports text tokens, the stream ends inside the reasoning).
+      const output = Number(message.usage?.output);
+      const reasoning = Number(message.usage?.reasoning);
+      const lostTextTokens = !blocks.some((block) => block.type === "text")
+        && Number.isFinite(output) && Number.isFinite(reasoning) && output - reasoning >= LOST_TEXT_MIN_TOKENS
+        ? output - reasoning : 0;
+      const record = {
+        type: "alphaapollo_continuation",
+        stop_reason: stopReason,
+        block_types: blocks.map((block) => String(block.type)),
+        lost_text_tokens: lostTextTokens,
+        episode_state: { ...episodeState },
+        consecutive: consecutiveContinuations,
+        total: totalContinuations,
+        limit: continueLimit,
+        sent: false,
+        skipped: undefined as string | undefined,
+      };
+      const exhausted = stepsExhausted();
+      if (stopReason === "error" || stopReason === "aborted") record.skipped = "provider_" + stopReason;
+      else if (episodeState.terminated === true) record.skipped = "environment_terminated";
+      else if (exhausted) record.skipped = "step_budget_exhausted";
+      else if (idleLimitReached) record.skipped = "idle_limit";
+      else if (allToolsWithdrawn) record.skipped = "tools_withdrawn";
+      else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
+      else {
+        consecutiveContinuations += 1;
+        totalContinuations += 1;
+        record.sent = true;
+        const budget = budgetText();
+        pi.sendUserMessage(
+          lostTextTokens > 0
+            ? `Your last reply was cut off in transmission: about ${lostTextTokens} tokens written after your ` +
+              "reasoning, including any tool call, never arrived. This was a transport fault, not a mistake in your " +
+              "reasoning. The episode is still running." + budget +
+              " Re-issue the call you had decided on now, as exactly one tool call, without deliberating again."
+            : "The episode is still running: the environment has not terminated." + budget +
+              " A reply without a tool call neither ends nor scores the episode. " +
+              "Choose the next action from the latest observation: fix a requirement of the task " +
+              "that is not met yet or, if every requirement is confirmed, use the tool that ends " +
+              "the episode. Respond with exactly one tool call.",
+          { deliverAs: "followUp" },
+        );
+      }
+      process.stderr.write(`${CONTINUATION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    });
+  }
+
+  // AgentToolResult has no isError field. Carry MCP's error bit through the
+  // private details slot, then translate it in pi's result hook. The same hook
+  // removes pixels from canonical state after buffering them for provider-only
+  // restoration in the context hook above.
+  pi.on("tool_result", (event, context) => {
+    try {
+      // A tool executed: the model is acting again, so the follow-up bound resets.
+      consecutiveContinuations = 0;
+      const stepsBefore = progressMark();
+      readEpisodeState(event.content);
+      countIdle(stepsBefore, context, event as { toolName?: unknown; input?: unknown });
+      recordAudit(event, context);
+      if (imageIsolationFailureReason !== undefined) {
+        failImageIsolation(context, imageIsolationFailureReason);
+        return imageIsolationFailure(event.content, imageIsolationFailureReason);
+      }
+      const replacement: {
+        content?: PiContent[];
+        details?: unknown;
+        isError?: boolean;
+      } = {};
+      if (imageHistoryMessages !== undefined) {
+        const hasImage = event.content.some((block) => block.type === "image");
+        if (seenToolCallIds.has(event.toolCallId)) {
+          failImageIsolation(context, "duplicate_tool_call_id");
+          return imageIsolationFailure(event.content, "duplicate_tool_call_id");
+        }
+        if (hasImage && bufferedToolContent.size >= MAX_BUFFERED_TOOL_IMAGE_RESULTS) {
+          failImageIsolation(context, "pending_image_limit_exceeded");
+          return imageIsolationFailure(event.content, "pending_image_limit_exceeded");
+        }
+        seenToolCallIds.add(event.toolCallId);
+        rememberToolImages(bufferedToolContent, event.toolCallId, event.content);
+        if (hasImage) {
+          replacement.content = withoutPiImages(event.content);
+          replacement.details = imageEvidenceDetails(event.content);
+        }
+      }
+      if (isMcpErrorDetails(event.details)) {
+        replacement.isError = true;
+        replacement.details ??= {};
+        const spent = budgetRefusal(event.content);
+        const notice = spent === undefined ? undefined : withdrawTools(
+          spent === "server" ? "all" : "tool", (event as { toolName?: string }).toolName,
+          spent === "server" ? "server_budget_spent" : "tool_budget_spent", context,
+        );
+        if (notice !== undefined) {
+          replacement.content = [...(replacement.content ?? event.content), { type: "text", text: notice }];
+        }
+      }
+      return Object.keys(replacement).length > 0 ? replacement : undefined;
+    } catch {
+      failImageIsolation(context, "internal_image_isolation_error");
+      return imageIsolationFailure(event.content, "internal_image_isolation_error");
+    }
+  });
+
+  for (const [label, server] of Object.entries(declared)) {
+    const client = new McpStdioClient(label, server);
+    clients.push(client);
+    await client.initialize();
+
+    for (const tool of await client.listTools()) {
+      const previous = owners.get(tool.name);
+      if (previous !== undefined) {
+        throw new Error(`tool ${tool.name} is offered by both ${previous} and ${label}`);
+      }
+      owners.set(tool.name, label);
+      const recordsRejections = tool._meta?.[REJECTION_META_KEY] === true;
+      if (recordsRejections) {
+        rejectionOwners.set(tool.name, client);
+        rejectionClients.add(client);
+      }
+      pi.registerTool({
+        name: tool.name,
+        label: tool.name,
+        description: tool.description ?? tool.name,
+        parameters: tool.inputSchema as any,
+        // One Environment owns physical state and accounting. A rejected call
+        // must be recorded before a later sibling is allowed to move the robot.
+        ...(recordsRejections ? { executionMode: "sequential" as const } : {}),
+        async execute(_toolCallId: string, params: unknown) {
+          const call = pendingCalls.get(_toolCallId);
+          if (call) call.entered = true;
+          lifecycle.observe(undefined);
+          const result = await client.callTool(tool.name, params);
+          lifecycle.observe(result.content);
+          // MCP and pi use the same text/image wire shape. Keep both kinds so
+          // pi can place returned camera frames in the next model request.
+          const content = (result.content ?? []).filter(isPiContent);
+          return {
+            content,
+            details: result.isError ? { [MCP_ERROR_DETAILS_KEY]: true } : {},
+          };
+        },
+      });
+    }
+  }
+
+  pi.on("session_shutdown", async (_event, context) => {
+    reportModelCall("end");
+    try {
+      if (audit !== undefined) {
+        recordAudit({ type: "session_snapshot", entries: context.sessionManager.getEntries() }, context);
+      }
+    } finally {
+      pendingCalls.clear();
+      rejectionOwners.clear();
+      rejectionClients.clear();
+      bufferedToolContent.clear();
+      seenToolCallIds.clear();
+      initialContent = undefined;
+      for (const client of clients) client.close();
+      audit?.close();
+    }
+  });
+}

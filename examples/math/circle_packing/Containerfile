@@ -1,0 +1,14 @@
+FROM python:3.11-slim
+
+# The default sandbox permits 64 PIDs and reserves one for its persistent
+# container process. High-core OpenBLAS otherwise requests 64 worker threads
+# and fails before NumPy imports, so every native pool stays single-threaded.
+ENV OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1
+
+RUN python -m pip install --no-cache-dir \
+    matplotlib==3.10.5 \
+    numpy==2.3.2 \
+    scipy==1.16.1

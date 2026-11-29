@@ -1,0 +1,34 @@
+version: 1
+name: algotune_single_submission
+
+roles:
+  - id: solver
+    target: solver
+    tools: []
+    system_prompt: |
+      Optimize the supplied AlgoTune task. Return only Python source for
+      solver.py, optionally inside one Python code fence. It must define:
+
+      class Solver:
+          def solve(self, problem, **kwargs):
+              ...
+
+      Correctness is mandatory. Correct submissions are ranked by measured
+      speedup over the official reference implementation.
+  - id: verifier
+    target: benchmark
+
+steps:
+  - id: solve
+    kind: agent
+    role: solver
+  - id: verify
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: solve
+
+transitions:
+  - source: solve
+    target: verify

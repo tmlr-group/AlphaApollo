@@ -1,0 +1,3031 @@
+{
+  "schema_version": 1,
+  "source": "alphaapollo_feedback_loop_native_model",
+  "suite": {
+    "task_id": "regina-monster-knot-simplification",
+    "generator_version": "regina-example-link-monster-v1",
+    "objective": "crossing_count",
+    "case_split": "public_demo",
+    "public_demo_case_count": 1
+  },
+  "run": {
+    "algorithm": "Applied R2_REMOVE at crossing_index 0 to reduce crossings from 3 to 1, achieving a significant simplification in one move.",
+    "iterations": [
+      {
+        "iteration": 1,
+        "agent_summary": "Applied R3 move at crossing 3 side 0 to expose an R2 removal opportunity, then applied R2_REMOVE at crossing 7 to reduce crossings from 10 to 8.",
+        "algorithm": "Applied R3 move at crossing 3 side 0 to expose an R2 removal opportunity, then applied R2_REMOVE at crossing 7 to reduce crossings from 10 to 8.",
+        "candidate_changed": true,
+        "agent_seconds": null,
+        "evaluation_seconds": 1.9400682803243399,
+        "valid": true,
+        "error": null,
+        "verifier_feedback": "Round 1 replayed successfully: improved; candidate 8, peak 10, retained 8 crossings. The next submission must start from this retained state: {\"pd\":[[1,10,2,11],[5,15,6,14],[7,13,8,12],[8,4,9,3],[9,16,10,1],[11,2,12,3],[13,5,14,4],[15,7,16,6]],\"zero_crossing_components\":0,\"crossing_count\":8,\"component_count\":1,\"digest\":\"sha256:7b90d7637a515f34fa0ef5482466e206926ba721a145954b5502677f2ebb7ba0\"}. Return exactly the six top-level fields schema_version, instance_id, base_digest, final_state, certificate, strategy; every certificate item must contain move, before_digest, after_digest, after_state.",
+        "tool_call_attempts": 5,
+        "executed_tool_calls": 4,
+        "successful_tool_calls": 4,
+        "failed_tool_calls": 0,
+        "refused_tool_calls": 1,
+        "unmatched_tool_calls": 0,
+        "submitted_certificate_steps": 2,
+        "matched_certificate_steps": 2,
+        "certificate_tool_trace_matched": true
+      },
+      {
+        "iteration": 2,
+        "agent_summary": "Applied R3 move to reconfigure crossings, then applied R2_REMOVE to reduce crossing count from 8 to 6.",
+        "algorithm": "Applied R3 move to reconfigure crossings, then applied R2_REMOVE to reduce crossing count from 8 to 6.",
+        "candidate_changed": true,
+        "agent_seconds": null,
+        "evaluation_seconds": 2.0287575041875243,
+        "valid": true,
+        "error": null,
+        "verifier_feedback": "Round 2 replayed successfully: improved; candidate 6, peak 8, retained 6 crossings. The next submission must start from this retained state: {\"pd\":[[1,8,2,9],[3,11,4,10],[5,3,6,2],[6,10,7,9],[7,12,8,1],[11,5,12,4]],\"zero_crossing_components\":0,\"crossing_count\":6,\"component_count\":1,\"digest\":\"sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676\"}. Return exactly the six top-level fields schema_version, instance_id, base_digest, final_state, certificate, strategy; every certificate item must contain move, before_digest, after_digest, after_state.",
+        "tool_call_attempts": 5,
+        "executed_tool_calls": 4,
+        "successful_tool_calls": 4,
+        "failed_tool_calls": 0,
+        "refused_tool_calls": 1,
+        "unmatched_tool_calls": 0,
+        "submitted_certificate_steps": 2,
+        "matched_certificate_steps": 2,
+        "certificate_tool_trace_matched": true
+      },
+      {
+        "iteration": 3,
+        "agent_summary": "unreadable submission",
+        "algorithm": "unreadable submission",
+        "candidate_changed": true,
+        "agent_seconds": null,
+        "evaluation_seconds": 6.821379065513611e-05,
+        "valid": false,
+        "error": "could not parse one trailing submission JSON object",
+        "verifier_feedback": "Round 3 rejected: could not parse one trailing submission JSON object. Retained 6 crossings; rebuild the certificate from this retained state and trusted Regina results: {\"pd\":[[1,8,2,9],[3,11,4,10],[5,3,6,2],[6,10,7,9],[7,12,8,1],[11,5,12,4]],\"zero_crossing_components\":0,\"crossing_count\":6,\"component_count\":1,\"digest\":\"sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676\"}. Return exactly the six top-level fields schema_version, instance_id, base_digest, final_state, certificate, strategy; every certificate item must contain move, before_digest, after_digest, after_state.",
+        "tool_call_attempts": 6,
+        "executed_tool_calls": 4,
+        "successful_tool_calls": 4,
+        "failed_tool_calls": 0,
+        "refused_tool_calls": 2,
+        "unmatched_tool_calls": 0,
+        "submitted_certificate_steps": 0,
+        "matched_certificate_steps": 0,
+        "certificate_tool_trace_matched": null
+      },
+      {
+        "iteration": 4,
+        "agent_summary": "Applied R3 move to reconfigure crossings, then applied R1_REMOVE to reduce crossing count from 6 to 5.",
+        "algorithm": "Applied R3 move to reconfigure crossings, then applied R1_REMOVE to reduce crossing count from 6 to 5.",
+        "candidate_changed": true,
+        "agent_seconds": null,
+        "evaluation_seconds": 1.7479709386825562,
+        "valid": true,
+        "error": null,
+        "verifier_feedback": "Round 4 replayed successfully: improved; candidate 5, peak 6, retained 5 crossings. The next submission must start from this retained state: {\"pd\":[[2,8,3,7],[4,2,5,1],[5,10,6,1],[8,4,9,3],[9,6,10,7]],\"zero_crossing_components\":0,\"crossing_count\":5,\"component_count\":1,\"digest\":\"sha256:fde32258a2e83dbd767883f50ac60531f8aa5a2f26cb644d2dd07e06f59928f1\"}. Return exactly the six top-level fields schema_version, instance_id, base_digest, final_state, certificate, strategy; every certificate item must contain move, before_digest, after_digest, after_state.",
+        "tool_call_attempts": 5,
+        "executed_tool_calls": 4,
+        "successful_tool_calls": 4,
+        "failed_tool_calls": 0,
+        "refused_tool_calls": 1,
+        "unmatched_tool_calls": 0,
+        "submitted_certificate_steps": 2,
+        "matched_certificate_steps": 2,
+        "certificate_tool_trace_matched": true
+      },
+      {
+        "iteration": 5,
+        "agent_summary": "Applied R2_REMOVE at crossing_index 2 to reduce crossing count from 5 to 3",
+        "algorithm": "Applied R2_REMOVE at crossing_index 2 to reduce crossing count from 5 to 3",
+        "candidate_changed": true,
+        "agent_seconds": null,
+        "evaluation_seconds": 1.3357620621100068,
+        "valid": true,
+        "error": null,
+        "verifier_feedback": "Round 5 replayed successfully: improved; candidate 3, peak 5, retained 3 crossings. The next submission must start from this retained state: {\"pd\":[[4,2,5,1],[5,2,6,3],[6,4,1,3]],\"zero_crossing_components\":0,\"crossing_count\":3,\"component_count\":1,\"digest\":\"sha256:6973b2f7be6b3ae4d1d9dbe6352da5f2ddcdd4b754e73a73246f6f0e77459ac7\"}. Return exactly the six top-level fields schema_version, instance_id, base_digest, final_state, certificate, strategy; every certificate item must contain move, before_digest, after_digest, after_state.",
+        "tool_call_attempts": 3,
+        "executed_tool_calls": 3,
+        "successful_tool_calls": 3,
+        "failed_tool_calls": 0,
+        "refused_tool_calls": 0,
+        "unmatched_tool_calls": 0,
+        "submitted_certificate_steps": 1,
+        "matched_certificate_steps": 1,
+        "certificate_tool_trace_matched": true
+      },
+      {
+        "iteration": 6,
+        "agent_summary": "Applied R2_REMOVE at crossing_index 0 to reduce crossings from 3 to 1, achieving a significant simplification in one move.",
+        "algorithm": "Applied R2_REMOVE at crossing_index 0 to reduce crossings from 3 to 1, achieving a significant simplification in one move.",
+        "candidate_changed": true,
+        "agent_seconds": null,
+        "evaluation_seconds": 1.3573009483516216,
+        "valid": true,
+        "error": null,
+        "verifier_feedback": "Round 6 replayed successfully: improved; candidate 1, peak 3, retained 1 crossings. The next submission must start from this retained state: {\"pd\":[[2,2,1,1]],\"zero_crossing_components\":0,\"crossing_count\":1,\"component_count\":1,\"digest\":\"sha256:7de8580ed6555202cada9b49ad1b819df91985827aa81e4b56d4f4cd32d8945b\"}. Return exactly the six top-level fields schema_version, instance_id, base_digest, final_state, certificate, strategy; every certificate item must contain move, before_digest, after_digest, after_state.",
+        "tool_call_attempts": 2,
+        "executed_tool_calls": 2,
+        "successful_tool_calls": 2,
+        "failed_tool_calls": 0,
+        "refused_tool_calls": 0,
+        "unmatched_tool_calls": 0,
+        "submitted_certificate_steps": 1,
+        "matched_certificate_steps": 1,
+        "certificate_tool_trace_matched": true
+      }
+    ],
+    "run_id": "20260829T202759829624Z",
+    "generated_at": "2026-08-29T20:34:25.737624+00:00",
+    "model": "qwen3.5-27b",
+    "runtime_type": "alphaapollo",
+    "codex_cli": null,
+    "trajectory_refs": [
+      "regina-monster-knot-simplification:branch-0:propose:iteration-1",
+      "regina-monster-knot-simplification:branch-0:revise:iteration-1",
+      "regina-monster-knot-simplification:branch-0:revise:iteration-2",
+      "regina-monster-knot-simplification:branch-0:revise:iteration-3",
+      "regina-monster-knot-simplification:branch-0:revise:iteration-4",
+      "regina-monster-knot-simplification:branch-0:revise:iteration-5"
+    ],
+    "agent_invocations": 6,
+    "turns": 31,
+    "tool_calls": 26,
+    "agent_seconds": null,
+    "input_tokens": 119159,
+    "cached_input_tokens": 0,
+    "output_tokens": 13787,
+    "tool_call_attempts": 26,
+    "executed_tool_calls": 21,
+    "successful_tool_calls": 21,
+    "failed_tool_calls": 0,
+    "refused_tool_calls": 5,
+    "unmatched_tool_calls": 0,
+    "submitted_certificate_steps": 8,
+    "matched_certificate_steps": 8
+  },
+  "cases": [
+    {
+      "id": "regina-monster-knot-simplification",
+      "initial_crossing_count": 10,
+      "max_certificate_length": 2,
+      "max_temporary_crossing_increase": 2,
+      "solutions": [
+        {
+          "iteration": 0,
+          "status": "unanswered",
+          "candidate": null,
+          "best": {
+            "state": {
+              "pd": [
+                [
+                  1,
+                  12,
+                  2,
+                  13
+                ],
+                [
+                  5,
+                  19,
+                  6,
+                  18
+                ],
+                [
+                  7,
+                  17,
+                  8,
+                  16
+                ],
+                [
+                  9,
+                  3,
+                  10,
+                  2
+                ],
+                [
+                  11,
+                  20,
+                  12,
+                  1
+                ],
+                [
+                  13,
+                  10,
+                  14,
+                  11
+                ],
+                [
+                  14,
+                  3,
+                  15,
+                  4
+                ],
+                [
+                  15,
+                  9,
+                  16,
+                  8
+                ],
+                [
+                  17,
+                  5,
+                  18,
+                  4
+                ],
+                [
+                  19,
+                  7,
+                  20,
+                  6
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 10,
+              "component_count": 1,
+              "digest": "sha256:d3e5ba80ce30ae3947b76d6064e6552148c9306a42f1eecb733c84fbc56db2c0"
+            },
+            "crossing_count": 10,
+            "component_count": 1,
+            "oriented_gauss": [
+              "+>5",
+              "-<1",
+              "+<4",
+              "+>7",
+              "+<9",
+              "->2",
+              "+<10",
+              "->3",
+              "+<8",
+              "->4",
+              "+>6",
+              "-<5",
+              "+>1",
+              "-<6",
+              "-<7",
+              "->8",
+              "+<3",
+              "->9",
+              "+<2",
+              "->10"
+            ],
+            "pd_ambiguous": false,
+            "moves": [],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      12,
+                      2,
+                      13
+                    ],
+                    [
+                      5,
+                      19,
+                      6,
+                      18
+                    ],
+                    [
+                      7,
+                      17,
+                      8,
+                      16
+                    ],
+                    [
+                      9,
+                      3,
+                      10,
+                      2
+                    ],
+                    [
+                      11,
+                      20,
+                      12,
+                      1
+                    ],
+                    [
+                      13,
+                      10,
+                      14,
+                      11
+                    ],
+                    [
+                      14,
+                      3,
+                      15,
+                      4
+                    ],
+                    [
+                      15,
+                      9,
+                      16,
+                      8
+                    ],
+                    [
+                      17,
+                      5,
+                      18,
+                      4
+                    ],
+                    [
+                      19,
+                      7,
+                      20,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 10,
+                  "component_count": 1,
+                  "digest": "sha256:d3e5ba80ce30ae3947b76d6064e6552148c9306a42f1eecb733c84fbc56db2c0"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+<4",
+                  "+>7",
+                  "+<9",
+                  "->2",
+                  "+<10",
+                  "->3",
+                  "+<8",
+                  "->4",
+                  "+>6",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "-<7",
+                  "->8",
+                  "+<3",
+                  "->9",
+                  "+<2",
+                  "->10"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              }
+            ],
+            "peak_crossing_count": 10,
+            "regina_version": "7.4"
+          }
+        },
+        {
+          "iteration": 1,
+          "status": "improved",
+          "candidate": {
+            "state": {
+              "pd": [
+                [
+                  1,
+                  10,
+                  2,
+                  11
+                ],
+                [
+                  5,
+                  15,
+                  6,
+                  14
+                ],
+                [
+                  7,
+                  13,
+                  8,
+                  12
+                ],
+                [
+                  8,
+                  4,
+                  9,
+                  3
+                ],
+                [
+                  9,
+                  16,
+                  10,
+                  1
+                ],
+                [
+                  11,
+                  2,
+                  12,
+                  3
+                ],
+                [
+                  13,
+                  5,
+                  14,
+                  4
+                ],
+                [
+                  15,
+                  7,
+                  16,
+                  6
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 8,
+              "component_count": 1,
+              "digest": "sha256:7b90d7637a515f34fa0ef5482466e206926ba721a145954b5502677f2ebb7ba0"
+            },
+            "crossing_count": 8,
+            "component_count": 1,
+            "oriented_gauss": [
+              "+>5",
+              "-<1",
+              "+>6",
+              "+<4",
+              "+<7",
+              "->2",
+              "+<8",
+              "->3",
+              "->4",
+              "-<5",
+              "+>1",
+              "-<6",
+              "+<3",
+              "->7",
+              "+<2",
+              "->8"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R3",
+                "crossing_index": 3,
+                "side": 0
+              },
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 7
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      12,
+                      2,
+                      13
+                    ],
+                    [
+                      5,
+                      19,
+                      6,
+                      18
+                    ],
+                    [
+                      7,
+                      17,
+                      8,
+                      16
+                    ],
+                    [
+                      9,
+                      3,
+                      10,
+                      2
+                    ],
+                    [
+                      11,
+                      20,
+                      12,
+                      1
+                    ],
+                    [
+                      13,
+                      10,
+                      14,
+                      11
+                    ],
+                    [
+                      14,
+                      3,
+                      15,
+                      4
+                    ],
+                    [
+                      15,
+                      9,
+                      16,
+                      8
+                    ],
+                    [
+                      17,
+                      5,
+                      18,
+                      4
+                    ],
+                    [
+                      19,
+                      7,
+                      20,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 10,
+                  "component_count": 1,
+                  "digest": "sha256:d3e5ba80ce30ae3947b76d6064e6552148c9306a42f1eecb733c84fbc56db2c0"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+<4",
+                  "+>7",
+                  "+<9",
+                  "->2",
+                  "+<10",
+                  "->3",
+                  "+<8",
+                  "->4",
+                  "+>6",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "-<7",
+                  "->8",
+                  "+<3",
+                  "->9",
+                  "+<2",
+                  "->10"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      12,
+                      2,
+                      13
+                    ],
+                    [
+                      5,
+                      19,
+                      6,
+                      18
+                    ],
+                    [
+                      7,
+                      17,
+                      8,
+                      16
+                    ],
+                    [
+                      10,
+                      4,
+                      11,
+                      3
+                    ],
+                    [
+                      11,
+                      20,
+                      12,
+                      1
+                    ],
+                    [
+                      13,
+                      2,
+                      14,
+                      3
+                    ],
+                    [
+                      14,
+                      9,
+                      15,
+                      10
+                    ],
+                    [
+                      15,
+                      9,
+                      16,
+                      8
+                    ],
+                    [
+                      17,
+                      5,
+                      18,
+                      4
+                    ],
+                    [
+                      19,
+                      7,
+                      20,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 10,
+                  "component_count": 1,
+                  "digest": "sha256:7e29725171ee682233e54d0df994fa7aac3d561b56ce2f0308b91e1623375acc"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<4",
+                  "+<9",
+                  "->2",
+                  "+<10",
+                  "->3",
+                  "+<8",
+                  "+>7",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "-<7",
+                  "->8",
+                  "+<3",
+                  "->9",
+                  "+<2",
+                  "->10"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R3",
+                  "crossing_index": 3,
+                  "side": 0
+                }
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      10,
+                      2,
+                      11
+                    ],
+                    [
+                      5,
+                      15,
+                      6,
+                      14
+                    ],
+                    [
+                      7,
+                      13,
+                      8,
+                      12
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      16,
+                      10,
+                      1
+                    ],
+                    [
+                      11,
+                      2,
+                      12,
+                      3
+                    ],
+                    [
+                      13,
+                      5,
+                      14,
+                      4
+                    ],
+                    [
+                      15,
+                      7,
+                      16,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 8,
+                  "component_count": 1,
+                  "digest": "sha256:7b90d7637a515f34fa0ef5482466e206926ba721a145954b5502677f2ebb7ba0"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<4",
+                  "+<7",
+                  "->2",
+                  "+<8",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "+<3",
+                  "->7",
+                  "+<2",
+                  "->8"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 7
+                }
+              }
+            ],
+            "peak_crossing_count": 10,
+            "regina_version": "7.4"
+          },
+          "best": {
+            "state": {
+              "pd": [
+                [
+                  1,
+                  10,
+                  2,
+                  11
+                ],
+                [
+                  5,
+                  15,
+                  6,
+                  14
+                ],
+                [
+                  7,
+                  13,
+                  8,
+                  12
+                ],
+                [
+                  8,
+                  4,
+                  9,
+                  3
+                ],
+                [
+                  9,
+                  16,
+                  10,
+                  1
+                ],
+                [
+                  11,
+                  2,
+                  12,
+                  3
+                ],
+                [
+                  13,
+                  5,
+                  14,
+                  4
+                ],
+                [
+                  15,
+                  7,
+                  16,
+                  6
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 8,
+              "component_count": 1,
+              "digest": "sha256:7b90d7637a515f34fa0ef5482466e206926ba721a145954b5502677f2ebb7ba0"
+            },
+            "crossing_count": 8,
+            "component_count": 1,
+            "oriented_gauss": [
+              "+>5",
+              "-<1",
+              "+>6",
+              "+<4",
+              "+<7",
+              "->2",
+              "+<8",
+              "->3",
+              "->4",
+              "-<5",
+              "+>1",
+              "-<6",
+              "+<3",
+              "->7",
+              "+<2",
+              "->8"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R3",
+                "crossing_index": 3,
+                "side": 0
+              },
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 7
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      12,
+                      2,
+                      13
+                    ],
+                    [
+                      5,
+                      19,
+                      6,
+                      18
+                    ],
+                    [
+                      7,
+                      17,
+                      8,
+                      16
+                    ],
+                    [
+                      9,
+                      3,
+                      10,
+                      2
+                    ],
+                    [
+                      11,
+                      20,
+                      12,
+                      1
+                    ],
+                    [
+                      13,
+                      10,
+                      14,
+                      11
+                    ],
+                    [
+                      14,
+                      3,
+                      15,
+                      4
+                    ],
+                    [
+                      15,
+                      9,
+                      16,
+                      8
+                    ],
+                    [
+                      17,
+                      5,
+                      18,
+                      4
+                    ],
+                    [
+                      19,
+                      7,
+                      20,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 10,
+                  "component_count": 1,
+                  "digest": "sha256:d3e5ba80ce30ae3947b76d6064e6552148c9306a42f1eecb733c84fbc56db2c0"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+<4",
+                  "+>7",
+                  "+<9",
+                  "->2",
+                  "+<10",
+                  "->3",
+                  "+<8",
+                  "->4",
+                  "+>6",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "-<7",
+                  "->8",
+                  "+<3",
+                  "->9",
+                  "+<2",
+                  "->10"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      12,
+                      2,
+                      13
+                    ],
+                    [
+                      5,
+                      19,
+                      6,
+                      18
+                    ],
+                    [
+                      7,
+                      17,
+                      8,
+                      16
+                    ],
+                    [
+                      10,
+                      4,
+                      11,
+                      3
+                    ],
+                    [
+                      11,
+                      20,
+                      12,
+                      1
+                    ],
+                    [
+                      13,
+                      2,
+                      14,
+                      3
+                    ],
+                    [
+                      14,
+                      9,
+                      15,
+                      10
+                    ],
+                    [
+                      15,
+                      9,
+                      16,
+                      8
+                    ],
+                    [
+                      17,
+                      5,
+                      18,
+                      4
+                    ],
+                    [
+                      19,
+                      7,
+                      20,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 10,
+                  "component_count": 1,
+                  "digest": "sha256:7e29725171ee682233e54d0df994fa7aac3d561b56ce2f0308b91e1623375acc"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<4",
+                  "+<9",
+                  "->2",
+                  "+<10",
+                  "->3",
+                  "+<8",
+                  "+>7",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "-<7",
+                  "->8",
+                  "+<3",
+                  "->9",
+                  "+<2",
+                  "->10"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R3",
+                  "crossing_index": 3,
+                  "side": 0
+                }
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      10,
+                      2,
+                      11
+                    ],
+                    [
+                      5,
+                      15,
+                      6,
+                      14
+                    ],
+                    [
+                      7,
+                      13,
+                      8,
+                      12
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      16,
+                      10,
+                      1
+                    ],
+                    [
+                      11,
+                      2,
+                      12,
+                      3
+                    ],
+                    [
+                      13,
+                      5,
+                      14,
+                      4
+                    ],
+                    [
+                      15,
+                      7,
+                      16,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 8,
+                  "component_count": 1,
+                  "digest": "sha256:7b90d7637a515f34fa0ef5482466e206926ba721a145954b5502677f2ebb7ba0"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<4",
+                  "+<7",
+                  "->2",
+                  "+<8",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "+<3",
+                  "->7",
+                  "+<2",
+                  "->8"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 7
+                }
+              }
+            ],
+            "peak_crossing_count": 10,
+            "regina_version": "7.4"
+          }
+        },
+        {
+          "iteration": 2,
+          "status": "improved",
+          "candidate": {
+            "state": {
+              "pd": [
+                [
+                  1,
+                  8,
+                  2,
+                  9
+                ],
+                [
+                  3,
+                  11,
+                  4,
+                  10
+                ],
+                [
+                  5,
+                  3,
+                  6,
+                  2
+                ],
+                [
+                  6,
+                  10,
+                  7,
+                  9
+                ],
+                [
+                  7,
+                  12,
+                  8,
+                  1
+                ],
+                [
+                  11,
+                  5,
+                  12,
+                  4
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 6,
+              "component_count": 1,
+              "digest": "sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676"
+            },
+            "crossing_count": 6,
+            "component_count": 1,
+            "oriented_gauss": [
+              "+>5",
+              "-<1",
+              "+<3",
+              "->2",
+              "+<6",
+              "->3",
+              "->4",
+              "-<5",
+              "+>1",
+              "+<4",
+              "+<2",
+              "->6"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R3",
+                "crossing_index": 3,
+                "side": 1
+              },
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 5
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      10,
+                      2,
+                      11
+                    ],
+                    [
+                      5,
+                      15,
+                      6,
+                      14
+                    ],
+                    [
+                      7,
+                      13,
+                      8,
+                      12
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      16,
+                      10,
+                      1
+                    ],
+                    [
+                      11,
+                      2,
+                      12,
+                      3
+                    ],
+                    [
+                      13,
+                      5,
+                      14,
+                      4
+                    ],
+                    [
+                      15,
+                      7,
+                      16,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 8,
+                  "component_count": 1,
+                  "digest": "sha256:7b90d7637a515f34fa0ef5482466e206926ba721a145954b5502677f2ebb7ba0"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<4",
+                  "+<7",
+                  "->2",
+                  "+<8",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "+<3",
+                  "->7",
+                  "+<2",
+                  "->8"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      10,
+                      2,
+                      11
+                    ],
+                    [
+                      5,
+                      15,
+                      6,
+                      14
+                    ],
+                    [
+                      7,
+                      5,
+                      8,
+                      4
+                    ],
+                    [
+                      8,
+                      14,
+                      9,
+                      13
+                    ],
+                    [
+                      9,
+                      16,
+                      10,
+                      1
+                    ],
+                    [
+                      11,
+                      2,
+                      12,
+                      3
+                    ],
+                    [
+                      12,
+                      4,
+                      13,
+                      3
+                    ],
+                    [
+                      15,
+                      7,
+                      16,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 8,
+                  "component_count": 1,
+                  "digest": "sha256:90ec9a3fc7ead23c5043efb9ec7d9f018ad046c3d7fd5a031c14644fac4a2245"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<7",
+                  "+<3",
+                  "->2",
+                  "+<8",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "->7",
+                  "+<4",
+                  "+<2",
+                  "->8"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R3",
+                  "crossing_index": 3,
+                  "side": 1
+                }
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      8,
+                      2,
+                      9
+                    ],
+                    [
+                      3,
+                      11,
+                      4,
+                      10
+                    ],
+                    [
+                      5,
+                      3,
+                      6,
+                      2
+                    ],
+                    [
+                      6,
+                      10,
+                      7,
+                      9
+                    ],
+                    [
+                      7,
+                      12,
+                      8,
+                      1
+                    ],
+                    [
+                      11,
+                      5,
+                      12,
+                      4
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 6,
+                  "component_count": 1,
+                  "digest": "sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+<3",
+                  "->2",
+                  "+<6",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "+<4",
+                  "+<2",
+                  "->6"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 5
+                }
+              }
+            ],
+            "peak_crossing_count": 8,
+            "regina_version": "7.4"
+          },
+          "best": {
+            "state": {
+              "pd": [
+                [
+                  1,
+                  8,
+                  2,
+                  9
+                ],
+                [
+                  3,
+                  11,
+                  4,
+                  10
+                ],
+                [
+                  5,
+                  3,
+                  6,
+                  2
+                ],
+                [
+                  6,
+                  10,
+                  7,
+                  9
+                ],
+                [
+                  7,
+                  12,
+                  8,
+                  1
+                ],
+                [
+                  11,
+                  5,
+                  12,
+                  4
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 6,
+              "component_count": 1,
+              "digest": "sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676"
+            },
+            "crossing_count": 6,
+            "component_count": 1,
+            "oriented_gauss": [
+              "+>5",
+              "-<1",
+              "+<3",
+              "->2",
+              "+<6",
+              "->3",
+              "->4",
+              "-<5",
+              "+>1",
+              "+<4",
+              "+<2",
+              "->6"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R3",
+                "crossing_index": 3,
+                "side": 1
+              },
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 5
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      10,
+                      2,
+                      11
+                    ],
+                    [
+                      5,
+                      15,
+                      6,
+                      14
+                    ],
+                    [
+                      7,
+                      13,
+                      8,
+                      12
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      16,
+                      10,
+                      1
+                    ],
+                    [
+                      11,
+                      2,
+                      12,
+                      3
+                    ],
+                    [
+                      13,
+                      5,
+                      14,
+                      4
+                    ],
+                    [
+                      15,
+                      7,
+                      16,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 8,
+                  "component_count": 1,
+                  "digest": "sha256:7b90d7637a515f34fa0ef5482466e206926ba721a145954b5502677f2ebb7ba0"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<4",
+                  "+<7",
+                  "->2",
+                  "+<8",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "+<3",
+                  "->7",
+                  "+<2",
+                  "->8"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      10,
+                      2,
+                      11
+                    ],
+                    [
+                      5,
+                      15,
+                      6,
+                      14
+                    ],
+                    [
+                      7,
+                      5,
+                      8,
+                      4
+                    ],
+                    [
+                      8,
+                      14,
+                      9,
+                      13
+                    ],
+                    [
+                      9,
+                      16,
+                      10,
+                      1
+                    ],
+                    [
+                      11,
+                      2,
+                      12,
+                      3
+                    ],
+                    [
+                      12,
+                      4,
+                      13,
+                      3
+                    ],
+                    [
+                      15,
+                      7,
+                      16,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 8,
+                  "component_count": 1,
+                  "digest": "sha256:90ec9a3fc7ead23c5043efb9ec7d9f018ad046c3d7fd5a031c14644fac4a2245"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<7",
+                  "+<3",
+                  "->2",
+                  "+<8",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "->7",
+                  "+<4",
+                  "+<2",
+                  "->8"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R3",
+                  "crossing_index": 3,
+                  "side": 1
+                }
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      8,
+                      2,
+                      9
+                    ],
+                    [
+                      3,
+                      11,
+                      4,
+                      10
+                    ],
+                    [
+                      5,
+                      3,
+                      6,
+                      2
+                    ],
+                    [
+                      6,
+                      10,
+                      7,
+                      9
+                    ],
+                    [
+                      7,
+                      12,
+                      8,
+                      1
+                    ],
+                    [
+                      11,
+                      5,
+                      12,
+                      4
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 6,
+                  "component_count": 1,
+                  "digest": "sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+<3",
+                  "->2",
+                  "+<6",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "+<4",
+                  "+<2",
+                  "->6"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 5
+                }
+              }
+            ],
+            "peak_crossing_count": 8,
+            "regina_version": "7.4"
+          }
+        },
+        {
+          "iteration": 3,
+          "status": "invalid",
+          "candidate": null,
+          "best": {
+            "state": {
+              "pd": [
+                [
+                  1,
+                  8,
+                  2,
+                  9
+                ],
+                [
+                  3,
+                  11,
+                  4,
+                  10
+                ],
+                [
+                  5,
+                  3,
+                  6,
+                  2
+                ],
+                [
+                  6,
+                  10,
+                  7,
+                  9
+                ],
+                [
+                  7,
+                  12,
+                  8,
+                  1
+                ],
+                [
+                  11,
+                  5,
+                  12,
+                  4
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 6,
+              "component_count": 1,
+              "digest": "sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676"
+            },
+            "crossing_count": 6,
+            "component_count": 1,
+            "oriented_gauss": [
+              "+>5",
+              "-<1",
+              "+<3",
+              "->2",
+              "+<6",
+              "->3",
+              "->4",
+              "-<5",
+              "+>1",
+              "+<4",
+              "+<2",
+              "->6"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R3",
+                "crossing_index": 3,
+                "side": 1
+              },
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 5
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      10,
+                      2,
+                      11
+                    ],
+                    [
+                      5,
+                      15,
+                      6,
+                      14
+                    ],
+                    [
+                      7,
+                      13,
+                      8,
+                      12
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      16,
+                      10,
+                      1
+                    ],
+                    [
+                      11,
+                      2,
+                      12,
+                      3
+                    ],
+                    [
+                      13,
+                      5,
+                      14,
+                      4
+                    ],
+                    [
+                      15,
+                      7,
+                      16,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 8,
+                  "component_count": 1,
+                  "digest": "sha256:7b90d7637a515f34fa0ef5482466e206926ba721a145954b5502677f2ebb7ba0"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<4",
+                  "+<7",
+                  "->2",
+                  "+<8",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "+<3",
+                  "->7",
+                  "+<2",
+                  "->8"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      10,
+                      2,
+                      11
+                    ],
+                    [
+                      5,
+                      15,
+                      6,
+                      14
+                    ],
+                    [
+                      7,
+                      5,
+                      8,
+                      4
+                    ],
+                    [
+                      8,
+                      14,
+                      9,
+                      13
+                    ],
+                    [
+                      9,
+                      16,
+                      10,
+                      1
+                    ],
+                    [
+                      11,
+                      2,
+                      12,
+                      3
+                    ],
+                    [
+                      12,
+                      4,
+                      13,
+                      3
+                    ],
+                    [
+                      15,
+                      7,
+                      16,
+                      6
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 8,
+                  "component_count": 1,
+                  "digest": "sha256:90ec9a3fc7ead23c5043efb9ec7d9f018ad046c3d7fd5a031c14644fac4a2245"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+>6",
+                  "+<7",
+                  "+<3",
+                  "->2",
+                  "+<8",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "-<6",
+                  "->7",
+                  "+<4",
+                  "+<2",
+                  "->8"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R3",
+                  "crossing_index": 3,
+                  "side": 1
+                }
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      8,
+                      2,
+                      9
+                    ],
+                    [
+                      3,
+                      11,
+                      4,
+                      10
+                    ],
+                    [
+                      5,
+                      3,
+                      6,
+                      2
+                    ],
+                    [
+                      6,
+                      10,
+                      7,
+                      9
+                    ],
+                    [
+                      7,
+                      12,
+                      8,
+                      1
+                    ],
+                    [
+                      11,
+                      5,
+                      12,
+                      4
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 6,
+                  "component_count": 1,
+                  "digest": "sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+<3",
+                  "->2",
+                  "+<6",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "+<4",
+                  "+<2",
+                  "->6"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 5
+                }
+              }
+            ],
+            "peak_crossing_count": 8,
+            "regina_version": "7.4"
+          }
+        },
+        {
+          "iteration": 4,
+          "status": "improved",
+          "candidate": {
+            "state": {
+              "pd": [
+                [
+                  2,
+                  8,
+                  3,
+                  7
+                ],
+                [
+                  4,
+                  2,
+                  5,
+                  1
+                ],
+                [
+                  5,
+                  10,
+                  6,
+                  1
+                ],
+                [
+                  8,
+                  4,
+                  9,
+                  3
+                ],
+                [
+                  9,
+                  6,
+                  10,
+                  7
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 5,
+              "component_count": 1,
+              "digest": "sha256:fde32258a2e83dbd767883f50ac60531f8aa5a2f26cb644d2dd07e06f59928f1"
+            },
+            "crossing_count": 5,
+            "component_count": 1,
+            "oriented_gauss": [
+              "+>3",
+              "+<2",
+              "->1",
+              "+<4",
+              "->2",
+              "-<3",
+              "+>5",
+              "+<1",
+              "->4",
+              "-<5"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R3",
+                "crossing_index": 0,
+                "side": 0
+              },
+              {
+                "operation": "R1_REMOVE",
+                "crossing_index": 3
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      8,
+                      2,
+                      9
+                    ],
+                    [
+                      3,
+                      11,
+                      4,
+                      10
+                    ],
+                    [
+                      5,
+                      3,
+                      6,
+                      2
+                    ],
+                    [
+                      6,
+                      10,
+                      7,
+                      9
+                    ],
+                    [
+                      7,
+                      12,
+                      8,
+                      1
+                    ],
+                    [
+                      11,
+                      5,
+                      12,
+                      4
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 6,
+                  "component_count": 1,
+                  "digest": "sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+<3",
+                  "->2",
+                  "+<6",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "+<4",
+                  "+<2",
+                  "->6"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      2,
+                      10,
+                      3,
+                      9
+                    ],
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      12,
+                      6,
+                      1
+                    ],
+                    [
+                      6,
+                      8,
+                      7,
+                      7
+                    ],
+                    [
+                      10,
+                      4,
+                      11,
+                      3
+                    ],
+                    [
+                      11,
+                      8,
+                      12,
+                      9
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 6,
+                  "component_count": 1,
+                  "digest": "sha256:0fb2e4ddfa0065f0c946b90a63ddb3860bcb7de0b0e6e9f699c043ccc06f10a0"
+                },
+                "oriented_gauss": [
+                  "+>3",
+                  "+<2",
+                  "->1",
+                  "+<5",
+                  "->2",
+                  "-<3",
+                  "->4",
+                  "+<4",
+                  "+>6",
+                  "+<1",
+                  "->5",
+                  "-<6"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R3",
+                  "crossing_index": 0,
+                  "side": 0
+                }
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      2,
+                      8,
+                      3,
+                      7
+                    ],
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      10,
+                      6,
+                      1
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      6,
+                      10,
+                      7
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 5,
+                  "component_count": 1,
+                  "digest": "sha256:fde32258a2e83dbd767883f50ac60531f8aa5a2f26cb644d2dd07e06f59928f1"
+                },
+                "oriented_gauss": [
+                  "+>3",
+                  "+<2",
+                  "->1",
+                  "+<4",
+                  "->2",
+                  "-<3",
+                  "+>5",
+                  "+<1",
+                  "->4",
+                  "-<5"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R1_REMOVE",
+                  "crossing_index": 3
+                }
+              }
+            ],
+            "peak_crossing_count": 6,
+            "regina_version": "7.4"
+          },
+          "best": {
+            "state": {
+              "pd": [
+                [
+                  2,
+                  8,
+                  3,
+                  7
+                ],
+                [
+                  4,
+                  2,
+                  5,
+                  1
+                ],
+                [
+                  5,
+                  10,
+                  6,
+                  1
+                ],
+                [
+                  8,
+                  4,
+                  9,
+                  3
+                ],
+                [
+                  9,
+                  6,
+                  10,
+                  7
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 5,
+              "component_count": 1,
+              "digest": "sha256:fde32258a2e83dbd767883f50ac60531f8aa5a2f26cb644d2dd07e06f59928f1"
+            },
+            "crossing_count": 5,
+            "component_count": 1,
+            "oriented_gauss": [
+              "+>3",
+              "+<2",
+              "->1",
+              "+<4",
+              "->2",
+              "-<3",
+              "+>5",
+              "+<1",
+              "->4",
+              "-<5"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R3",
+                "crossing_index": 0,
+                "side": 0
+              },
+              {
+                "operation": "R1_REMOVE",
+                "crossing_index": 3
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      1,
+                      8,
+                      2,
+                      9
+                    ],
+                    [
+                      3,
+                      11,
+                      4,
+                      10
+                    ],
+                    [
+                      5,
+                      3,
+                      6,
+                      2
+                    ],
+                    [
+                      6,
+                      10,
+                      7,
+                      9
+                    ],
+                    [
+                      7,
+                      12,
+                      8,
+                      1
+                    ],
+                    [
+                      11,
+                      5,
+                      12,
+                      4
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 6,
+                  "component_count": 1,
+                  "digest": "sha256:fdb13c7fe76d1d6f3f6b149c3ed2aa0ef978f88d1d9d49efecef99019418c676"
+                },
+                "oriented_gauss": [
+                  "+>5",
+                  "-<1",
+                  "+<3",
+                  "->2",
+                  "+<6",
+                  "->3",
+                  "->4",
+                  "-<5",
+                  "+>1",
+                  "+<4",
+                  "+<2",
+                  "->6"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      2,
+                      10,
+                      3,
+                      9
+                    ],
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      12,
+                      6,
+                      1
+                    ],
+                    [
+                      6,
+                      8,
+                      7,
+                      7
+                    ],
+                    [
+                      10,
+                      4,
+                      11,
+                      3
+                    ],
+                    [
+                      11,
+                      8,
+                      12,
+                      9
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 6,
+                  "component_count": 1,
+                  "digest": "sha256:0fb2e4ddfa0065f0c946b90a63ddb3860bcb7de0b0e6e9f699c043ccc06f10a0"
+                },
+                "oriented_gauss": [
+                  "+>3",
+                  "+<2",
+                  "->1",
+                  "+<5",
+                  "->2",
+                  "-<3",
+                  "->4",
+                  "+<4",
+                  "+>6",
+                  "+<1",
+                  "->5",
+                  "-<6"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R3",
+                  "crossing_index": 0,
+                  "side": 0
+                }
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      2,
+                      8,
+                      3,
+                      7
+                    ],
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      10,
+                      6,
+                      1
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      6,
+                      10,
+                      7
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 5,
+                  "component_count": 1,
+                  "digest": "sha256:fde32258a2e83dbd767883f50ac60531f8aa5a2f26cb644d2dd07e06f59928f1"
+                },
+                "oriented_gauss": [
+                  "+>3",
+                  "+<2",
+                  "->1",
+                  "+<4",
+                  "->2",
+                  "-<3",
+                  "+>5",
+                  "+<1",
+                  "->4",
+                  "-<5"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R1_REMOVE",
+                  "crossing_index": 3
+                }
+              }
+            ],
+            "peak_crossing_count": 6,
+            "regina_version": "7.4"
+          }
+        },
+        {
+          "iteration": 5,
+          "status": "improved",
+          "candidate": {
+            "state": {
+              "pd": [
+                [
+                  4,
+                  2,
+                  5,
+                  1
+                ],
+                [
+                  5,
+                  2,
+                  6,
+                  3
+                ],
+                [
+                  6,
+                  4,
+                  1,
+                  3
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 3,
+              "component_count": 1,
+              "digest": "sha256:6973b2f7be6b3ae4d1d9dbe6352da5f2ddcdd4b754e73a73246f6f0e77459ac7"
+            },
+            "crossing_count": 3,
+            "component_count": 1,
+            "oriented_gauss": [
+              "->3",
+              "+<1",
+              "+>2",
+              "+<3",
+              "->1",
+              "-<2"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 2
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      2,
+                      8,
+                      3,
+                      7
+                    ],
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      10,
+                      6,
+                      1
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      6,
+                      10,
+                      7
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 5,
+                  "component_count": 1,
+                  "digest": "sha256:fde32258a2e83dbd767883f50ac60531f8aa5a2f26cb644d2dd07e06f59928f1"
+                },
+                "oriented_gauss": [
+                  "+>3",
+                  "+<2",
+                  "->1",
+                  "+<4",
+                  "->2",
+                  "-<3",
+                  "+>5",
+                  "+<1",
+                  "->4",
+                  "-<5"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      2,
+                      6,
+                      3
+                    ],
+                    [
+                      6,
+                      4,
+                      1,
+                      3
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 3,
+                  "component_count": 1,
+                  "digest": "sha256:6973b2f7be6b3ae4d1d9dbe6352da5f2ddcdd4b754e73a73246f6f0e77459ac7"
+                },
+                "oriented_gauss": [
+                  "->3",
+                  "+<1",
+                  "+>2",
+                  "+<3",
+                  "->1",
+                  "-<2"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 2
+                }
+              }
+            ],
+            "peak_crossing_count": 5,
+            "regina_version": "7.4"
+          },
+          "best": {
+            "state": {
+              "pd": [
+                [
+                  4,
+                  2,
+                  5,
+                  1
+                ],
+                [
+                  5,
+                  2,
+                  6,
+                  3
+                ],
+                [
+                  6,
+                  4,
+                  1,
+                  3
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 3,
+              "component_count": 1,
+              "digest": "sha256:6973b2f7be6b3ae4d1d9dbe6352da5f2ddcdd4b754e73a73246f6f0e77459ac7"
+            },
+            "crossing_count": 3,
+            "component_count": 1,
+            "oriented_gauss": [
+              "->3",
+              "+<1",
+              "+>2",
+              "+<3",
+              "->1",
+              "-<2"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 2
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      2,
+                      8,
+                      3,
+                      7
+                    ],
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      10,
+                      6,
+                      1
+                    ],
+                    [
+                      8,
+                      4,
+                      9,
+                      3
+                    ],
+                    [
+                      9,
+                      6,
+                      10,
+                      7
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 5,
+                  "component_count": 1,
+                  "digest": "sha256:fde32258a2e83dbd767883f50ac60531f8aa5a2f26cb644d2dd07e06f59928f1"
+                },
+                "oriented_gauss": [
+                  "+>3",
+                  "+<2",
+                  "->1",
+                  "+<4",
+                  "->2",
+                  "-<3",
+                  "+>5",
+                  "+<1",
+                  "->4",
+                  "-<5"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      2,
+                      6,
+                      3
+                    ],
+                    [
+                      6,
+                      4,
+                      1,
+                      3
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 3,
+                  "component_count": 1,
+                  "digest": "sha256:6973b2f7be6b3ae4d1d9dbe6352da5f2ddcdd4b754e73a73246f6f0e77459ac7"
+                },
+                "oriented_gauss": [
+                  "->3",
+                  "+<1",
+                  "+>2",
+                  "+<3",
+                  "->1",
+                  "-<2"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 2
+                }
+              }
+            ],
+            "peak_crossing_count": 5,
+            "regina_version": "7.4"
+          }
+        },
+        {
+          "iteration": 6,
+          "status": "improved",
+          "candidate": {
+            "state": {
+              "pd": [
+                [
+                  2,
+                  2,
+                  1,
+                  1
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 1,
+              "component_count": 1,
+              "digest": "sha256:7de8580ed6555202cada9b49ad1b819df91985827aa81e4b56d4f4cd32d8945b"
+            },
+            "crossing_count": 1,
+            "component_count": 1,
+            "oriented_gauss": [
+              "->1",
+              "+<1"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 0
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      2,
+                      6,
+                      3
+                    ],
+                    [
+                      6,
+                      4,
+                      1,
+                      3
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 3,
+                  "component_count": 1,
+                  "digest": "sha256:6973b2f7be6b3ae4d1d9dbe6352da5f2ddcdd4b754e73a73246f6f0e77459ac7"
+                },
+                "oriented_gauss": [
+                  "->3",
+                  "+<1",
+                  "+>2",
+                  "+<3",
+                  "->1",
+                  "-<2"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      2,
+                      2,
+                      1,
+                      1
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 1,
+                  "component_count": 1,
+                  "digest": "sha256:7de8580ed6555202cada9b49ad1b819df91985827aa81e4b56d4f4cd32d8945b"
+                },
+                "oriented_gauss": [
+                  "->1",
+                  "+<1"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 0
+                }
+              }
+            ],
+            "peak_crossing_count": 3,
+            "regina_version": "7.4"
+          },
+          "best": {
+            "state": {
+              "pd": [
+                [
+                  2,
+                  2,
+                  1,
+                  1
+                ]
+              ],
+              "zero_crossing_components": 0,
+              "crossing_count": 1,
+              "component_count": 1,
+              "digest": "sha256:7de8580ed6555202cada9b49ad1b819df91985827aa81e4b56d4f4cd32d8945b"
+            },
+            "crossing_count": 1,
+            "component_count": 1,
+            "oriented_gauss": [
+              "->1",
+              "+<1"
+            ],
+            "pd_ambiguous": false,
+            "moves": [
+              {
+                "operation": "R2_REMOVE",
+                "crossing_index": 0
+              }
+            ],
+            "trace": [
+              {
+                "state": {
+                  "pd": [
+                    [
+                      4,
+                      2,
+                      5,
+                      1
+                    ],
+                    [
+                      5,
+                      2,
+                      6,
+                      3
+                    ],
+                    [
+                      6,
+                      4,
+                      1,
+                      3
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 3,
+                  "component_count": 1,
+                  "digest": "sha256:6973b2f7be6b3ae4d1d9dbe6352da5f2ddcdd4b754e73a73246f6f0e77459ac7"
+                },
+                "oriented_gauss": [
+                  "->3",
+                  "+<1",
+                  "+>2",
+                  "+<3",
+                  "->1",
+                  "-<2"
+                ],
+                "pd_ambiguous": false,
+                "move": null
+              },
+              {
+                "state": {
+                  "pd": [
+                    [
+                      2,
+                      2,
+                      1,
+                      1
+                    ]
+                  ],
+                  "zero_crossing_components": 0,
+                  "crossing_count": 1,
+                  "component_count": 1,
+                  "digest": "sha256:7de8580ed6555202cada9b49ad1b819df91985827aa81e4b56d4f4cd32d8945b"
+                },
+                "oriented_gauss": [
+                  "->1",
+                  "+<1"
+                ],
+                "pd_ambiguous": false,
+                "move": {
+                  "operation": "R2_REMOVE",
+                  "crossing_index": 0
+                }
+              }
+            ],
+            "peak_crossing_count": 3,
+            "regina_version": "7.4"
+          }
+        }
+      ]
+    }
+  ]
+}

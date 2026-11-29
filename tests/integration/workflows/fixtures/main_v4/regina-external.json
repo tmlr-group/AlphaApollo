@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "workflow": {
+    "version": 1,
+    "name": "offline-external",
+    "roles": [
+      {
+        "id": "solver",
+        "target": "solver",
+        "system_prompt": "Solve the problem."
+      }
+    ],
+    "steps": [
+      {
+        "id": "solve",
+        "kind": "agent",
+        "role": "solver",
+        "output": true
+      }
+    ],
+    "entry_step": "solve",
+    "transitions": []
+  },
+  "dataset": {
+    "path": "prepared.jsonl",
+    "format": "jsonl",
+    "input_key": "question",
+    "id_key": "task_id",
+    "metadata_keys": [
+      "source"
+    ]
+  },
+  "runtimes": {
+    "solver": {
+      "type": "external",
+      "options": {
+        "agent": "claude_code",
+        "model": "scripted-external",
+        "session": {
+          "safe_mode": false
+        },
+        "tools": [
+          "regina_inspect",
+          "regina_propose_or_apply"
+        ]
+      }
+    }
+  },
+  "verifiers": {},
+  "environment": {
+    "type": "default",
+    "options": {
+      "tool_executor": "regina"
+    }
+  },
+  "output": {
+    "directory": "output",
+    "format": "jsonl"
+  }
+}

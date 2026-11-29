@@ -1,0 +1,93 @@
+cff-version: 1.2.0
+message: "If you use AlphaApollo in your research, please cite the paper below."
+title: "AlphaApollo"
+type: software
+version: "0.3.0"
+date-released: "2026-11-28"
+license: Apache-2.0
+repository-code: "https://github.com/tmlr-group/AlphaApollo"
+url: "https://alphaapollo.org/"
+authors:
+  - given-names: Zhanke
+    family-names: Zhou
+  - given-names: Chentao
+    family-names: Cao
+  - given-names: Xiao
+    family-names: Feng
+  - given-names: Xuan
+    family-names: Li
+  - given-names: Zongze
+    family-names: Li
+  - given-names: Xiangyu
+    family-names: Lu
+  - given-names: Jiangchao
+    family-names: Yao
+  - given-names: Weikai
+    family-names: Huang
+  - given-names: Tian
+    family-names: Cheng
+  - given-names: Jianghangfan
+    family-names: Zhang
+  - given-names: Tangyu
+    family-names: Jiang
+  - given-names: Linrui
+    family-names: Xu
+  - given-names: Yiming
+    family-names: Zheng
+  - given-names: Brando
+    family-names: Miranda
+  - given-names: Tongliang
+    family-names: Liu
+  - given-names: Sanmi
+    family-names: Koyejo
+  - given-names: Masashi
+    family-names: Sugiyama
+  - given-names: Bo
+    family-names: Han
+preferred-citation:
+  type: article
+  title: "AlphaApollo: A System for Deep Agentic Reasoning"
+  authors:
+    - given-names: Zhanke
+      family-names: Zhou
+    - given-names: Chentao
+      family-names: Cao
+    - given-names: Xiao
+      family-names: Feng
+    - given-names: Xuan
+      family-names: Li
+    - given-names: Zongze
+      family-names: Li
+    - given-names: Xiangyu
+      family-names: Lu
+    - given-names: Jiangchao
+      family-names: Yao
+    - given-names: Weikai
+      family-names: Huang
+    - given-names: Tian
+      family-names: Cheng
+    - given-names: Jianghangfan
+      family-names: Zhang
+    - given-names: Tangyu
+      family-names: Jiang
+    - given-names: Linrui
+      family-names: Xu
+    - given-names: Yiming
+      family-names: Zheng
+    - given-names: Brando
+      family-names: Miranda
+    - given-names: Tongliang
+      family-names: Liu
+    - given-names: Sanmi
+      family-names: Koyejo
+    - given-names: Masashi
+      family-names: Sugiyama
+    - given-names: Bo
+      family-names: Han
+  year: 2025
+  journal: "arXiv preprint arXiv:2510.06261"
+  identifiers:
+    - type: other
+      value: "arXiv:2510.06261"
+      description: arXiv identifier
+  url: "https://arxiv.org/abs/2510.06261"

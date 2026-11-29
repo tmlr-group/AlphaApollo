@@ -1,0 +1,38 @@
+# @package _global_
+
+# Shared robotics-evaluation composition root. Runnable leaves provide the
+# prepared dataset, concrete Backend/Driver resources, and output directory.
+defaults:
+  - /domains/robotics/profiles@evaluation_profile: robodojo/panel60_v1
+  - /shared/dataset@dataset: default
+  - /shared/environment@environment: none
+  - _self_
+
+version: 2
+# Agent drivers normalize null plus their runtime/prompt options to one Workflow
+# node. Direct VLA keeps its direct-policy method and constructs no Workflow.
+workflow: null
+runtimes: {}
+verifiers: {}
+deployment: null
+driver: ???
+
+execution:
+  # Scope is an explicit claim. Runnable leaves must choose diagnostic or
+  # formal; the evaluator never upgrades or downgrades it implicitly.
+  scope: ???
+  run_id: ???
+  concurrency: 1
+  resume: false
+  coverage:
+    suites: [robodojo]
+    tasks: all
+    rollouts: all
+
+scoring:
+  type: robotics_episode
+  report_name: report.json
+
+output:
+  directory: ???
+  format: jsonl

@@ -1,0 +1,37 @@
+defaults:
+  - domains/robotics/evaluation
+  - domains/robotics/deployment/openpi@deployment: robodojo_native
+  - domains/robotics/environment@environment: robodojo
+  - override /domains/robotics/profiles@evaluation_profile: robodojo/panel60_v1
+  - _self_
+
+dataset:
+  path: ${oc.env:ALPHAAPOLLO_ROBODOJO_DATASET}/public/test.parquet
+  format: parquet
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [domain, group_id]
+  task_payload_path: ${oc.env:ALPHAAPOLLO_ROBODOJO_DATASET}/private/test.parquet
+  task_payload_key: env_payload
+  task_payload_envelope: robot_task
+environment:
+  options:
+    artifact_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT}
+driver:
+  type: direct
+  options: {}
+runtimes: {}
+execution:
+  engine: alphaapollo
+  scope: diagnostic
+  run_id: robodojo-panel60-direct
+  concurrency: 1
+  resume: false
+  coverage:
+    suites: [robodojo]
+    tasks: all
+    rollouts: all
+output:
+  directory: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}
+  format: jsonl

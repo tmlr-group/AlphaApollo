@@ -1,0 +1,19 @@
+# Use run.py; deployment-specific paths can be supplied with --deployment.
+defaults:
+- common
+- /domains/software/flashinfer_bench/variants@settings: apollo
+- /domains/software/flashinfer_bench@workflow: workflow
+- _self_
+backend: apollo
+settings:
+  run_id: flashinfer/apollo
+  provider: flashinfer
+  reuse_session: false
+  prompt_profile: official-baseline-pi-3x100x5-v1
+  skills_directory: /upstream
+  audit_directory: /agent/audit
+  workspace_root: /agent/workspaces
+  pi_cli: /agent-settings/pi
+  ncu_config: /agent-settings/ncu.json
+  environment: {}
+  tokenize_timeout_s: 120

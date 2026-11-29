@@ -1,0 +1,117 @@
+# RoboDojo base toolset with lean image context, Qwen via Pi.
+# Robot tools: observe, locate, move, grasp, release, wait, finish. General tools: Pi's own
+# read, bash, edit, write, executed in this episode's container; grep, find and ls are not
+# granted (bash runs them). Programs the model writes call the same robot operations through
+# the container's robot module. The system prompt and robot tool descriptions are owned by
+# alphaapollo/domains/robotics/tools/default_toolset.py, so this file sets no system_prompt;
+# the official Detail Description is the only task text. RGB and camera calibration only:
+# simulator depth is off and no VLA is started.
+#
+# Base recipe and control for the Qwen default (robodojo_default_toolset.yaml), which adds
+# the program toolset. Lean image context:
+# - images sent to the model as JPEG (driver.options.model_image_format);
+# - an image window that keeps the 2 newest image-bearing tool results and may grow to
+#   8 before it drops back to 2 (session.image_history_messages / image_history_slack),
+#   so requests only append between drops and prefix caching keeps hitting.
+defaults:
+  - domains/robotics/evaluation
+  - domains/robotics/environment@environment: robodojo
+  - /shared/runtime@runtimes.robot_agent: external
+  - override /domains/robotics/profiles@evaluation_profile: robodojo/fast10_v1
+  - _self_
+
+dataset:
+  path: ${oc.env:ALPHAAPOLLO_ROBODOJO_DATASET}/public/test.parquet
+  format: parquet
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [domain, group_id]
+  task_payload_path: ${oc.env:ALPHAAPOLLO_ROBODOJO_DATASET}/private/test.parquet
+  task_payload_key: env_payload
+  task_payload_envelope: robot_task
+evaluation_profile:
+  episode_timeout_s: 6000
+environment:
+  options:
+    artifact_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT}
+    backend:
+      options:
+        enable_calibration: true
+runtimes:
+  robot_agent:
+    options:
+      agent: pi
+      model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,qwen3.8-27b-fp8}
+      concurrency: 1
+      tools: [observe, locate, move, grasp, release, wait, finish, read, bash, edit, write]
+      workspace_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}/agent-workspaces
+      keep_workspaces: true
+      reuse_workspace: false
+      post_termination_grace_s: 30
+      session:
+        cli: ${oc.env:ALPHAAPOLLO_PI_CLI,pi}
+        model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,qwen3.8-27b-fp8}
+        provider: ${oc.env:ALPHAAPOLLO_PI_PROVIDER,harness-qwen}
+        thinking: medium
+        timeout_s: 6000
+        continue_limit: 2
+        image_history_messages: 2
+        image_history_slack: 6
+        # The one value to change after the context preflight.
+        context_limit: 131072
+        compaction:
+          enabled: true
+          reserveTokens: 16384
+          keepRecentTokens: 20000
+        sampling:
+          temperature: 1
+          top_p: 0.95
+          seed: 0
+          thinking_token_budget: 1536
+        audit_directory: ${oc.env:ALPHAAPOLLO_PI_AUDIT_DIR}
+driver:
+  type: agent
+  options:
+    runtime: robot_agent
+    toolset: robodojo_base
+    model_image_format: jpeg
+    # Each robot action, called directly or from a program, may take this long. A bash
+    # command is not bound by it: it runs up to workspace.shell.timeout_s, or up to
+    # robot_cli.bash_timeout_s once its program has acted on the robot; a program's
+    # actions are admitted while at least tool_timeout_s of that time is left.
+    tool_timeout_s: 120
+    image_frame: upright
+    workspace:
+      image: ${oc.env:ALPHAAPOLLO_WORKSPACE_IMAGE,sha256:84fe93d4ba808ed65ec0fb10ce15d82c271ee2cffa87ec640009e4948901afb2}
+      python: /usr/local/bin/python
+      # The largest allowed value: creating the container and the first call share it.
+      timeout_s: 30
+      archive_dir: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}/workspace-archive
+      file_tools: pi
+      node: ${oc.env:ALPHAAPOLLO_WORKSPACE_NODE}
+      pi_package: ${oc.env:ALPHAAPOLLO_WORKSPACE_PI_PACKAGE}
+      # bash and edit in the container (128 processes, 2 GB memory, 2 CPUs by default).
+      shell:
+        enabled: true
+        timeout_s: 120
+      # The robot module that programs import; a command whose program has acted on
+      # the robot may run this long (the one limit for such a command).
+      robot_cli:
+        enabled: true
+        bash_timeout_s: 600
+        stop_after_failure: true
+        max_actions_per_call: 16
+execution:
+  engine: alphaapollo
+  scope: diagnostic
+  run_id: robodojo-default-toolset-base
+  concurrency: 1
+  resume: false
+  coverage:
+    suites: [robodojo]
+    tasks: all
+    rollouts: all
+output:
+  directory: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}
+  format: jsonl
