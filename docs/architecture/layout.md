@@ -37,7 +37,7 @@ adapters remain optional and retain their independent Diana authority.
 `tool_execution` binds Apollo task grants, owned/borrowed sessions, application
 records and output policy to Core mechanisms. Generic sandbox, tool contracts and
 neutral transport are imported directly from Core; semantic scientific and robot tools
-live with their domain. It is not a second generic execution framework.
+live with their domain.
 
 ## Canonical-only boundary
 

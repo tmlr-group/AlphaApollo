@@ -106,7 +106,3 @@ Archives are retained outside Git. Their IDs identify the original source trees,
 | `bio-benchmark-archive/k562-2026-11-21/few-shot/code/upstream/` | Pinned PerturbHD scoring implementation used by the original scorers |
 
 The checked-in [summary CSV](assets/matched-summary.csv) contains all 32 cell/method rows used in the main table. The four-cell archive also contains `protocol-audit.json`, `protocol-audit.log`, and `apollo-before-after-by-split.csv` for the ranking reconstruction and append-stage audit.
-
-## Historical verification scope
-
-The command inventory was checked against the retained experiment records on November 28, 2026. This document records the original completed four-cell evaluation. The experiment was not rerun against the latest source for this update.

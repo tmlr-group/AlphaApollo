@@ -36,9 +36,9 @@ Accounting and resume identity:
 
 - The OpenAI SDK and injected verl client do not expose a stable count of their
   own internal retries. AlphaApollo records those physical-attempt counts as
-  `UNKNOWN` instead of claiming one request.
+  `UNKNOWN`.
 - The audit field `calls_with_unknown_physical_attempts` counts affected
-  logical calls, not an invented number of HTTP attempts. Logical dispatches
+  logical calls whose physical-attempt count is unknown. Logical dispatches
   and hard call caps remain exact.
 - Resume identity binds a hash of the endpoint and provider options plus SDK
   retry, timeout, model, sampling, tokenizer, and concurrency settings, without

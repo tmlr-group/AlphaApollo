@@ -148,8 +148,9 @@ artifacts, requests, merge receipts and ranking.
 
 ## Diana: benchmark subset through the normal runner
 
-Prepare the explicitly retrospective provider. It uses the previously evaluated
-public TEST archive and does not claim a new protected Ready dataset.
+Prepare the retrospective provider for the previously evaluated public TEST
+archive. Dataset status: retrospective public TEST, without protected Ready
+admission.
 
 ```bash
 "$BIO_RUN/env-diana/bin/python" "$DIANA_SOURCE/examples/bio/prepare_db_on.py" \

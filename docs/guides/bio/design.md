@@ -1219,7 +1219,7 @@ or new-drug claims require prospective experimental validation outside the bench
 ## 10. Current UI rendering
 
 The image is rendered from a captured five-round gene-discovery run
-(`gene-state-a32a1f4fe5`; the gitignored run artifact is not checked in), not from a design mock.
+(`gene-state-a32a1f4fe5`; the gitignored run artifact is not checked in).
 It shows the frozen target/query, candidate count, split and metric; the gene perturbation → STATE
 Virtual Cell → single-cell response flow; seed + five revisions; accepted head and rollback; aggregate
 metrics; evidence; sandbox decision; isolation; and provenance.
