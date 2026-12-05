@@ -179,6 +179,7 @@ def iterate_robot_episode(
     return _finalize_episode_result(
         spec,
         state,
+        backend,
         retry_ordinal=retry_ordinal,
         deadline_started=deadline_started,
         model_calls=model_calls,
@@ -370,9 +371,45 @@ def _record_episode_exception(
         state.error = _exception_text(exc)
 
 
+def _collect_robopaint_deadline(
+    spec: EpisodeSpec, state: _EpisodeState, backend: RobotBackend
+) -> dict[str, object] | None:
+    """Reconcile a scored sheet after the action ledger is closed; never charge a policy step."""
+    if (
+        spec.task.benchmark != "robopaint"
+        or state.interaction is None
+        or state.validity is not EpisodeValidity.VALID
+        or state.terminal_reason
+        not in {
+            "driver_stop:completed",
+            "driver_stop:method_budget_exhausted",
+            "episode_wall_time_exhausted",
+        }
+    ):
+        return None
+    collect = getattr(backend, "collect_drawing_deadline_verdict", None)
+    if collect is None:  # e.g. a diagnostic fake backend
+        return None
+    verdict = collect()
+    if verdict is None:
+        return None
+    success, metrics = verdict
+    evidence = {
+        "success": success,
+        "metrics": metrics,
+        "controller_stop": state.terminal_reason,
+        "controller_stage": state.failure_stage.value,
+    }
+    state.outcome = EpisodeOutcome.SUCCESS if success else EpisodeOutcome.FAILURE
+    state.terminal_reason = "task_success" if success else "graded_failure"
+    state.failure_stage = None
+    return evidence
+
+
 def _finalize_episode_result(
     spec: EpisodeSpec,
     state: _EpisodeState,
+    backend: RobotBackend,
     *,
     retry_ordinal: int,
     deadline_started: float | None,
@@ -385,6 +422,19 @@ def _finalize_episode_result(
         state.failure_stage = state.stage
         state.terminal_reason = "evidence_invalid"
         state.error = "an in-flight native action did not return before the Episode closed"
+    drawing_verdict = None
+    try:
+        drawing_verdict = _collect_robopaint_deadline(spec, state, backend)
+    except (_EpisodeDeadline, Exception) as exc:
+        # No authoritative result was available within the collection budget.
+        state.validity = EpisodeValidity.EVIDENCE_INVALID
+        state.failure_stage = EpisodeFailureStage.FINALIZATION
+        state.terminal_reason = "evidence_invalid"
+        state.error = _exception_text(exc)
+        if isinstance(exc, _EpisodeDeadline):
+            state.deadline_evidence = _wall_time_evidence(
+                spec, state.started, model_calls, exhausted=True
+            )
     if state.deadline_evidence is None and deadline_started is not None:
         state.deadline_evidence = _wall_time_evidence(
             spec, state.started, model_calls, exhausted=False
@@ -404,6 +454,7 @@ def _finalize_episode_result(
         retry_ordinal=retry_ordinal,
         execution_evidence={
             **state.journal.snapshot(),
+            **({"robopaint_deadline": drawing_verdict} if drawing_verdict is not None else {}),
             **(
                 {"wall_time_budget": state.deadline_evidence}
                 if state.deadline_evidence is not None

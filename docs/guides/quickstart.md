@@ -101,6 +101,40 @@ Check one completed row, linked model-response evidence and
 model may answer correctly but in a different format. Keep the server log with
 the trajectory when diagnosing a failure.
 
+### Use an already running OpenAI-compatible server
+
+Keep the pinned llama.cpp workflow above for its qualified Qwen 0.5B profile.
+For an operator-managed server, check its actual model IDs first. The example
+below uses a local Ollama Qwen service; set both variables to match your service:
+
+```bash
+export APOLLO_EXTERNAL_URL=http://127.0.0.1:18461/v1
+export APOLLO_EXTERNAL_MODEL=qwen3.8:27b
+export NO_PROXY=127.0.0.1,localhost,::1
+export no_proxy="$NO_PROXY"
+curl --fail --silent "$APOLLO_EXTERNAL_URL/models"
+alpha-workflow \
+  --config examples/basic/local_inference/workflow.yaml \
+  --set "runtimes.solver.options.model=$APOLLO_EXTERNAL_MODEL" \
+  --set "runtimes.solver.options.backend={type: openai_compatible, options: {base_url: '$APOLLO_EXTERNAL_URL', api_key: ollama-local, max_retries: 0, timeout: 120, return_token_ids: false, max_concurrency: 1}}" \
+  --set 'runtimes.solver.options.sampling.provider_options={reasoning_effort: none}' \
+  --set runtimes.solver.options.sampling.max_tokens=512 \
+  --workdir "$quick_root/external-model"
+python -I examples/basic/local_inference/inspect_results.py "$quick_root/external-model" \
+  --inputs examples/basic/local_inference/single.jsonl \
+  > "$quick_root/external-model-inspection.json"
+```
+
+The complete backend override selects the generic OpenAI-compatible profile;
+it replaces the pinned `local_profile`, whose artifact, model ID and context
+claims apply only to that llama.cpp recipe. A URL/port override alone keeps
+the original `qwen2.5-0.5b-instruct` model and profile. Use the exact ID returned
+by `/v1/models`. `reasoning_effort: none` is the tested Ollama control; choose
+your server's documented sampling controls for another provider. Keep the
+fresh run directory, server log, `workflow_results.jsonl`, `trajectories.jsonl`
+and inspection JSON together. The generic profile does not attest the external
+server's model weights or hardware.
+
 ### Run one scored AIME task
 
 For the scored AIME path, bound the first run to one task and give it its own

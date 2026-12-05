@@ -203,7 +203,7 @@ class RobotEvaluationProfile:
             _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
 
     def _validate_and_normalize_settling(self) -> None:
-        if self.benchmark in {"robocasa", "robodojo", "vlabench"}:
+        if self.benchmark in {"robocasa", "robodojo", "robopaint", "vlabench"}:
             if type(self.settling_steps) is not int or self.settling_steps != 0:
                 raise ProfileError(f"{self.benchmark} requires settling_steps=0")
         else:

@@ -60,6 +60,7 @@ _AGENT_DRIVER_OPTIONS_ALLOWED = frozenset(
         "runtime",
         "system_prompt",
         "max_vla_actions",
+        "control_arm_limits",
         "tool_timeout_s",
         "perception",
         "image_frame",

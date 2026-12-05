@@ -110,6 +110,8 @@ class _AgentCapabilities:
     arm_names: tuple[str, ...]
     # Episode-workspace tools; granted to the runtime, served by the workspace.
     workspace_tool_ids: tuple[str, ...] = ()
+    # A ControlArmLimits when the run widens control_arm's per-call bounds.
+    control_arm_limits: Any = None
 
     @property
     def runtime_tool_ids(self) -> tuple[str, ...]:

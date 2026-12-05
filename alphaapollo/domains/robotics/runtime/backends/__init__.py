@@ -17,6 +17,8 @@ _EXPORTS = {
     "validate_robocasa_task": "alphaapollo.domains.robotics.runtime.backends.robocasa",
     "RoboDojoBackend": "alphaapollo.domains.robotics.runtime.backends.robodojo",
     "validate_robodojo_task": "alphaapollo.domains.robotics.runtime.backends.robodojo",
+    "RoboPaintBackend": "alphaapollo.domains.robotics.runtime.backends.robopaint",
+    "validate_robopaint_task": "alphaapollo.domains.robotics.runtime.backends.robopaint",
     "VLABenchBackend": "alphaapollo.domains.robotics.runtime.backends.vlabench",
     "validate_vlabench_task": "alphaapollo.domains.robotics.runtime.backends.vlabench",
 }

@@ -39,10 +39,10 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "fake":
         _fake_robot_backend_spec(value)
         return
-    if resource.type not in {"libero", "remote", "robocasa", "robodojo", "vlabench"}:
+    if resource.type not in {"libero", "remote", "robocasa", "robodojo", "robopaint", "vlabench"}:
         raise ConfigError(
-            "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
-            f"'robocasa', 'robodojo', or 'vlabench', got {resource.type!r}"
+            "environment.options.backend.type must be 'fake', 'libero', 'remote', 'robocasa', "
+            f"'robodojo', 'robopaint', or 'vlabench', got {resource.type!r}"
         )
     _require_backend_installed(resource.type)
     if artifact_root is None:
@@ -60,6 +60,9 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
         return
     if resource.type == "vlabench":
         _vlabench_options(resource.options)
+        return
+    if resource.type == "robopaint":
+        _robopaint_options(resource.options)
         return
     options = _closed_options(
         resource.options,
@@ -326,6 +329,91 @@ def _vlabench_robot_backend(
     if camera_width is not None:
         options["camera_width"] = camera_width
     return VLABenchBackend(artifact_store=artifact_store, **options)
+
+
+def _robopaint_options(value: object) -> dict:
+    from alphaapollo.domains.robotics.runtime.backends.robopaint.adapter import (
+        CANVAS_CAMERA,
+        CANVAS_RESOLUTION,
+        ENVIRONMENT_VERSION,
+    )
+
+    where = "environment.options.backend.options"
+    options = dict(
+        _closed_options(
+            value,
+            allowed={
+                "environment_version",
+                "camera_height",
+                "camera_width",
+                "service_command",
+                "data_root",
+                "pictures_root",
+                "control_steps_per_step",
+                "cameras",
+                "enable_depth",
+                "startup_timeout_s",
+                "grade_timeout_s",
+            },
+            required={"service_command", "data_root", "pictures_root"},
+            where=where,
+        )
+    )
+    if options.get("environment_version", ENVIRONMENT_VERSION) != ENVIRONMENT_VERSION:
+        raise ConfigError("RoboPaint requires the pinned environment_version")
+    for key, pixels in zip(("camera_height", "camera_width"), CANVAS_RESOLUTION, strict=True):
+        if key in options and (type(options[key]) is not int or options[key] != pixels):
+            raise ConfigError(f"RoboPaint {key} must be {pixels}")
+    command = options["service_command"]
+    if (
+        isinstance(command, str)
+        or not isinstance(command, Sequence)
+        or not command
+        or not all(isinstance(part, str) and part for part in command)
+    ):
+        raise ConfigError(f"{where}.service_command must be a non-empty list of strings")
+    options["service_command"] = list(command)
+    for key in ("data_root", "pictures_root"):
+        _non_empty_string(options[key], f"{where}.{key}")
+    steps = options.get("control_steps_per_step", 1)
+    if type(steps) is not int or not 1 <= steps <= 10:
+        raise ConfigError(f"{where}.control_steps_per_step must be an integer from 1 to 10")
+    if "cameras" in options:
+        cameras = options["cameras"]
+        if (
+            isinstance(cameras, str)
+            or not isinstance(cameras, Sequence)
+            or not all(isinstance(name, str) and name for name in cameras)
+            or len(set(cameras)) != len(cameras)
+            or CANVAS_CAMERA not in cameras
+        ):
+            raise ConfigError(
+                f"{where}.cameras must be a list of distinct camera names including "
+                f"{CANVAS_CAMERA!r}"
+            )
+        options["cameras"] = list(cameras)
+    if type(options.get("enable_depth", False)) is not bool:
+        raise ConfigError(f"{where}.enable_depth must be a boolean")
+    for key in ("startup_timeout_s", "grade_timeout_s"):
+        if key in options and (type(options[key]) not in (int, float) or options[key] <= 0):
+            raise ConfigError(f"{where}.{key} must be a positive number")
+    return options
+
+
+def _robopaint_robot_backend(
+    value: object, *, artifact_store: object, camera_height=None, camera_width=None
+) -> object:
+    from alphaapollo.domains.robotics.runtime.backends import RoboPaintBackend
+
+    resource = _nested_resource(value, where="environment.options.backend")
+    if resource.type != "robopaint":
+        raise ConfigError("environment.options.backend.type must be 'robopaint'")
+    options = _robopaint_options(resource.options)
+    if camera_height is not None:
+        options["camera_height"] = camera_height
+    if camera_width is not None:
+        options["camera_width"] = camera_width
+    return RoboPaintBackend(artifact_store=artifact_store, **options)
 
 
 def _robot_observation(value: object, *, where: str) -> object:

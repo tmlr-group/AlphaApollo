@@ -43,6 +43,12 @@ from alphaapollo.domains.robotics.runtime.evidence import action_with_scope, occ
 
 _MISSING = object()
 
+# Semantic action of a Backend that scores only what the Agent hands in. Such a Backend
+# reports no verdict while the episode runs: when the Agent calls ``finish``,
+# RobotEnvironment executes one ``RobotAction`` of this kind and the Backend ends the
+# episode with its verdict as the terminal status.
+HAND_IN_ACTION = "episode.hand_in.v1"
+
 
 class ActionDispatchExpired(TimeoutError):
     """The dispatch guard refused an action before it was sent."""
@@ -787,4 +793,4 @@ class BackendRobotEpisode:
             )
 
 
-__all__ = ["BackendRobotEpisode"]
+__all__ = ["HAND_IN_ACTION", "BackendRobotEpisode"]

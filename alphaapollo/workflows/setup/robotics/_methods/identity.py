@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.records._json import _thaw_json
@@ -351,15 +352,18 @@ def _agent_toolset_and_control_identity(
     return fields
 
 
-def _attach_perception_and_memory_identity(
-    method_identity: dict[str, Any], perception: Any, memory: object
+def _attach_capability_and_memory_identity(
+    method_identity: dict[str, Any], capabilities: Any, memory: object
 ) -> None:
-    # Perception and memory change what the model sees, so differing services or
-    # memory settings are distinct methods. Keys stay absent when unconfigured so
-    # existing memory-off / perception-off identities keep their shape.
+    # Perception, memory and widened control_arm bounds change what the model sees or may
+    # do, so differing settings are distinct methods. Keys stay absent when unconfigured
+    # so existing identities keep their shape.
+    perception = capabilities.perception
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
         method_identity["perception"] = perception_identity
+    if capabilities.control_arm_limits is not None:
+        method_identity["control_arm_limits"] = asdict(capabilities.control_arm_limits)
     memory_identity = _robotics_memory_identity(memory)
     if memory_identity is not None:
         method_identity["memory"] = memory_identity
@@ -429,9 +433,7 @@ def _agent_method_identity(
             identity_verified=False,
             session_timeout_s=session["timeout_s"],
         )
-    _attach_perception_and_memory_identity(
-        method_identity, spec.capabilities.perception, config.memory
-    )
+    _attach_capability_and_memory_identity(method_identity, spec.capabilities, config.memory)
     return method_identity
 
 
@@ -487,9 +489,7 @@ def _workflow_method_identity(
         from alphaapollo.domains.robotics.prompt_layers import identity
 
         method_identity["prompt_layers"] = identity(spec.prompt_layers)
-    _attach_perception_and_memory_identity(
-        method_identity, spec.capabilities.perception, config.memory
-    )
+    _attach_capability_and_memory_identity(method_identity, spec.capabilities, config.memory)
     if workflow_replica_index is not None:
         method_identity["ensemble_replica_index"] = workflow_replica_index
     return method_identity

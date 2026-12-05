@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from alphacore.environments.robotics.schemas import RobotActionRequirements
@@ -50,55 +50,93 @@ CONTROL_ARM_ACTION_REQUIREMENTS = RobotActionRequirements(
 )
 
 
-CONTROL_ARM_SPEC = ToolSpec(
-    tool_id="control_arm",
-    description=(
-        "Control the robot in the latest observation's EEF frame. "
-        "Supply an absolute XYZ target (meters), "
-        "absolute unit quaternion in xyzw order, gripper command, and 1–10 native steps. "
-        "Targets must be within 0.05 m and 0.35 rad of the current EEF pose. "
-        "The environment backend converts the target to native control each step; "
-        "reaching the target is not guaranteed. "
-        "command_completed reports duration completion, not target arrival; stop_reason "
-        "distinguishes completion, step limits, timeout and episode termination. "
-        "Copy episode_steps_used from the latest observation to prevent stale actions."
-        " For observations with named arms, instead supply targets mapping EVERY observed "
-        "arm name to position/quaternion_xyzw/gripper_closed; both arms move in the same "
-        "native step. Never mix targets with the single-arm fields."
-    ),
-    parameters=object_schema(
-        {
-            "position": {
-                "type": "array",
-                "items": {"type": "number"},
-                "minItems": 3,
-                "maxItems": 3,
-            },
-            "quaternion_xyzw": {
-                "type": "array",
-                "items": {"type": "number"},
-                "minItems": 4,
-                "maxItems": 4,
-            },
-            "gripper_closed": {"type": "boolean"},
-            "steps": {"type": "integer", "minimum": 1, "maximum": 10},
-            "episode_steps_used": {"type": "integer", "minimum": 0},
-            "reason": {"type": "string", "description": "Non-empty explanation of this action."},
-        },
-        required=(*_TARGET_FIELDS, *_COMMON_FIELDS),
-    ),
-    source="AlphaApollo robot arm control",
-)
+@dataclass(frozen=True)
+class ControlArmLimits:
+    """Per-call bounds of ``control_arm``.
+
+    The defaults suit simulators whose native step is one short control tick. A run
+    widens them with ``driver.options.control_arm_limits`` where one native step
+    covers more, as in a simulator that executes a whole straight move per step.
+    """
+
+    max_steps: int = 10
+    max_distance_m: float = 0.05
+    max_rotation_rad: float = 0.35
+
+    def __post_init__(self) -> None:
+        if type(self.max_steps) is not int or self.max_steps < 1:
+            raise ValueError("max_steps must be a positive integer")
+        for name in ("max_distance_m", "max_rotation_rad"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not 0 < value < float("inf"):
+                raise ValueError(f"{name} must be a positive number")
 
 
-def control_arm_spec(arm_names: tuple[str, ...]) -> ToolSpec:
-    """Specialize the existing tool schema for the backend's measured arms."""
-    if not arm_names or len(set(arm_names)) != len(arm_names):
-        raise ValueError("arm_names must be nonempty and unique")
-    common = {key: CONTROL_ARM_SPEC.parameters["properties"][key] for key in _COMMON_FIELDS}
+DEFAULT_CONTROL_ARM_LIMITS = ControlArmLimits()
+
+
+def _single_arm_spec(limits: ControlArmLimits) -> ToolSpec:
     return ToolSpec(
-        tool_id=CONTROL_ARM_SPEC.tool_id,
-        description=CONTROL_ARM_SPEC.description,
+        tool_id="control_arm",
+        description=(
+            "Control the robot in the latest observation's EEF frame. "
+            "Supply an absolute XYZ target (meters), absolute unit quaternion in xyzw order, "
+            f"gripper command, and 1–{limits.max_steps} native steps. "
+            f"Targets must be within {limits.max_distance_m:g} m and "
+            f"{limits.max_rotation_rad:g} rad of the current EEF pose. "
+            "The environment backend converts the target to native control each step; "
+            "reaching the target is not guaranteed. "
+            "command_completed reports duration completion, not target arrival; stop_reason "
+            "distinguishes completion, step limits, timeout and episode termination. "
+            "Copy episode_steps_used from the latest observation to prevent stale actions."
+            " For observations with named arms, instead supply targets mapping EVERY observed "
+            "arm name to position/quaternion_xyzw/gripper_closed; both arms move in the same "
+            "native step. Never mix targets with the single-arm fields."
+        ),
+        parameters=object_schema(
+            {
+                "position": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 3,
+                    "maxItems": 3,
+                },
+                "quaternion_xyzw": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 4,
+                    "maxItems": 4,
+                },
+                "gripper_closed": {"type": "boolean"},
+                "steps": {"type": "integer", "minimum": 1, "maximum": limits.max_steps},
+                "episode_steps_used": {"type": "integer", "minimum": 0},
+                "reason": {
+                    "type": "string",
+                    "description": "Non-empty explanation of this action.",
+                },
+            },
+            required=(*_TARGET_FIELDS, *_COMMON_FIELDS),
+        ),
+        source="AlphaApollo robot arm control",
+    )
+
+
+CONTROL_ARM_SPEC = _single_arm_spec(DEFAULT_CONTROL_ARM_LIMITS)
+
+
+def control_arm_spec(
+    arm_names: tuple[str, ...] = (), limits: ControlArmLimits = DEFAULT_CONTROL_ARM_LIMITS
+) -> ToolSpec:
+    """Specialize the tool schema for the run's limits and the backend's measured arms."""
+    base = _single_arm_spec(limits)
+    if not arm_names:
+        return base
+    if len(set(arm_names)) != len(arm_names):
+        raise ValueError("arm_names must be unique")
+    common = {key: base.parameters["properties"][key] for key in _COMMON_FIELDS}
+    return ToolSpec(
+        tool_id=base.tool_id,
+        description=base.description,
         parameters=object_schema(
             {
                 **common,
@@ -109,13 +147,14 @@ def control_arm_spec(arm_names: tuple[str, ...]) -> ToolSpec:
             },
             required=(*_COMMON_FIELDS, "targets"),
         ),
-        source=CONTROL_ARM_SPEC.source,
+        source=base.source,
     )
 
 
 @dataclass
 class DirectPoseTool:
     episode: RobotEpisode
+    limits: ControlArmLimits = field(default=DEFAULT_CONTROL_ARM_LIMITS)
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -137,8 +176,9 @@ class DirectPoseTool:
                 expected = set(_COMMON_FIELDS) | ({"targets"} if dual else set(_TARGET_FIELDS))
                 if set(args) != expected:
                     raise ValueError("control_arm requires exactly its declared arguments")
-                if type(args["steps"]) is not int or not 1 <= args["steps"] <= 10:
-                    raise ValueError("steps must be an integer from 1 to 10")
+                limits = self.limits
+                if type(args["steps"]) is not int or not 1 <= args["steps"] <= limits.max_steps:
+                    raise ValueError(f"steps must be an integer from 1 to {limits.max_steps}")
                 if (
                     type(args["episode_steps_used"]) is not int
                     or args["episode_steps_used"] != initial.episode_steps_used
@@ -182,10 +222,13 @@ class DirectPoseTool:
                         target["quaternion_xyzw"], proprio.end_effector_quaternion_xyzw
                     )
                     if (
-                        np.linalg.norm(delta) > 0.05 + 1e-9
-                        or np.linalg.norm(rotation) > 0.35 + 1e-9
+                        np.linalg.norm(delta) > limits.max_distance_m + 1e-9
+                        or np.linalg.norm(rotation) > limits.max_rotation_rad + 1e-9
                     ):
-                        raise ValueError("target exceeds the 0.05 m / 0.35 rad per-call bounds")
+                        raise ValueError(
+                            f"target exceeds the {limits.max_distance_m:g} m / "
+                            f"{limits.max_rotation_rad:g} rad per-call bounds"
+                        )
             except (ValueError, TypeError, KeyError) as exc:
                 raise ToolArgumentError(str(exc)) from exc
             limit = context.effective_max_steps(args["steps"])

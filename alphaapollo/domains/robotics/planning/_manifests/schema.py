@@ -21,7 +21,7 @@ FAILURE_STAGES = frozenset({"reset", "settling", "driver", "policy", "horizon", 
 PRE_FINALIZATION_FAILURE_STAGES = FAILURE_STAGES - {"finalization"}
 REQUESTED_SCOPES = frozenset({"diagnostic", "formal"})
 DRIVER_STOP_REASONS = frozenset({"completed", "method_budget_exhausted", "unrecoverable"})
-ZERO_SETTLING_BENCHMARKS = frozenset({"robocasa", "robodojo", "vlabench"})
+ZERO_SETTLING_BENCHMARKS = frozenset({"robocasa", "robodojo", "robopaint", "vlabench"})
 
 
 def canonical_json(value: object) -> str:

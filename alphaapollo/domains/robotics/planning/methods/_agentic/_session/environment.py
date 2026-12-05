@@ -157,6 +157,7 @@ def build_tool_executors(
         vla_min_actions=session._min_vla_actions,
         vla_deadline_monotonic=(interaction.deadline_monotonic if session._idle_fallback else None),
         vla_stall_policy=session._vla_stall_policy,
+        control_arm_limits=session._control_arm_limits,
         overrides=overrides,
     )
     return executors, None

@@ -63,7 +63,7 @@ git submodule update --init third_party/vla-evaluation-harness
 Checked against `alphacore.environments.robotics.sources.VERSIONS`:
 
 - `vla-evaluation-harness`: `5cf77e86884d3efa2a398c55343338dd6701c748`
-- `robodojo`: `ee67a1468510da7624a089164402359f2afc72c8`
+- `robodojo`: `c614365b5d13815da9666e0667c6989f7d11c138` (`v1.1` / RoboDojo Verified; Assets `7289160`)
 - `robodojo-openpi`: `432f82b1758c5b1202e42a3dfe014546dbc50871`
 - OpenPI checkpoint: `pi05_base_aloha_full_sim_arx-x5_seed_0`, `RoboDojo-sim-arx_x5-joint-0/59999` with `assets/arx_x5_sim/norm_stats.json`
 
@@ -316,4 +316,12 @@ See [robodojo-default-toolset.md](../../docs/domains/robotics/robodojo-default-t
 - **`vla_act`** executes 50×14 action chunks (left 6 joints + opening, right 6 joints + opening) with gripper openings clipped to `[0, 1]` (`0` = closed).
 - **Arm primitives** (`control_arm`, `move_to`, `retreat`, `rotate_wrist`, `set_gripper`) operate in `environment_origin` via robot-only DLS IK and preserve boolean gripper intent (`hold_gripper_closed` / `other_grippers_closed`).
 - **Evidence**: every episode writes reset metadata, actual layout ID, observation fingerprints, executed actions, and `evaluation_outcome.json` (binary success + tiered `native_score`). Browse runs with [robodojo-inspector](../../docs/domains/robotics/robodojo-inspector/README.md).
+- **VLM Rubric 3-view export**: export synchronized `cam_head`, `cam_left_wrist`, and `cam_right_wrist` MP4 streams plus `_result.json` into RoboDojo v1.1's `scripts/vlm_rubric.sh` layout:
+  ```bash
+  python -m alphaapollo.domains.robotics.runtime.backends.robodojo.rubric_export \
+    --run-dir "$ALPHAAPOLLO_ROBOTICS_RUN_DIR" \
+    --artifact-root "$ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT" \
+    --output /path/to/rubric_eval_root \
+    --only-rubric-tasks
+  ```
 - **Evaluation**: compare methods paired on identical scenes and simulator pins (see [eval_setting.md](../../docs/domains/robotics/eval_setting.md)); short smoke runs verify wiring only.

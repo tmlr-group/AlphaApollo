@@ -339,6 +339,7 @@ def _build_episode_session(
         perception_capabilities=(None if perception is None else perception.capabilities),
         perception_provider_identity=(None if perception is None else perception.identity()),
         arm_names=capabilities.arm_names,
+        control_arm_limits=capabilities.control_arm_limits,
         **(
             {"workspace": single_agent.workspace}
             if single_agent is not None and single_agent.workspace is not None

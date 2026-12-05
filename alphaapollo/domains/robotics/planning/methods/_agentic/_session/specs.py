@@ -43,6 +43,7 @@ def resolve_session_tool_specs(
     perception_capabilities: PerceptionCapabilities | None,
     prompt_layers: Any,
     action_feedback: bool,
+    control_arm_limits: Any = None,
 ) -> tuple[Any, ...]:
     """Build run-scoped tool spec templates from validated session grants and options."""
 
@@ -53,6 +54,7 @@ def resolve_session_tool_specs(
         max_vla_actions=max_vla_actions,
         vla_action_receipts=vla_action_receipts,
         arm_names=arm_names,
+        control_arm_limits=control_arm_limits,
         perception_capabilities=perception_capabilities,
         prompt_layers=prompt_layers,
     )
@@ -71,6 +73,7 @@ def _base_tool_specs(
     max_vla_actions: int,
     vla_action_receipts: bool,
     arm_names: tuple[str, ...],
+    control_arm_limits: Any,
     perception_capabilities: PerceptionCapabilities | None,
     prompt_layers: Any,
 ) -> tuple[Any, ...]:
@@ -103,14 +106,15 @@ def _base_tool_specs(
         from alphaapollo.domains.robotics.tools.primitives import grounded_primitive_spec
 
         published = tuple(grounded_primitive_spec(spec) for spec in published)
-    if arm_names:
-        if "control_arm" in tool_ids:
-            from alphaapollo.domains.robotics.tools.control_arm import control_arm_spec
+    if "control_arm" in tool_ids and (arm_names or control_arm_limits is not None):
+        from alphaapollo.domains.robotics.tools.control_arm import (
+            DEFAULT_CONTROL_ARM_LIMITS,
+            control_arm_spec,
+        )
 
-            published = tuple(
-                control_arm_spec(arm_names) if spec.tool_id == "control_arm" else spec
-                for spec in published
-            )
+        custom = control_arm_spec(arm_names, control_arm_limits or DEFAULT_CONTROL_ARM_LIMITS)
+        published = tuple(custom if spec.tool_id == "control_arm" else spec for spec in published)
+    if arm_names:
         if has_primitives:
             from alphaapollo.domains.robotics.tools.primitives import primitive_spec
 

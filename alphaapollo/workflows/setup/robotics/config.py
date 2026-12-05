@@ -64,6 +64,7 @@ _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES = MappingProxyType(
         "robocasa365_v1": ("domains/robotics/profiles/robocasa/robocasa365_v1.yaml"),
         "robodojo_panel60_v1": ("domains/robotics/profiles/robodojo/panel60_v1.yaml"),
         "robodojo_official_v1": ("domains/robotics/profiles/robodojo/official_v1.yaml"),
+        "robopaint_standard_v1": ("domains/robotics/profiles/robopaint/standard_v1.yaml"),
         "vlabench_track1_openpi_v1": ("domains/robotics/profiles/vlabench/track1_openpi_v1.yaml"),
     }
 )

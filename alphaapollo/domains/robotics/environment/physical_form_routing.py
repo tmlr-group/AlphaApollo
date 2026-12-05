@@ -42,8 +42,10 @@ PHYSICAL_FORM_ROUTER_VERSION = "physical_form_v1"
 PHYSICAL_FORM_ROUTING_MODES = frozenset({"advisory", "vla_tool_hint", "vla_direct"})
 
 _TASK_PREFIX_RE = re.compile(r"^\s*Task\s*\([^)]*\)\s*:\s*", re.IGNORECASE)
+_DESCRIPTION_HEADING_RE = re.compile(r"^\s*#{1,6}\s+Description\s*(?:\n+|\Z)", re.IGNORECASE)
 _SCORING_SECTION_RE = re.compile(
-    r"(?:\n|\A)\s*(?:Scoring|Evaluation|Rubric)\s*:[\s\S]*$", re.IGNORECASE
+    r"(?:\n|\A)\s*(?:#{1,6}\s+(?:Scoring|Evaluation|Rubric)\b[^\n]*|(?:Scoring|Evaluation|Rubric)\s*:)[\s\S]*$",
+    re.IGNORECASE,
 )
 _SNAKE_CASE_ID_RE = re.compile(r"\b[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)+\b")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -289,6 +291,7 @@ def _normalize_text(instruction: str) -> tuple[str, bool]:
         .replace("\u201d", '"')
     )
     text = _TASK_PREFIX_RE.sub("", text, count=1)
+    text = _DESCRIPTION_HEADING_RE.sub("", text, count=1)
     stripped_scoring = bool(_SCORING_SECTION_RE.search(text))
     text = _SCORING_SECTION_RE.sub("", text)
     text = _SNAKE_CASE_ID_RE.sub(" ", text)

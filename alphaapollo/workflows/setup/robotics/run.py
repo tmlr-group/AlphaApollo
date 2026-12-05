@@ -57,6 +57,7 @@ _TASK_VALIDATOR_ATTRS = {
     "libero": "validate_libero_task",
     "robocasa": "validate_robocasa_task",
     "robodojo": "validate_robodojo_task",
+    "robopaint": "validate_robopaint_task",
     "vlabench": "validate_vlabench_task",
 }
 

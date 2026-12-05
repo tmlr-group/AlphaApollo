@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import importlib
 import importlib.util
+import inspect
 import json
 import re
 import socket
@@ -90,6 +91,53 @@ def _observed_state(observation, bodies):
     if not all(np.isfinite(np.asarray(value, dtype=np.float64)).all() for value in numbers):
         return None
     return {**state, "bodies": bodies}
+
+
+def _read_reward_score(manager, *, success: bool) -> float:
+    """Read env 0's tiered score with explicit success gating when supported.
+
+    RoboDojo v1.1 ``eval_env.run_eval()`` passes ``reward_lst`` explicitly so
+    ``get_score()`` never returns an ungated success-tier score on a failed or
+    early-stopped episode. Legacy 0-arg ``get_score()`` doubles keep working.
+    """
+    get_score = manager.get_score
+    try:
+        params = inspect.signature(get_score).parameters
+    except (TypeError, ValueError):
+        params = {}
+    accepts_reward_lst = "reward_lst" in params or any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+    values = get_score(reward_lst=[1.0 if success else 0.0]) if accepts_reward_lst else get_score()
+    return float(values[0])
+
+
+def _tier_summary(manager):
+    """Return ``(tiers, completed_count)`` across RoboDojo v1.1 score/final_score state."""
+    meta = manager.score_meta[0]
+    use_final_only = meta.get("mode") is None and bool(getattr(manager, "final_score_meta", None))
+    if use_final_only:
+        final_meta = manager.final_score_meta[0]
+        if final_meta.get("mode") is not None:
+            meta = final_meta
+            achieved = manager.final_score_achieved[0]
+            completed_count = manager.final_score_completed_count[0]
+        else:
+            achieved = getattr(manager, "score_achieved", [[]])[0]
+            completed_count = manager.score_completed_count[0]
+    else:
+        achieved = getattr(manager, "score_achieved", [[]])[0]
+        completed_count = manager.score_completed_count[0]
+    tiers = [float(tier) for tier in meta["gradient"]]
+    if not all(np.isfinite(tier) for tier in tiers):
+        raise ValueError("nonfinite score tier")
+    if "reported_count" in meta:
+        completed = int(meta["reported_count"])
+    elif meta["mode"] == "paired":
+        completed = len(achieved)
+    else:
+        completed = int(completed_count)
+    return tiers, completed
 
 
 def _trace_row(row, observation, bodies=None):
@@ -346,6 +394,19 @@ class NativeWorker:
         self.steps += 1
         self.done, self.success = bool(result.done), bool(result.info["success"])
         self.score = float(result.info["score"])
+        if self.done and not self.success:
+            env = self.benchmark._env
+            manager = getattr(env, "reward_manager", None)
+            if hasattr(env, "get_score") and getattr(manager, "get_score", None) is not None:
+                try:
+                    raw_score = _read_reward_score(manager, success=False)
+                except Exception:  # noqa: BLE001 - preserve harness score on minimal doubles
+                    raw_score = None
+                if raw_score is not None:
+                    if not np.isfinite(raw_score):
+                        raise ValueError("Native reward manager returned a nonfinite score")
+                    if 0 <= raw_score <= 100:
+                        self.score = raw_score / 100.0
         if not np.isfinite(self.score):
             raise ValueError("Native harness returned a nonfinite score")
         self._observe(result.obs)
@@ -389,21 +450,22 @@ class NativeWorker:
             if not hasattr(env, "get_score"):
                 return {**fields, "native_score": float(self.success)}
             manager = env.reward_manager
-            raw = float(manager.get_score()[0])
+            if (
+                not self.done
+                and not self.success
+                and getattr(manager, "final_score_list", None)
+                and manager.final_score_list[0]
+                and callable(getattr(manager, "get_reward", None))
+            ):
+                manager.get_reward(final_check=True, env_idx_list=[0])
+            raw = _read_reward_score(manager, success=self.success)
             if not 0 <= raw <= 100:
                 raise ValueError("native score outside [0, 100]")
             fields["native_score_raw"] = raw
             if not self.success:
                 fields["native_score"] = raw / 100.0
-            meta = manager.score_meta[0]
-            tiers = [float(tier) for tier in meta["gradient"]]
-            if not all(np.isfinite(tier) for tier in tiers):
-                raise ValueError("nonfinite score tier")
-            fields["score_tiers_completed"] = (
-                len(manager.score_achieved[0])
-                if meta["mode"] == "paired"
-                else int(manager.score_completed_count[0])
-            )
+            tiers, completed = _tier_summary(manager)
+            fields["score_tiers_completed"] = completed
             fields["score_tiers"] = tiers
         except Exception as error:  # noqa: BLE001 - scoring must never fail the episode
             fields["native_score_error"] = f"{type(error).__name__}: {error}"
@@ -568,6 +630,42 @@ def _kit_arguments(text):
     return " ".join(parts)
 
 
+def _native_zero_delay_kit_args() -> str:
+    """Return RoboDojo v1.1+ zero-delay render Kit flags when shipped by the SDK.
+
+    The pinned ``vla-evaluation-harness`` does not pass these settings; adding
+    them here matches RoboDojo's ``src/eval_client/main.py`` so camera capture
+    does not lag physics or double-render.
+    """
+    try:
+        from env.camera_manager.capture.render_sync import zero_delay_kit_args
+    except ImportError:
+        return ""
+    return _kit_arguments(zero_delay_kit_args())
+
+
+def _merge_kit_args(*groups) -> str:
+    """Combine validated Kit argument groups while avoiding duplicate setting keys."""
+    tokens = []
+    for group in groups:
+        cleaned = _kit_arguments(group)
+        if cleaned:
+            tokens.extend(re.findall(r"--enable [^ ]+|[^ ]+", cleaned))
+    merged = []
+    setting_index = {}
+    for token in tokens:
+        if token.startswith("--/"):
+            key = token.split("=", 1)[0]
+            if key in setting_index:
+                merged[setting_index[key]] = token
+            else:
+                setting_index[key] = len(merged)
+                merged.append(token)
+        elif token not in merged:
+            merged.append(token)
+    return " ".join(merged)
+
+
 def _extend_kit_args(text):
     """Append host Kit arguments to the ``kit_args`` the benchmark passes to AppLauncher."""
 
@@ -696,7 +794,7 @@ def main():
         )
         if worker.case["runtime_task"] != args.task:
             raise ValueError("Worker task differs from frozen case")
-        _extend_kit_args(args.kit_args)
+        _extend_kit_args(_merge_kit_args(_native_zero_delay_kit_args(), args.kit_args))
         benchmark._launch_app()
         from env.camera_manager.capture.tiled_capture_manager import TiledCaptureManager
 

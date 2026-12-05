@@ -45,3 +45,35 @@ def test_the_arguments_are_appended_to_the_benchmarks_own(monkeypatch):
     worker._extend_kit_args("")
     AppLauncher(headless=True, kit_args="--enable a.b")
     assert seen["kit_args"] == "--enable a.b"
+
+
+def test_native_zero_delay_kit_args_loads_and_merges_without_duplicates(monkeypatch):
+    monkeypatch.delitem(sys.modules, "env.camera_manager.capture.render_sync", raising=False)
+    # Without RoboDojo's render_sync module importable, helper returns empty string.
+    assert worker._native_zero_delay_kit_args() == ""
+
+    sync_mod = types.ModuleType("env.camera_manager.capture.render_sync")
+    sync_mod.zero_delay_kit_args = lambda: (
+        "--/app/updateOrder/checkForHydraRenderComplete=1000 "
+        "--/app/renderer/waitIdle=true "
+        "--/app/hydraEngine/waitIdle=true"
+    )
+    monkeypatch.setitem(sys.modules, "env", types.ModuleType("env"))
+    monkeypatch.setitem(sys.modules, "env.camera_manager", types.ModuleType("env.camera_manager"))
+    monkeypatch.setitem(
+        sys.modules, "env.camera_manager.capture", types.ModuleType("env.camera_manager.capture")
+    )
+    monkeypatch.setitem(sys.modules, "env.camera_manager.capture.render_sync", sync_mod)
+
+    native = worker._native_zero_delay_kit_args()
+    assert "--/app/updateOrder/checkForHydraRenderComplete=1000" in native
+    merged = worker._merge_kit_args(
+        native,
+        ["--/app/hangDetector/enabled=false", "--/app/renderer/waitIdle=true"],
+    )
+    assert merged == (
+        "--/app/updateOrder/checkForHydraRenderComplete=1000 "
+        "--/app/renderer/waitIdle=true "
+        "--/app/hydraEngine/waitIdle=true "
+        "--/app/hangDetector/enabled=false"
+    )

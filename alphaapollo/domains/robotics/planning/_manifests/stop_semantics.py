@@ -62,7 +62,48 @@ def driver_stop_semantics_match(
     episode: Mapping[str, Any],
     actions: list[object],
     wall_time_budget: object = None,
+    drawing_verdict: object = None,
 ) -> bool:
+    if drawing_verdict is not None:
+        # The idle deadline has no action transition. Check the independent verdict,
+        # then validate the driver stop or watchdog evidence that preceded collection.
+        if not isinstance(drawing_verdict, Mapping):
+            return False
+        success = drawing_verdict.get("success")
+        stop = drawing_verdict.get("controller_stop")
+        stage = drawing_verdict.get("controller_stage")
+        task = episode.get("task")
+        if (
+            not isinstance(task, Mapping)
+            or task.get("benchmark") != "robopaint"
+            or type(success) is not bool
+            or result.get("validity") != "VALID"
+            or result.get("outcome") != ("SUCCESS" if success else "FAILURE")
+            or result.get("terminal_reason") != ("task_success" if success else "graded_failure")
+            or result.get("failure_stage") is not None
+            or not isinstance(drawing_verdict.get("metrics"), Mapping)
+            or stop
+            not in (
+                "driver_stop:completed",
+                "driver_stop:method_budget_exhausted",
+                "episode_wall_time_exhausted",
+            )
+            or not isinstance(stage, str)
+            or any(
+                isinstance(action, Mapping)
+                and isinstance(transition := action.get("transition"), Mapping)
+                and (transition.get("terminated") is True or transition.get("truncated") is True)
+                for action in actions
+            )
+        ):
+            return False
+        result = {
+            **result,
+            "terminal_reason": stop,
+            "failure_stage": stage,
+            "outcome": "FAILURE",
+            "correct": False,
+        }
     terminal_reason = result.get("terminal_reason")
     stop_attempts: list[tuple[int, Mapping[str, Any], str]] = []
     interactive_attempts: list[tuple[int, Mapping[str, Any]]] = []
@@ -191,12 +232,13 @@ def _interactive_terminal_result_is_grounded(
     benchmark = episode.get("task", {}).get("benchmark")
     # Keep historical VLABench evidence readable. The current protocol scores
     # native last() as success and no longer produces this legacy failure reason.
-    if outcome == "FAILURE" and benchmark in {"robodojo", "vlabench"}:
+    if outcome == "FAILURE" and benchmark in {"robodojo", "robopaint", "vlabench"}:
         transition = actions[-1].get("transition") if actions else None
         return (
             isinstance(transition, Mapping)
             and (
-                benchmark == "robodojo"
+                # A native result, or a handed-in sheet the simulator scored as failed.
+                benchmark in {"robodojo", "robopaint"}
                 or (
                     result.get("terminal_reason") == "environment_last_without_success"
                     and transition.get("truncated") is True

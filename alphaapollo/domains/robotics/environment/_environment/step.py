@@ -12,6 +12,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from alphacore.environments.robotics.protocol import read_robot_action_capabilities
+
 from alphaapollo.domains.robotics.environment._environment.construction import (
     TERMINATION_ENVIRONMENT,
     TERMINATION_STEPS,
@@ -46,6 +48,8 @@ from alphaapollo.domains.robotics.environment._recording import (
     capture_tool_error,
 )
 from alphaapollo.domains.robotics.environment.projection import project_model_action
+from alphaapollo.domains.robotics.runtime import RobotAction
+from alphaapollo.domains.robotics.runtime.episode import HAND_IN_ACTION
 from alphaapollo.domains.robotics.runtime.evidence import execution_scope
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.base import EnvironmentState, EnvironmentTransition
@@ -284,6 +288,12 @@ def _dispatch_projected_action(
         evidence["disposition"] = "finish_claim"
         env._execution_ledger.publish(evidence)
         env._recorder.record_finish_claim(session, request)
+        try:
+            _hand_in(env)
+        except Exception as exc:
+            return _DispatchResult(
+                terminal_transition=fail_episode(env, exc, request=request, outcome=None)
+            )
     elif (request.tool_id == "read_feedback" and env._feedback_artifacts is not None) or (
         request.tool_id == "read_robotics_skill" and env._prompt_layers is not None
     ):
@@ -293,6 +303,18 @@ def _dispatch_projected_action(
     else:
         return _dispatch_bridge_request(env, session, request, evidence, workflow_pause)
     return _DispatchResult(request, outcome, call_id, image_blocks, workflow_pause=workflow_pause)
+
+
+def _hand_in(env: Any) -> None:
+    """At ``finish``, let a Backend that scores only on hand-in end and grade the episode."""
+
+    try:
+        capabilities = read_robot_action_capabilities(env._episode)
+    except Exception:
+        # Discovery is optional: on an episode that cannot answer, the claim stays a claim.
+        return
+    if capabilities is not None and HAND_IN_ACTION in capabilities.semantic_actions:
+        env._episode.execute(RobotAction(kind=HAND_IN_ACTION, provenance={"tool": "finish"}))
 
 
 def _assemble_turn_payload(

@@ -27,6 +27,8 @@ from alphaapollo.domains.robotics.tools.catalog import (
 )
 from alphaapollo.domains.robotics.tools.control_arm import (
     CONTROL_ARM_ACTION_REQUIREMENTS,
+    DEFAULT_CONTROL_ARM_LIMITS,
+    ControlArmLimits,
     DirectPoseTool,
 )
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
@@ -293,6 +295,7 @@ def _build_pending_executors(
     vla_min_actions: int | None,
     vla_deadline_monotonic: float | None,
     vla_stall_policy: VLAStallPolicy | None,
+    control_arm_limits: ControlArmLimits | None,
 ) -> dict[str, ToolExecutor]:
     """Validate required providers up front and instantiate each pending tool family."""
 
@@ -351,7 +354,9 @@ def _build_pending_executors(
         )
         built.update({tool_id: primitives for tool_id in primitive_ids})
     if "control_arm" in pending:
-        built["control_arm"] = DirectPoseTool(episode=episode)
+        built["control_arm"] = DirectPoseTool(
+            episode=episode, limits=control_arm_limits or DEFAULT_CONTROL_ARM_LIMITS
+        )
     if "control_body" in pending:
         from alphaapollo.domains.robotics.tools.control_body import DirectBodyTool
 
@@ -419,6 +424,7 @@ def build_robotics_tool_executors(
     vla_min_actions: int | None = None,
     vla_deadline_monotonic: float | None = None,
     vla_stall_policy: VLAStallPolicy | None = None,
+    control_arm_limits: ControlArmLimits | None = None,
     overrides: Mapping[str, ToolExecutor] | None = None,
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
@@ -460,6 +466,7 @@ def build_robotics_tool_executors(
             vla_min_actions=vla_min_actions,
             vla_deadline_monotonic=vla_deadline_monotonic,
             vla_stall_policy=vla_stall_policy,
+            control_arm_limits=control_arm_limits,
         )
     )
     bound = {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}

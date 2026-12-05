@@ -1,7 +1,7 @@
 profile_id: robodojo_official_v1
 authority_revision: 5cf77e86884d3efa2a398c55343338dd6701c748
 benchmark: robodojo
-benchmark_revision: ee67a1468510da7624a089164402359f2afc72c8
+benchmark_revision: c614365b5d13815da9666e0667c6989f7d11c138
 task_order_index: 0
 rollouts_per_task: 50
 numpy_seed: 0

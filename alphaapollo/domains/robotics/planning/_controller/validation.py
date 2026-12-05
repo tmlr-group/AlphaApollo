@@ -72,6 +72,9 @@ def _classify_backend_terminal(
         # Native completion can be a measured failure; the episode owner
         # verifies the flushed native result during finalization.
         return EpisodeOutcome.FAILURE, termination_reason or "native_terminal"
+    if benchmark == "robopaint" and terminated:
+        # The simulator scored the sheet that was handed in and it did not pass.
+        return EpisodeOutcome.FAILURE, termination_reason or "graded_failure"
     if not (terminated or truncated):
         return None
     if (

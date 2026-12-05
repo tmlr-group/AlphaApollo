@@ -40,6 +40,57 @@ def test_fifteen_resets_keep_original_views_and_buffers():
         capture.reset()
 
 
+def test_v1_1_native_reuse_refreshes_camera_refs_without_rebuilding_views():
+    class V11Capture:
+        def __init__(self):
+            self.num_cams = 2
+            self.camera_manager = SimpleNamespace(
+                cameras=[
+                    [
+                        SimpleNamespace(prim_path=f"/cam/{i}", _resolution=(640, 480))
+                        for i in range(2)
+                    ]
+                ],
+                camera_names=[["cam_head", "cam_left_wrist"]],
+            )
+            self.cameras = self.camera_manager.cameras
+            self.camera_names = self.camera_manager.camera_names
+            self.tiled_cameras, self.tiled_render_products, self.annotator_type = [], [], []
+            self.reuse_calls = 0
+
+        def _can_reuse_tiled_cameras(self):
+            return len(self.tiled_cameras) == self.num_cams
+
+        def reset(self):
+            if self._can_reuse_tiled_cameras():
+                self.reuse_calls += 1
+                self.cameras = self.camera_manager.cameras
+                self.camera_names = self.camera_manager.camera_names
+                return
+            for _ in range(self.num_cams):
+                self.tiled_cameras.append(object())
+                self.tiled_render_products.append(object())
+                self.annotator_type.append(["rgb"])
+
+    install_capture_reset(V11Capture)
+    capture = V11Capture()
+    capture.reset()
+    views = tuple(capture.tiled_cameras)
+    # CameraManager replaces its cameras list on soft reset while keeping topology identical.
+    refreshed = [[SimpleNamespace(prim_path=f"/cam/{i}", _resolution=(640, 480)) for i in range(2)]]
+    capture.camera_manager.cameras = refreshed
+    capture.reset()
+    assert tuple(capture.tiled_cameras) == views
+    assert capture.cameras is refreshed
+    assert capture.reuse_calls == 1
+    # Changed resolution in camera_manager still fails closed.
+    capture.camera_manager.cameras = [
+        [SimpleNamespace(prim_path="/cam/0", _resolution=(320, 240)), refreshed[0][1]]
+    ]
+    with pytest.raises(RuntimeError, match="topology changed"):
+        capture.reset()
+
+
 def test_depth_calibration_matches_projection_resolution_and_optical_pose():
     from alphaapollo.domains.robotics.runtime.backends.robodojo.depth import depth_frames
 

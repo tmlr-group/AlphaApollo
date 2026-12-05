@@ -197,6 +197,7 @@ class AgentEpisodeSession:
         vla_action_receipts: bool = False,
         public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
+        control_arm_limits: Any = None,
         min_vla_actions: int | None = None,
         idle_fallback: IdleFallbackPolicy | None = None,
         vla_stall_policy: VLAStallPolicy | None = None,
@@ -248,6 +249,8 @@ class AgentEpisodeSession:
             arm_names=arm_names,
             public_time_budget=public_time_budget,
         )
+        # None keeps control_arm's own per-call bounds.
+        self._control_arm_limits = control_arm_limits
         self._tool_specs = self._resolve_tool_specs()
         self._current_episode: AgentEpisode | None = None
 
@@ -481,6 +484,7 @@ class AgentEpisodeSession:
             max_vla_actions=self._max_vla_actions,
             vla_action_receipts=self._vla_action_receipts,
             arm_names=self._arm_names,
+            control_arm_limits=self._control_arm_limits,
             perception_capabilities=self._perception_capabilities,
             prompt_layers=self._prompt_layers,
             action_feedback=self._action_feedback,

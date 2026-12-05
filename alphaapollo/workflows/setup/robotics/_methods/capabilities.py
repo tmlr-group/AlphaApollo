@@ -16,8 +16,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.tool_execution.tools.episode_workspace import WORKSPACE_TOOL_IDS
 from alphaapollo.workflows.config import ConfigError
@@ -36,6 +36,8 @@ _TOOLSET_CLASHING_OPTIONS = (
     "task_requirements",
     "action_feedback",
     "vla_review",
+    # A toolset has no control_arm.
+    "control_arm_limits",
     # A vla_act toolset owns its vla_act bounds, receipts and instruction rule.
     "max_vla_actions",
     "min_vla_actions",
@@ -119,7 +121,30 @@ def _resolve_agent_capabilities(
         perception=perception_spec,
         arm_names=("left", "right") if benchmark == "robodojo" else (),
         workspace_tool_ids=workspace_tools,
+        control_arm_limits=_control_arm_limits(config.driver.options, granted),
     )
+
+
+def _control_arm_limits(options: Mapping[str, Any], granted: Sequence[str]) -> Any:
+    """Read the run's per-call bounds for ``control_arm``; None keeps the tool's own."""
+
+    where = "driver.options.control_arm_limits"
+    value = options.get("control_arm_limits")
+    if value is None:
+        return None
+    if "control_arm" not in granted:
+        raise ConfigError(f"{where} requires the control_arm tool")
+    if options.get("vla_review"):
+        raise ConfigError(f"{where} cannot be combined with vla_review, which fixes its own bounds")
+    from alphaapollo.domains.robotics.tools.control_arm import ControlArmLimits
+
+    try:
+        return ControlArmLimits(**value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(
+            f"{where} must map max_steps, max_distance_m and max_rotation_rad to positive "
+            f"numbers: {exc}"
+        ) from exc
 
 
 def _resolve_toolset_capabilities(

@@ -104,6 +104,8 @@ _OFFICIAL_RENDER_RESOLUTIONS: dict[str, tuple[int, int]] = {
     # hardcodes 256x256 (UPSTREAM.md records the adjudication).
     "robocasa": (256, 256),
     "robodojo": (480, 640),
+    # The camera above the scored sheet; the exemplar picture has the same size.
+    "robopaint": (1024, 1024),
     "vlabench": (480, 480),
 }
 
@@ -153,6 +155,10 @@ def _validate_robotics_environment(
     backend = _nested_resource(options["backend"], where="environment.options.backend")
     if (profile.benchmark == "vlabench") != (backend.type == "vlabench") and backend.type != "fake":
         raise ConfigError("VLABench Profile and Backend must be selected together")
+    if (profile.benchmark == "robopaint") != (backend.type == "robopaint") and (
+        backend.type != "fake"
+    ):
+        raise ConfigError("RoboPaint Profile and Backend must be selected together")
     if (
         backend.type == "libero"
         and backend.options.get("render_mode", "native") != "native"
@@ -173,13 +179,21 @@ def _validate_real_robotics_constraints(
     profile = config.evaluation_profile
     assert profile is not None and config.driver is not None
     driver_type = config.driver.type
-    if backend.type not in {"libero", "robocasa", "remote", "fake", "robodojo", "vlabench"}:
+    if backend.type not in {
+        "libero",
+        "robocasa",
+        "remote",
+        "fake",
+        "robodojo",
+        "robopaint",
+        "vlabench",
+    }:
         raise ConfigError(
             f"robotics evaluation {driver_type} driver requires a LIBERO or RoboCasa "
             f"Backend, got {backend.type!r}"
         )
     if (
-        backend.type in {"robocasa", "remote", "fake", "robodojo", "vlabench"}
+        backend.type in {"robocasa", "remote", "fake", "robodojo", "robopaint", "vlabench"}
         and config.execution.scope != "diagnostic"
     ):
         raise ConfigError(
@@ -440,6 +454,9 @@ def _native_backend_binding(
     elif backend.type == "vlabench":
         builder = backends._vlabench_robot_backend
         native_options = {}
+    elif backend.type == "robopaint":
+        builder = backends._robopaint_robot_backend
+        native_options = {}
     elif backend.type == "robodojo":
         return (
             {
@@ -501,6 +518,15 @@ def _native_backend_binding(
             harness_revision=REVISION,
             diagnostic_only=True,
             assets_verified=False,
+        )
+    elif backend.type == "robopaint":
+        # What one episode step is and which views follow it change what the Agent can do.
+        identity.update(
+            adapter="eai-standard-service",
+            diagnostic_only=True,
+            assets_verified=False,
+            control_steps_per_step=backend.options.get("control_steps_per_step", 1),
+            cameras=_thaw_json(backend.options.get("cameras")),
         )
 
     def build_backend() -> object:

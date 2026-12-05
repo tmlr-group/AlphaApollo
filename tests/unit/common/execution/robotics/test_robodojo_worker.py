@@ -284,6 +284,62 @@ def test_paired_score_counts_achieved_checks(worker):
     assert outcome["score_tiers_completed"] == 1
 
 
+def test_v1_1_gated_reward_score_and_reported_count_are_respected(worker):
+    calls = []
+
+    def gated_get_score(reward_lst=None):
+        calls.append(reward_lst)
+        # Mirrors RoboDojo v1.1: ungated call returns 100, failed gate drops last tier to 50.
+        if reward_lst is None or reward_lst[0] > 0.999:
+            return [100.0]
+        return [50.0]
+
+    worker.test_env.reward_manager = SimpleNamespace(
+        get_score=gated_get_score,
+        score_completed_count=[3],
+        score_meta=[{"mode": "transition", "gradient": [20, 50, 100], "reported_count": 2}],
+    )
+    worker.dispatch("reset", {"seed": 0})
+    reply = active(worker, "chunk_step", actions=[[0] * 14])
+    # Worker enforces reward_lst=[0.0] even if harness._partial_score calls get_score() ungated.
+    assert reply["steps"][0]["score"] == 0.5
+    outcome = active(worker, "finish_pilot", reason="terminal")
+    assert outcome["score"] == 0.5
+    assert outcome["native_score"] == 0.5
+    assert outcome["native_score_raw"] == 50.0
+    assert outcome["score_tiers_completed"] == 2
+    assert [0.0] in calls
+
+
+def test_early_stop_evaluates_final_score_checks_when_present(worker):
+    final_checks = []
+    worker.test_env.is_episode_end = lambda: False
+    worker.test_env.reward_manager = SimpleNamespace(
+        final_score_list=[[("check", {})]],
+        final_score_meta=[{"mode": "cumulative", "gradient": [30, 100]}],
+        final_score_achieved=[[]],
+        final_score_completed_count=[0],
+        score_meta=[{"mode": None, "gradient": []}],
+        score_completed_count=[0],
+        get_reward=lambda *, final_check=False, env_idx_list=None: (
+            final_checks.append((final_check, env_idx_list)),
+            worker.test_env.reward_manager.final_score_completed_count.__setitem__(0, 1),
+            [0.0],
+        )[-1],
+        get_score=lambda reward_lst=None: [
+            30.0 if worker.test_env.reward_manager.final_score_completed_count[0] == 1 else 0.0
+        ],
+    )
+    worker.dispatch("reset", {"seed": 0})
+    active(worker, "chunk_step", actions=[[0] * 14])
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert final_checks == [(True, [0])]
+    assert outcome["native_score"] == 0.3
+    assert outcome["native_score_raw"] == 30.0
+    assert outcome["score_tiers_completed"] == 1
+    assert outcome["score_tiers"] == [30.0, 100.0]
+
+
 def test_invalid_tier_metadata_keeps_the_measured_score(worker):
     worker.test_env.reward_manager = SimpleNamespace(
         get_score=lambda: [25.0],

@@ -273,6 +273,9 @@ def validate_episode_evidence(
         episode=episode,
         actions=actions,
         wall_time_budget=wall_time_budget,
+        drawing_verdict=boundaries.get("robopaint_deadline")
+        if isinstance(boundaries, Mapping)
+        else None,
     ):
         return EpisodeEvidenceRejection("inconsistent_stop", "$.result.terminal_reason")
     driver_calls, prompt_tokens, completion_tokens = driver_metrics

@@ -24,7 +24,7 @@ from alphacore.environments.robotics.schemas import (
 
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
 
-_ZERO_SETTLING_BENCHMARKS = frozenset({"robocasa", "robodojo", "vlabench"})
+_ZERO_SETTLING_BENCHMARKS = frozenset({"robocasa", "robodojo", "robopaint", "vlabench"})
 
 
 class EpisodeValidity(str, Enum):

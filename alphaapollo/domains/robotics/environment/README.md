@@ -231,6 +231,33 @@ When every arm stays within `min_ee_motion_m` of its window-start position for
 reason `no_motion`. Only proprioceptive positions and commands are used;
 unknown positions or frame changes never trigger the stop.
 
+## Direct arm control options
+
+`driver.options.control_arm_limits` sets the per-call bounds of `control_arm` for a
+run. It requires the `control_arm` grant and cannot be combined with `vla_review` or a
+toolset. The tool's description and schema state the configured values, and the option
+is recorded in method identity only when set; without it the tool's text, its checks
+and the identity are unchanged.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `max_steps` | `10` | Largest `steps` of one call |
+| `max_distance_m` | `0.05` | Largest distance from the measured EEF position to the target |
+| `max_rotation_rad` | `0.35` | Largest rotation from the measured EEF orientation to the target |
+
+Widen them where one native step of the Backend covers more than a short control tick.
+RoboPaint executes one straight move per step, so its recipe allows a target anywhere
+on the table.
+
+## Hand-in at `finish`
+
+A Backend that scores only what the Agent hands in declares the semantic action
+`episode.hand_in.v1` (`runtime.episode.HAND_IN_ACTION`) in `action_capabilities()`.
+When the Agent calls `finish`, the claim is recorded as for every Backend and one
+`RobotAction` of that kind is then executed: the Backend ends the episode and its
+terminal status carries its verdict. The claim stays advisory and the verdict is not
+shown to the Agent. Backends that do not declare the action are unaffected.
+
 ## Observation tools
 
 `inspect_image` and `review_history` let the Agent look at public camera

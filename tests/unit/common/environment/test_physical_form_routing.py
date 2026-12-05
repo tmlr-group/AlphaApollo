@@ -217,3 +217,25 @@ def test_parse_and_resolve_opening_route() -> None:
     )
     assert ev_direct["effective_route"] == ROUTE_VLA
     assert ev_direct["dispatch"] == "direct_vla_bypass"
+
+
+def test_robodojo_v1_1_markdown_description_and_scoring_headings_are_stripped() -> None:
+    for task_id, full_text in _OFFICIAL_DESCRIPTIONS.items():
+        body, _, scoring = full_text.partition("\n\nScoring:\n")
+        markdown_text = f"## Description\n\n{body}\n\n## Scoring\n\n{scoring}"
+        d_plain = classify_opening_physical_form(full_text)
+        d_md = classify_opening_physical_form(markdown_text)
+        assert d_md.stripped_scoring is True, task_id
+        assert (d_md.route, d_md.regime, d_md.matched_cues) == (
+            d_plain.route,
+            d_plain.regime,
+            d_plain.matched_cues,
+        ), task_id
+    # Ensure a scoring bullet with a VLA cue cannot leak into routing under ## Scoring.
+    rigid_with_vla_scoring = (
+        "## Description\n\nPick up the red cube and place it on the blue tray.\n\n"
+        "## Scoring\n\n- 0: Did not push or fold anything.\n- 100: Cube placed."
+    )
+    decision = classify_opening_physical_form(rigid_with_vla_scoring)
+    assert decision.stripped_scoring is True
+    assert decision.route == ROUTE_PROGRAMMATIC_GEOMETRY
