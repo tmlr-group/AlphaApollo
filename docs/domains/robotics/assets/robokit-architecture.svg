@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="520" viewBox="0 0 1440 520" role="img" aria-labelledby="title description">
+  <title id="title">Robokit Architecture</title>
+  <desc id="description">Robokit combines a minimal standalone core (foundation model, isolated Podman episode workspace, and 7 standard robot primitives over a strict RGB-only simulator worker) with opt-in modular extensions (MoGe-2, rigid_skills, optional pi0.5 VLA, and closed-loop workflow).</desc>
+  <defs>
+    <marker id="arr-slate" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 1 1 L 7 4.5 L 1 8" fill="none" stroke="#64748b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-apollo" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 1 1 L 7 4.5 L 1 8" fill="none" stroke="#8d1b2c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-apollo-s" markerWidth="9" markerHeight="9" refX="2" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 8 1 L 2 4.5 L 8 8" fill="none" stroke="#8d1b2c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'DejaVu Sans', Arial, sans-serif; }
+      .heading { font-size: 25px; font-weight: 700; fill: #0f172a; }
+      .subhead { font-size: 14px; font-weight: 600; fill: #64748b; }
+      .owner { font-size: 13px; font-weight: 700; letter-spacing: 0.9px; fill: #334155; }
+      .owner-apollo { font-size: 13px; font-weight: 700; letter-spacing: 0.9px; fill: #8d1b2c; }
+      .owner-sand { font-size: 13px; font-weight: 700; letter-spacing: 0.9px; fill: #6b5335; }
+      .pill { font-size: 12px; font-weight: 600; fill: #475569; text-anchor: middle; }
+      .pill-apollo { font-size: 12px; font-weight: 600; fill: #8d1b2c; text-anchor: middle; }
+      .pill-sand { font-size: 12px; font-weight: 600; fill: #6b5335; text-anchor: middle; }
+      .card-title { font-size: 17px; font-weight: 700; fill: #0f172a; }
+      .card-title-sm { font-size: 15.5px; font-weight: 700; fill: #0f172a; }
+      .muted { font-size: 13px; fill: #64748b; }
+      .chip-text { font-size: 12.5px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace; fill: #334155; text-anchor: middle; }
+      .chip-apollo { font-size: 12px; font-weight: 700; fill: #8d1b2c; text-anchor: middle; }
+      .ext-tag { font-size: 12px; font-weight: 600; fill: #6b5335; text-anchor: middle; }
+      .next-title { font-size: 13.5px; font-weight: 700; fill: #1e293b; text-anchor: middle; }
+      .edge-lbl { font-size: 11.5px; font-weight: 600; fill: #64748b; text-anchor: middle; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1440" height="520" fill="#ffffff"/>
+
+  <!-- Header -->
+  <text x="40" y="42" class="heading">Robokit Architecture</text>
+  <text x="1400" y="41" text-anchor="end" class="subhead">Minimal Standalone Core  +  Opt-In Modular Extensions</text>
+  <path d="M 40 62 H 1400" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <!-- ================================================= -->
+  <!-- LEFT: MINIMAL STANDALONE CORE                     -->
+  <!-- ================================================= -->
+  <g id="core">
+    <rect x="40" y="82" width="800" height="412" rx="16" fill="#fdf4f5" stroke="#e8bcc3" stroke-width="1.3"/>
+    <text x="64" y="112" class="owner-apollo">MINIMAL STANDALONE CORE</text>
+    <rect x="630" y="95" width="186" height="24" rx="12" fill="#f9e2e6" stroke="#e3b5bd" stroke-width="0.9"/>
+    <text x="723" y="111" class="pill-apollo">No VLA / Depth Needed</text>
+
+    <!-- Foundation Model -->
+    <rect x="64" y="132" width="752" height="58" rx="12" fill="#ffffff" stroke="#e3b5bd" stroke-width="1.3"/>
+    <text x="86" y="167" class="card-title">Foundation Model</text>
+    <rect x="572" y="147" width="224" height="28" rx="8" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="684" y="165" class="chip-text">GPT · Qwen · Any VLM</text>
+
+    <!-- Arrows down -->
+    <path d="M 245 194 V 224" fill="none" stroke="#8d1b2c" stroke-width="1.9" marker-start="url(#arr-apollo-s)" marker-end="url(#arr-apollo)"/>
+    <path d="M 635 194 V 224" fill="none" stroke="#8d1b2c" stroke-width="1.9" marker-start="url(#arr-apollo-s)" marker-end="url(#arr-apollo)"/>
+
+    <!-- Episode Workspace -->
+    <rect x="64" y="228" width="360" height="122" rx="12" fill="#ffffff" stroke="#e3b5bd" stroke-width="1.3"/>
+    <text x="86" y="256" class="card-title">Episode Workspace</text>
+    <!-- 4 uniform workspace tool chips -->
+    <rect x="86" y="270" width="72" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="122" y="288" class="chip-text">read</text>
+    <rect x="166" y="270" width="72" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="202" y="288" class="chip-text">write</text>
+    <rect x="246" y="270" width="72" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="282" y="288" class="chip-text">edit</text>
+    <rect x="326" y="270" width="76" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="364" y="288" class="chip-text">bash</text>
+    <!-- Bottom row -->
+    <rect x="86" y="308" width="150" height="26" rx="7" fill="#fdf4f5" stroke="#e8bcc3" stroke-width="0.9"/>
+    <text x="161" y="325" class="chip-apollo">Podman · robot relay</text>
+    <rect x="244" y="308" width="158" height="26" rx="7" fill="#fdf4f5" stroke="#e8bcc3" stroke-width="0.9"/>
+    <text x="323" y="325" class="chip-apollo">stop_after_failure</text>
+
+    <!-- Relay Arrow -->
+    <path d="M 424 289 H 452" fill="none" stroke="#8d1b2c" stroke-width="1.9" marker-end="url(#arr-apollo)"/>
+
+    <!-- 7 Standard Primitives (ALL 7 UNIFORM COLOR) -->
+    <rect x="456" y="228" width="360" height="122" rx="12" fill="#ffffff" stroke="#e3b5bd" stroke-width="1.3"/>
+    <text x="478" y="256" class="card-title">7 Robot Primitives</text>
+    <!-- Row 1 -->
+    <rect x="478" y="270" width="78" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="517" y="288" class="chip-text">observe</text>
+    <rect x="564" y="270" width="74" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="601" y="288" class="chip-text">locate</text>
+    <rect x="646" y="270" width="68" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="680" y="288" class="chip-text">move</text>
+    <rect x="722" y="270" width="72" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="758" y="288" class="chip-text">grasp</text>
+    <!-- Row 2 -->
+    <rect x="478" y="308" width="84" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="520" y="326" class="chip-text">release</text>
+    <rect x="570" y="308" width="68" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="604" y="326" class="chip-text">wait</text>
+    <rect x="646" y="308" width="76" height="28" rx="7" fill="#f8fafc" stroke="#d8e1eb" stroke-width="1"/>
+    <text x="684" y="326" class="chip-text">finish</text>
+
+    <!-- Arrow down -->
+    <path d="M 440 350 V 380" fill="none" stroke="#8d1b2c" stroke-width="1.9" marker-end="url(#arr-apollo)"/>
+
+    <!-- Physical Boundary / Simulator Worker -->
+    <rect x="64" y="384" width="752" height="86" rx="12" fill="#ffffff" stroke="#d3dceb" stroke-width="1.25"/>
+    <text x="86" y="414" class="card-title">Isolated Simulator Worker</text>
+    <text x="794" y="413" text-anchor="end" class="muted">num_envs=1 · Loopback RPC</text>
+
+    <rect x="86" y="428" width="166" height="28" rx="7" fill="#f6f8fc" stroke="#d3dceb" stroke-width="1"/>
+    <text x="169" y="446" class="pill">3× RGB + Proprio</text>
+    <rect x="266" y="428" width="166" height="28" rx="7" fill="#f6f8fc" stroke="#d3dceb" stroke-width="1"/>
+    <text x="349" y="446" class="pill">No Simulator Depth</text>
+    <rect x="446" y="428" width="166" height="28" rx="7" fill="#f6f8fc" stroke="#d3dceb" stroke-width="1"/>
+    <text x="529" y="446" class="pill">No Scene Reset</text>
+    <rect x="626" y="428" width="168" height="28" rx="7" fill="#f6f8fc" stroke="#d3dceb" stroke-width="1"/>
+    <text x="710" y="446" class="pill">Zero Cross-Ep Memory</text>
+  </g>
+
+  <!-- Dashed opt-in connector -->
+  <path d="M 894 234 H 844" fill="none" stroke="#8c7355" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arr-slate)"/>
+  <text x="869" y="224" class="edge-lbl">opt-in</text>
+
+  <!-- ================================================= -->
+  <!-- RIGHT TOP: OPT-IN EXTENSIONS                      -->
+  <!-- ================================================= -->
+  <g id="extensions">
+    <rect x="894" y="82" width="506" height="296" rx="16" fill="#faf9f6" stroke="#dcd4c6" stroke-width="1.3" stroke-dasharray="6 4"/>
+    <text x="918" y="112" class="owner-sand">OPT-IN EXTENSIONS</text>
+    <rect x="1256" y="95" width="120" height="24" rx="12" fill="#f1ede4" stroke="#dcd4c6" stroke-width="0.9"/>
+    <text x="1316" y="111" class="pill-sand">Pluggable</text>
+
+    <rect x="918" y="132" width="458" height="48" rx="10" fill="#ffffff" stroke="#ded6c8" stroke-width="1.2"/>
+    <text x="936" y="161" class="card-title-sm">MoGe-2</text>
+    <rect x="1158" y="143" width="202" height="26" rx="7" fill="#faf9f6" stroke="#ded6c8" stroke-width="0.9"/>
+    <text x="1259" y="160" class="ext-tag">Single-View 3D → locate</text>
+
+    <rect x="918" y="192" width="458" height="48" rx="10" fill="#ffffff" stroke="#ded6c8" stroke-width="1.2"/>
+    <text x="936" y="221" class="card-title-sm">rigid_skills</text>
+    <rect x="1158" y="203" width="202" height="26" rx="7" fill="#faf9f6" stroke="#ded6c8" stroke-width="0.9"/>
+    <text x="1259" y="220" class="ext-tag">pick / place → workspace</text>
+
+    <rect x="918" y="252" width="458" height="48" rx="10" fill="#ffffff" stroke="#ded6c8" stroke-width="1.2"/>
+    <text x="936" y="281" class="card-title-sm">π0.5 VLA</text>
+    <rect x="1158" y="263" width="202" height="26" rx="7" fill="#faf9f6" stroke="#ded6c8" stroke-width="0.9"/>
+    <text x="1259" y="280" class="ext-tag">vla_act · deformable / contact</text>
+
+    <rect x="918" y="312" width="458" height="48" rx="10" fill="#ffffff" stroke="#ded6c8" stroke-width="1.2"/>
+    <text x="936" y="341" class="card-title-sm">Closed-Loop Workflow</text>
+    <rect x="1158" y="323" width="202" height="26" rx="7" fill="#faf9f6" stroke="#ded6c8" stroke-width="0.9"/>
+    <text x="1259" y="340" class="ext-tag">Task-agnostic handoff</text>
+  </g>
+
+  <!-- ================================================= -->
+  <!-- RIGHT BOTTOM: EXPLORING NEXT                      -->
+  <!-- ================================================= -->
+  <g id="next">
+    <rect x="894" y="396" width="506" height="98" rx="16" fill="#f6f8fc" stroke="#c3d2e6" stroke-width="1.3" stroke-dasharray="6 4"/>
+    <text x="918" y="424" class="owner">EXPLORING NEXT</text>
+
+    <rect x="918" y="438" width="222" height="40" rx="10" fill="#ffffff" stroke="#c8d4e6" stroke-width="1.1"/>
+    <text x="1029" y="463" class="next-title">Sim-Before-Real Testing</text>
+
+    <rect x="1154" y="438" width="222" height="40" rx="10" fill="#ffffff" stroke="#c8d4e6" stroke-width="1.1"/>
+    <text x="1265" y="463" class="next-title">Self-Evolving Skills (RSI)</text>
+  </g>
+</svg>

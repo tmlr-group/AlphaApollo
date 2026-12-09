@@ -1,0 +1,170 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="520" viewBox="0 0 1440 520" role="img" aria-labelledby="title description">
+  <title id="title">Robokit Empirical Results</title>
+  <desc id="description">Left panel plots Success Rate vs. Tokens per Episode on RoboDojo 5-task subset (GPT-6.1 Terra low, RTX 3090), showing Robokit nearly doubles Pi Coding Agent success (30% to 58%) while cutting turns by 70% and tokens by 76%. Right panel compares overall success rates and tiered scores across all five methods.</desc>
+  <defs>
+    <marker id="arr-apollo" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 1 1 L 7 4.5 L 1 8" fill="none" stroke="#8d1b2c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'DejaVu Sans', Arial, sans-serif; }
+      .heading { font-size: 25px; font-weight: 700; fill: #0f172a; }
+      .subhead { font-size: 13.5px; font-weight: 600; fill: #64748b; }
+      .panel-title { font-size: 16.5px; font-weight: 700; fill: #0f172a; }
+      .axis-label { font-size: 13px; font-weight: 600; fill: #334155; }
+      .tick { font-size: 12px; fill: #64748b; }
+      .pt-title { font-size: 13.5px; font-weight: 700; fill: #1e293b; }
+      .pt-apollo { font-size: 14.5px; font-weight: 700; fill: #8d1b2c; }
+      .pt-sub { font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace; fill: #475569; }
+      .pt-sub-apollo { font-size: 11.5px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace; fill: #8d1b2c; }
+      .badge { font-size: 12px; font-weight: 700; fill: #8d1b2c; text-anchor: middle; }
+      .bar-val { font-size: 14px; font-weight: 700; fill: #334155; text-anchor: middle; }
+      .bar-val-apollo { font-size: 15px; font-weight: 700; fill: #8d1b2c; text-anchor: middle; }
+      .bar-cat { font-size: 12.5px; font-weight: 700; fill: #1e293b; text-anchor: middle; }
+      .bar-cat-apollo { font-size: 13px; font-weight: 700; fill: #8d1b2c; text-anchor: middle; }
+      .bar-sub { font-size: 11.5px; fill: #64748b; text-anchor: middle; }
+      .ideal { font-size: 11.5px; font-weight: 700; fill: #8d1b2c; }
+      .vla-ref { font-size: 11.5px; font-weight: 600; fill: #64748b; }
+      .foot-note { font-size: 12px; fill: #334155; text-anchor: middle; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1440" height="520" fill="#ffffff"/>
+
+  <!-- Header -->
+  <text x="40" y="42" class="heading">Robokit Results</text>
+  <text x="1400" y="41" text-anchor="end" class="subhead">RoboDojo 5-Task Subset (50 Episodes, RTX 3090) · GPT-6.1 Terra (low) · RGB-Only</text>
+  <path d="M 40 62 H 1400" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <!-- ================================================= -->
+  <!-- PANEL A: PARETO SCATTER (Success vs. Token Cost)  -->
+  <!-- ================================================= -->
+  <g id="pareto">
+    <rect x="40" y="82" width="680" height="414" rx="16" fill="#ffffff" stroke="#d8e1eb" stroke-width="1.25"/>
+    <text x="64" y="114" class="panel-title">A. Success Rate vs. Token Cost</text>
+
+    <!-- Plot: x=122..682 (280px/1.0M), y=138..424 (4.0857px/1%) -->
+    <rect x="128" y="138" width="174" height="24" rx="7" fill="#fdf4f5" stroke="#f0cdd3" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="138" y="154" class="ideal">↖ Ideal: High &amp; Low Cost</text>
+
+    <!-- Gridlines -->
+    <line x1="122" y1="424" x2="682" y2="424" stroke="#cbd5e1" stroke-width="1.2"/>
+    <line x1="122" y1="342" x2="682" y2="342" stroke="#eef2f6" stroke-width="1"/>
+    <line x1="122" y1="261" x2="682" y2="261" stroke="#eef2f6" stroke-width="1"/>
+    <line x1="122" y1="179" x2="682" y2="179" stroke="#eef2f6" stroke-width="1"/>
+
+    <line x1="122" y1="138" x2="122" y2="424" stroke="#cbd5e1" stroke-width="1.2"/>
+    <line x1="262" y1="138" x2="262" y2="424" stroke="#eef2f6" stroke-width="1"/>
+    <line x1="402" y1="138" x2="402" y2="424" stroke="#eef2f6" stroke-width="1"/>
+    <line x1="542" y1="138" x2="542" y2="424" stroke="#eef2f6" stroke-width="1"/>
+    <line x1="682" y1="138" x2="682" y2="424" stroke="#eef2f6" stroke-width="1"/>
+
+    <!-- Direct VLA 28.0% -> y=310 -->
+    <line x1="122" y1="310" x2="682" y2="310" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="6 5"/>
+    <rect x="130" y="316" width="174" height="19" rx="4" fill="#ffffff" fill-opacity="0.92"/>
+    <text x="134" y="329" class="vla-ref">Direct VLA (π0.5): 28.0%</text>
+
+    <!-- Y Ticks -->
+    <text x="112" y="428" text-anchor="end" class="tick">0%</text>
+    <text x="112" y="346" text-anchor="end" class="tick">20%</text>
+    <text x="112" y="265" text-anchor="end" class="tick">40%</text>
+    <text x="112" y="183" text-anchor="end" class="tick">60%</text>
+    <text x="70" y="281" text-anchor="middle" transform="rotate(-90 70 281)" class="axis-label">Success Rate (%)</text>
+
+    <!-- X Ticks -->
+    <text x="122" y="444" text-anchor="middle" class="tick">0.0M</text>
+    <text x="262" y="444" text-anchor="middle" class="tick">0.5M</text>
+    <text x="402" y="444" text-anchor="middle" class="tick">1.0M</text>
+    <text x="542" y="444" text-anchor="middle" class="tick">1.5M</text>
+    <text x="682" y="444" text-anchor="middle" class="tick">2.0M</text>
+    <text x="402" y="472" text-anchor="middle" class="axis-label">Tokens per Episode (Millions)  ←  Lower Cost</text>
+
+    <!-- Trajectory Arrow -->
+    <path d="M 594 298 Q 410 296 253 195" fill="none" stroke="#8d1b2c" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#arr-apollo)"/>
+    <rect x="248" y="268" width="290" height="25" rx="12.5" fill="#fdf4f5" stroke="#e3b5bd" stroke-width="1"/>
+    <text x="393" y="285" class="badge">1.9× success · −70% turns · −76% tokens</text>
+
+    <!-- Vanilla (1.79M, 24.0%) -->
+    <circle cx="623" cy="326" r="7.5" fill="#94a3b8" stroke="#ffffff" stroke-width="2"/>
+    <text x="656" y="362" text-anchor="end" class="pt-title">Vanilla Model</text>
+    <text x="656" y="378" text-anchor="end" class="pt-sub">24% · 90.4 turns · 1.79M tokens</text>
+
+    <!-- Pi Coding (1.72M, 30.0%) -->
+    <circle cx="604" cy="301" r="8" fill="#475569" stroke="#ffffff" stroke-width="2"/>
+    <text x="680" y="232" text-anchor="end" class="pt-title">Pi Coding Agent</text>
+    <text x="680" y="248" text-anchor="end" class="pt-sub">30% · 85.7 turns · 1.72M tokens</text>
+    <line x1="607" y1="292" x2="626" y2="255" stroke="#94a3b8" stroke-width="1.1"/>
+
+    <!-- Robokit Base (0.66M, 54.0%) -->
+    <circle cx="307" cy="203" r="8" fill="#c26d7a" stroke="#ffffff" stroke-width="2"/>
+    <text x="326" y="204" class="pt-title">Robokit (Base)</text>
+    <text x="326" y="220" class="pt-sub">54% · 35.9 turns · 0.66M tokens</text>
+
+    <!-- Robokit Full (0.42M, 58.0%) -->
+    <circle cx="240" cy="187" r="15" fill="#8d1b2c" fill-opacity="0.14"/>
+    <circle cx="240" cy="187" r="9.5" fill="#8d1b2c" stroke="#ffffff" stroke-width="2.2"/>
+    <text x="342" y="152" class="pt-apollo">Robokit (Full)</text>
+    <text x="342" y="168" class="pt-sub-apollo">58% · 25.9 turns · 0.42M tokens</text>
+    <path d="M 251 183 L 326 160 L 336 160" fill="none" stroke="#8d1b2c" stroke-width="1.3"/>
+  </g>
+
+  <!-- ================================================= -->
+  <!-- PANEL B: OVERALL SUCCESS RATE BAR CHART (5 BARS)  -->
+  <!-- ================================================= -->
+  <g id="methods-bar">
+    <rect x="740" y="82" width="660" height="414" rx="16" fill="#ffffff" stroke="#d8e1eb" stroke-width="1.25"/>
+    <text x="764" y="114" class="panel-title">B. Overall Success Rate Comparison (All 5 Tasks)</text>
+
+    <!-- Bar area: y_zero=376, y_top=156 -> 70% => 220px => 3.1429px per 1% -->
+    <line x1="798" y1="376" x2="1376" y2="376" stroke="#94a3b8" stroke-width="1.3"/>
+    <line x1="798" y1="313" x2="1376" y2="313" stroke="#eef2f6" stroke-width="1"/>
+    <line x1="798" y1="250" x2="1376" y2="250" stroke="#eef2f6" stroke-width="1"/>
+    <line x1="798" y1="187" x2="1376" y2="187" stroke="#eef2f6" stroke-width="1"/>
+
+    <text x="790" y="380" text-anchor="end" class="tick">0%</text>
+    <text x="790" y="317" text-anchor="end" class="tick">20%</text>
+    <text x="790" y="254" text-anchor="end" class="tick">40%</text>
+    <text x="790" y="191" text-anchor="end" class="tick">60%</text>
+
+    <!-- 5 Single Crisp Bars (width=64, centers: 856, 972, 1088, 1204, 1320) -->
+
+    <!-- 1. Vanilla Model: 24.0% -> h=75, y=301 -->
+    <rect x="824" y="301" width="64" height="75" rx="6" fill="#94a3b8"/>
+    <text x="856" y="291" class="bar-val">24.0%</text>
+    <text x="856" y="398" class="bar-cat">Vanilla</text>
+    <text x="856" y="414" class="bar-sub">Score 0.366</text>
+
+    <!-- 2. Direct VLA: 28.0% -> h=88, y=288 -->
+    <rect x="940" y="288" width="64" height="88" rx="6" fill="#94a3b8"/>
+    <text x="972" y="278" class="bar-val">28.0%</text>
+    <text x="972" y="398" class="bar-cat">Direct VLA</text>
+    <text x="972" y="414" class="bar-sub">Score 0.358</text>
+
+    <!-- 3. Pi Coding Agent: 30.0% -> h=94, y=282 -->
+    <rect x="1056" y="282" width="64" height="94" rx="6" fill="#64748b"/>
+    <text x="1088" y="272" class="bar-val">30.0%</text>
+    <text x="1088" y="398" class="bar-cat">Pi Coding</text>
+    <text x="1088" y="414" class="bar-sub">Score 0.430</text>
+
+    <!-- 4. Robokit (Base): 54.0% -> h=170, y=206 -->
+    <rect x="1172" y="206" width="64" height="170" rx="6" fill="#c26d7a"/>
+    <text x="1204" y="196" class="bar-val-apollo">54.0%</text>
+    <text x="1204" y="398" class="bar-cat">Robokit (Base)</text>
+    <text x="1204" y="414" class="bar-sub">Score 0.643</text>
+
+    <!-- 5. Robokit (Full): 58.0% -> h=182, y=194 -->
+    <rect x="1288" y="194" width="64" height="182" rx="6" fill="#8d1b2c"/>
+    <text x="1320" y="183" class="bar-val-apollo">58.0%</text>
+    <text x="1320" y="398" class="bar-cat-apollo">Robokit (Full)</text>
+    <text x="1320" y="414" class="bar-sub" fill="#8d1b2c" font-weight="600">Score 0.647</text>
+
+    <!-- Bottom summary strip -->
+    <rect x="764" y="440" width="612" height="38" rx="9" fill="#fdf4f5" stroke="#e8bcc3" stroke-width="1"/>
+    <text x="1070" y="463" class="foot-note">
+      <tspan font-weight="700" fill="#8d1b2c">Unseen layouts (5 GPUs, 250 pairs):</tspan>
+      <tspan> +8.0 pp (p=0.033)  ·  </tspan>
+      <tspan font-weight="700" fill="#8d1b2c">Qwen3.8-27B:</tspan>
+      <tspan> 0% → 18% (Base)</tspan>
+    </text>
+  </g>
+</svg>

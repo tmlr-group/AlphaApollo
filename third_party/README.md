@@ -40,4 +40,4 @@ git submodule update --init third_party/vla-evaluation-harness
   outside it.
 
 See [docs/domains/robotics/README.md](../docs/domains/robotics/README.md) and
-[examples/robotics/ROBODOJO.md](../examples/robotics/ROBODOJO.md).
+[docs/domains/robotics/setup.md](../docs/domains/robotics/setup.md).

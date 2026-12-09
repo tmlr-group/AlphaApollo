@@ -12,7 +12,7 @@ This page defines how we evaluate agents on RoboDojo: scenes, budgets, protocol 
 | Qwen recipes | Qwen3.8-27B-FP8, thinking `medium`, `thinking_token_budget: 1536`, 131,072-token context. |
 | Model override | `ALPHAAPOLLO_AGENT_MODEL` sets the model. `ALPHAAPOLLO_AGENT_EFFORT` sets the GPT thinking level. |
 | Images | JPEG quality 90; archives stay PNG. The model keeps the last 2 image messages, cut back once 8 build up. |
-| Memory | Each episode starts a new conversation and a new [episode workspace](episode-workspace.md). |
+| Memory | Each episode starts a new conversation and a new [episode workspace](guide.md#3-episode-workspace--programmatic-relay). |
 
 <a id="robodojo"></a>
 
@@ -101,4 +101,4 @@ The worker reads the score once, at episode end; the agent never sees it. An epi
 
 ## VLA policy
 
-`vla_act` and the direct VLA baseline use the official RoboDojo [π0.5 checkpoint 59999](https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/tree/63fcc045f2e974902eb7800d29de48004cf86016/ckpt/RoboDojo/Pi_05/RoboDojo-sim-arx_x5-joint-0/59999). In Fast profiles the policy predicts 50 actions and executes 10 before it looks again (`prediction_horizon: 50`, `replan_steps: 10`). The official loop (`robodojo_fast5x50_officialloop_v1`) executes all 50; report it separately.
+`vla_act` and the direct VLA baseline use the official RoboDojo [π0.5 checkpoint 59999](https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/tree/main/ckpt/RoboDojo/Pi_05/RoboDojo-sim-arx_x5-joint-0/59999). In Fast profiles the policy predicts 50 actions and executes 10 before it looks again (`prediction_horizon: 50`, `replan_steps: 10`). The official loop (`robodojo_fast5x50_officialloop_v1`) executes all 50; report it separately.

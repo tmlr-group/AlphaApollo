@@ -14,4 +14,4 @@ Apollo tool grants, runtime sessions, isolated workspaces, and environment bindi
 | [tools/readonly.py](tools/readonly.py), [tools/bounded_workspace.py](tools/bounded_workspace.py) | Bounded read-only snapshots, [readonly_podman.py](tools/readonly_podman.py), [approved_python.py](tools/approved_python.py), and [scoped.py](tools/scoped.py) tools. |
 
 Generic sandbox backends, tool contracts, and neutral transport live in Core; domain-specific scientific and robot tools live under [domains/](../domains/README.md).
-See [implementation ownership](../../docs/architecture/layout.md) and [episode workspace](../../docs/domains/robotics/episode-workspace.md).
+See [implementation ownership](../../docs/architecture/layout.md) and [episode workspace](../../docs/domains/robotics/guide.md#3-episode-workspace--programmatic-relay).

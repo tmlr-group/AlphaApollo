@@ -1,7 +1,7 @@
 # Program toolset + single-view locate (MoGe-2) + pi0.5 VLA, Qwen via Pi: the Qwen side of
 # robodojo_default_toolset_programs_single_view_vla_gpt.yaml. It differs from that recipe only
 # in the model settings it inherits from robodojo_default_toolset.yaml (thinking medium,
-# thinking_token_budget 1536, 131,072-token context). "AlphaApollo (w/o skills & workflow)"
+# thinking_token_budget 1536, 131,072-token context). "Robokit (Base)"
 # in the Qwen table of docs/domains/robotics/results.md.
 defaults:
   - robodojo_default_toolset

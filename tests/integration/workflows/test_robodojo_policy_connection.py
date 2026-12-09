@@ -28,7 +28,7 @@ def options(port=8000, **overrides):
 
 @pytest.fixture
 def native():
-    # The pinned client is provisioned separately from Apollo (see ROBODOJO.md).
+    # The pinned client is provisioned separately from Apollo (see docs/domains/robotics/setup.md).
     pytest.importorskip("openpi_client.websocket_client_policy")
     from openpi_client import msgpack_numpy
 

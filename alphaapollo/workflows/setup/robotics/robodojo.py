@@ -167,6 +167,10 @@ def _validate_profile_and_lifecycle(config):
         raise ConfigError("Official RoboDojo requires native harness Direct execution")
     if profile.profile_id == "robodojo_fast5x50_officialloop_v1" and config.driver.type != "direct":
         raise ConfigError("The Fast official-loop diagnostic is a Direct VLA check only")
+    if profile.profile_id == "robodojo_rep_officialloop_v1" and config.driver.type != "direct":
+        raise ConfigError(
+            "The RoboDojo representative-subset official-loop profile is a Direct VLA check only"
+        )
     backend = _nested_resource(config.environment.options["backend"], where="backend")
     if backend.type != "robodojo" or profile.benchmark != "robodojo":
         raise ConfigError("RoboDojo Profile and backend must be selected together")

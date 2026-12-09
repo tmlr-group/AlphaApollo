@@ -289,6 +289,11 @@ class RobotEvaluationProfile:
         fast_robodojo = self.profile_id == "robodojo_fast10_v1"
         fast50_robodojo = self.profile_id == "robodojo_fast50_v1"
         fast100_robodojo = self.profile_id == "robodojo_fast100_v1"
+        # The representative subset reaches any official case by its rollout slot
+        # (0-49, so also the random variants) with the Fast decoding and clock,
+        # plus an official-loop (replan_steps=50) Direct VLA control on the same cells.
+        rep_robodojo = self.profile_id == "robodojo_rep_v1"
+        rep_official_loop = self.profile_id == "robodojo_rep_officialloop_v1"
         if (fast_robodojo or fast50_robodojo or fast100_robodojo or official_loop) and (
             self.simulator_seed != 1
             or self.replan_steps != (50 if official_loop else 10)
@@ -299,6 +304,16 @@ class RobotEvaluationProfile:
                 "(50 for its diagnostic official loop) and, when set, the 6000 s "
                 "episode clock"
             )
+        if (rep_robodojo or rep_official_loop) and (
+            self.simulator_seed != 1
+            or self.replan_steps != (50 if rep_official_loop else 10)
+            or self.episode_timeout_s not in (None, 6000)
+        ):
+            raise ProfileError(
+                "The RoboDojo representative subset uses layout group 1, ten-step replanning "
+                "(50 for its official-loop Direct VLA control) and, when set, the 6000 s "
+                "episode clock"
+            )
         if self.benchmark == "robodojo" and (
             self.initial_state_selection != "rollout_index"
             or self.simulator_seed_scope != "episode"
@@ -307,7 +322,7 @@ class RobotEvaluationProfile:
             or self.rollouts_per_task
             != (
                 50
-                if official_robodojo or official_loop
+                if official_robodojo or official_loop or rep_robodojo or rep_official_loop
                 else 20
                 if fast100_robodojo
                 else 15
@@ -321,13 +336,14 @@ class RobotEvaluationProfile:
             or self.prediction_horizon != 50
             or (
                 self.replan_steps != 50
-                if memory_comparison or official_robodojo or official_loop
+                if memory_comparison or official_robodojo or official_loop or rep_official_loop
                 else self.replan_steps > 15
             )
             or (memory_comparison and self.simulator_seed != 0)
         ):
             raise ProfileError(
-                "RoboDojo requires six panel cases (two for fast10, ten for fast50) and "
+                "RoboDojo requires six panel cases (two for fast10, ten for fast50, "
+                "fifty rollout slots for the representative subset) and "
                 "replan_steps<=15, or Memory comparison with 15 cases, or official "
                 "50 cases (also the Fast official-loop diagnostic); the latter "
                 "require replan_steps=50. Episode layout group, "

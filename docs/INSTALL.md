@@ -224,6 +224,6 @@ RoboDojo is the primary robotics target. Keep three Python environments
 separate: the AlphaApollo client (`robodojo-client` extra, plus `openpi-client`
 for VLA recipes, installed in the same `pip install` command because it pins
 `numpy<2`), the RoboDojo/Isaac Sim worker environment, and the OpenPI
-policy server environment. See the [RoboDojo guide](../examples/robotics/ROBODOJO.md)
+policy server environment. See the [Robokit setup guide](domains/robotics/setup.md)
 and the [robotics documentation](domains/robotics/README.md) for pinned
 revisions, dataset preparation, and launch commands.

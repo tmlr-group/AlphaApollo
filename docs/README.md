@@ -78,7 +78,7 @@ Workflow resume and task-service recovery have distinct entry points.
 ### Robotics
 
 - [Robotics domain documentation](domains/robotics/README.md) and the
-  [RoboDojo guide](../examples/robotics/ROBODOJO.md) cover the RoboDojo default
+  [Robokit setup guide](domains/robotics/setup.md) cover the Robokit default
   toolset, evaluation settings, workspace components, and run recipes.
 - [Robotics results](domains/robotics/results.md) summarize verified RoboDojo
   evaluation outcomes.

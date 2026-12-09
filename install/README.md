@@ -36,7 +36,7 @@ Common extras passed to `--extras`:
 
 - `cli`, `api`, `web`, `dev-light`, `dev`: CLI, inference API, Workbench, and CPU development profiles (see [docs/INSTALL.md](../docs/INSTALL.md)).
 - `cli,evaluation,mcp,data-parquet,bio`: Bio host environment (see [examples/bio/README.md](../examples/bio/README.md)).
-- `robodojo-client`: RoboDojo host client; simulator worker and OpenPI policy environments stay separate (see [docs/domains/robotics/README.md](../docs/domains/robotics/README.md) and [examples/robotics/ROBODOJO.md](../examples/robotics/ROBODOJO.md)).
+- `robodojo-client`: RoboDojo host client; simulator worker and OpenPI policy environments stay separate (see [docs/domains/robotics/README.md](../docs/domains/robotics/README.md) and [docs/domains/robotics/setup.md](../docs/domains/robotics/setup.md)).
 - `learning`: separate Python 3.12 Linux training environment (see [docs/INSTALL.md](../docs/INSTALL.md#learning)).
 
 Other options: `--python PATH` selects the interpreter, `--verify-fast` (with
